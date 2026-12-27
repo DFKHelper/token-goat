@@ -234,11 +234,16 @@ export async function probeImageMeta(input: Buffer): Promise<{ width: number; he
 
 /** Whether the header's declared pixel count alone is why `probeImageMeta` would throw for `input` -- computed independently (and before) that throw, off the same header-only `probeAnyMeta` read, so a caller can tell "over the configured limit" apart from every other decode failure and record it as its own event rather than folding it into a generic skip. */
 async function exceedsConfiguredPixelLimit(input: Buffer): Promise<boolean> {
-  const meta = await probeAnyMeta(input)
-  if (meta === null) return false
-  const cfg = loadConfig().image_shrink
-  const limitInputPixels = cfg.max_image_pixels > 0 ? cfg.max_image_pixels : false
-  return limitInputPixels !== false && meta.width * meta.height > limitInputPixels
+  try {
+    const meta = await probeAnyMeta(input)
+    if (meta === null) return false
+    const cfg = loadConfig().image_shrink
+    const limitInputPixels = cfg.max_image_pixels > 0 ? cfg.max_image_pixels : false
+    return limitInputPixels !== false && meta.width * meta.height > limitInputPixels
+  } catch {
+    // A probe that throws on a hostile header means the file is no candidate; the caller passes it through.
+    return false
+  }
 }
 
 /** True when `input` is worth spending a re-encode on. Files under {@link DEFAULT_SIZE_THRESHOLD_BYTES} qualify only if their pixel dimensions exceed {@link DEFAULT_MAX_DIMENSION} on their longest edge. */

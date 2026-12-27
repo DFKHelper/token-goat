@@ -474,6 +474,14 @@ describe('preReadImageHandler', () => {
     expect(after?.bytes_saved ?? 0).toBe(0)
   })
 
+  // HAND-DERIVED: a GIF signature with 9 bytes is shorter than the header the probe reads width and height from; the hook must pass it through, not throw.
+  it('passes a 9-byte GIF through instead of throwing from the pixel-limit check', async () => {
+    const tinyGifPath = path.join(TMP, 'tiny.gif')
+    fs.writeFileSync(tinyGifPath, Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([1, 2, 3])]))
+    const out = await preReadImageHandler(makeEvent(tinyGifPath))
+    expect(out.hookType).toBe('pass')
+  })
+
   it('passes a large image through unshrunk when image_shrink.enabled is false (regression: no way to opt out of shrinking)', async () => {
     fs.writeFileSync(_testConfigPath, '[image_shrink]\nenabled = false\n', 'utf8')
     invalidateConfigCache()

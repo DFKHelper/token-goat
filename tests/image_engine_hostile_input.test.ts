@@ -42,6 +42,7 @@ function png(opts: {
   bitDepth?: number
   colorType?: number
   interlace?: number
+  palette?: Buffer
   raw: Buffer
 }): Buffer {
   const ihdr = Buffer.alloc(13)
@@ -55,6 +56,7 @@ function png(opts: {
   return Buffer.concat([
     PNG_SIGNATURE,
     pngChunk('IHDR', ihdr),
+    ...(opts.palette === undefined ? [] : [pngChunk('PLTE', opts.palette)]),
     pngChunk('IDAT', zlib.deflateSync(opts.raw, { level: 9 })),
     pngChunk('IEND', Buffer.alloc(0)),
   ])
@@ -215,6 +217,42 @@ describe('decoders refuse input they would otherwise decode into the wrong pictu
     expect(() =>
       decodePng(png({ width: 8, height: 4, interlace: 1, raw: honestRgbaRows(8, 4) })),
     ).toThrow(/interlace/)
+  })
+
+  // FORMAT-DERIVED: PNG spec (w3.org/TR/2003/REC-PNG-20031110) 11.2.2 allows colour types 0, 2, 3, 4 and 6, 11.2.3 requires a PLTE chunk for type 3, and 9.2 allows filter types 0 to 4.
+  it.each([1, 5, 7, 255])('refuses colour type %i instead of returning a blank picture', (colorType) => {
+    expect(() => decodePng(png({ width: 2, height: 1, colorType, raw: honestRgbaRows(2, 1) }))).toThrow(/colou?r type/i)
+  })
+
+  it('refuses a palette PNG that carries no palette', () => {
+    expect(() => decodePng(png({ width: 2, height: 1, colorType: 3, raw: Buffer.from([0, 0, 1]) }))).toThrow(/palette/i)
+  })
+
+  it('refuses a row filter above 4 instead of passing the row through unfiltered', () => {
+    const raw = honestRgbaRows(2, 2)
+    raw[0] = 5
+    expect(() => decodePng(png({ width: 2, height: 2, raw }))).toThrow(/filter/i)
+  })
+
+  it('still decodes a valid file of every colour type', () => {
+    const palette = Buffer.from([255, 0, 0, 0, 255, 0])
+    const cases: Array<[number, Buffer, Buffer | undefined, number[]]> = [
+      [0, Buffer.from([0, 10, 20]), undefined, [10, 10, 10, 255]],
+      [2, Buffer.from([0, 1, 2, 3, 4, 5, 6]), undefined, [1, 2, 3, 255]],
+      [3, Buffer.from([0, 1, 0]), palette, [0, 255, 0, 255]],
+      [4, Buffer.from([0, 7, 99, 8, 98]), undefined, [7, 7, 7, 99]],
+      [6, Buffer.from([0, 1, 2, 3, 4, 5, 6, 7, 8]), undefined, [1, 2, 3, 4]],
+    ]
+    for (const [colorType, raw, plte, firstPixel] of cases) {
+      const decoded = decodePng(png({ width: 2, height: 1, colorType, raw, ...(plte === undefined ? {} : { palette: plte }) }))
+      expect([...decoded.data.subarray(0, 4)], `colour type ${colorType}`).toEqual(firstPixel)
+    }
+  })
+
+  it.each([8, 9])('probes a %i-byte GIF without reading past it', (size) => {
+    const file = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.alloc(size - 6, 1)])
+    expect(() => probeBufferMeta(file)).not.toThrow()
+    expect(probeBufferMeta(file)).toBeNull()
   })
 
   it.each([8, 16, 4, 1])('refuses a %i-bit BMP rather than returning a blank image', (bpp) => {

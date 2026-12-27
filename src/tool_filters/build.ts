@@ -19,7 +19,7 @@ const MAKE_ECHO_RE =
 const MAKE_COMPILER_EXT_RE =
   /^\s*(?:clang\+\+|ld|ar|as|nasm|ninja)\b.*(?<![Ee]rror|[Ww]arning)/
 // A diagnostic is the word followed by a colon (`ld: warning: ...`, `cc: error: ...`); a bare `-Wno-error` flag or a file named error.c in a command line is not one.
-const MAKE_DIAG_ERROR_RE = /(?:^|[\s:])(?:error|fatal error)\s*:/i
+const MAKE_DIAG_ERROR_RE = /(?:^|[\s:])(?:error|fatal(?: error)?)\s*:/i
 const MAKE_DIAG_WARNING_RE = /(?:^|[\s:])warning\s*:/i
 const MAKE_NOTHING_TO_DO_RE =
   /^make(?:\[\d+\])?:\s+Nothing to be done/

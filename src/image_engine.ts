@@ -222,6 +222,7 @@ export function probeBufferMeta(buf: Buffer, stats: ProbeWalkStats = { entriesWa
 
   const gifSig = buf.toString("ascii", 0, 6)
   if (gifSig === "GIF87a" || gifSig === "GIF89a") {
+    if (buf.length < 10) return null
     const width = buf.readUInt16LE(6)
     const height = buf.readUInt16LE(8)
     let pages: number
@@ -404,6 +405,10 @@ export function decodePng(buf: Buffer): DecodedImage {
     throw new Error("Missing PNG IHDR chunk")
   }
 
+  // Any other colour type or a palette image without its palette used to fall through every branch below and come back as a blank, transparent picture reported as a success.
+  if (colorType !== 0 && colorType !== 2 && colorType !== 3 && colorType !== 4 && colorType !== 6) throw new Error("Unsupported PNG colour type: " + colorType)
+  if (colorType === 3 && palette === null) throw new Error("PNG colour type 3 has no PLTE palette chunk")
+
   let bpp = 4
   if (colorType === 0) bpp = 1
   else if (colorType === 2) bpp = 3
@@ -446,6 +451,7 @@ export function decodePng(buf: Buffer): DecodedImage {
 
   for (let y = 0; y < height; y++) {
     const filter = decompressed[y * rowSize] ?? 0
+    if (filter > 4) throw new Error("Unsupported PNG row filter type: " + filter)
     const rawOffset = y * rowSize + 1
 
     for (let x = 0; x < rowBytes; x++) {

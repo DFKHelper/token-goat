@@ -267,6 +267,38 @@ const GREP_SHORT_CAPTURE = fs.readFileSync(
 const LATE_PATTERN = 'written against invented output shipped broken'
 const EARLY_PATTERN = 'Legacy-only by decision'
 
+// HAND-DERIVED: `path:line:text` shapes with a Windows drive prefix, as named in the brief; the drive colon is the shape under test
+describe('GrepFilter Windows drive paths', () => {
+  const f = new GrepFilter()
+  const many = (prefix: string, sep: string, n = 40): string =>
+    Array.from({ length: n }, (_, i) => `${prefix}${sep}file_${i}.ts:3:  // TODO later`).join('\n')
+
+  it('books each file of a back-slash drive path, not the folder', () => {
+    const out = compress(f, many('C:\\proj\\src', '\\'), ['grep', '-rn', 'TODO', 'C:\\proj\\src'])
+    expect(out).toContain('across 40 files')
+    expect(out).toContain('C:\\proj\\src\\file_7.ts: 1 match')
+    expect(out).not.toContain('(unattributed')
+  })
+
+  it('books each file of a forward-slash drive path, not the folder', () => {
+    const out = compress(f, many('C:/proj/src', '/'), ['grep', '-rn', 'TODO', 'C:/proj/src'])
+    expect(out).toContain('across 40 files')
+    expect(out).toContain('C:/proj/src/file_7.ts: 1 match')
+  })
+
+  it('still books every bare line to a drive path that is one file', () => {
+    const out = compress(f, Array.from({ length: 40 }, (_, i) => `${i + 1}:  // TODO later`).join('\n'), ['grep', '-n', 'TODO', 'C:/proj/a.ts'])
+    expect(out).toContain('across 1 file')
+    expect(out).toContain('C:/proj/a.ts: 40 matches')
+  })
+
+  it('still books each file of a relative path', () => {
+    const out = compress(f, many('src', '/'), ['grep', '-rn', 'TODO', 'src'])
+    expect(out).toContain('across 40 files')
+    expect(out).toContain('src/file_7.ts: 1 match')
+  })
+})
+
 describe('GrepFilter git grep and error lines', () => {
   const f = new GrepFilter()
   // CAPTURE: `git grep -C2 TODO` in a scratch repo with a.txt and b.txt, this session (2026-12-24). The block repeats those shapes past the summary threshold.

@@ -40,6 +40,14 @@ function dedupTabContext(text: string): { text: string; changed: boolean } {
   return { text: TAB_CONTEXT_UNCHANGED_NOTICE, changed: true }
 }
 
+function blockAsText(block: ContentBlock): string {
+  try {
+    return JSON.stringify(block)
+  } catch {
+    return String(block)
+  }
+}
+
 export async function postBrowserImageHandler(event: HookEvent): Promise<HookOutput> {
   try {
     const toolName = getToolName(event)
@@ -54,7 +62,10 @@ export async function postBrowserImageHandler(event: HookEvent): Promise<HookOut
     // Booked only once the rewrite is known to be delivered: a host that drops result rewrites turns the emit into a pass, and the picture reached the model untouched.
     const bookings: (() => void)[] = []
     for (const block of blocks) {
-      if (block.type === 'image') {
+      if (block.type === 'image' && block.source?.type !== 'base64') {
+        // A picture given by link or any other source has no data address to rebuild, so it goes out as the block it was.
+        parts.push(blockAsText(block))
+      } else if (block.type === 'image') {
         const { text, changed, savedBytes, savedTokens } = await shrinkImageBlock(block)
         if (changed) {
           anyChanged = true
@@ -72,11 +83,7 @@ export async function postBrowserImageHandler(event: HookEvent): Promise<HookOut
         parts.push(text)
       } else {
         // Any block type this loop doesn't shrink/dedup (MCP resource/audio blocks, or a text block with a non-string .text) must still round-trip through rewriteOutput once anyChanged fires elsewhere in the same result, or it silently vanishes from what the model sees.
-        try {
-          parts.push(JSON.stringify(block))
-        } catch {
-          parts.push(String(block))
-        }
+        parts.push(blockAsText(block))
       }
     }
 

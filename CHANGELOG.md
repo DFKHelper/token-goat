@@ -327,6 +327,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - `token-goat upgrade` and `doctor --repair` now answer that the upgrade failed, with `token-goat install` as the command to run, when the new copy could not be found to sync the hooks from; they used to say it worked.
 - A stable release is now offered as an update to a prerelease build with the same numbers; the version comparison the host gate reads is unchanged.
 - When the new version installed and synced its hooks but `doctor --repair` failed, `token-goat upgrade` now ends with a line saying the repair is not finished and naming `token-goat doctor --repair`, in place of the plain success line.
+- A PNG with an unknown colour type, a palette type with no palette, or a row filter above 4 is now refused as a broken picture instead of being decoded into garbage, while valid PNGs of every colour type still decode.
+- A GIF of 8 or 9 bytes no longer makes the image size probe or the pixel-limit check throw, so such a file passes through as it was.
+- A picture block given by link in a browser tool's answer is now kept as it was when another block of the same answer is shrunk, instead of being replaced by an empty data address.
+- A linker line such as `ld: fatal: library -lfoo: not found` is now kept in `make` output, and plain compiler command lines are still folded.
+- A `grep` or `rg` search of a Windows drive path now counts matches per file, not against the folder, whether the path uses back slashes or forward slashes; a drive path naming one file and relative paths count as before.
 - A whole-file Write over lines this session wrote itself is no longer refused as dropping unseen lines after a ranged Read of that file; a Write is still refused when something else changed the file since, after a compaction, and for an agent that never saw the file.
 - A screenshot shown again moves to the newest place in the list of seen pictures even when another process saved the list in between, and the list keeps the order on disk when this process showed no picture.
 - A subagent's cached WebSearch and MCP results are kept apart from the main thread's, so one is no longer refused a repeat it never made; a write to an MCP server still ends every agent's stored results for it.

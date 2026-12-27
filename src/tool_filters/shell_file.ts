@@ -53,6 +53,17 @@ function _grepPathUnder(candidate: string, root: string): boolean {
   return c === root || c.startsWith(root + '/') || c.startsWith(root + '\\')
 }
 
+/** Where the file name ends in a match line: the first colon, skipping the one right after a Windows drive letter (`C:\a.py:12:x`, `C:/a.py:12:x`). */
+function _grepPathColon(line: string): number {
+  return line.indexOf(':', /^[A-Za-z]:[\\/]/.test(line) ? 2 : 0)
+}
+
+/** The file-name field of a match line, or the whole line when it has no separator. */
+function _grepLinePath(line: string): string {
+  const idx = _grepPathColon(line)
+  return idx < 0 ? line : line.slice(0, idx)
+}
+
 function grepFlagInCluster(argv: string[], short: string, long: string): boolean {
   const glued = gluedValueShortFlags(argv)
   for (const a of argv) {
@@ -144,16 +155,14 @@ export class GrepFilter extends ToolFilter {
     const operandRoots = searchFiles.map(_grepOperandRoot)
     const searchesCwd = operandRoots.length === 0 || operandRoots.includes('')
     // One operand that no output line starts under is a file: every line belongs to it, and no name is read out of the text.
-    const singleIsFile = singleFile !== undefined && !matchLines.some((l) => _grepPathUnder(l.split(':')[0] ?? '', operandRoots[0]!))
+    const singleIsFile = singleFile !== undefined && !matchLines.some((l) => _grepPathUnder(_grepLinePath(l), operandRoots[0]!))
     for (const line of matchLines) {
       if (singleIsFile) {
         fileCounts.set(singleFile!, (fileCounts.get(singleFile!) ?? 0) + 1)
         continue
       }
       // A Windows absolute path (C:\foo\bar.py:12:text) has its own colon right after the single-letter drive, which line.indexOf(':') would otherwise pick up as the field separator -- leaving candidate as just "C" (no '.', '/', or '\\') and silently dumping every match on such a path into the unattributed bucket. Skip past a leading drive-letter colon before looking for the real path/lineno separator.
-      const driveColonMatch = /^[A-Za-z]:[\\/]/.exec(line)
-      const searchFrom = driveColonMatch ? 2 : 0
-      const colonIdx = line.indexOf(':', searchFrom)
+      const colonIdx = _grepPathColon(line)
       if (colonIdx > 0) {
         const candidate = line.slice(0, colonIdx)
         // Only a path among the operands or below one is a file; a sentence such as `Release v1.2: shipped` has the same shape. A search of the working folder has no operand to compare with, so a name there must at least hold no space.
