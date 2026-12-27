@@ -133,6 +133,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A line with a backtick run and another backtick later on it (a one-line code span) no longer opens a code fence in document compaction, Google Drive section listing and the agent spawn briefing, so the text after it is read as text; fences with an info word, tilde fences, indented fences and longer closing fences still work as before.
+- The edit callers note no longer rebuilds the whole file for every match of a replace-all edit, and it stops once it has the first 20 changed lines.
+- `token-goat doctor --probe` now ends the whole process tree of the harness when the probe times out or its output overflows, not only the harness's launcher.
 - `memory --fix` and `context-stats --fix` now refuse to rewrite a file that is not valid UTF-8, name it, and exit 1, where they used to replace every accented letter in it, and they now delete only the lines their audit found, so a file edited during the run is left as it is and reported as changed after the preview.
 - `failures --json`, both `--delta` forms and the saved delta snapshot now mask secrets in test names and output the way the text form does, and two different masked names stay apart in the delta through a short digest kept beside the masked name, without storing the secret.
 - `failures` now counts Cargo doctest and should-panic failures, and counts only the FAILED, ERROR and SUBFAILED rows of the pytest summary, so skip rows and the final tally no longer inflate the count.

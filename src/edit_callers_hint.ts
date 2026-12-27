@@ -15,7 +15,7 @@ import { dropDeniedRows } from './read_deny.js'
 import { markHintShown, wasHintShown } from './session.js'
 import { recordStat } from './stats.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
-import { locateEdit, readKnownText, spanAt, type EditSpan } from './write_target.js'
+import { locateEdit, readKnownText, type EditSpan } from './write_target.js'
 
 /** Call sites named in the note; the refs command lists the rest. */
 export const MAX_HINT_CALLERS = 5
@@ -97,20 +97,41 @@ function editsOf(event: HookEvent): EditText[] {
 }
 
 /** The matches one edit rewrites: the unique match of an Edit, or each match of a replace_all. */
-function matchesOf(fileText: string, edit: EditText): { at: number; span: EditSpan }[] {
+function* matchesOf(fileText: string, edit: EditText, lineStarts: number[]): Generator<{ at: number; span: EditSpan }> {
   const { oldString } = edit
   if (!edit.replaceAll) {
     const span = locateEdit({ fileText, oldString })
-    return span === null ? [] : [{ at: fileText.indexOf(oldString), span }]
+    if (span !== null) yield { at: fileText.indexOf(oldString), span }
+    return
   }
-  const matches: { at: number; span: EditSpan }[] = []
-  if (oldString === '') return matches
+  if (oldString === '') return
+  const covered = oldString.endsWith('\n') ? oldString.slice(0, -1) : oldString
+  const extraLines = covered.split('\n').length - 1
   let at = fileText.indexOf(oldString)
   while (at >= 0) {
-    matches.push({ at, span: spanAt({ fileText, oldString, at }) })
+    const startLine = lineOfOffset(lineStarts, at)
+    yield { at, span: { startLine, endLine: startLine + extraLines } }
     at = fileText.indexOf(oldString, at + oldString.length)
   }
-  return matches
+}
+
+/** Offsets at which each line of `text` starts, in order. */
+function lineStartsOf(text: string): number[] {
+  const starts = [0]
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
+  return starts
+}
+
+/** The 1-based line holding `offset`, by binary search over `lineStarts`. */
+function lineOfOffset(lineStarts: number[], offset: number): number {
+  let low = 0
+  let high = lineStarts.length - 1
+  while (low < high) {
+    const mid = (low + high + 1) >> 1
+    if ((lineStarts[mid] ?? 0) <= offset) low = mid
+    else high = mid - 1
+  }
+  return low + 1
 }
 
 function withoutCr(line: string): string {
@@ -124,17 +145,30 @@ function lineCount(text: string): number {
 }
 
 /** The 1-based lines of the file that its edits rewrite, in order. A line counts as rewritten when the text after the edit carries no line equal to it, so a line the edit only touches the far end of (an `old_string` that starts mid-line) or only moves past is not one, and a CRLF file compares the same as an LF one. */
-function changedLines(fileText: string, edits: EditText[]): number[] {
+function changedLines(fileText: string, edits: EditText[], cap: number): number[] {
   const before = fileText.split('\n')
+  const lineStarts = lineStartsOf(fileText)
   const changed = new Set<number>()
   for (const edit of edits) {
     const { oldString, newString } = edit
     const newCount = lineCount(newString)
-    for (const { at, span } of matchesOf(fileText, edit)) {
-      const after = (fileText.slice(0, at) + newString + fileText.slice(at + oldString.length)).split('\n')
+    const own = new Set<number>()
+    for (const { at, span } of matchesOf(fileText, edit, lineStarts)) {
+      // Only the lines the new text lands on matter, so splice into the one line it starts on, not into the whole file.
+      const tailFrom = at + oldString.length
+      const lineEnd = fileText.indexOf('\n', tailFrom)
+      const spliced = fileText.slice(lineStarts[span.startLine - 1] ?? 0, at) + newString + fileText.slice(tailFrom, lineEnd < 0 ? fileText.length : lineEnd)
+      const after = spliced.split('\n')
       const kept = new Set<string>()
-      for (let i = 0; i < newCount; i++) kept.add(withoutCr(after[span.startLine - 1 + i] ?? ''))
-      for (let line = span.startLine; line <= span.endLine; line++) if (!kept.has(withoutCr(before[line - 1] ?? ''))) changed.add(line)
+      for (let i = 0; i < newCount; i++) kept.add(withoutCr(after[i] ?? ''))
+      for (let line = span.startLine; line <= span.endLine; line++) {
+        if (!kept.has(withoutCr(before[line - 1] ?? ''))) {
+          changed.add(line)
+          own.add(line)
+        }
+      }
+      // Matches come in file order, so this edit's lowest `cap` lines are in hand: later ones sort past them.
+      if (own.size >= cap) break
     }
   }
   return [...changed].sort((a, b) => a - b)
@@ -150,7 +184,7 @@ export function editCallersHint(event: HookEvent): string | null {
   const fileText = readKnownText(filePath)
   const rootDir = fileText === '' ? undefined : findProject(dirname(filePath))?.root
   if (rootDir === undefined || !indexMatchesDisk(filePath)) return null
-  const changed = changedLines(fileText, edits).slice(0, MAX_LINES_CHECKED)
+  const changed = changedLines(fileText, edits, MAX_LINES_CHECKED).slice(0, MAX_LINES_CHECKED)
   if (changed.length === 0) return null
 
   const file = toDisplayPath(rootDir, filePath)

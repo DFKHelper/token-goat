@@ -705,7 +705,7 @@ async function cmdDoctor(opts: { context?: boolean; json?: boolean; repair?: boo
     if (!isProbeHarness(harness)) {
       throw new CliError(`no headless probe for ${echoedValue(opts.probe)}; supported: ${Object.keys(PROBE_COMMANDS).join(', ')}`)
     }
-    const report = runProbe(harness)
+    const report = await runProbe(harness)
     out(opts.json === true ? displaySafeJson(report, 0) : formatProbeReport(report))
     const verdict = probeVerdict(report)
     if (verdict === 'fail') throw new CliError('doctor probe failed')
