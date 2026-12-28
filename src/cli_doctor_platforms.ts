@@ -3,9 +3,9 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { cursorManagedEntry } from './bridges/cursor_install.js'
+import { cursorManagedEntry, cursorMcpPath } from './bridges/cursor_install.js'
 import { findStrayClaudeMdBlocks, type HookEventGaps } from './install.js'
-import { jetbrainsManagedEntry } from './bridges/jetbrains_install.js'
+import { jetbrainsManagedEntry, jetbrainsUserMcpPath } from './bridges/jetbrains_install.js'
 import { isResidueServersJson, managedServerEntry } from './bridges/mcp_servers_json.js'
 import { visualStudioManagedEntry } from './bridges/visualstudio_install.js'
 import { zedManagedEntry } from './bridges/zed_install.js'
@@ -280,7 +280,9 @@ export function checkJetbrains(mcpPaths: readonly string[]): DoctorResult | null
   if (found.length === 0) return null
   for (const { mcpPath, entry } of found) {
     const gone = missingRunPath(entry)
-    if (gone !== undefined) return mcpPathGoneRow('JetBrains', mcpPath, gone, 'token-goat install --jetbrains')
+    // `install --jetbrains` rewrites the user file; a project file is rewritten only with -p/--project (the install command's option).
+    const isUserFile = dedupeByResolvedPath([mcpPath, jetbrainsUserMcpPath()]).length === 1
+    if (gone !== undefined) return mcpPathGoneRow('JetBrains', mcpPath, gone, isUserFile ? 'token-goat install --jetbrains' : 'token-goat install --jetbrains --project')
   }
   return { name: 'JetBrains', status: 'ok', message: `MCP server registered in ${found.map((e) => displaySafeText(e.mcpPath)).join(', ')}.` }
 }
@@ -289,7 +291,9 @@ export function checkCursor(mcpPath: string, claudeHooksInstalled: boolean): Doc
   const entry = cursorManagedEntry(mcpPath)
   if (entry === null) return null
   const gone = missingRunPath(entry)
-  if (gone !== undefined) return mcpPathGoneRow('Cursor', mcpPath, gone, 'token-goat install --cursor')
+  // `install --cursor` rewrites ~/.cursor/mcp.json; a project file is rewritten only with -p/--project (the install command's option).
+  const isUserFile = dedupeByResolvedPath([mcpPath, cursorMcpPath()]).length === 1
+  if (gone !== undefined) return mcpPathGoneRow('Cursor', mcpPath, gone, isUserFile ? 'token-goat install --cursor' : 'token-goat install --cursor --project')
   return {
     name: 'Cursor',
     status: 'ok',

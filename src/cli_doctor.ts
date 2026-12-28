@@ -13,7 +13,8 @@ import { compareSemver } from './cli_upgrade.js'
 import { serverStatuses } from './hook_client.js'
 import { checkBuild } from './build_stamp.js'
 import { readMarker, type ServerStatus } from './hook_ipc.js'
-import { dataDirWriteRefusal } from './worker_lifecycle.js'
+import { dataDirWriteRefusal, workerErrorLogPath } from './worker_lifecycle.js'
+import { getDirtyPathsFor } from './dirty_queue.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath } from './constants.js'
 import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
@@ -940,13 +941,37 @@ export function checkSavingsReceipt(dbPath: string): DoctorResult {
   }
 }
 
-/** The Worker line. A worker stopped because its data directory refuses writes does not come back on its own, since every hook's auto-restart is refused the same way, so that case says why instead of the "not running" a stopped worker gets, which names `worker start`. A directory that does not exist yet is not probed: `worker start` creates it. */
+/** How much of the worker error log's end is read to find its last line: far more than one line, and a bounded read of a log that may be megabytes. */
+const WORKER_LOG_TAIL_BYTES = 8192
+
+/** Did the last worker end by its own idle exit (`worker ending: idle for <ms>ms with nothing queued`, which src/worker.ts writes last), with no line logged after it and nothing left on the dirty queue? A worker that died with an error leaves a later or different last line, and a queued path means work is owed, so both read false. */
+function workerRetiredIdle(dir: string): boolean {
+  try {
+    if (getDirtyPathsFor(dir).length > 0) return false
+    const fd = fs.openSync(workerErrorLogPath(dir), 'r')
+    try {
+      const size = fs.fstatSync(fd).size
+      const length = Math.min(size, WORKER_LOG_TAIL_BYTES)
+      const buffer = Buffer.alloc(length)
+      fs.readSync(fd, buffer, 0, length, size - length)
+      const lastLine = buffer.toString('utf8').split('\n').map((line) => line.trim()).filter((line) => line !== '').pop()
+      return lastLine !== undefined && /\bworker ending: idle for \d+ms with nothing queued; pid \d+$/.test(lastLine)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
+
+/** The Worker line. A worker that retired by its own idle exit, with nothing queued and nothing logged after, is ok: the next file edit starts a new one. A worker stopped because its data directory refuses writes does not come back on its own, since every hook's auto-restart is refused the same way, so that case says why instead of the "not running" a stopped worker gets, which names `worker start`. A directory that does not exist yet is not probed: `worker start` creates it. */
 export function checkWorker(dir: string): DoctorResult {
   if (checkWorkerRunning(dir)) return { name: 'Worker', status: 'ok', message: 'running' }
   const refusal = fs.existsSync(dir) ? dataDirWriteRefusal(dir) : undefined
   if (refusal !== undefined) {
     return { name: 'Worker', status: 'fail', message: `not running, and cannot start: ${displaySafeText(dir)} cannot be written (${displaySafeText(extractErrorMessage(refusal))}); make it writable, then run \`token-goat worker start\`` }
   }
+  if (workerRetiredIdle(dir)) return { name: 'Worker', status: 'ok', message: 'not running; it ended after its idle time with nothing queued, and the next file edit starts it' }
   return { name: 'Worker', status: 'warn', message: 'not running; run `token-goat worker start` (the next file edit also starts it, as does reading a code file the index has not caught up with; checked at most every 5 minutes)' }
 }
 

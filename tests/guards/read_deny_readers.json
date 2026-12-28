@@ -175,9 +175,9 @@
     "reason": "no source path: the hook payload on fd 0"
   },
   "cli_doctor.ts": {
-    "reads": 2,
+    "reads": 4,
     "accessors": 0,
-    "reason": "own state: token-goat install, hook and host config files that doctor checks"
+    "reason": "own state: token-goat install, hook and host config files that doctor checks, and the tail of token-goat's own worker-errors.log"
   },
   "cli_doctor_build.ts": {
     "reads": 1,

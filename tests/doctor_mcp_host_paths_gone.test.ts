@@ -4,7 +4,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { jetbrainsManagedEntry } from '../src/bridges/jetbrains_install.js'
+import { cursorMcpPath } from '../src/bridges/cursor_install.js'
+import { jetbrainsManagedEntry, jetbrainsProjectMcpPath, jetbrainsUserMcpPath } from '../src/bridges/jetbrains_install.js'
 import { checkCursor, checkJetbrains, checkVscodeProjectMcp } from '../src/cli_doctor_platforms.js'
 
 let dir: string
@@ -53,6 +54,45 @@ describe('Cursor MCP entry whose Node or bundle is gone', () => {
   it('does not call a bare command name missing', () => {
     const file = write(cursorFile(), { mcpServers: { 'token-goat': { command: 'node', args: [bundle, 'mcp-serve'] } } })
     expect(checkCursor(file, false)?.status).toBe('ok')
+  })
+})
+
+describe('a dead MCP entry in a project file names the command that rewrites that file', () => {
+  // The user-scope paths are read from the home folder, so it is pinned under the temp dir and no real ~/.cursor or ~/.config/JetBrains is read or written.
+  let savedHome: string | undefined
+  let savedProfile: string | undefined
+  beforeEach(() => {
+    savedHome = process.env['HOME']
+    savedProfile = process.env['USERPROFILE']
+    process.env['HOME'] = path.join(dir, 'home')
+    process.env['USERPROFILE'] = path.join(dir, 'home')
+  })
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env['HOME']
+    else process.env['HOME'] = savedHome
+    if (savedProfile === undefined) delete process.env['USERPROFILE']
+    else process.env['USERPROFILE'] = savedProfile
+  })
+
+  it('Cursor: a project file is rewritten by install --cursor --project', () => {
+    const file = write(cursorMcpPath({ project: true, projectRoot: path.join(dir, 'proj') }), cursorText())
+    fs.rmSync(bundle)
+    expect(checkCursor(file, false)?.message).toContain('token-goat install --cursor --project')
+  })
+  it('Cursor: the user file is rewritten by install --cursor alone', () => {
+    const file = write(cursorMcpPath(), cursorText())
+    fs.rmSync(bundle)
+    expect(checkCursor(file, false)?.message).not.toContain('--project')
+  })
+  it('JetBrains: a project file is rewritten by install --jetbrains --project', () => {
+    const file = write(jetbrainsProjectMcpPath(path.join(dir, 'proj')), jetbrainsText())
+    fs.rmSync(bundle)
+    expect(checkJetbrains([file])?.message).toContain('token-goat install --jetbrains --project')
+  })
+  it('JetBrains: the user file is rewritten by install --jetbrains alone', () => {
+    const file = write(jetbrainsUserMcpPath(), jetbrainsText())
+    fs.rmSync(bundle)
+    expect(checkJetbrains([file])?.message).not.toContain('--project')
   })
 })
 
