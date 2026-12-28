@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- When a host compacts by itself (`trigger` is `auto` in the PreCompact payload of Claude Code, Codex CLI and Kimi), the summarizer is now given the `hot` rolling-compaction rule at least, where before a measured `cool` or `warm` window told it to keep recent output although the window was full; a manual compaction, a host that sends no trigger, and a `critical` window are unchanged.
 - The compaction manifest now lists the "Read files" and "Surgically read files" rows newest first, so the row cap and the size budget drop the oldest reads and no longer the ones read last; a surgical read of a file never read whole also counts as a fresh read of it, while a file read whole keeps its read time.
 - The manifest's SAFE_TO_DISCARD section now loads each stored bash output once, newest first, and stops at 40 rows per group or at the first output stored before the last compaction, instead of loading every stored output twice; when it stops on a full group the total reads "at least N" and the group count "N+", and outputs older than the last compaction are no longer listed.
 - A session that has edited 500 files now keeps recording new reads: 100 of the 500 tracked places are held for the newest files read without an edit, and a place one group does not use goes to the other, so the repeat-read refusals and the manifest rows work for the rest of a long session; the total stays 500, and the newest edited files are still kept before older ones

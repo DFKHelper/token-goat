@@ -45,7 +45,10 @@ export function preCompactHandler(event: HookEvent): HookOutput {
     if (!dropsPreCompactContext()) {
       const transcriptPath = getTranscriptPath(event)
       const cache = event.sessionId ? loadSessionCache(event.sessionId) ?? undefined : undefined
-      const rollingDirective = getRollingCompactionDirective(getContextPressure(cache, transcriptPath))
+      const measured = getContextPressure(cache, transcriptPath)
+      // An automatic compaction means the window is already full, so the summarizer is never told to keep recent output; critical stays critical, and a manual compaction keeps the measured tier.
+      const pressure = event.raw['trigger'] === 'auto' && (measured.tier === 'cool' || measured.tier === 'warm') ? { ...measured, tier: 'hot' as const } : measured
+      const rollingDirective = getRollingCompactionDirective(pressure)
       const manifest = buildManifest(event.sessionId, getCwd(event), transcriptPath, manifestScope(event))
       out = contextOutput(`${MANIFEST_PREAMBLE}${summaryBudgetDirective(cfg.summary_budget_chars)}\n\n${rollingDirective}\n\n${manifest}`)
     } else if (event.sessionId) {
