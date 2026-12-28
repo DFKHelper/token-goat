@@ -1,6 +1,8 @@
 /** Schema-aware compression packs for two specific MCP servers, layered on top of {@link mcp_compress.ts}'s generic structural pass. The generic pass in `mcp_compress.ts` is deliberately blind: it table-ifies any homogeneous JSON array without knowing anything about what produced it. That is the right default for an unbounded set of MCP servers, but real GitHub API JSON and real browser-automation payloads both carry large, well-known sets of boilerplate fields (`_links`, `node_id`, `avatar_url`, `requestHeaders`, `stackTrace`, ...) that are almost never useful to a model driving an MCP tool, and stripping them first exposes far more constant-across-rows columns for the generic pass's header-hoisting to catch. These packs strip that known boilerplate, then hand the smaller, schema-cleaned JSON back to {@link compressMcpResult} for the actual table-ification -- reusing its logic rather than re-implementing it. Fails closed per pack: a tool name that does not match a pack's server prefix, or a body that is not JSON / does not match the pack's expected shape, returns `null` immediately so {@link hooks_mcp.ts}'s `postMcpHandler` falls through to the plain generic pass exactly as it does today for every other MCP server. */
 
+import { BROWSER_TOOL_RE } from './browser_screenshot_shrink.js'
 import { compressMcpResult, parseRoundTrippingJson } from './mcp_compress.js'
+import { replaceTags } from './languages/common.js'
 
 /** Mirrors `mcp_compress.ts`'s private `MIN_SAVINGS_RATIO` (0.15). Kept as a separate constant rather than importing it: that file is shipped and intentionally left untouched by this feature, and the two thresholds are meant to move together only by convention, not by a shared binding. */
 const PACK_MIN_SAVINGS_RATIO = 0.15
@@ -257,55 +259,162 @@ function adfText(value: unknown, depth = 0): string | null {
   }
 }
 
-function stripConfluenceHtml(value: string): string {
-  // Protect CDATA payloads with placeholders so literal <, >, & inside CDATA are preserved
-  const cdataPlaceholders: string[] = []
-  let text = value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, (_match, cdata) => {
-    const idx = cdataPlaceholders.length
-    cdataPlaceholders.push(cdata)
-    return `___TG_CDATA_${idx}___`
-  })
+/** A finder for the first `mark` at or after a position. Asked for rising positions, it keeps its last answer, so openers that share one end mark do not each scan to it, and an end mark absent from the rest of the text is looked for once. */
+function nextMarkFinder(text: string, mark: string): (from: number) => number {
+  let at = -2
+  return (from) => {
+    if (at === -1) return -1
+    if (at < from) at = text.indexOf(mark, from)
+    return at
+  }
+}
 
-  // Strip script and style tags
-  text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+/** The placeholder prefix for protected CDATA: `___TG_CDATA_`, with an `X` more than the longest `X` run any `___TG_CDATAX..X_` in `value` already has, so no text of the page can read as a placeholder. */
+function cdataPlaceholderPrefix(value: string): string {
+  let longest = -1
+  for (const m of value.matchAll(/___TG_CDATA(X*)(?=_)/g)) longest = Math.max(longest, (m[1] as string).length)
+  return `___TG_CDATA${'X'.repeat(longest + 1)}_`
+}
 
-  // Preserve Confluence resource/page/attachment references with prioritized attribute extraction
-  text = text.replace(/<ri:[a-z0-9_-]+\b([^>]*)\/?>/gi, (_match, attrsStr: string) => {
-    const extractAttr = (name: string): string | undefined => {
-      const re = new RegExp(`\\bri:${name}=(?:"([^"]*)"|'([^']*)')`, 'i')
-      const m = re.exec(attrsStr)
-      return m ? (m[1] ?? m[2]) : undefined
+/** Takes each CDATA payload out of `value` for a placeholder, so literal <, >, & inside it survive the later steps. A payload that never ends ends the search: no later one can end either. */
+function protectCdata(value: string): { text: string; payloads: string[]; prefix: string } {
+  const payloads: string[] = []
+  const open = /<!\[CDATA\[/gi
+  let prefix = ''
+  let out = ''
+  let pos = 0
+  for (let m = open.exec(value); m !== null; m = open.exec(value)) {
+    const end = value.indexOf(']]>', open.lastIndex)
+    if (end === -1) break
+    if (payloads.length === 0) prefix = cdataPlaceholderPrefix(value)
+    out += `${value.slice(pos, m.index)}${prefix}${payloads.length}___`
+    payloads.push(value.slice(open.lastIndex, end))
+    pos = end + 3
+    open.lastIndex = pos
+  }
+  return { text: payloads.length === 0 ? value : out + value.slice(pos), payloads, prefix }
+}
+
+/** Puts each protected payload back verbatim, in one pass over the text; a callback keeps $& and $$ in a payload literal, and a payload is never scanned again for placeholders. */
+function restoreCdata(text: string, payloads: string[], prefix: string): string {
+  if (payloads.length === 0) return text
+  return text.replace(new RegExp(`${prefix}(\\d+)___`, 'g'), (match, index: string) => payloads[Number(index)] ?? match)
+}
+
+/** Drops the spaces and tabs before each newline; `/[ \t]+\n/` rescans a long space run once per start in it when no newline follows. */
+function trimLineEnds(text: string): string {
+  const parts = text.split('\n')
+  for (let i = 0; i < parts.length - 1; i++) {
+    const part = parts[i] as string
+    let end = part.length
+    while (end > 0 && (part.charCodeAt(end - 1) === 32 || part.charCodeAt(end - 1) === 9)) end--
+    parts[i] = end === part.length ? part : part.slice(0, end)
+  }
+  return parts.join('\n')
+}
+
+/** Cuts every `<script ...>...</script>` and `<style ...>...</style>` out of `text`. An opening with no `>` after it ends the search, and a kind with no end tag after one opening has none after a later one. */
+function stripScriptStyle(text: string): string {
+  const open = /<(script|style)\b/gi
+  const closers: Record<string, RegExp> = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi }
+  const noEnd = new Set<string>()
+  const gtAfter = nextMarkFinder(text, '>')
+  let out = ''
+  let pos = 0
+  for (let m = open.exec(text); m !== null; m = open.exec(text)) {
+    const name = (m[1] as string).toLowerCase()
+    if (noEnd.has(name)) continue
+    const gt = gtAfter(open.lastIndex)
+    if (gt === -1) break
+    const closer = closers[name] as RegExp
+    closer.lastIndex = gt + 1
+    if (closer.exec(text) === null) {
+      noEnd.add(name)
+      continue
     }
-    const val = extractAttr('content-title') ?? extractAttr('filename') ?? extractAttr('value') ?? extractAttr('username') ?? extractAttr('space-key')
-    return val !== undefined && val.length > 0 ? ` [${val}] ` : ' '
-  })
+    out += text.slice(pos, m.index)
+    pos = closer.lastIndex
+    open.lastIndex = pos
+  }
+  return pos === 0 ? text : out + text.slice(pos)
+}
 
-  // Preserve anchor links: <a href="url">text</a> -> [text](url)
-  text = text.replace(/<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi, (_match, d, s, linkText) => {
-    const href = d ?? s ?? ''
-    const cleanText = linkText.replace(/<[^>]+>/g, '').trim()
-    return cleanText.length > 0 ? ` [${cleanText}](${href}) ` : ` ${href} `
-  })
+/** Reads the readable attribute of a Confluence `ri:` reference, in the order content title, file name, value, user name, space key. */
+function riReferenceText(attrsStr: string): string {
+  const extractAttr = (name: string): string | undefined => {
+    const re = new RegExp(`\\bri:${name}=(?:"([^"]*)"|'([^']*)')`, 'i')
+    const m = re.exec(attrsStr)
+    return m ? (m[1] ?? m[2]) : undefined
+  }
+  const val = extractAttr('content-title') ?? extractAttr('filename') ?? extractAttr('value') ?? extractAttr('username') ?? extractAttr('space-key')
+  return val !== undefined && val.length > 0 ? ` [${val}] ` : ' '
+}
 
+/** Replaces each `<ri:name ...>` reference with its readable attribute. With no `>` after an opening, none after it can end, so the search stops. */
+function replaceRiReferences(text: string): string {
+  const open = /<ri:[a-z0-9_-]+\b/gi
+  const gtAfter = nextMarkFinder(text, '>')
+  let out = ''
+  let pos = 0
+  for (let m = open.exec(text); m !== null; m = open.exec(text)) {
+    const gt = gtAfter(open.lastIndex)
+    if (gt === -1) break
+    out += text.slice(pos, m.index) + riReferenceText(text.slice(open.lastIndex, gt))
+    pos = gt + 1
+    open.lastIndex = pos
+  }
+  return pos === 0 ? text : out + text.slice(pos)
+}
+
+// One anchor with a quoted href, tried at one opening with the sticky flag.
+const ANCHOR_AT_RE = /<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/iy
+
+/** Turns `<a href="url">text</a>` into `[text](url)`. An opening that fails to match fails every opening before the same `>` too (their candidates are a subset), and no opening after the last `</a>` can match, so each stretch of text is read once. */
+function replaceAnchors(text: string): string {
+  let lastClose = -1
+  for (const c of text.matchAll(/<\/a>/gi)) lastClose = c.index
+  if (lastClose === -1) return text
+  const open = /<a\b/gi
+  const gtAfter = nextMarkFinder(text, '>')
+  let out = ''
+  let pos = 0
+  for (let m = open.exec(text); m !== null; m = open.exec(text)) {
+    if (m.index > lastClose) break
+    const gt = gtAfter(open.lastIndex)
+    if (gt === -1) break
+    ANCHOR_AT_RE.lastIndex = m.index
+    const found = ANCHOR_AT_RE.exec(text)
+    if (found === null) {
+      open.lastIndex = gt
+      continue
+    }
+    const href = found[1] ?? found[2] ?? ''
+    const cleanText = replaceTags(found[3] as string, '').trim()
+    out += text.slice(pos, m.index) + (cleanText.length > 0 ? ` [${cleanText}](${href}) ` : ` ${href} `)
+    pos = m.index + found[0].length
+    open.lastIndex = pos
+  }
+  return pos === 0 ? text : out + text.slice(pos)
+}
+
+export function stripConfluenceHtml(value: string): string {
+  const { text: protectedText, payloads, prefix } = protectCdata(value)
+  let text = stripScriptStyle(protectedText)
+  text = replaceRiReferences(text)
+  text = replaceAnchors(text)
   // Strip remaining HTML tags
-  text = text.replace(/<[^>]+>/g, ' ')
+  text = replaceTags(text, ' ')
     .replace(/&nbsp;|&#160;/gi, ' ')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&amp;/gi, '&')
-    .replace(/[ \t]+\n/g, '\n')
+  text = trimLineEnds(text)
     .replace(/[ \t]{2,}/g, ' ')
     .trim()
 
-  // Restore protected CDATA payloads verbatim via callback to avoid $& / $$ token replacement corruption
-  for (let i = 0; i < cdataPlaceholders.length; i++) {
-    const payload = cdataPlaceholders[i] ?? ''
-    text = text.replace(`___TG_CDATA_${i}___`, () => payload)
-  }
-
-  return text
+  return restoreCdata(text, payloads, prefix)
 }
 
 function simplifyAtlassian(value: unknown, parentKey?: string): unknown {
@@ -343,7 +452,7 @@ export function compressAtlassianMcpResult(toolName: string, resultText: string)
 // --- Browser automation pack -------------------------------------------------
 
 /** Matches the browser-automation MCP server naming conventions actually referenced elsewhere in this codebase (`src/hooks_screenshot.ts`, `src/mcp_cache.ts`, and this repo's own test fixtures): Anthropic's `claude-in-chrome` extension (`mcp__claude-in-chrome__*`), Google's `chrome-devtools-mcp` (`mcp__chrome-devtools-mcp_chrome-devtools__*` / `mcp__plugin_chrome-devtools-mcp_chrome-devtools__*`), and Microsoft's `@playwright/mcp` (`mcp__plugin_playwright_playwright__*`). Exported so `hooks_browser_image.ts` reuses this exact pattern instead of a second copy. */
-export const BROWSER_TOOL_RE = /^mcp__.*(?:chrome-devtools|claude-in-chrome|playwright).*__/i
+export { BROWSER_TOOL_RE }
 
 /** Matches the method segment for both servers' console-message list tools: `read_console_messages` (claude-in-chrome) and `list_console_messages` (chrome-devtools-mcp). */
 const BROWSER_CONSOLE_METHOD_RE = /(?:^|_)(?:read|list)_console_messages$/i

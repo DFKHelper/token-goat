@@ -28,8 +28,11 @@ function claude(sessionId: string): string {
   return res.stdout
 }
 
+/** Copilot CLI stamps each event with its own time, and src/vscode_duplicate.ts answers one event once per session, event, timestamp and call, so each call here takes the next millisecond. HAND-DERIVED: that module's standing-down rule. */
+let stamp = 1_780_000_000_000
+
 function copilot(sessionId: string): string {
-  const payload = { sessionId, timestamp: 1_780_000_000_000, cwd: proj, toolName: 'bash', toolArgs: { command: 'make flux', description: 'run' }, error: ERROR }
+  const payload = { sessionId, timestamp: stamp++, cwd: proj, toolName: 'bash', toolArgs: { command: 'make flux', description: 'run' }, error: ERROR }
   const res = spawnSync(process.execPath, [join(hooksDir, HOOKS_SCRIPT_FILE), 'postToolUseFailure', BUNDLE], { cwd: proj, env, input: JSON.stringify(payload), encoding: 'utf8', timeout: 90_000 })
   expect(res.status, res.stderr).toBe(0)
   return res.stdout

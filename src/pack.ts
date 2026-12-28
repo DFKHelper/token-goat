@@ -8,6 +8,9 @@ import { noteOmitted, readDenial } from './read_deny.js'
 import { statThroughHandle } from './handle_stat.js'
 import { decodeSource, countContentLines, countNoun } from './util.js'
 import { estimateTokens } from './overflow_guard.js'
+import { isImagePath, NON_TEXT_ASSET_EXTENSIONS } from './asset_extensions.js'
+import { probeBufferMeta } from './image_engine.js'
+import { visionTokens } from './image_shrink.js'
 import { detectLanguage } from './parser_types.js'
 import { fenceFor } from './language_specs.js'
 import { matchGroovySlashy } from './languages/common.js'
@@ -791,6 +794,18 @@ export function scanSecrets(files: PackFile[]): SecretHit[] {
 
 const MAX_PACK_TOTAL_BYTES = 256 * 1024 * 1024
 
+/** What an image costs the model: the same visual-token count `image-meta` prints, from the header alone. Null when the header cannot be read. */
+function imageVisualTokens(data: Buffer): number | null {
+  const meta = probeBufferMeta(data)
+  if (meta === null || meta.width <= 0 || meta.height <= 0) return null
+  return visionTokens(meta.width, meta.height, loadConfig().image_shrink.vision_tier)
+}
+
+/** A file whose bytes are not text: a known binary extension, or a NUL byte in the first 8 KB. */
+function looksBinary(p: string, data: Buffer): boolean {
+  return NON_TEXT_ASSET_EXTENSIONS.has(path.extname(p).toLowerCase()) || data.subarray(0, 8000).includes(0)
+}
+
 export function collectFiles(
   projectRoot: string,
   patterns: string[],
@@ -838,8 +853,19 @@ export function collectFiles(
 
       let content: string
       try {
+        const raw = fs.readFileSync(fd)
+        // An image or other binary file is never decoded as text into the bundle; an image is named with what it would cost the model.
+        if (isImagePath(p)) {
+          const visual = imageVisualTokens(raw)
+          result.skipped.push(visual === null ? `${rel} (image, not packed as text)` : `${rel} (image, ~${visual} tokens as an image; not packed as text)`)
+          continue
+        }
+        if (looksBinary(p, raw)) {
+          result.skipped.push(`${rel} (binary file, not packed)`)
+          continue
+        }
         // A pack glob sweeps whole directories, so a tracked .env lands in the bundle without anyone naming it. Redact its values, keeping the keys. See dotenv_redact.ts.
-        content = redactIfDotenv(p, decodeSource(fs.readFileSync(fd)))
+        content = redactIfDotenv(p, decodeSource(raw))
       } catch {
         result.skipped.push(`${rel} (unreadable)`)
         continue
@@ -1088,6 +1114,21 @@ export function estimateBudget(
       let tokens: number
       try {
         const data = fs.readFileSync(fd)
+        if (isImagePath(p)) {
+          const visual = imageVisualTokens(data)
+          if (visual === null) {
+            result.skipped.push(`${rel} (image, size not readable)`)
+            continue
+          }
+          seen.add(p)
+          result.entries.push({ rel_path: rel, lines: 0, tokens: visual, size_bytes: size })
+          result.total_tokens += visual
+          continue
+        }
+        if (looksBinary(p, data)) {
+          result.skipped.push(`${rel} (binary file, not counted)`)
+          continue
+        }
         lines = countContentLines(data)
         const tokenSampleSize = Math.min(100000, data.length)
         const text = data.toString('utf8', 0, tokenSampleSize)

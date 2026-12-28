@@ -10,7 +10,7 @@ import { registerHook, sessionStateKey } from './hook_registry.js'
 import { applyHintTracking, classifyReadHint, logSuppressedDetection, meetsSavingsFloor } from './hint_stats.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
 import { detectHarness } from './bridges/registry.js'
-import { readHintCrossesRule } from './rewrite_permission.js'
+import { loadingHiddenRuleCheck, readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
 import { escapeHintName, firstLinesCommand, headingTreeParts, hintIndexProbe, hintTarget, hintTargetFromNames, queryPathArg, sectionOrRangeCommand, sliceCommand, sliceForPath, structureCommandsRun, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { addSectionReadReceipt } from './served_extent.js'
@@ -84,7 +84,7 @@ function recordStat(...args: Parameters<typeof writeStat>): void {
 }
 import { findProject, makeProjectAt } from './project.js'
 import { isCompactStale, contentHash, getCompactAnySessionSync } from './skill_cache.js'
-import { isImagePath } from './image_shrink.js'
+import { isImagePath } from './asset_extensions.js'
 import { compactPathFor, isCompactFresh, readCompactBody } from './doc_compact.js'
 import { findVerifiedFileEvidence, readEvidenceFileText } from './evidence_cache.js'
 import { cutLinesToCap, getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
@@ -269,10 +269,13 @@ function unseenArtifactRecall(normalized: string): string {
 }
 
 /** Recall pointer for prior output of a file served earlier this session. */
-function priorOutputRecallHint(normalized: string): string {
+export function priorOutputRecallHint(normalized: string): string {
   const ids = getFileServedOutputs(normalized)
   if (ids.length === 0) return ''
-  const latestId = ids[ids.length - 1]
+  // The newest id whose file is still there: a pointer at a removed file would only end in an error (a file lookup, no DB read, as the Bash pre-hook does).
+  let latestId: string | undefined
+  for (let i = ids.length - 1; i >= 0 && latestId === undefined; i--) if (getBashOutput(ids[i]!) !== null) latestId = ids[i]
+  if (latestId === undefined) return ''
   return ' Recall earlier content with `token-goat bash-output ' + latestId + ' --full`.'
 }
 
@@ -1541,7 +1544,6 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
             return denyOutput(
               rangeNote +
               'Pull just the part you need with ' + realSymbolReadHint(normalized, shown, { start, end }) + '.' +
-              priorOutputRecallHint(normalized) +
               ' Do not attempt to re-read this file with shifted or different line ranges.',
             )
           }
@@ -2011,6 +2013,13 @@ export function preReadHandler(event: HookEvent): HookOutput {
   return tracked
 }
 
+// The image Read shrink loads image_shrink.ts and the image engine only for a Read of an image path. It is registered ahead of preReadHandler, where evaluating image_shrink.ts used to register it, so a delivered shrink still answers before the Read is counted.
+async function deferredPreReadImage(event: HookEvent): Promise<HookOutput> {
+  const filePath = getFilePath(event)
+  if (filePath === undefined || !isImagePath(filePath)) return passOutput()
+  return (await import('./image_shrink.js')).preReadImageHandler(event)
+}
+registerHook('pre_tool_use', loadingHiddenRuleCheck(deferredPreReadImage), { toolName: 'Read' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Read' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'view' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Grep' })

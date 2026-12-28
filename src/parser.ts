@@ -1085,6 +1085,7 @@ export async function indexFileEmbeddings(
   dbPath: string = globalDbPath(),
   sha?: string,
   onError?: (err: unknown) => void,
+  pause?: Embeddings.EmbedPause,
 ): Promise<void> {
   // Same canonicalization as indexFileSync, for the same reason: chunk rows must be keyed by the spelling the parse side wrote, not by whatever the caller happened to pass.
   const filePath = canonicalizeIndexPath(rawPath)
@@ -1119,6 +1120,8 @@ export async function indexFileEmbeddings(
     stampEmbedSha(db, filePath, sha, secretEmbedSha)
     return
   }
+  // After the terminal verdicts above, which write no vector and are the same under any build: a file that would reach the model is left alone when another build owns the chunking in this index, before a document is extracted or a text cut. It stays unstamped, as a stale embed does.
+  if ((await loadEmbeddings()).chunkingOwnedByAnotherBuild(getDb(dbPath))) return
   if (isEmbeddableDocument(filePath)) {
     // Binary document formats (PDF/DOCX/PPTX/XLSX) need format-specific extraction, not a raw utf8 read of the file's bytes -- must run before the generic read below, which would otherwise reinterpret binary content as garbage text. detectLanguage() returns 'unknown' for these extensions (no Language union member, no code symbols), so none of the ipynb/large-file/salesforce branches above or below apply to them.
     let extracted: string | null
@@ -1163,7 +1166,7 @@ export async function indexFileEmbeddings(
     try {
       const db = getDb(dbPath)
       // No symbol table exists for these formats, so boundaries is empty -- the whole extracted text goes through chunkFile's generic windowed chunking instead of symbol-aligned chunks.
-      const outcome = await (await loadEmbeddings()).indexFile(db, filePath, extracted, [], sha)
+      const outcome = await (await loadEmbeddings()).indexFile(db, filePath, extracted, [], sha, pause)
       // The file was reindexed while it embedded; the newer run owns the vectors and the stamp
       if (outcome === 'stale') return
       // Documents reach this point without having passed the chunk-count gate below, which sits in the generic-content branch this one returns before. A PDF or spreadsheet whose extracted text is under the byte threshold was therefore embedded with no ceiling at all, on the same windowed cut that the ceiling exists to bound. Enforcing it here rather than adding a second pre-count keeps one rule for both branches.
@@ -1222,7 +1225,7 @@ export async function indexFileEmbeddings(
   }
   try {
     const db = getDb(dbPath)
-    const outcome = await (await loadEmbeddings()).indexFile(db, filePath, content, boundaries, sha)
+    const outcome = await (await loadEmbeddings()).indexFile(db, filePath, content, boundaries, sha, pause)
     // The file was reindexed while it embedded; the newer run owns the vectors and the stamp
     if (outcome === 'stale') return
     if (outcome !== 'unavailable' && enforceStoredChunkCap(db, filePath, sha, ixCfg.max_chunks_per_file)) return

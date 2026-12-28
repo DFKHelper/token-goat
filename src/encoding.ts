@@ -39,6 +39,26 @@ export function decodeSource(buf: Buffer): string {
   }
 }
 
+/** Decode a data file (csv, xml) for a command that only reads it. A byte-order mark goes through {@link decodeSource}; without one, an XML declaration's `encoding` is used when Node knows the label, else valid UTF-8 is read as UTF-8 and anything else as windows-1252, the code page a spreadsheet export or a legacy feed uses. Never for a command that writes the file back: {@link decodeSource} stays the decoder there, so bytes it cannot round-trip are still refused. */
+export function decodeDataSource(buf: Buffer): string {
+  if (detectSourceEncoding(buf) !== 'utf8') return decodeSource(buf)
+  const declared = /^<\?xml\s[^>]{0,200}?\bencoding\s*=\s*["']([A-Za-z0-9._:-]{1,40})["']/.exec(buf.subarray(0, 300).toString('latin1'))?.[1]
+  if (declared !== undefined && !/^utf-?8$/i.test(declared)) {
+    try {
+      const decoder = new TextDecoder(declared)
+      // A declaration read one byte per letter proves the file is not UTF-16, so a two-byte label there is a wrong label.
+      if (!decoder.encoding.startsWith('utf-16')) return decoder.decode(buf)
+    } catch {
+      // An encoding Node does not know: fall through to the content check below.
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch {
+    return new TextDecoder('windows-1252').decode(buf)
+  }
+}
+
 /** Re-encode `text` in `encoding`, mark included, so a command that rewrites a file puts it back the way it found it. Without this, reading a UTF-16 file correctly and writing it back as UTF-8 would silently convert it -- worse than never having read it, since the caller asked to edit one section and got the whole file re-encoded. */
 export function encodeSource(text: string, encoding: SourceEncoding): Buffer {
   switch (encoding) {

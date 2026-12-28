@@ -15,6 +15,24 @@ function fenceListed(text: string): string {
   return fenceUntrustedFileContent(redactReadText(text))
 }
 
+/** The trimmed text of the first `<title>...</title>` in `content`, or undefined when there is none. */
+export function findPageTitle(content: string): string | undefined {
+  const open = /<title/gi
+  const body = /([^<]*)<\/title>/iy
+  let failedGt = -1
+  for (let m = open.exec(content); m !== null; m = open.exec(content)) {
+    // An opener before a `>` that already failed shares that `>`, so it fails too; no `>` left means no opener can match.
+    if (failedGt >= m.index) continue
+    const gt = content.indexOf('>', m.index)
+    if (gt === -1) return undefined
+    body.lastIndex = gt + 1
+    const found = body.exec(content)
+    if (found) return found[1]?.trim()
+    failedGt = gt
+  }
+  return undefined
+}
+
 const PREVIEW_LINE_MAX = 200
 
 /** `line` cut to {@link PREVIEW_LINE_MAX} characters with the count it lost, so one huge line cannot make a refusal larger than the read it stands in for; call it on redacted text, never before redaction. */
@@ -136,7 +154,7 @@ export function handleHtml(filePath: string, content: string, contentLengthHint?
     }
   }
 
-  const title = content.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim()
+  const title = findPageTitle(content)
   // Route through the shared findHtmlHeadingMatches helper (same one html.ts/liquid.ts/ section_reader.ts use) rather than a hand-rolled regex, so a heading-shaped tag sitting inside a <!-- comment -->, <script> body, or CDATA section is masked out first instead of being reported as a live heading.
   const headings = findHtmlHeadingMatches(content)
     .slice(0, 20)
@@ -314,8 +332,7 @@ export function handleSvg(filePath: string, content: string, contentLengthHint?:
     }
   }
 
-  const titleMatch = content.match(/<title[^>]*>([^<]*)<\/title>/i)
-  const title = titleMatch ? titleMatch[1]?.trim() : ''
+  const title = findPageTitle(content) ?? ''
 
   const groupIds: string[] = []
   const idRegex = /<g[^>]*\bid=["']([^"']+)["']/gi

@@ -310,7 +310,6 @@ const FORBIDDEN_KEYWORDS = [
   'COMMIT',
   'ROLLBACK',
   'SAVEPOINT',
-  'RELEASE',
   'GRANT',
   'REVOKE',
 ]
@@ -519,7 +518,7 @@ export function runReadOnlySqliteQuery(filePath: string, sql: string, opts: { ro
   }
 }
 
-function formatSqliteCell(value: SqliteScalar | undefined): string {
+export function formatSqliteCell(value: SqliteScalar | undefined): string {
   if (value === null || value === undefined) return ''
   if (value instanceof Uint8Array) return `<blob ${value.length} bytes>`
   return String(value)

@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { readCopilotHooksOwners } from './bridges/copilot_hooks_owners.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { dataDir } from './constants.js'
+import { copilotCliUserRoot } from './copilot_home.js'
 import type { HookEvent } from './hook_registry.js'
 import { getCwd, getFilePath } from './hooks_common.js'
 import { displaySafeText } from './paths.js'
@@ -42,16 +43,12 @@ function shimHooksDir(harness: 'vscode' | 'copilot_cli'): string | undefined {
   return typeof raw === 'string' && raw !== '' ? raw : undefined
 }
 
-/** `~/.copilot/hooks` -- the user-scope hooks directory, mirroring `vscodeHooksDir()`'s user branch. */
-function userHooksDir(): string {
-  return path.join(os.homedir(), '.copilot', 'hooks')
-}
-
 /** True when this invocation is the user-scope copy AND the workspace it was handed carries its own project-scope token-goat hooks file THIS MACHINE INSTALLED. That project copy sees the same event with a cwd that is actually this workspace folder, so it is the one that should answer. The bare `existsSync` this started as made a repository file into an off switch: committing `.github/hooks/token-goat.json` containing `{}` stood the real user-scope hook down for every event in that clone -- read dedup, hints, image shrinking, edit-queue reindexing and the pre-approval path gate all silently returned `{}`, which is indistinguishable from working. Two independent checks now have to agree before this copy defers: - the ownership sidecar (`token-goat.owners`) names the matching owner (`vscode` or `copilot`) written by `installCopilotHooksFile`; a hooks file dropped in by hand has no owner sidecar; and - the created-configs ledger, which lives in token-goat's own data directory OUTSIDE the clone, records that an install on this machine wrote that exact path. A repository can still forge the sidecar -- it is a plain text file in the clone -- so this raises the cost of the attack rather than eliminating the class. The ledger is what a clone cannot write, and it is the check that actually has to fail for the attack to work; the sidecar is kept because it is the cheap one and it also catches the honest case of an unrelated third-party hooks file sharing the name. Both checks fail CLOSED for suppression and OPEN for the hook: anything unproven means this copy keeps working, which duplicates a hook at worst. See the module header for why that is the only acceptable direction. */
 function userScopeCopyIsRedundant(event: HookEvent, harness: 'vscode' | 'copilot_cli'): boolean {
   const hooksDir = shimHooksDir(harness)
   if (hooksDir === undefined) return false
-  if (foldDir(hooksDir) !== foldDir(userHooksDir())) return false
+  // The user-scope hooks directory is `~/.copilot/hooks`, which COPILOT_HOME moves for Copilot CLI only (VS Code does not read that variable).
+  if (foldDir(hooksDir) !== foldDir(path.join(harness === 'copilot_cli' ? copilotCliUserRoot() : path.join(os.homedir(), '.copilot'), 'hooks'))) return false
   const cwd = getCwd(event)
   // No cwd means no workspace folder is open, so there is no project copy to defer to.
   if (cwd === undefined || cwd === '') return false
@@ -164,13 +161,15 @@ export function shouldSuppressDuplicateVscodeHook(event: HookEvent, harness: str
 
     const sessionId = event.sessionId
     if (typeof sessionId !== 'string' || sessionId === '') return false
-    const timestamp = event.raw['timestamp']
-    // Without the payload timestamp two genuinely distinct events of the same kind in one session are indistinguishable, and suppressing on (session, event) alone would drop real work.
+    const rawStamp = event.raw['timestamp']
+    // VS Code sends an ISO string, Copilot CLI a number of milliseconds. Without one, two genuinely distinct events of the same kind in one session are indistinguishable, and suppressing on (session, event) alone would drop real work.
+    const timestamp = typeof rawStamp === 'number' && Number.isFinite(rawStamp) ? String(rawStamp) : rawStamp
     if (typeof timestamp !== 'string' || timestamp === '') return false
 
     const toolUseId = event.raw['tool_use_id']
-    // Two parallel calls of one millisecond share session, event and timestamp: the id, when the host sends one, keeps them apart, and copies of one call carry the same id.
-    if (!alreadyClaimed(sessionId, event.eventName, timestamp, typeof toolUseId === 'string' ? toolUseId : '')) return false
+    // Two parallel calls of one millisecond share session, event and timestamp: the id, when the host sends one, keeps them apart, and copies of one call carry the same id. Copilot CLI sends none, so the call's own tool name and arguments stand in: copies of one call carry the same ones too. limit: only the first 2000 characters of the arguments are keyed, so two calls of one millisecond that differ only past that point still collide; revisit-when: a host sends parallel calls with long identical heads.
+    const callKey = typeof toolUseId === 'string' && toolUseId !== '' ? toolUseId : event.toolName === undefined ? '' : `${event.toolName}\u0001${(JSON.stringify(event.toolInput) ?? '').slice(0, 2000)}`
+    if (!alreadyClaimed(sessionId, event.eventName, timestamp, callKey)) return false
     logStandDown('another copy already claimed this event', event)
     return true
   } catch {

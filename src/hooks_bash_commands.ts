@@ -525,10 +525,24 @@ function isCiBuildTestSegment(cleaned: string, cwd: string | null): boolean {
 // limit: quoted producer side fails closed revisit-when: a real head pipeline needs quotes limit: head -n above 1000 lines still elides revisit-when: a reported head -n over 1000 is elided
 const HEAD_BOUNDED_MAX_LINES = 1000
 
-/** Lines a final `| head -n N` stage lets through, up to the limit (-n N, -N, --lines=N); else null. */
+/** Lines a final `| head -n N` stage lets through, up to the limit (-n N, -N, --lines=N); else null. A grep or rg producer may hold closed quotes with no `$`, backtick or backslash in them; any other quoted producer gives null. */
 export function headBoundedPipelineLines(cmd: string): number | null {
   const bare = cmd.replace(/ 2>(?:&1|\/dev\/null)(?= |$)/g, '')
-  const match = /^[^|&;<>()$`'"\\\n\r#]*\|\s*head\s+(?:-n\s*|--lines=|-)([1-9][0-9]*)\s*$/.exec(bare)
+  // A closed quote holding no `$`, backtick or backslash is masked to one plain letter so a pipe inside it is not a pipe; it is allowed only for grep and rg.
+  let masked = ''
+  for (let i = 0; i < bare.length; i++) {
+    const ch = bare.charAt(i)
+    if (ch !== "'" && ch !== '"') {
+      masked += ch
+      continue
+    }
+    const close = bare.indexOf(ch, i + 1)
+    if (close === -1 || /[$`\\\n\r]/.test(bare.slice(i + 1, close))) return null
+    masked += 'q'
+    i = close
+  }
+  if (masked !== bare && !/^\s*(?:grep|rg)\s/.test(bare)) return null
+  const match = /^[^|&;<>()$`'"\\\n\r#]*\|\s*head\s+(?:-n\s*|--lines=|-)([1-9][0-9]*)\s*$/.exec(masked)
   if (match === null) return null
   const lines = Number(match[1])
   return lines <= HEAD_BOUNDED_MAX_LINES ? lines : null

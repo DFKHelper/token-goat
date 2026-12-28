@@ -27,6 +27,7 @@ import {
   isSqliteCorruptionError,
   quarantineMalformedDb,
   recreateDb,
+  resolveMaxFullScanBytes,
   type IntegrityCheckResult,
 } from './db_integrity.js'
 import { checkParserFreshness, repairSearchTables } from './cli_doctor_index.js'
@@ -259,10 +260,19 @@ export async function runDoctorRepair(opts?: {
       }
     } else if (validHeader) {
       const totalBytes = indexSizeBytes(dbPath)
+      // A person who repairs without --fast gets the page-by-page check at any size, since the light check misses a damaged page and plain doctor would then report the file healthy; an upgrade keeps the bounded one.
+      const fullAtAnySize = opts?.fast !== true && !upgradeDriven
+      if (fullAtAnySize && totalBytes > resolveMaxFullScanBytes(opts?.maxFullScanBytes)) {
+        console.log(`Checking global.db page by page (${Math.round(totalBytes / (1024 * 1024))} MB): this full check can take minutes on a large file.`)
+      }
       const check = checkDbIntegrity(dbPath, {
         ...(opts?.fast === undefined ? {} : { fast: opts.fast }),
         sizeBytes: totalBytes,
-        ...(opts?.maxFullScanBytes === undefined ? {} : { maxFullScanBytes: opts.maxFullScanBytes }),
+        ...(fullAtAnySize
+          ? { maxFullScanBytes: Number.MAX_SAFE_INTEGER }
+          : opts?.maxFullScanBytes === undefined
+            ? {}
+            : { maxFullScanBytes: opts.maxFullScanBytes }),
       })
       if (check.ok) {
         checkedIntegrity = check
@@ -311,7 +321,7 @@ export async function runDoctorRepair(opts?: {
       try {
         recreateDb(dbPath)
         rebuiltDb = true
-        repairs.push(`Moved the malformed global.db aside to ${displaySafeText(quarantined.quarantinePath)} and created a fresh one`)
+        repairs.push(`Moved the malformed global.db aside to ${displaySafeText(quarantined.quarantinePath)} and created a fresh one; notes, stats and the indexes of other projects stay in the moved file and are not in the fresh one`)
       } catch (e) {
         errors.push(`Moved the malformed global.db aside to ${displaySafeText(quarantined.quarantinePath)} but could not create a fresh one (${extractErrorMessage(e)}); run: token-goat index`)
       }

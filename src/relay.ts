@@ -49,7 +49,6 @@ import './hooks_websearch.js'
 import './hooks_screenshot.js'
 import './hooks_browser_image.js'
 import './hooks_agent_spawn_register.js'
-import './image_shrink.js'
 
 /** Validate that `name` is a known internal hook event name. */
 function isHookEventName(name: string): name is HookEventName {

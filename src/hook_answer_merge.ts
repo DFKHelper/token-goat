@@ -1,5 +1,7 @@
 /** Several hook answers made one: the advisory answers of one event, and a session-start answer with its resume packet. Loaded only when a second answer exists or the answer may run long, so the hook start-up bundle stays under its ceiling. */
 import type { HookOutput } from './types.js'
+import { closeCutFence } from './untrusted_fence.js'
+import { safeSlice } from './util.js'
 
 /** Claude Code cuts an additionalContext over 10,000 characters to a short preview (https://code.claude.com/docs/en/hooks); the strictest host limit, so an answer built from several parts stays within it on every host. */
 export const JOINED_CONTEXT_MAX_CHARS = 10_000
@@ -7,9 +9,16 @@ export const JOINED_CONTEXT_MAX_CHARS = 10_000
 /** The room the resume packet keeps even when the text before it is long: its first lines name what the session was doing. */
 const RESUME_PACKET_MIN_CHARS = 2_000
 
-/** `text` cut to `max` characters, ending in an ellipsis when it was cut. */
+/** `text` cut to `max` characters, ending in an ellipsis when it was cut. A cut that lands inside a data fence closes the fence before the ellipsis, the closing tag counted in `max`, and the cut never splits a surrogate pair. */
 export function cutText(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+  if (text.length <= max) return text
+  let budget = Math.max(0, max - 1)
+  let closed = closeCutFence(safeSlice(text, budget))
+  while (closed.length + 1 > max && budget > 0) {
+    budget = Math.max(0, budget - (closed.length + 1 - max))
+    closed = closeCutFence(safeSlice(text, budget))
+  }
+  return `${closed}…`
 }
 
 /** What the advisory answers of one event say together. Context answers join in answer order, within the host limit. A refusal or a rewrite keeps its old rank (the last one wins) and a refusal drops every context text. An output rewrite carries the context texts in its own `context` field; an input rewrite has no such field, so its answer goes out alone. */

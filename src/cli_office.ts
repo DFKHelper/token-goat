@@ -17,7 +17,8 @@ import {
   runPdfMeta,
   runPdfOutline,
 } from './read_commands.js'
-import { guardAndFenceFileText, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
+import { withSettingsRead } from './config.js'
+import { fenceResultCell, guardAndFenceFileText, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { parseShareUrl, resolveLocalPath } from './sharepoint_resolve.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -62,6 +63,9 @@ export function recordXlsxStat(kind: string, file: string, emitted: string): voi
   recordStat(kind, bytesSaved, savedTokensFromBytes(bytesSaved))
 }
 
+/** The line `pdf-meta` prints for a PDF with no text layer; `pdf-extract` and `pdf-locate` print it when the pages read hold no text. */
+const PDF_NO_TEXT_LAYER_LINE = 'Text layer: no (likely scanned/image-only; pdf-extract will return little or no text)'
+
 export async function cmdPdfExtract(
   file: string,
   opts: { pages?: string; head?: string; tail?: string; grep?: string; section?: string; maxMatches?: string; layout?: boolean; full?: boolean; lines?: string },
@@ -72,6 +76,7 @@ export async function cmdPdfExtract(
   const printed = _applyFiltersAndPrint(text, opts, true, UNTRUSTED_FILE_TAG)
   // On stderr after the body, as the recall filters' own notes are: stdout is fenced document text, where a token-goat line would read as part of the document.
   if (result.pagesNote !== undefined) emitErr(result.pagesNote)
+  if (result.text.trim() === '') emitErr(PDF_NO_TEXT_LAYER_LINE)
   const fullSourceBytes = fileSizeOrZero(file)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(printed, 'utf8'))
   recordStat('pdf_extract', bytesSaved, savedTokensFromBytes(bytesSaved))
@@ -89,7 +94,7 @@ export async function cmdPdfLocate(
   if (opts.maxMatches !== undefined) locateOpts.maxMatches = requirePositiveInt('--max-matches', opts.maxMatches)
   if (opts.context !== undefined) locateOpts.context = requirePositiveInt('--context', opts.context)
   if (opts.pages !== undefined) locateOpts.pages = opts.pages
-  const { matches, truncated, pagesNote } = await runPdfLocate(file, pattern, locateOpts)
+  const { matches, truncated, pagesNote, pagesHadText } = await runPdfLocate(file, pattern, locateOpts)
 
   const pages = matches.map((m) => m.page)
   let printed: string
@@ -109,6 +114,7 @@ export async function cmdPdfLocate(
     out(printed)
   }
   if (pagesNote !== undefined) emitErr(pagesNote)
+  if (!pagesHadText) emitErr(PDF_NO_TEXT_LAYER_LINE)
   const fullSourceBytes = fileSizeOrZero(file)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(printed, 'utf8'))
   recordStat('pdf_locate', bytesSaved, savedTokensFromBytes(bytesSaved))
@@ -147,7 +153,7 @@ export async function cmdPdfMeta(file: string, opts: { json?: boolean } = {}): P
     `Pages: ${meta.pageCount}`,
     `Title: ${meta.title ?? '(none)'}`,
     `Author: ${meta.author ?? '(none)'}`,
-    `Text layer: ${meta.hasTextLayer ? 'yes' : 'no (likely scanned/image-only; pdf-extract will return little or no text)'}`,
+    meta.hasTextLayer ? 'Text layer: yes' : PDF_NO_TEXT_LAYER_LINE,
   ]
   const text = opts.json === true
     ? displaySafeJson({
@@ -255,7 +261,8 @@ export async function cmdXlsxHead(file: string, opts: { sheet?: string; rows?: s
   const columns = opts.columns
     ? opts.columns.split(',').map((c) => c.trim()).filter(Boolean)
     : undefined
-  const text = guardAndFenceFileText(maskCsvTextByColumn(await xlsxHeadSheet(file, opts.sheet, rows, columns)), 'xlsx-head')
+  const head = await xlsxHeadSheet(file, opts.sheet, rows, columns)
+  const text = withSettingsRead(() => guardAndFenceFileText(maskCsvTextByColumn(head), 'xlsx-head'))
   out(text)
   recordXlsxStat('xlsx_head', file, text)
 }
@@ -265,7 +272,7 @@ export async function cmdXlsxColumns(file: string, opts: { sheet?: string; head?
   const maxRows = opts.head !== undefined ? requireNonNegativeInt('--head', opts.head) : 100
   const sampled = await xlsxColumns(file, opts.sheet, maxRows)
   // Each sample is judged with its column name, as xlsx-query judges a cell.
-  const result = { ...sampled, columns: sampled.columns.map((c) => ({ ...c, sampleValues: c.sampleValues.map((v) => redactKeyedValue(c.name, v)) })) }
+  const result = withSettingsRead(() => ({ ...sampled, columns: sampled.columns.map((c) => ({ ...c, sampleValues: c.sampleValues.map((v) => redactKeyedValue(c.name, v)) })) }))
   if (opts.json === true) {
     const text = displaySafeJson({
       ...result,
@@ -287,7 +294,7 @@ export async function cmdXlsxRange(file: string, opts: { sheet?: string; range: 
   // The names are the sheet's own first row: the range's first row when it starts there, else that row read over the same columns.
   const ends = /^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?\d+)?$/.exec(opts.range.trim())
   const names = ends === null ? [] : ends[2] === '1' ? (read.rows[0] ?? []) : (await xlsxRangeSheet(file, opts.sheet, `${ends[1]}1:${ends[3] ?? ends[1]}1`, false)).rows[0] ?? []
-  const result = { ...read, rows: read.rows.map((row, r) => row.map((cell, i) => (r === 0 && ends?.[2] === '1' ? cell : redactKeyedValue(names[i] ?? '', cell)))) }
+  const result = withSettingsRead(() => ({ ...read, rows: read.rows.map((row, r) => row.map((cell, i) => (r === 0 && ends?.[2] === '1' ? cell : redactKeyedValue(names[i] ?? '', cell)))) }))
   const text = guardAndFenceFileText(formatXlsxRange(result), 'xlsx-range')
   out(text)
   recordXlsxStat('xlsx_range', file, text)
@@ -302,16 +309,20 @@ export async function cmdXlsxQuery(file: string, opts: { sheet?: string; columns
         .filter(Boolean)
     : undefined
   const wheres = parseWhereSpecs(opts.where)
-  const result = redactResultByColumn(await xlsxQuerySheet(file, opts.sheet, {
+  const sheet = await xlsxQuerySheet(file, opts.sheet, {
     ...(columns !== undefined ? { columns } : {}),
     ...(wheres !== undefined ? { wheres } : {}),
     ...(opts.head !== undefined ? { head: requireNonNegativeInt('--head', opts.head) } : {}),
     ...(opts.header === false ? { noHeader: true } : {}),
-  }))
+  })
+  withSettingsRead(() => printXlsxQuery(file, opts, redactResultByColumn(sheet)))
+}
+
+function printXlsxQuery(file: string, opts: { where?: string[]; json?: boolean }, result: Awaited<ReturnType<typeof xlsxQuerySheet>>): void {
   if (opts.json === true) {
     // The header row is the sheet author's text as much as any cell, and it becomes every row's keys, so it goes through the same per-field fence once: a fence cannot wrap a key in place, so a flagged header's fenced form is the key.
     const keys = result.header.map((h) => fenceFileFieldIfMatched(h))
-    const rowsJson = result.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, fenceFileFieldIfMatched(r[i] ?? '')])))
+    const rowsJson = result.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, fenceResultCell(r[i] ?? '')])))
     const headTruncated = result.rows.length < result.totalRows
     const capped = guardJsonRows(rowsJson)
     const text = displaySafeJson(
@@ -400,7 +411,8 @@ export async function cmdDocxTables(file: string, opts: { table?: string; json?:
   assertReadAllowed(file)
   const tableIdx = opts.table !== undefined ? requirePositiveInt('--table', opts.table) : undefined
   // The first row of a table is its header; every cell below it is judged with the header above it.
-  const tables = (await docxTables(file)).map((t) => ({ ...t, rows: t.rows.map((row, r) => (r === 0 ? row : row.map((cell, i) => redactKeyedValue(t.rows[0]?.[i] ?? '', cell)))) }))
+  const found = await docxTables(file)
+  const tables = withSettingsRead(() => found.map((t) => ({ ...t, rows: t.rows.map((row, r) => (r === 0 ? row : row.map((cell, i) => redactKeyedValue(t.rows[0]?.[i] ?? '', cell)))) })))
   if (tables.length === 0) {
     if (opts.json === true) {
       out(displaySafeJson([]))
@@ -436,7 +448,7 @@ export async function cmdDocxText(
   opts: { head?: string; tail?: string; grep?: string; section?: string; maxMatches?: string; full?: boolean; lines?: string },
 ): Promise<void> {
   assertReadAllowed(file)
-  const text = redactSecrets(await docxText(file, { markdownHeadings: true })).text
+  const text = redactSecrets(await docxText(file, { markdownHeadings: true, noteLeftOut: true })).text
   const printed = _applyFiltersAndPrint(text, opts, true, UNTRUSTED_FILE_TAG)
   recordDocStat('docx_text', file, printed)
 }

@@ -2,6 +2,7 @@
 
 import * as fs from 'node:fs'
 
+import { isSqliteCorruptionDetail, isSqliteCorruptionError } from './command_error.js'
 import { closeDb, getDb } from './db.js'
 import { MAX_FULL_SCAN_BYTES } from './constants.js'
 import Database from './sqlite_driver.js'
@@ -17,26 +18,8 @@ export type IntegrityCheckResult = QuickCheckResult & { mode: IntegrityCheckMode
 
 export type QuarantineResult = { status: 'quarantined'; quarantinePath: string } | { status: 'failed'; error: string }
 
-const SQLITE_CORRUPTION_DETAIL =
-  /(?:database disk image is malformed|malformed database schema|file is not a database|file is encrypted or is not a database|invalid rootpage|btreeInitPage)/i
-
-export function isSqliteCorruptionDetail(detail: string): boolean {
-  return SQLITE_CORRUPTION_DETAIL.test(detail)
-}
-
-export function isSqliteCorruptionError(error: unknown): boolean {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code ?? '').toUpperCase()
-      : ''
-  return (
-    code === 'SQLITE_CORRUPT' ||
-    code.startsWith('SQLITE_CORRUPT_') ||
-    code === 'SQLITE_NOTADB' ||
-    code.startsWith('SQLITE_NOTADB_') ||
-    (code === 'ERR_SQLITE_ERROR' && isSqliteCorruptionDetail(extractErrorMessage(error)))
-  )
-}
+// The corruption tests live in command_error.ts, a leaf that loads no native module, so the error printer can use them; they are re-exported here for the integrity code and its callers.
+export { isSqliteCorruptionDetail, isSqliteCorruptionError }
 
 export function resolveMaxFullScanBytes(override?: number): number {
   return typeof override === 'number' && Number.isFinite(override) && override >= 0 ? override : MAX_FULL_SCAN_BYTES

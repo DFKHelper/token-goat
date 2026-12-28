@@ -181,7 +181,7 @@ const AGENT_SPAWN_HOOK_ENTRIES = inFile('src/hooks_agent_spawn.ts', [
 ])
 
 const IMAGE_HOOK_ENTRIES = [
-  ...inFile('src/image_shrink.ts', [['Read-tool image shrink', 'loadingHiddenRuleCheck(preReadImageHandler)']]),
+  ...inFile('src/hooks_read.ts', [['Read-tool image shrink', 'loadingHiddenRuleCheck(deferredPreReadImage)']]),
   ...inFile('src/hooks_browser_image.ts', [
     ['browser/MCP screenshot image shrink', 'shrinkImageBlock('],
   ]),

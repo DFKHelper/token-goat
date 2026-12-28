@@ -973,9 +973,10 @@ describe('project-supplied text reaches no report sink unescaped', () => {
         [
           String.raw`function formatCommandError\(e: unknown\): string \{\s*`,
           String.raw`const prefix = e instanceof CliError \? e\.prefix : 'token-goat: '\s*`,
-          String.raw`if \(e instanceof CliError && e\.lines !== undefined\) `,
-          String.raw`return prefix \+ e\.lines\.map\(displaySafeText\)\.join\('\\n'\)\s*`,
-          String.raw`return prefix \+ displaySafeText\(extractErrorMessage\(e\)\)`,
+          String.raw`const text =\s*e instanceof CliError && e\.lines !== undefined\s*`,
+          String.raw`\? e\.lines\.map\(displaySafeText\)\.join\('\\n'\)\s*`,
+          String.raw`: displaySafeText\(extractErrorMessage\(e\)\)\s*`,
+          String.raw`return prefix \+ text \+ corruptionAdvice\(e, text\)`,
         ].join(''),
       ).test(all),
       'formatCommandError is listed in WRAPPING_NEUTRALIZERS because it maps everything it prints ' +

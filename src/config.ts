@@ -114,6 +114,7 @@ function nativeHooksModeFromEnv(raw: string | undefined): NativeHooksMode | unde
 /** Keys whose environment variable is not spelled like the value it sets, with the reading that turns one into the other. resolveConfigKeyLayer asks here before its type-based coercion, which would compare the raw `0` against `off` and call a working variable unusable. */
 const ENV_VALUE_COERCERS: Readonly<Record<string, (raw: string) => unknown>> = {
   'hooks.native': nativeHooksModeFromEnv,
+  'image_shrink.ocr_lang': (raw) => { const spelled = validatedOcrLang(raw, ''); return spelled === '' ? undefined : spelled },
 }
 
 function validatedOcrLang(raw: unknown, def: string): string {
@@ -403,7 +404,8 @@ function rawValueEquals(a: unknown, b: unknown): boolean {
 
 /** Why `rawValue` could not be used as-is, stated from the field's own declared constraints where it has them, or `null` when nothing in this module can justify a specific cause. Never guesses. */
 function rejectionReason(key: string, rawValue: unknown, effectiveValue: unknown, cfg: Record<string, unknown>): string | null {
-  if (typeof rawValue === 'number') {
+  // A number for a key that holds something else (an on/off key, a list, text) is ignored by the loader, so it falls through to the kind check below.
+  if (typeof rawValue === 'number' && (effectiveValue === undefined || typeof effectiveValue === 'number')) {
     const bounds = ownGet(NUMERIC_FIELD_BOUNDS, key)
     if (bounds !== undefined) {
       if (rawValue < bounds.min || rawValue > bounds.max) return `outside the allowed range ${bounds.min}-${bounds.max}`
@@ -470,7 +472,7 @@ export function resolveConfigKeyLayer(key: string, effectiveValue: unknown, cfg:
     if (rawValueEquals(rawValue, effectiveValue)) return { layer: 'global' }
     return { layer: 'project-invalid', path: projectInfo.path, rawValue, effectiveValue, reason: 'a security setting, which only the global config or the environment may set' }
   }
-  if (rawValueEquals(rawValue, effectiveValue)) return { layer: 'project', path: projectInfo.path }
+  if (rawValueEquals(key === 'image_shrink.ocr_lang' && typeof rawValue === 'string' ? validatedOcrLang(rawValue, rawValue) : rawValue, effectiveValue)) return { layer: 'project', path: projectInfo.path }
   return { layer: 'project-invalid', path: projectInfo.path, rawValue, effectiveValue, reason: rejectionReason(key, rawValue, effectiveValue, cfg) }
 }
 
@@ -506,7 +508,22 @@ export function isConfigUnread(): boolean {
   return _configUnread
 }
 
+/** The settings one {@link withSettingsRead} call pinned; null outside such a call, so a long-lived process never holds settings between commands. */
+let _pinnedSettings: Config | null = null
+
+/** Runs `fn` with `loadConfig()` answering from one read of the settings files, so a result with thousands of cells does not read and hash them for each cell. Synchronous only: the pin is dropped when `fn` returns or throws, never carried to the next command or hook. */
+export function withSettingsRead<T>(fn: () => T): T {
+  if (_pinnedSettings !== null) return fn()
+  _pinnedSettings = loadConfig()
+  try {
+    return fn()
+  } finally {
+    _pinnedSettings = null
+  }
+}
+
 export function loadConfig(projectRoot?: string): Config {
+  if (projectRoot === undefined && _pinnedSettings !== null) return _pinnedSettings
   const p = configPath()
   const root = projectRoot ?? resolveConfigProjectRoot()
   const projPath = projectConfigPath(root)
@@ -1135,8 +1152,41 @@ function carryUnmodeledEntries(data: Record<string, unknown>, raw: Record<string
   }
 }
 
+/** Put back, as written, each hand-written value whose kind the loader rejected (text where a list belongs, a number where an on/off belongs) and that the caller did not name, so a save for another key never turns it into the default; returns the dotted keys it kept. */
+function restoreWrongKindEntries(out: Record<string, unknown>, raw: Record<string, unknown>, loaded: Record<string, unknown>, explicit: ReadonlySet<string>, prefix = ''): string[] {
+  const kept: string[] = []
+  for (const [k, r] of Object.entries(raw)) {
+    const dotted = prefix === '' ? k : `${prefix}.${k}`
+    if (RETIRED_CONFIG_KEYS.has(dotted) || explicit.has(dotted)) continue
+    const l = Object.prototype.hasOwnProperty.call(loaded, k) ? loaded[k] : undefined
+    if (isPlainObject(r)) {
+      if (!isPlainObject(l)) continue
+      const o = out[k]
+      const child = isPlainObject(o) ? o : {}
+      const sub = restoreWrongKindEntries(child, r, l, explicit, dotted)
+      if (sub.length > 0) { out[k] = child; kept.push(...sub) }
+      continue
+    }
+    if (l === undefined || isPlainObject(l)) continue
+    if (Array.isArray(r) === Array.isArray(l) && typeof r === typeof l) continue
+    out[k] = r
+    kept.push(dotted)
+  }
+  return kept
+}
+
+/** The form a key holds, as the warning for a kept wrong-kind value names it. */
+export function configKeyForm(key: string): string {
+  let eff: unknown = buildPersistedConfig({})
+  for (const part of key.split('.')) {
+    if (eff === null || typeof eff !== 'object' || !Object.prototype.hasOwnProperty.call(eff, part)) return 'a value of its own kind'
+    eff = (eff as Record<string, unknown>)[part]
+  }
+  return Array.isArray(eff) ? 'a list' : `a ${typeof eff}`
+}
+
 /** Persist `config` sparsely: only values that differ from the defaults, that the existing config.toml already spells out, or that the caller names in `explicitKeys` (dotted, e.g. the key a `config set` just wrote) are written. */
-export function saveConfig(config: Config, explicitKeys: readonly string[] = []): void {
+export function saveConfig(config: Config, explicitKeys: readonly string[] = []): readonly string[] {
   const ca = config.compact_assist
   const bc = config.bash_compress
   const sp = config.skill_preservation
@@ -1330,7 +1380,10 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
 
   const existing = readConfigToml(configPath()).raw
   carryUnmodeledEntries(data as unknown as Record<string, unknown>, existing)
-  const toml = stringify(sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, existing, new Set(explicitKeys), buildPersistedConfig(existing) as unknown as Record<string, unknown>))
+  const sparse = sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, existing, new Set(explicitKeys), buildPersistedConfig(existing) as unknown as Record<string, unknown>)
+  const wrongKind = restoreWrongKindEntries(sparse, existing, buildPersistedConfig(existing) as unknown as Record<string, unknown>, new Set(explicitKeys))
+  const toml = stringify(sparse)
   atomicWriteText(configPath(), toml)
   _cached = null
+  return wrongKind
 }

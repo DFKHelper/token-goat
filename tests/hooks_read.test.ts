@@ -48,6 +48,7 @@ import { normalizePath } from '../src/paths.js'
 import { foldPath } from '../src/path_containment.js'
 import { hasReadRangeDenials } from '../src/read_range_evasion.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { storeBashOutputSync } from '../src/bash_output_cache.js'
 import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordFileEdit, recordCliRead, recordFileLineRange, recordFileServedOutput, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
 import { hasImageProbe, normalizeImageProbePath, recordImageProbe, loadSessionState, saveSessionState, sessionSidecarPath, SESSIONS_SUBDIR } from '../src/session_store.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
@@ -3184,10 +3185,13 @@ content here` },
     fs.writeFileSync(p, '# Small\ncontent')
     tmpFiles.push(p)
     recordFileRead(normalizePath(p))
-    recordFileServedOutput(normalizePath(p), 'abc123def4567890')
+    // The pointer now names only an id whose file still exists, so the id comes from a real stored output; an id with no file gets no pointer.
+    const liveId = storeBashOutputSync(`cat ${path.basename(p)}`, 'served body\n'.repeat(60), 0)
+    expect(liveId).not.toBeNull()
+    recordFileServedOutput(normalizePath(p), liveId as string)
     const result = preReadHandler(readEvent(p))
     expect(result.hookType).toBe('deny')
-    if (result.hookType === 'deny') expect(result.message).toContain('Recall earlier content with `token-goat bash-output abc123def4567890 --full`.')
+    if (result.hookType === 'deny') expect(result.message).toContain('Recall earlier content with `token-goat bash-output ' + liveId + ' --full`.')
   })
 
   it('denies 2nd read of a .rst file with no snapshot (falls through to the markdown re-read denial), without the edit-anyway hint (the prior read already satisfied Read/Edit\'s precondition, so a plain Edit works fine)', () => {

@@ -73,7 +73,9 @@ export function commitPendingContext(stateKey: string, delivered: string | null)
   if (target === null) return
   const queued = readPending(target)
   if (queued === null) return
-  if (!delivered.includes(queued) && !delivered.includes(stripUnsafeSuggestions(queued))) return
+  // A joined answer the length cut ended (it ends in an ellipsis) carries only the head of a queued text that fell on the cut; that head going out counts as delivered once, or the text comes again on every later call. A text the cut dropped whole is not in the answer and stays queued.
+  const cutHeadOut = delivered.endsWith('…') && delivered.includes(queued.slice(0, 64))
+  if (!cutHeadOut && !delivered.includes(queued) && !delivered.includes(stripUnsafeSuggestions(queued))) return
   try {
     rmSync(target, { force: true })
   } catch {

@@ -22,13 +22,18 @@ export function parseOpenApiSpec(text: string, filePath: string): unknown {
   }
 }
 
-export interface OpenApiOperation {
+/** What the outline prints for one operation: no parameter, body or response, so listing a spec never walks a reference. `webhook` marks a row read from the 3.1 `webhooks` map, whose `path` is the webhook's name. */
+export interface OpenApiOperationRow {
   method: string
   path: string
   operationId?: string
   summary?: string
-  description?: string
   tags?: string[]
+  webhook?: true
+}
+
+export interface OpenApiOperation extends OpenApiOperationRow {
+  description?: string
   parameters: unknown[]
   requestBody?: unknown
   responses: Record<string, unknown>
@@ -68,8 +73,16 @@ function resolveJsonPointer(root: unknown, ref: string): unknown {
 // limit: 1000 $ref expansions per operation revisit-when: a real spec needs more than 1000 in one operation
 const MAX_REF_EXPANSIONS = 1000
 
+/** How far one expansion may go: `left` references in all, and, when `maxDepth` is set, references nested no deeper than that (a reference past it stays as written and sets `cutByDepth`); `cutByBudget` is set when `left` ran out. */
+interface ExpansionBudget {
+  left: number
+  maxDepth?: number
+  cutByDepth?: boolean
+  cutByBudget?: boolean
+}
+
 /** Replace internal `$ref` pointers with the schema they point at, so `openapi-op` shows the actual request/response shape instead of a bare `{"$ref": "#/components/schemas/Pet"}` the caller then has to chase by hand. Only local (`#/…`) refs are followed — an external or URL ref is left untouched, since fetching it would be an unbounded, network-touching operation. A ref already on the current resolution path is left as-is to break recursive-schema cycles. */
-function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<string>, budget: { left: number }): unknown {
+function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<string>, budget: ExpansionBudget): unknown {
   if (Array.isArray(node)) return node.map((item) => dereferenceLocalRefs(item, root, seen, budget))
   if (typeof node !== 'object' || node === null) return node
   const rec = node as Record<string, unknown>
@@ -78,7 +91,14 @@ function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<st
     if (seen.has(ref)) return node
     const target = resolveJsonPointer(root, ref)
     if (target === undefined || target === null) return node
-    if (budget.left <= 0) return { ...rec, 'x-token-goat-cut': 'expansion limit reached; this $ref is not expanded' }
+    if (budget.maxDepth !== undefined && seen.size >= budget.maxDepth) {
+      budget.cutByDepth = true
+      return node
+    }
+    if (budget.left <= 0) {
+      budget.cutByBudget = true
+      return { ...rec, 'x-token-goat-cut': 'expansion limit reached; this $ref is not expanded' }
+    }
     budget.left -= 1
     return dereferenceLocalRefs(target, root, new Set([...seen, ref]), budget)
   }
@@ -89,66 +109,145 @@ function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<st
   return out
 }
 
-export function extractOperations(spec: unknown): OpenApiOperation[] {
+/** One operation as the spec spells it: its outline row, the raw operation object and the parameters its path item shares. */
+interface OperationSource {
+  row: OpenApiOperationRow
+  op: Record<string, unknown>
+  pathLevelParams: unknown[]
+}
+
+/** The `paths` operations and then the 3.1 `webhooks` operations of a document, as written, in path-then-method order. No reference is read: this is all an outline needs. A webhook's `path` is the name it has under `webhooks`. Malformed input (no object, no `paths` or `webhooks`, a non-object path item) degrades to an empty list rather than throwing -- "0 operations found" is a more useful signal than a crash for a spec that parsed but isn't shaped like OpenAPI. */
+function collectOperations(spec: unknown): OperationSource[] {
   if (typeof spec !== 'object' || spec === null) return []
-  const paths = (spec as Record<string, unknown>)['paths']
-  if (typeof paths !== 'object' || paths === null) return []
+  const doc = spec as Record<string, unknown>
+  const sources: OperationSource[] = []
+  for (const [section, webhook] of [['paths', false], ['webhooks', true]] as const) {
+    const items = doc[section]
+    if (typeof items !== 'object' || items === null) continue
+    for (const [route, pathItemRaw] of Object.entries(items as Record<string, unknown>)) {
+      if (typeof pathItemRaw !== 'object' || pathItemRaw === null) continue
+      const pathItem = pathItemRaw as Record<string, unknown>
+      const pathLevelParams = Array.isArray(pathItem['parameters']) ? pathItem['parameters'] : []
 
-  const operations: OpenApiOperation[] = []
-  for (const [route, pathItemRaw] of Object.entries(paths as Record<string, unknown>)) {
-    if (typeof pathItemRaw !== 'object' || pathItemRaw === null) continue
-    const pathItem = pathItemRaw as Record<string, unknown>
-    const pathLevelParams = Array.isArray(pathItem['parameters']) ? pathItem['parameters'] : []
-
-    for (const method of HTTP_METHODS) {
-      const opRaw = pathItem[method]
-      if (typeof opRaw !== 'object' || opRaw === null) continue
-      const op = opRaw as Record<string, unknown>
-      const ownParams = Array.isArray(op['parameters']) ? op['parameters'] : []
-      const tags = Array.isArray(op['tags']) ? op['tags'].filter((t): t is string => typeof t === 'string') : undefined
-
-      const budget = { left: MAX_REF_EXPANSIONS }
-      operations.push({
-        method: method.toUpperCase(),
-        path: route,
-        ...(typeof op['operationId'] === 'string' ? { operationId: op['operationId'] } : {}),
-        ...(typeof op['summary'] === 'string' ? { summary: op['summary'] } : {}),
-        ...(typeof op['description'] === 'string' ? { description: op['description'] } : {}),
-        ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
-        parameters: dereferenceLocalRefs(mergeParameters(pathLevelParams, ownParams), spec, new Set(), budget) as unknown[],
-        ...(op['requestBody'] !== undefined
-          ? { requestBody: dereferenceLocalRefs(op['requestBody'], spec, new Set(), budget) }
-          : {}),
-        responses:
-          typeof op['responses'] === 'object' && op['responses'] !== null
-            ? (dereferenceLocalRefs(op['responses'], spec, new Set(), budget) as Record<string, unknown>)
-            : {},
-      })
+      for (const method of HTTP_METHODS) {
+        const opRaw = pathItem[method]
+        if (typeof opRaw !== 'object' || opRaw === null) continue
+        const op = opRaw as Record<string, unknown>
+        const tags = Array.isArray(op['tags']) ? op['tags'].filter((t): t is string => typeof t === 'string') : undefined
+        sources.push({
+          row: {
+            method: method.toUpperCase(),
+            path: route,
+            ...(typeof op['operationId'] === 'string' ? { operationId: op['operationId'] } : {}),
+            ...(typeof op['summary'] === 'string' ? { summary: op['summary'] } : {}),
+            ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
+            ...(webhook ? { webhook: true as const } : {}),
+          },
+          op,
+          pathLevelParams,
+        })
+      }
     }
   }
 
-  // Ordinal (not locale-aware) sort -- an unlocaled localeCompare() orders differently across Node's small-icu vs full-icu builds and different system default locales, which would make the operation listing order nondeterministic across machines/CI runners.
+  // Ordinal (not locale-aware) sort -- an unlocaled localeCompare() orders differently across Node's small-icu vs full-icu builds and different system default locales, which would make the operation listing order nondeterministic across machines/CI runners. Paths come before webhooks.
   const ordinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
-  operations.sort((a, b) => ordinal(a.path, b.path) || ordinal(a.method, b.method))
-  return operations
+  sources.sort((a, b) => Number(a.row.webhook === true) - Number(b.row.webhook === true) || ordinal(a.row.path, b.row.path) || ordinal(a.row.method, b.row.method))
+  return sources
+}
+
+/** Every operation of a spec as the outline prints it, with no reference expanded and no parameter, body or response read. */
+export function listOperations(spec: unknown): OpenApiOperationRow[] {
+  return collectOperations(spec).map((s) => s.row)
+}
+
+/** The whole operation of `src`, its parameters, body and responses passed through `expand`. Path-level `parameters` (shared across every method on that path item, per the OpenAPI spec) are merged ahead of the operation's own (see {@link mergeParameters}). */
+function buildOperation(src: OperationSource, expand: (node: unknown) => unknown): OpenApiOperation {
+  const { row, op, pathLevelParams } = src
+  const ownParams = Array.isArray(op['parameters']) ? op['parameters'] : []
+  return {
+    ...row,
+    ...(typeof op['description'] === 'string' ? { description: op['description'] } : {}),
+    parameters: expand(mergeParameters(pathLevelParams, ownParams)) as unknown[],
+    ...(op['requestBody'] !== undefined ? { requestBody: expand(op['requestBody']) } : {}),
+    responses: typeof op['responses'] === 'object' && op['responses'] !== null ? (expand(op['responses']) as Record<string, unknown>) : {},
+  }
+}
+
+/** The source of the operation an outline row names; the row came from the same spec, so a miss means the spec changed between the two calls. */
+function sourceOf(spec: unknown, row: OpenApiOperationRow): OperationSource | undefined {
+  return collectOperations(spec).find((s) => s.row.method === row.method && s.row.path === row.path && s.row.webhook === row.webhook)
+}
+
+/** The one operation an outline row names, in full, with up to {@link MAX_REF_EXPANSIONS} references expanded. Only this operation's references are read. */
+export function openOperation(spec: unknown, row: OpenApiOperationRow): OpenApiOperation | undefined {
+  const src = sourceOf(spec, row)
+  if (src === undefined) return undefined
+  const budget = { left: MAX_REF_EXPANSIONS }
+  return buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+}
+
+/** One operation opened as far as `fits` allows. References are expanded one level at a time (the references of the operation, then those inside what they pointed at, and so on) and the deepest expansion that `fits` accepts is kept, so every response code, parameter and body of the operation stays listed and a reference that does not fit stays as its name. The unexpanded local references that could still be opened are returned in `unexpanded`, each once. Level 0 (nothing expanded) is always kept, whether or not it fits. Only this operation's references are read. */
+export function openOperationToFit(spec: unknown, row: OpenApiOperationRow, fits: (op: OpenApiOperation, unexpanded: string[]) => boolean): { op: OpenApiOperation; unexpanded: string[] } | undefined {
+  const src = sourceOf(spec, row)
+  if (src === undefined) return undefined
+  const attempt = (maxDepth: number): { op: OpenApiOperation; unexpanded: string[]; budget: ExpansionBudget } => {
+    const budget: ExpansionBudget = { left: MAX_REF_EXPANSIONS, maxDepth }
+    const op = buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+    return { op, unexpanded: [...new Set(openRefs(op, spec))], budget }
+  }
+  let best = attempt(0)
+  for (let depth = 1; best.budget.cutByDepth === true; depth++) {
+    const next = attempt(depth)
+    if (next.budget.cutByBudget === true || !fits(next.op, next.unexpanded)) break
+    best = next
+  }
+  return { op: best.op, unexpanded: best.unexpanded }
+}
+
+/** The local references still written in `node` that point at something, in the order they appear. A cut marker's reference counts too, since the target exists. */
+function openRefs(node: unknown, root: unknown, out: string[] = []): string[] {
+  if (Array.isArray(node)) {
+    for (const item of node) openRefs(item, root, out)
+    return out
+  }
+  if (typeof node !== 'object' || node === null) return out
+  const rec = node as Record<string, unknown>
+  const ref = rec['$ref']
+  if (typeof ref === 'string' && ref.startsWith('#/')) {
+    const target = resolveJsonPointer(root, ref)
+    if (target !== undefined && target !== null) out.push(ref)
+    return out
+  }
+  for (const value of Object.values(rec)) openRefs(value, root, out)
+  return out
+}
+
+/** Every operation of a spec in full, each with up to {@link MAX_REF_EXPANSIONS} references expanded. The commands do not use it (an outline lists rows and `openapi-op` opens one operation); it is the whole-document form for a caller that wants every operation at once. */
+export function extractOperations(spec: unknown): OpenApiOperation[] {
+  return collectOperations(spec).map((src) => {
+    const budget = { left: MAX_REF_EXPANSIONS }
+    return buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+  })
 }
 
 /** Compact "method path [operationId] - summary (tags)" listing, one line per operation. */
-export function formatOpenApiOutline(operations: readonly OpenApiOperation[]): string {
+export function formatOpenApiOutline(operations: readonly OpenApiOperationRow[]): string {
   if (operations.length === 0) return '(no operations found)'
   return operations
     .map((op) => {
-      const parts = [op.method.padEnd(6), op.path]
-      if (op.operationId !== undefined) parts.push(`[${op.operationId}]`)
-      if (op.summary !== undefined) parts.push(`- ${op.summary}`)
-      if (op.tags !== undefined && op.tags.length > 0) parts.push(`(${op.tags.join(', ')})`)
+      const parts = [op.method.padEnd(6), displaySafeText(op.path)]
+      if (op.operationId !== undefined) parts.push(`[${displaySafeText(op.operationId)}]`)
+      if (op.summary !== undefined) parts.push(`- ${displaySafeText(op.summary)}`)
+      if (op.tags !== undefined && op.tags.length > 0) parts.push(`(${op.tags.map(displaySafeText).join(', ')})`)
+      if (op.webhook === true) parts.push('(webhook)')
       return parts.join('  ')
     })
     .join('\n')
 }
 
 /** Resolves an `openapi-op` lookup key to exactly one operation. Tries an exact `operationId` match first (the more specific, unambiguous identifier when present), then falls back to a `METHOD /path` match (method matched case-insensitively, path matched exactly) -- mirroring `read`/`symbol`'s exact-then-fallback resolution shape elsewhere in this codebase. Returns `undefined` on no match; the caller is responsible for a "not found" + did-you-mean message. */
-export function findOperation(operations: readonly OpenApiOperation[], key: string): OpenApiOperation | undefined {
+export function findOperation<T extends OpenApiOperationRow>(operations: readonly T[], key: string): T | undefined {
   const trimmed = key.trim()
   const byId = operations.find((op) => op.operationId === trimmed)
   if (byId !== undefined) return byId
@@ -161,7 +260,7 @@ export function findOperation(operations: readonly OpenApiOperation[], key: stri
 }
 
 /** Display label for a not-found "did you mean" suggestion list: prefers `operationId` (with the method+path alongside for context) and falls back to `METHOD path` when no operationId exists. */
-export function operationLabel(op: OpenApiOperation): string {
+export function operationLabel(op: OpenApiOperationRow): string {
   // Operation ids and paths are written by whoever authored the spec being read.
   return op.operationId !== undefined
     ? `${displaySafeText(op.operationId)}  (${displaySafeText(op.method)} ${displaySafeText(op.path)})`
@@ -176,18 +275,23 @@ function indentedJson(value: unknown, indent: string): string {
 }
 
 /** Full detail for one operation: summary/description/tags, every parameter (name, location, required, description, schema), the request body schema, and the response schema per status code -- everything `openapi-op` promises instead of the compact `openapi-outline` listing. */
-export function formatOperationDetail(op: OpenApiOperation): string {
+export function formatOperationDetail(op: OpenApiOperation, note?: string): string {
   const lines: string[] = [`${displaySafeText(op.method)} ${displaySafeText(op.path)}`]
   if (op.operationId !== undefined) lines.push(`operationId: ${displaySafeText(op.operationId)}`)
   if (op.summary !== undefined) lines.push(`summary: ${displaySafeText(op.summary)}`)
   if (op.description !== undefined) lines.push(`description: ${displaySafeText(op.description)}`)
   if (op.tags !== undefined && op.tags.length > 0) lines.push(`tags: ${op.tags.map(displaySafeText).join(', ')}`)
+  if (note !== undefined) lines.push(note)
 
   if (op.parameters.length > 0) {
     lines.push('', 'parameters:')
     for (const paramRaw of op.parameters) {
       if (typeof paramRaw !== 'object' || paramRaw === null) continue
       const param = paramRaw as Record<string, unknown>
+      if (typeof param['$ref'] === 'string' && typeof param['name'] !== 'string') {
+        lines.push(`  $ref ${displaySafeText(param['$ref'])}`)
+        continue
+      }
       const name = typeof param['name'] === 'string' ? param['name'] : '(unnamed)'
       const location = typeof param['in'] === 'string' ? param['in'] : '?'
       const required = param['required'] === true ? ' required' : ''

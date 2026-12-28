@@ -200,6 +200,17 @@ describe('doctor with a global.db whose header is intact but whose pages are mal
     expect(result.notices.join('\n')).toContain('token-goat index')
   })
 
+  it('--repair says what stays in the moved file and names it', async () => {
+    const result = await runDoctorRepair({ dataDir: path.dirname(dbFile), rootDir: root })
+    const moved = fs.readdirSync(path.dirname(dbFile)).filter((f) => f.startsWith('global.db.') && f.endsWith('.malformed'))
+    expect(moved).toHaveLength(1)
+    const line = result.repairs.find((r) => r.includes('Moved the malformed global.db aside')) ?? ''
+    expect(line).toContain(moved[0] as string)
+    expect(line).toMatch(/notes/i)
+    expect(line).toMatch(/stats/i)
+    expect(line).toMatch(/other projects/i)
+  })
+
   it('quarantines a malformed database before attempting automatic embedding reclaim', async () => {
     vi.stubEnv('TOKEN_GOAT_INDEXING_AUTO_RECLAIM_EMBEDDINGS', 'true')
     vi.stubEnv('TOKEN_GOAT_INDEXING_MAX_DB_SIZE_MB', '1')

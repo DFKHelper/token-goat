@@ -594,6 +594,30 @@ describe('planCommentFolds', () => {
     expect(planCommentFolds(crows(lines), ts, 2, 12, new Set())).toEqual([])
   })
 
+  it('never folds a row that closes a comment and then holds code', () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `/* note ${i} */ const v${i} = 1`)
+    expect(planCommentFolds(crows(lines), ts, 2, 12, new Set())).toEqual([])
+    const mixed = [...Array.from({ length: 14 }, (_, i) => `// note ${i}`), '/* tail */ run()', '// after']
+    const folds = planCommentFolds(crows(mixed), ts, 2, 12, new Set())
+    expect(folds).toHaveLength(1)
+    expect(folds[0]?.lastLine).toBe(14)
+  })
+
+  it('stops a block fold before a last row that carries code after the closing mark', () => {
+    const lines = ['/*', ...Array.from({ length: 14 }, (_, i) => ` * rationale ${i}`), ' */ hidden()', 'next()']
+    const folds = planCommentFolds(crows(lines), ts, 2, 12, new Set())
+    expect(folds).toHaveLength(1)
+    expect(folds[0]?.firstLine).toBe(3)
+    expect(folds[0]?.lastLine).toBe(15)
+  })
+
+  it('still folds a block whose last row holds only the closing mark', () => {
+    const lines = ['/*', ...Array.from({ length: 14 }, (_, i) => ` * rationale ${i}`), ' */', 'next()']
+    const folds = planCommentFolds(crows(lines), ts, 2, 12, new Set())
+    expect(folds).toHaveLength(1)
+    expect(folds[0]?.lastLine).toBe(16)
+  })
+
   it('folds nothing when the extension has no known comment syntax', () => {
     const lines = Array.from({ length: 30 }, (_, i) => `# heading ${i}`)
     expect(planCommentFolds(crows(lines), commentSyntaxFor('doc.md'), 2, 12, new Set())).toEqual([])

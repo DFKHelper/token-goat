@@ -43,6 +43,8 @@ interface Rig {
   cli: (...args: string[]) => { status: number | null; stdout: string; stderr: string }
 }
 
+let hookCalls = 0
+
 function rig(): Rig {
   const proj = mkTemp('tg-copilot-skill-ws-')
   const copilotHome = mkTemp('tg-copilot-skill-home-')
@@ -63,6 +65,8 @@ function rig(): Rig {
   const hook = (event: string, name: string): Record<string, unknown> => {
     const payload = copilotCapture(name, { proj })
     payload['sessionId'] = sid
+    // Each call is a distinct host event with its own timestamp: one replayed stamp is what a second installed copy of the same event looks like, and it gets no answer.
+    payload['timestamp'] = Date.now() * 1000 + ++hookCalls
     const res = spawnSync(process.execPath, [path.join(hooksDir, HOOKS_SCRIPT_FILE), event, BUNDLE], {
       cwd: proj,
       input: JSON.stringify(payload),

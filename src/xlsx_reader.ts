@@ -102,15 +102,15 @@ function refToRow(ref: string): number {
   return m ? parseInt(m[1]!, 10) : 0
 }
 
-// The builtin number formats Excel reserves for dates and times. 14-22 are the date/time set, 45-47 the elapsed-time set. Everything else builtin is numeric, currency, percent or text.
-const BUILTIN_DATE_FORMAT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47])
+// The builtin number formats Excel reserves for dates and times, from the numFmt table of ECMA-376 Part 1 18.8.30 (the same ids SheetJS lists in its SSF table). 14-22 are the date/time set, 27-36 and 50-58 the East Asian and Thai date and time forms, 45-47 the elapsed-time set. Everything else builtin is numeric, currency, percent or text.
+const BUILTIN_DATE_FORMAT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58])
 
 /** Whether a custom `formatCode` describes a date or time. Quoted literals, bracketed colour/locale/condition sections and backslash escapes are stripped first, because a literal `"May"` or a `[$-409]` locale tag would otherwise make a plain currency format read as a date. */
 export function formatCodeIsDate(formatCode: string): boolean {
+  // One left-to-right pass so a quote, an escape or a padding pair is read before the letters inside it: `_R_S_D_-` pads with R, S, D and a hyphen, `*d` repeats a space, and neither is a date.
   const stripped = formatCode
-    .replace(/"[^"]*"/g, '')
+    .replace(/"[^"]*"|\\.|[_*]./g, '')
     .replace(/\[[^\]]*\]/g, '')
-    .replace(/\\./g, '')
   return /[ymdhs]/i.test(stripped)
 }
 
@@ -338,9 +338,24 @@ function makeWorksheet(name: string, data: SheetData): ExcelWorksheet {
   }
 }
 
+/** A part name as OPC compares it: ECMA-376 Part 2, 6.2.2.3, makes names case-insensitive, and some producers write a backslash for the folder separator. */
+function partKey(name: string): string {
+  return name.replaceAll('\\', '/').replace(/^\//, '').toLowerCase()
+}
+
+/** The archive's parts under their {@link partKey} names; when two names fold to one, the first stays. */
+function foldPartNames(entries: Record<string, Uint8Array>): Record<string, Uint8Array> {
+  const out: Record<string, Uint8Array> = Object.create(null) as Record<string, Uint8Array>
+  for (const [name, bytes] of Object.entries(entries)) {
+    const key = partKey(name)
+    if (out[key] === undefined) out[key] = bytes
+  }
+  return out
+}
+
 /** Reads a .xlsx file into the workbook shape `xlsx_extract.ts` consumes. The zip is opened through `readOoxmlZip`, which already carries the input size cap, the not-a-file guard, and the message shapes that stop a bare filename echoing the reader's home directory back at the caller -- rather than a second zip reader repeating all three. `deadline` defaults to a fresh `ooxmlWorkDeadline` so a caller that reads one workbook does not have to open a clock itself, but every caller that already has one for this document (xlsx_extract.ts's `loadWorkbook` sites) passes it down: two clocks over one document is twice the bound, which is the same class of defect as the loop below having had none. */
 export async function readXlsxWorkbook(filePath: string, deadline: number = ooxmlWorkDeadline()): Promise<ExcelWorkbook> {
-  const entries = await readOoxmlZip(filePath, '.xlsx')
+  const entries = foldPartNames(await readOoxmlZip(filePath, '.xlsx'))
   // Opened once here, for this document, and threaded through every decode below: the sheet loop's cost is set by how many `<sheet>` elements the workbook part declares, which no per-part or per-archive cap bounds.
   const budget = ooxmlPartBudget()
 
@@ -359,7 +374,7 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
   const relsXml = decodeZipEntry(entries, 'xl/_rels/workbook.xml.rels', budget)
   const rels = parseWorkbookRels(relsXml === null ? null : await parsePart(relsXml))
 
-  const sharedXml = decodeZipEntry(entries, 'xl/sharedStrings.xml', budget)
+  const sharedXml = decodeZipEntry(entries, 'xl/sharedstrings.xml', budget)
   const shared = sharedXml === null ? [] : parseSharedStrings(await parsePart(sharedXml))
 
   const stylesXml = decodeZipEntry(entries, 'xl/styles.xml', budget)
@@ -380,7 +395,7 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
     }
     // Before the parse, not after it: the parse is what the clock is here to bound, and a workbook declaring thousands of sheets otherwise spends the whole 60 s budget's worth of work and more before anything looks at a clock at all.
     assertOoxmlWithinDeadline(deadline, 'Narrow the read to specific sheets with xlsx-head, or use a smaller workbook.')
-    const sheetXml = partPath === undefined ? null : decodeZipEntry(entries, partPath, budget)
+    const sheetXml = partPath === undefined ? null : decodeZipEntry(entries, partKey(partPath), budget)
     const data: SheetData =
       sheetXml === null
         ? { cells: new Map(), rowCount: 0, columnCount: 0, populatedRows: 0 }
