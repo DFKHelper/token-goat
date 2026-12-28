@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  onWindowFocusChanged,
   refreshSavingsBar,
   resetSavingsRefreshStateForTests,
   SAVINGS_REFRESH_INTERVAL_MS,
@@ -81,6 +82,29 @@ describe('savings refresh rate limiting (30-second throttle)', () => {
   it('declares 30-second interval constants', () => {
     expect(SAVINGS_REFRESH_MIN_INTERVAL_MS).toBe(30_000)
     expect(SAVINGS_REFRESH_INTERVAL_MS).toBe(30_000)
+  })
+
+  it('does not run stats while the window is unfocused, and refreshes once on focus', async () => {
+    onWindowFocusChanged(false)
+    await refreshSavingsBar()
+    vi.advanceTimersByTime(60_000)
+    await refreshSavingsBar()
+    expect(runTokenGoat).toHaveBeenCalledTimes(0)
+
+    onWindowFocusChanged(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(runTokenGoat).toHaveBeenCalledTimes(1)
+  })
+
+  it('never runs two stats at once', async () => {
+    let release: (value: string) => void = () => undefined
+    runTokenGoat.mockReturnValueOnce(new Promise<string>((resolve) => { release = resolve }))
+    const first = refreshSavingsBar()
+    vi.advanceTimersByTime(60_000)
+    await refreshSavingsBar()
+    expect(runTokenGoat).toHaveBeenCalledTimes(1)
+    release(statsSample)
+    await first
   })
 
   it('runs initial refresh immediately on startup', async () => {

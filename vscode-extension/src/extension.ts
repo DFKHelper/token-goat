@@ -243,6 +243,13 @@ export const SAVINGS_REFRESH_INTERVAL_MS = 30 * 1000
 let savingsRefreshTimer: ReturnType<typeof setInterval> | undefined
 let refreshDebounceTimer: ReturnType<typeof setTimeout> | undefined
 let isRefreshing = false
+let windowFocused = true
+
+// An unfocused window runs no stats command; regaining focus refreshes once (the 30-second throttle still applies).
+export function onWindowFocusChanged(focused: boolean): void {
+  windowFocused = focused
+  if (focused) void refreshSavingsBar()
+}
 
 export function setSavingsBarForTests(bar?: vscode.StatusBarItem): void {
   savingsBar = bar
@@ -253,6 +260,7 @@ export function resetSavingsRefreshStateForTests(): void {
   lastParsedStats = null
   previousTokensSaved = null
   isRefreshing = false
+  windowFocused = true
   if (refreshDebounceTimer) {
     clearTimeout(refreshDebounceTimer)
     refreshDebounceTimer = undefined
@@ -313,7 +321,7 @@ function triggerSavingsBumpAnimation(delta: number, stats: StatsJson): void {
 
 // Throttled: strictly limited to at most once per 30 seconds to prevent background process churn and extension host freezing.
 export async function refreshSavingsBar(): Promise<void> {
-  if (!savingsBar || isRefreshing) return
+  if (!savingsBar || isRefreshing || !windowFocused) return
   const now = Date.now()
   if (now - lastSavingsRefresh < SAVINGS_REFRESH_MIN_INTERVAL_MS) return
   isRefreshing = true
@@ -722,7 +730,10 @@ export function activate(context: vscode.ExtensionContext): void {
   savingsBar.tooltip = formatSavingsBar(null).tooltip
   savingsBar.command = 'token-goat.showStats'
   savingsBar.show()
+  windowFocused = vscode.window.state?.focused !== false
   void refreshSavingsBar()
+  const focusWatch = vscode.window.onDidChangeWindowState?.((state) => onWindowFocusChanged(state.focused))
+  if (focusWatch) context.subscriptions.push(focusWatch)
   savingsRefreshTimer = setInterval(() => void refreshSavingsBar(), SAVINGS_REFRESH_INTERVAL_MS)
 
   context.subscriptions.push(
