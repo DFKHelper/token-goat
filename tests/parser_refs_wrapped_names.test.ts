@@ -85,3 +85,28 @@ describe('a hostile callee wrapping', () => {
     expect(Array.isArray(names)).toBe(true)
   })
 })
+
+describe('a renamed destructuring of a dynamic import or require', () => {
+  it.each([
+    ['await import', 'const { registerSystemCommands: register } = await import("./x.js")'],
+    ['require', 'const { registerSystemCommands: register } = require("./x")'],
+    ['a default value', 'const { registerSystemCommands: register = fallback } = await import("./x.js")'],
+    ['a mixed pattern', 'const { first, registerSystemCommands: register, last } = await import("./x.js")'],
+  ])('records the exported name behind the local name with %s', async (_label, decl) => {
+    const names = await refNames('d.ts', ['declare const fallback: any, require: any', 'export async function driver() {', `  ${decl}`, '  register()', '}'])
+    expect(names).toContain('register')
+    expect(names).toContain('registerSystemCommands')
+  })
+
+  it('also names the exported name at a use written above the destructuring', async () => {
+    fs.writeFileSync(path.join(TMP, 'early.ts'), ['declare let early: () => void', 'export function useEarly() {', '  early()', '}', 'export async function load() {', '  const { earlyTarget: early } = await import("./x.js")', '}', ''].join('\n'))
+    const refs = (await parseFile(path.join(TMP, 'early.ts'))).refs
+    expect(refs.find((r) => r.name === 'earlyTarget' && r.line === 3)).toBeDefined()
+  })
+
+  it('leaves a destructuring of anything else alone', async () => {
+    const names = await refNames('e.ts', ['declare const obj: any, load: any', 'export function driver() {', '  const { pairedName: renamed } = obj', '  const { otherName: other } = load("./x")', '  renamed()', '  other()', '}'])
+    expect(names).not.toContain('pairedName')
+    expect(names).not.toContain('otherName')
+  })
+})

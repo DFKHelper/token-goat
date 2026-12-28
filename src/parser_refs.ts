@@ -735,6 +735,27 @@ function rubyIdentifierRole(node: TsNode): 'declare' | 'skip' | 'use' {
 /** Python scopes whose imports are local to them, so the file-level alias map never descends into a function or class body. */
 const PYTHON_IMPORT_BARRIERS = new Set(['function_definition', 'class_definition', 'decorated_definition', 'lambda'])
 
+/** The (local name, exported name) pairs a destructuring of a dynamic import or require renames: `const { registerSystemCommands: register } = await import(specifier)` gives ['register', 'registerSystemCommands']. Only a pattern whose value is such a call counts, so `const { a: b } = obj` is left alone; a shorthand member is not renamed and a nested pattern names no single binding. */
+function renamedImportPairs(declarator: TsNode): Array<[string, string]> {
+  const pattern = declarator.childForFieldName('name')
+  if (pattern === null || pattern.type !== 'object_pattern') return []
+  let value = declarator.childForFieldName('value')
+  while (value !== null && VALUE_WRAPPER_TYPES.has(value.type)) value = value.namedChildren.find((c) => c.type !== 'comment') ?? null
+  if (value === null || value.type !== 'call_expression') return []
+  const callee = value.childForFieldName('function')
+  if (callee === null || !(callee.type === 'import' || (callee.type === 'identifier' && callee.text === 'require'))) return []
+  const pairs: Array<[string, string]> = []
+  for (const member of pattern.namedChildren) {
+    if (member.type !== 'pair_pattern') continue
+    const key = member.childForFieldName('key')
+    let local = member.childForFieldName('value')
+    if (local?.type === 'assignment_pattern') local = local.childForFieldName('left')
+    if (key === null || local === null || local.type !== 'identifier' || key.type !== 'property_identifier' || key.text === local.text) continue
+    pairs.push([local.text, key.text])
+  }
+  return pairs
+}
+
 /** Local name -> imported name for every aliased import of a file: TS/JS `import { store as snapshotStore }` (top-level statements), Python `from m import store as s` (outside function and class bodies) and Rust `use m::store as s` (also inside a `{ }` list). Python `import m as n` needs nothing: `n.store()` already records `store`. A use of the local name is a reference to the imported symbol, which a row recorded under the local name alone never reaches. */
 function importAliases(root: TsNode, language: Language): Map<string, string> {
   const aliases = new Map<string, string>()
@@ -799,19 +820,18 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   // The noise list names bare builtins; a member call (`cache.set(k)`, `b.delete(k)`) is a call to someone's method, so only its one-character names are dropped.
   const recordName = (name: string, node: TsNode, member = false): void => {
     if (name.length <= 1 || (!member && noise.has(name))) return
-    const line = node.startPosition.row + 1
-    const context = stack.length > 0 ? (stack[stack.length - 1] ?? '') : ''
+    pushRow(name, node.startPosition.row + 1, node.startPosition.column, stack.length > 0 ? (stack[stack.length - 1] ?? '') : '')
+  }
+
+  const pushRow = (name: string, line: number, col: number, context: string): void => {
     const key = `${name}\0${line}\0${context}`
     if (seen.has(key)) return
     seen.add(key)
-    out.push({
-      filePath,
-      name,
-      line,
-      col: node.startPosition.column,
-      context,
-    })
+    out.push({ filePath, name, line, col, context })
   }
+
+  // Renamed destructurings of a dynamic import or require found while walking: a use that comes before its declaration in the text was recorded under the local name only, so the pass after the walk gives it the exported name too.
+  const lateAliases: Array<[string, string]> = []
 
   // An explicit list of nodes, not recursion, so a deep expression cannot overflow the call stack; a node's exit entry comes off after its last descendant, so scope pops keep the recursive order.
   type Pending = { node: TsNode; enclosing: string | null; rubyScoped: boolean } | { exit: true; enclosing: string | null; rubyScoped: boolean }
@@ -826,6 +846,14 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
       rubyScoped = RUBY_FRESH_SCOPES.has(node.type) || RUBY_BLOCK_SCOPES.has(node.type)
       if (rubyScoped) rubyScopes.push({ vars: new Set(), inherits: RUBY_BLOCK_SCOPES.has(node.type) })
       visitRubyBinding(node)
+    }
+
+    if (node.type === 'variable_declarator' && (language === 'typescript' || language === 'javascript')) {
+      for (const [local, imported] of renamedImportPairs(node)) {
+        if (aliases.has(local)) continue
+        aliases.set(local, imported)
+        lateAliases.push([local, imported])
+      }
     }
 
     if (callTypes.has(node.type)) {
@@ -867,6 +895,13 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
       if (item.rubyScoped) rubyScopes.pop()
       if (item.enclosing !== null && item.enclosing !== '') stack.pop()
     } else visit(item.node)
+  }
+  if (lateAliases.length > 0) {
+    const importedByLocal = new Map(lateAliases)
+    for (const row of out.slice()) {
+      const imported = importedByLocal.get(row.name)
+      if (imported !== undefined && imported.length > 1 && !noise.has(imported)) pushRow(imported, row.line, row.col, row.context)
+    }
   }
   return out
 }
