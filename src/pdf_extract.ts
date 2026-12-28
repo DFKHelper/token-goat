@@ -1,6 +1,8 @@
 /** PDF -> plain text extraction for `token-goat pdf-extract`, so a PDF's useful content reaches the model as text instead of forcing a full binary `Read` (which token-goat can't index or shrink). Uses `pdfjs-dist`'s legacy Node build directly (zero runtime dependencies, no native canvas binding) rather than the `pdf-parse` wrapper, whose v2 line pulls in `@napi-rs/canvas` purely for a rendering feature this project never needs. */
 
 import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import type * as pdfjsTypes from 'pdfjs-dist/legacy/build/pdf.mjs'
 
@@ -301,11 +303,85 @@ export function reconstructLayout(items: LayoutTextItem[], deadline: number): st
   return lines.join('\n')
 }
 
+/** The marker file that says a folder is pdfjs-dist's character-map folder. */
+const PDF_CMAP_MARKER = '78-EUC-H.bcmap'
+const PDF_CMAP_SEARCH_DEPTH = 12
+let pdfCMapUrlCache: string | null | undefined
+
+/** The folder of packed character maps that ships inside pdfjs-dist, as the path pdfjs reads each map from (forward slashes, trailing slash), or null when no install on the way up from `fromDir` holds one. A font that names a standard CJK map (90ms-RKSJ-H, UniJIS-UCS2-H) carries no copy of it, so without the folder its text comes out empty. Walks up from the running file rather than resolving the package, because the bundle lives in `dist/` and import.meta.resolve is absent under vitest; it checks `node_modules/pdfjs-dist` at each level (the repo, or the package's own nested install) and `pdfjs-dist` beside it when the level is itself a `node_modules` (a hoisted global install). Reads the disk only, never the network. */
+export function findPdfCMapUrl(fromDir: string, maxLevels = PDF_CMAP_SEARCH_DEPTH): string | null {
+  let dir = path.resolve(fromDir)
+  for (let depth = 0; depth < maxLevels; depth++) {
+    const candidates = [path.join(dir, 'node_modules', 'pdfjs-dist', 'cmaps')]
+    if (path.basename(dir) === 'node_modules') candidates.push(path.join(dir, 'pdfjs-dist', 'cmaps'))
+    for (const candidate of candidates) {
+      if (fs.existsSync(path.join(candidate, PDF_CMAP_MARKER))) return `${candidate.replaceAll(path.sep, '/')}/`
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+  return null
+}
+
+function pdfCMapOptions(): { cMapUrl?: string; cMapPacked?: boolean } {
+  if (pdfCMapUrlCache === undefined) pdfCMapUrlCache = findPdfCMapUrl(path.dirname(fileURLToPath(import.meta.url)))
+  return pdfCMapUrlCache === null ? {} : { cMapUrl: pdfCMapUrlCache, cMapPacked: true }
+}
+
+/** Bit 14 of a text field's /Ff (ISO 32000-1 Table 228): the value is a password. */
+const PDF_FIELD_PASSWORD_FLAG = 1 << 13
+
+interface PdfFieldAnnotation {
+  subtype?: unknown
+  fieldType?: unknown
+  fieldName?: unknown
+  fieldValue?: unknown
+  fieldFlags?: unknown
+  pushButton?: unknown
+}
+
+function formFieldValue(raw: unknown): string {
+  const parts = Array.isArray(raw) ? raw : [raw]
+  return parts.filter((part): part is string => typeof part === 'string').map((part) => part.replace(/\s+/g, ' ').trim()).filter((part) => part !== '').join(', ')
+}
+
+/** One page's filled-in form fields as `[form field] name: value` lines, in annotation order. A form's typed values live in the page's widget annotations and not in its content stream, so the page text of a filled form reads as the blank form. Left out: a password field (its value is a secret by the form's own flag), an empty field, a signature or push button, a check box or radio button that is off, and a repeat of a name and value already listed (a radio group has one widget per choice). Refuses past `budget` characters, as {@link readPageTextItems} does, because a field's value is as free in size as page text; a page whose annotations cannot be read at all is read as having no fields, as it was before this existed, but a refusal on the clock still stands. */
+export async function readPageFormFields(page: pdfjsTypes.PDFPageProxy, budget: number, deadline: number): Promise<string[]> {
+  let annotations: unknown[]
+  try {
+    annotations = (await raceDeadline(page.getAnnotations(), deadline)) as unknown[]
+  } catch (err) {
+    if (err instanceof PdfRefusedError) throw err
+    return []
+  }
+  const lines = new Set<string>()
+  let spent = 0
+  for (const entry of annotations) {
+    if (Date.now() > deadline) throw pdfWorkTookTooLong()
+    const annot = entry as PdfFieldAnnotation
+    if (annot === null || typeof annot !== 'object' || annot.subtype !== 'Widget') continue
+    if (annot.fieldType === 'Sig' || annot.pushButton === true) continue
+    if (annot.fieldType === 'Tx' && typeof annot.fieldFlags === 'number' && (annot.fieldFlags & PDF_FIELD_PASSWORD_FLAG) !== 0) continue
+    const rawValue = annot.fieldValue
+    if (typeof rawValue === 'string' && rawValue.length > budget) throw pdfTextBudgetExceeded()
+    const value = formFieldValue(rawValue)
+    if (value === '' || (annot.fieldType === 'Btn' && value === 'Off')) continue
+    const name = typeof annot.fieldName === 'string' ? annot.fieldName.replace(/\s+/g, ' ').trim() : ''
+    const line = `[form field] ${name === '' ? '(unnamed)' : name}: ${value}`
+    if (lines.has(line)) continue
+    spent += line.length + 1
+    if (spent > budget) throw pdfTextBudgetExceeded()
+    lines.add(line)
+  }
+  return [...lines]
+}
+
 /** Loads `data` as a pdfjs document, runs `fn` against it, and always destroys the loading task afterward -- centralizes the getDocument options and try/finally teardown shared by extractPdfText/extractPdfOutline/extractPdfMeta. Takes the pdfjs module rather than reaching for it, which is also how the teardown bound below is tested: a real document that refuses on the clock does not reliably leave `destroy()` unable to settle, so the only honest way to show the bound holds is to hand this a loading task that never settles. */
 export async function withPdfDocument<T>(pdfjs: PdfjsModule, data: Uint8Array, fn: (doc: pdfjsTypes.PDFDocumentProxy, deadline: number) => Promise<T>): Promise<T> {
   // The deadline is opened HERE rather than by each caller, for two reasons. One: loading is work too, and a caller that starts its clock after `loadingTask.promise` resolves has left the whole xref/catalog parse unbounded -- nothing downstream ever runs to notice. Two: every entry point that reads a document goes through this function, so a clock owned here cannot be the one a new command forgets, which is exactly how both pageHasText and pdf-outline shipped without one.
   const deadline = pdfWorkDeadline()
-  const loadingTask = pdfjs.getDocument({ data, useWorkerFetch: false, disableFontFace: true, verbosity: 0 })
+  const loadingTask = pdfjs.getDocument({ data, useWorkerFetch: false, disableFontFace: true, verbosity: 0, ...pdfCMapOptions() })
   try {
     return await fn(await raceDeadline(loadingTask.promise, deadline), deadline)
   } finally {
@@ -385,7 +461,9 @@ export async function extractPdfText(data: Uint8Array, pagesSpec?: string, layou
       const textItems = await readPageTextItems(page, MAX_PDF_TEXT_BYTES - spent, deadline)
       const pageText = layout ? reconstructLayout(textItems, deadline) : joinTextItems(textItems, '\n')
       spent += pageText.length
-      pages.push(pageText.trim())
+      const formLines = await readPageFormFields(page, MAX_PDF_TEXT_BYTES - spent, deadline)
+      spent += formLines.join('\n').length
+      pages.push((formLines.length === 0 ? pageText : `${pageText}\n${formLines.join('\n')}`).trim())
     }
 
     const text = pages.join('\n\n')
@@ -438,7 +516,9 @@ export async function locatePdfPages(
     for (; i <= end && matches.length < maxMatches; i++) {
       const page = await getPageWithinDeadline(doc, i, deadline)
       const textItems = await readPageTextItems(page, MAX_PDF_TEXT_BYTES, deadline)
-      const pageText = redactSecrets(joinTextItems(textItems, ' '), config).text
+      const itemsText = joinTextItems(textItems, ' ')
+      const formLines = await readPageFormFields(page, MAX_PDF_TEXT_BYTES - itemsText.length, deadline)
+      const pageText = redactSecrets(formLines.length === 0 ? itemsText : `${itemsText} ${formLines.join(' ')}`, config).text
       // Non-global regex: exec always starts at 0, so reusing `re` across pages carries no lastIndex state.
       const m = re.exec(pageText)
       if (m === null) continue

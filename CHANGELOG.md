@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `pdf-extract` and `pdf-locate` now print the value typed into each form field of a PDF as a `[form field] name: value` line after the page text, where a filled form read as blank; a password field, an empty field, a signature or push button, and a check box or radio button that is off are still left out, and the lines count toward the same output cap. Upgrading reindexes, because the extraction fingerprint changed.
+- `pdf-extract`, `pdf-locate` and `pdf-meta` now read Chinese, Japanese and Korean text set in a font that is not embedded and names a standard character map (such as `90ms-RKSJ-H`), using the maps that ship with the `pdfjs-dist` package, where such a page read as empty; a PDF is read as before when that folder is missing. Upgrading reindexes, because the extraction fingerprint changed.
 - `sqlite-query --json` now prints a blob cell as `<blob N bytes>`, the text the table form prints, where it printed one key per byte; every other cell prints as before.
 - `csv-query`, `xlsx-query`, `sqlite-query` and the other table commands now read your settings once per printed result instead of once per cell, and mask only the rows the output cap can keep, so a 1 MB CSV prints in under a second where it took 17 seconds; a changed settings file still counts at the next command, a secret in a row that prints is still masked, and rows past the cap are never printed (their cells show `[REDACTED:withheld]` and the row count stays right).
 
