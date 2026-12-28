@@ -884,7 +884,7 @@ export class YqFilter extends ToolFilter {
 const _CURL_VERBOSE_META_RE = /^[*>](\s|$)/
 const _CURL_STATUS_RE = /^<\s+HTTP\/[\d.]+\s+(\d{3})/
 const _CURL_USEFUL_HEADER_RE =
-  /^<\s+(content-type|location|content-length|www-authenticate|x-ratelimit):/i
+  /^<\s+(content-type|location|content-length|www-authenticate|retry-after|x-ratelimit(?:-[a-z]+)?):/i
 /** The two header lines curl prints once before its transfer meter. Nothing but curl produces them, so they are what licenses the row pattern below to run at all. */
 const _CURL_METER_HEADER_RE = /^\s+%\s+Total|^\s+Dload\s+Upload\s/
 /** One meter frame: four or five whitespace-separated numbers, optionally led by the carriage return curl uses to overwrite the previous frame in place. This shape is also every row of a whitespace-separated numeric table, which is why it is gated on the header above having already been seen. Ungated, `curl -s <numeric data>` had its entire body deleted and replaced with `[token-goat: dropped N progress lines]` -- total loss, under a note that was wrong about what it had dropped as well as that it had dropped anything. Captured curl output shows why the obvious tighter anchor does not work: the Time Total/Spent/Left columns are blank rather than `--:--:--`, so requiring a time triple would stop matching a real meter. Over-keeping when the header is missing is the correct direction here, since a leaked meter frame costs a few characters and a deleted body costs the answer. */
@@ -1317,10 +1317,15 @@ function ffprobeOutputIsStructured(argv: readonly string[]): boolean {
   return false
 }
 
+// Hash muxers write text; the names are those listed in https://ffmpeg.org/ffmpeg-formats.html
+const _FFMPEG_TEXT_FORMATS = new Set(['md5', 'crc', 'hash', 'framecrc', 'framemd5', 'framehash', 'streamhash'])
 // limit: other spellings of a pipe output (e.g. /dev/stdout) are not recognised revisit-when: a real run shows binary bytes in the output
 function ffmpegWritesPipe(argv: string[]): boolean {
   const last = argv[argv.length - 1] ?? ''
-  return last === '-' || last.startsWith('pipe:')
+  if (!(last === '-' || last.startsWith('pipe:'))) return false
+  const fmtAt = argv.lastIndexOf('-f')
+  const fmt = fmtAt >= 0 ? (argv[fmtAt + 1] ?? '').toLowerCase() : ''
+  return !_FFMPEG_TEXT_FORMATS.has(fmt)
 }
 
 export class FfmpegFilter extends ToolFilter {
@@ -1346,6 +1351,7 @@ export class FfmpegFilter extends ToolFilter {
     let droppedProgress = 0
     let lastProgress: string | null = null
     let inStreamMapping = false
+    let metaIndent = -1
 
     for (const line of lines) {
       const s = line.trimEnd()
@@ -1398,11 +1404,20 @@ export class FfmpegFilter extends ToolFilter {
       if (_FFMPEG_METADATA_SECTION_RE.test(s)) {
         droppedMeta++
         inStreamMapping = false
+        metaIndent = s.length - s.trimStart().length
         continue
       }
-      if (_FFMPEG_METADATA_KV_RE.test(s)) {
-        droppedMeta++
-        continue
+      // Key rows are metadata only below a "Metadata:" heading; the ebur128 summary has the same shape.
+      if (metaIndent >= 0) {
+        const indent = s.length - s.trimStart().length
+        if (s.trim() !== '' && indent > metaIndent) {
+          if (_FFMPEG_METADATA_KV_RE.test(s)) {
+            droppedMeta++
+            continue
+          }
+        } else {
+          metaIndent = -1
+        }
       }
       if (_FFMPEG_INPUT_OUTPUT_RE.test(s)) {
         kept.push(s)

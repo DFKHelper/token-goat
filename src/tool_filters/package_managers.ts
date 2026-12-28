@@ -107,6 +107,7 @@ const GEM_ERROR_RE = /^(?:ERROR:|Gem::|You don't have write permissions|gem:)/i
 // bundler noise
 const BUNDLER_USING_RE = /^Using\s+\S+\s+[\d.]+/
 const BUNDLER_FETCH_INSTALL_RE = /^(?:Fetching|Installing)\s+\S+\s+[\d.]+/
+const BUNDLER_WAS_RE = /^(?:Using|Fetching|Installing)\s.* \(was [^)]+\)/
 // composer noise
 const COMPOSER_INSTALL_RE = /^\s+- Installing \S+ \(/
 const COMPOSER_DOWNLOADING_RE = /^\s+- Downloading \S+ \(/
@@ -516,9 +517,11 @@ class UvFilter extends ToolFilter {
     const kept: string[] = []
     let downloads = 0
     let diffLines = 0
+    // limit: only the --dry-run spelling is recognised, not -n revisit-when: uv documents the short form
+    const dryRun = argv.includes('--dry-run')
     for (const line of lines) {
       if (UV_DOWNLOAD_RE.test(line)) { downloads += 1; continue }
-      if (UV_DIFF_LINE_RE.test(line)) { diffLines += 1; continue }
+      if (!dryRun && UV_DIFF_LINE_RE.test(line)) { diffLines += 1; continue }
       kept.push(line)
     }
     const notes: string[] = []
@@ -700,6 +703,8 @@ class GemFilter extends ToolFilter {
 const bundlerFilter = makePackageManagerFilter({
   name: 'bundler',
   binaries: ['bundle', 'bundler'],
+  // A row that names the version it replaces is an upgrade, which the caller reads for.
+  keepRe: BUNDLER_WAS_RE,
   dropRules: [
     {
       re: BUNDLER_USING_RE,
@@ -805,22 +810,29 @@ class NuGetFilter extends ToolFilter {
 // --------------------------------------------------------------------------- PubFilter (Dart/Flutter pub) — built via makePackageManagerFilter ---------------------------------------------------------------------------
 
 /** Compress `pub get` / `pub upgrade` / `pub publish` output. Faithful port of Python PubFilter. Uses the `makePackageManagerFilter` line-drop factory with a keepRe (PUB_KEEP_RE) so status/summary lines are preserved before the drop rules run. */
-const pubFilter = makePackageManagerFilter({
+const pubDownloadRule = { re: PUB_DOWNLOADING_RE, note: (n: number) => `collapsed ${n} download lines` }
+const pubConfig = {
   name: 'pub',
   binaries: ['pub'],
   subcommands: ['get', 'upgrade', 'publish', 'add', 'remove'],
   keepRe: PUB_KEEP_RE,
-  dropRules: [
-    {
-      re: PUB_PKG_LINE_RE,
-      note: (n) => `collapsed ${n} package lines`,
-    },
-    {
-      re: PUB_DOWNLOADING_RE,
-      note: (n) => `collapsed ${n} download lines`,
-    },
-  ],
+} as const
+const pubNormalFilter = makePackageManagerFilter({
+  ...pubConfig,
+  dropRules: [{ re: PUB_PKG_LINE_RE, note: (n) => `collapsed ${n} package lines` }, pubDownloadRule],
 })
+// A dry run exists to show which packages would change, so its package rows stay.
+const pubDryRunFilter = makePackageManagerFilter({ ...pubConfig, dropRules: [pubDownloadRule] })
+const pubFilter = new (class extends ToolFilter {
+  readonly name = pubNormalFilter.name
+  override readonly binaries = pubNormalFilter.binaries
+  override readonly subcommands = pubNormalFilter.subcommands
+
+  override compress(stdout: string, stderr: string, exitCode: number, argv: string[]): string {
+    const inner = argv.includes('--dry-run') ? pubDryRunFilter : pubNormalFilter
+    return inner.compress(stdout, stderr, exitCode, argv)
+  }
+})()
 
 // --------------------------------------------------------------------------- ConanFilter (C/C++ conan package manager) ---------------------------------------------------------------------------
 

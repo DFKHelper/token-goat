@@ -1262,7 +1262,7 @@ export const juliaFilter = makeLanguageFilter({
 const PWSH_VERBOSE_RE = /^VERBOSE:\s/i
 const PWSH_DEBUG_RE = /^DEBUG:\s/i
 const PWSH_WARNING_RE = /^WARNING:\s/i
-const PWSH_INSTALL_MODULE_RE = /^(?:Install-Module:|PackageManagement\\|Installing package)\s/i
+const PWSH_INSTALL_MODULE_RE = /^(?:PackageManagement\\|Installing package)\s/i
 const PWSH_PROGRESS_RECORD_RE =
   /^(?:Processing record\s+\d+\s+of\s+\d+|PROGRESS:\s+\d+%)/i
 
