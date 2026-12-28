@@ -119,6 +119,10 @@ describe('extractExportNames on TypeScript', () => {
     expect(names('const A = 1\nexport { type A, b as c, type d as e }\n')).toEqual(['A', 'c', 'e'])
   })
 
+  it('adds a quoted export name as written', () => {
+    expect(names("const x = 1\nexport { x as 'a-b', x as \"c-d\" }\n")).toEqual(["'a-b'", '"c-d"'])
+  })
+
   it('adds no name from an export written inside a template string', () => {
     expect(names('const s = `\nexport const ghost = 1\n`\nexport const real = 1\n')).toEqual(['real'])
   })

@@ -317,7 +317,9 @@ export function extractExportNames(text: string, ext: string): string[] {
     while ((m = starRe.exec(code)) !== null) push(m[1])
     while ((m = defaultRe.exec(code)) !== null) push(m[1])
     while ((m = namedRe.exec(code)) !== null) {
-      for (const part of (m[1] ?? '').split(',')) push(part.replace(/^\s*type\s+(?=[^\s,])/, ''))
+      // The list is read from the original text at the same offsets, since a quoted export name (`as "name"`) is blanked in `code`.
+      const listEnd = m.index + m[0].length - 1
+      for (const part of text.slice(listEnd - (m[1] ?? '').length, listEnd).split(',')) push(part.replace(/^\s*type\s+(?=[^\s,])/, ''))
     }
   } else if (e === '.py') {
     for (const line of lines) {
