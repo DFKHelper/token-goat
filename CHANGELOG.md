@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `docker compose logs` now keeps the first 20 error lines of a service it cuts to its last lines, in their order, and honours a `--tail` number the command gives (up to 200) instead of cutting to 10; `kubectl logs` keeps up to 20 error lines between the head and the tail of a long log and leaves up to 20 requests answered with a 5xx status out of the access-log fold, with the folded count saying how many were left out; a log of plain lines is cut as short as before, and the cut `kubectl describe` events and `kubectl diff` still keep only their last lines.
 - A `kubectl get` listing now keeps a row whose READY column shows fewer ready containers than wanted (for example `0/1` while the status reads Running), unless the row says Completed, and cuts each table of a multi-table listing with its own header; the note counts every not-ready row, at least 30 of them are shown, and a ratio in any other column (such as COMPLETIONS) is still not read as unhealthy.
 - `install` and the hook repair commands now read their own bundle through the same link-following lookup as every installer, so the check that refuses a git checkout as the hook entry names the real file when token-goat is started through a linked folder; a checkout run in place is still refused unless `--dev` is given, and a new guard test fails when any other source file reads `process.argv[1]` outside a short list with a reason each.
 

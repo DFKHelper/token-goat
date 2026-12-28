@@ -585,6 +585,19 @@ export function headTailCompress(lines: string[], head: number, tail: number, no
   )
 }
 
+/** {@link headTailCompress} that also keeps the first `maxErrors` lines of the cut middle that ERROR_SIGNAL_RE matches, in their order, between the head and the tail. A log is read to find its error line, and the middle is where it sits as often as at either end. The marker counts what was left out and says how many error lines came back; with no error line in the middle the output is the same as headTailCompress. */
+export function headTailKeepErrors(lines: string[], head: number, tail: number, noun = 'item', maxErrors = 20, plural = `${noun}s`): string {
+  const total = lines.length
+  if (total <= head + tail) return lines.join('\n')
+  const middle = lines.slice(head, total - tail)
+  const errors = middle.filter((l) => ERROR_SIGNAL_RE.test(l))
+  const keptErrors = errors.slice(0, maxErrors)
+  const elided = middle.length - keptErrors.length
+  const errorNote = keptErrors.length ? `; ${keptErrors.length} of ${countNoun(errors.length, 'error line')} from that part kept below` : ''
+  const marker = elided > 0 ? [`... [${countNoun(elided, `more ${noun}`, `more ${plural}`)} elided by token-goat${errorNote}]`] : []
+  return [...lines.slice(0, head), ...marker, ...keptErrors, ...lines.slice(total - tail)].join('\n')
+}
+
 /** Truncate a `--output table`/`kubectl get`-shaped result (header + N rows) to its first `maxRows` non-empty lines, appending an elision marker whose `hint` names the tool-specific flag(s) that actually narrow the row count. Shared by cloud_providers.ts's AWS table truncation and containers.ts's kubectl table truncation, which each used to carry their own copy of this exact loop -- one of those copies once carried a hint borrowed verbatim from the other tool (kubectl's `--selector`/`-l` shown to AWS CLI users, who have no such flag), with nothing structural preventing a hint from drifting onto the wrong tool's copy again. One shared implementation with a required, per-call-site `hint` argument makes that mismatch impossible to reintroduce silently. */
 export function truncateTableRows(text: string, maxRows: number, hint: string): string {
   // A listing of several resource kinds (`kubectl get pods,deployments`) is several tables split by blank lines, each with its own header; cutting them as one table would count the second header as a row and miss its READY column.

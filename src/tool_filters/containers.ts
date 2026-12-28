@@ -10,6 +10,7 @@ import {
   ERROR_SIGNAL_RE,
   TIMESTAMP_PREFIX_RE,
   headTailCompress,
+  headTailKeepErrors,
   pathName,
   pathStem,
   positionalArgs,
@@ -165,6 +166,19 @@ const _DC_PULLING_RE = /^Pulling\s+\S+\s+\(.*\)\s*\.\.\.\s*$/
 // Health-check retry lines
 const _DC_HEALTH_RE = /Container\s+\S+\s+(Waiting|health:\s+\w+|starting|unhealthy)/i
 
+const MAX_STREAM_TAIL = 200
+const MAX_STREAM_ERRORS = 20
+
+/** The line count of `--tail N`, `--tail=N` or `-n N` in a compose command, or null when absent or not a positive whole number (`all`). */
+function _composeTailArg(argv: string[]): number | null {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!
+    const value = a === '--tail' || a === '-n' ? argv[i + 1] : a.startsWith('--tail=') ? a.slice('--tail='.length) : undefined
+    if (value !== undefined && /^\d+$/.test(value) && Number(value) > 0) return Number(value)
+  }
+  return null
+}
+
 export class DockerComposeFilter extends ToolFilter {
   readonly name = 'docker-compose'
   // binaries declared for documentation; matches() below is the real gate
@@ -183,7 +197,7 @@ export class DockerComposeFilter extends ToolFilter {
     return false
   }
 
-  protected override compressBody(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
+  protected override compressBody(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
 
@@ -237,15 +251,23 @@ export class DockerComposeFilter extends ToolFilter {
 
     // Flush service log buffers — collapse services with >50 lines
     const STREAM_THRESHOLD = 50
-    const STREAM_TAIL = 10
+    // A `--tail N` the command gave is the length it asked to see, so it replaces the default tail, up to MAX_STREAM_TAIL.
+    const STREAM_TAIL = Math.min(_composeTailArg(argv) ?? 10, MAX_STREAM_TAIL)
     for (const svc of [...serviceLines.keys()].sort()) {
       const svcLines = serviceLines.get(svc)!
-      if (svcLines.length <= STREAM_THRESHOLD) {
+      if (svcLines.length <= Math.max(STREAM_THRESHOLD, STREAM_TAIL)) {
         kept.push(...svcLines)
       } else {
-        const extra = svcLines.length - STREAM_TAIL
-        kept.push(`[token-goat: ${extra} lines from ${svc} elided (showing last ${STREAM_TAIL})]`)
-        kept.push(...svcLines.slice(-STREAM_TAIL))
+        const tailLines = svcLines.slice(-STREAM_TAIL)
+        // The error lines of the cut part stay, first MAX_STREAM_ERRORS of them, in order; the message after the `|` is what is tested, so a service named `error-proxy` does not keep every line.
+        const errorLines = svcLines
+          .slice(0, svcLines.length - STREAM_TAIL)
+          .filter((l) => ERROR_SIGNAL_RE.test(_DC_SERVICE_LOG_RE.exec(l)?.groups?.['msg'] ?? l))
+          .slice(0, MAX_STREAM_ERRORS)
+        const extra = svcLines.length - STREAM_TAIL - errorLines.length
+        const errorNote = errorLines.length ? ` and ${countNoun(errorLines.length, 'error line')} from the cut part` : ''
+        kept.push(`[token-goat: ${extra} lines from ${svc} elided (showing last ${STREAM_TAIL}${errorNote})]`)
+        kept.push(...errorLines, ...tailLines)
       }
     }
 
@@ -468,7 +490,7 @@ export class KubectlFilter extends ToolFilter {
       if (text.includes('\n')) {
         const nonEmpty = text.split('\n').filter((l) => l.trim())
         if (nonEmpty.length > 50) {
-          text = headTailCompress(nonEmpty, 30, 20, 'log line')
+          text = headTailKeepErrors(nonEmpty, 30, 20, 'log line')
         } else {
           text = nonEmpty.join('\n')
         }
@@ -508,25 +530,26 @@ const _KUBECTL_POD_PREFIX_RE =
 
 function _collapseAccessLogs(lines: string[]): string[] {
   const ACCESS_THRESHOLD = 20
-  const accessLines: string[] = []
-  const otherLines: string[] = []
-  for (const line of lines) {
-    if (_KUBE_ACCESS_LOG_RE.test(line)) accessLines.push(line)
-    else otherLines.push(line)
-  }
-  if (accessLines.length <= ACCESS_THRESHOLD) return lines
+  // A request answered with a 5xx status is a failure the reader looks for, so the first MAX_KEPT_5XX of them stay out of the fold.
+  const MAX_KEPT_5XX = 20
+  if (lines.filter((l) => _KUBE_ACCESS_LOG_RE.test(l)).length <= ACCESS_THRESHOLD) return lines
+  const out: string[] = []
   const counts: Record<string, number> = {}
-  for (const line of accessLines) {
+  let folded = 0
+  let kept5xx = 0
+  for (const line of lines) {
     const m = _KUBE_ACCESS_LOG_RE.exec(line)
-    if (m) {
-      const status = m[1]!
-      const bucket = `${status[0]}xx`
-      counts[bucket] = (counts[bucket] ?? 0) + 1
-    }
+    if (!m) { out.push(line); continue }
+    const status = m[1]!
+    if (status.startsWith('5') && kept5xx < MAX_KEPT_5XX) { kept5xx++; out.push(line); continue }
+    const bucket = `${status[0]}xx`
+    counts[bucket] = (counts[bucket] ?? 0) + 1
+    folded++
   }
   const detail = Object.entries(counts).sort().map(([k, v]) => `${k}: ${v}`).join(', ')
-  const summary = `[token-goat: ${accessLines.length} HTTP access log lines collapsed (${detail})]`
-  return [...otherLines, summary]
+  const keptNote = kept5xx ? `; ${countNoun(kept5xx, 'request')} answered with a 5xx status kept above` : ''
+  out.push(`[token-goat: ${folded} HTTP access log lines collapsed (${detail})${keptNote}]`)
+  return out
 }
 
 function _collapseStackTraces(lines: string[]): string[] {
@@ -714,7 +737,7 @@ export class KubectlLogsFilter extends ToolFilter {
     // Step 5: hard head+tail cap
     let result: string
     if (nonEmpty.length > 200) {
-      result = headTailCompress(nonEmpty, 40, 40, 'log line')
+      result = headTailKeepErrors(nonEmpty, 40, 40, 'log line')
     } else {
       result = nonEmpty.join('\n')
     }
