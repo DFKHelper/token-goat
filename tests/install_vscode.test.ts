@@ -106,7 +106,9 @@ describe('VS Code uninstall leaves no residue, and never deletes a file it did n
       const vscodeDir = path.join(project, '.vscode')
       fs.mkdirSync(vscodeDir, { recursive: true })
       const mcpPath = path.join(vscodeDir, 'mcp.json')
-      fs.writeFileSync(mcpPath, JSON.stringify({ servers: { 'token-goat': { type: 'stdio', command: 'node', args: [path.join('anywhere', 'token-goat.mjs'), 'mcp-serve'] } } }))
+      const bundle = path.join(project, 'token-goat.mjs')
+      fs.writeFileSync(bundle, '')
+      fs.writeFileSync(mcpPath, JSON.stringify({ servers: { 'token-goat': { type: 'stdio', command: 'node', args: [bundle, 'mcp-serve'] } } }))
       expect(checkVscodeProjectMcp(project)).toBeNull()
     } finally {
       fs.rmSync(project, { recursive: true, force: true })

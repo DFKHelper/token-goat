@@ -38,6 +38,7 @@ import { LEGACY_SHIM_FILE } from './bridges/shim_common.js'
 import { vscodeHooksInstalled, vscodeUsesClaudeHooks } from './bridges/vscode_install.js'
 import { visualStudioProjectMcpPath, visualStudioSolutionVscodeMcpPath, visualStudioUserMcpPath } from './bridges/visualstudio_install.js'
 import { cursorMcpPath } from './bridges/cursor_install.js'
+import { jetbrainsProjectMcpPath, jetbrainsUserMcpPath } from './bridges/jetbrains_install.js'
 import { zedSettingsPath } from './bridges/zed_install.js'
 import { isAvailable as tsRefsAvailable, loadError as tsRefsLoadError } from './ts_compiler.js'
 import { isAvailable as embeddingModelAvailable, embeddingBackendLoadError } from './embeddings.js'
@@ -50,7 +51,7 @@ import { HOOK_PROBE_ENV, firstReceiptShownAt, patternCoverage, readUnmappedTools
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
 import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
-import { shimIsCurrent } from './cli_doctor_hooks.js'
+import { checkHarnessRewriteDue, shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
 import type { IntegrityCheckResult } from './db_integrity.js'
@@ -58,7 +59,7 @@ import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
 import type { DoctorResult } from './doctor_result.js'
 import { type ProcessInfo, checkMcpProcessHealth, readAllProcesses, readWindowsProcesses, checkWorkerRunning } from './cli_doctor_process.js'
 import { residentDoctorRows } from './stray_residents.js'
-import { checkGlobalMcpConfig, checkVscodeUserScopeHooks, checkVscodeClaudeHooks, checkClaudeHookEvents, checkClaudeHooksGone, checkVisualStudio, checkZed, checkCursor, checkStrayClaudeMdBlocks, checkVscodeProjectMcp, checkHermesIntegration } from './cli_doctor_platforms.js'
+import { checkGlobalMcpConfig, checkVscodeUserScopeHooks, checkVscodeClaudeHooks, checkClaudeHookEvents, checkClaudeHooksGone, checkVisualStudio, checkZed, checkCursor, checkJetbrains, checkStrayClaudeMdBlocks, checkVscodeProjectMcp, checkHermesIntegration } from './cli_doctor_platforms.js'
 import { checkInstructionGates, checkHarnessCacheEfficiency } from './cli_doctor_guidance.js'
 import { checkHarnessSessionStorage, checkAntivirusExclusionPosture, startWindowsDefenderExclusionQuery } from './cli_doctor_harness_perf.js'
 import { repairBlocker, runDoctorRepair } from './cli_doctor_repair.js'
@@ -1063,6 +1064,8 @@ function collectDoctorRows(
   for (const result of checkNativeHooks(path.join(actualDataDir, 'global.db'))) results.push(result)
   const codexShimResult = checkHookShim('Codex', codexHookScriptPath(), CODEX_HOOK_SCRIPT, 'token-goat install --codex', wiredCodexHookWords().flatMap((e) => e.words))
   if (codexShimResult) results.push(codexShimResult)
+  const harnessRewriteResult = checkHarnessRewriteDue()
+  if (harnessRewriteResult) results.push(harnessRewriteResult)
   const hermesResult = checkHermesIntegration()
   if (hermesResult) results.push(hermesResult)
   const vscodeHooksResult = checkVscodeClaudeHooks(
@@ -1081,6 +1084,8 @@ function collectDoctorRows(
   if (zedResult) results.push(zedResult)
   const cursorResult = checkCursor(cursorMcpPath(), claudeHooksInstalledAnyScope())
   if (cursorResult) results.push(cursorResult)
+  const jetbrainsResult = checkJetbrains([jetbrainsUserMcpPath(), jetbrainsProjectMcpPath(rootDir ?? process.cwd())])
+  if (jetbrainsResult) results.push(jetbrainsResult)
   const harnessCacheResult = checkHarnessCacheEfficiency(rootDir)
   if (harnessCacheResult) results.push(harnessCacheResult)
   const harnessSessionResult = checkHarnessSessionStorage()

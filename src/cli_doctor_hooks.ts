@@ -48,6 +48,8 @@ import { installAntigravity, isAntigravityRewriteDue } from './bridges/antigravi
 import { disableVscodeClaudeHooks, vscodeHooksInstalled, vscodeRunsTokenGoatClaudeHooks } from './bridges/vscode_install.js'
 import { VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT } from './cli_doctor_platforms.js'
 import { assertHookEntryAllowed } from './install_entry.js'
+import type { DoctorResult } from './doctor_result.js'
+import { fencedCommand } from './hint_suggestion_guard.js'
 import { HermesConfigParseError, hermesStatus, refreshHermesFiles } from './bridges/hermes_install.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 
@@ -139,6 +141,32 @@ function foreignProjectFileNotice(file: string): string {
 }
 
 /** Auto-repairs stale hook shims, missing hook events, or outdated hook invocations across all coding agent harnesses currently installed on this machine or in this project. */
+/** One warn row naming the harness hosts `repairHarnessHooks` would rewrite (Gemini, Qwen, Antigravity, opencode, OpenClaw, pi), by the same rewrite-due tests. Reads only; null when none is due. */
+export function checkHarnessRewriteDue(): DoctorResult | null {
+  const hosts: [string, () => boolean][] = [
+    ['Gemini CLI', () => isGeminiRewriteDue()],
+    ['Qwen Code', () => isQwenRewriteDue()],
+    ['opencode', () => isOpencodeRewriteDue()],
+    ['OpenClaw', () => isOpenclawRewriteDue()],
+    ['pi', () => isPiRewriteDue()],
+    ['pi (project)', () => isPiRewriteDue({ local: true })],
+    ['Antigravity CLI', () => isAntigravityRewriteDue()],
+  ]
+  const due = hosts.filter(([, test]) => {
+    try {
+      return test()
+    } catch {
+      return false
+    }
+  })
+  if (due.length === 0) return null
+  return {
+    name: 'Harness hooks',
+    status: 'warn',
+    message: `${due.map(([label]) => label).join(', ')} ${due.length === 1 ? 'has' : 'have'} token-goat wiring that no longer matches this install (a Node binary, bundle or hook entry is gone or missing); run ${fencedCommand('token-goat doctor --repair')} to rewrite it.`,
+  }
+}
+
 export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?: boolean } = {}): HarnessRepairResult {
   const repairs: string[] = []
   const errors: string[] = []

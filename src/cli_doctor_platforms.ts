@@ -5,7 +5,8 @@ import * as path from 'node:path'
 
 import { cursorManagedEntry } from './bridges/cursor_install.js'
 import { findStrayClaudeMdBlocks, type HookEventGaps } from './install.js'
-import { hasManagedServer, isResidueServersJson } from './bridges/mcp_servers_json.js'
+import { jetbrainsManagedEntry } from './bridges/jetbrains_install.js'
+import { isResidueServersJson, managedServerEntry } from './bridges/mcp_servers_json.js'
 import { visualStudioManagedEntry } from './bridges/visualstudio_install.js'
 import { zedManagedEntry } from './bridges/zed_install.js'
 import { HermesConfigParseError, hermesStatus, type HermesStatus } from './bridges/hermes_install.js'
@@ -256,9 +257,39 @@ export function checkZed(settingsPath: string): DoctorResult | null {
   }
 }
 
+/** The first of an MCP entry's Node binary and bundle that is gone from disk; a bare command name resolves through PATH, so it is not judged here. */
+function missingRunPath(entry: { command: string; bundlePath: string }): string | undefined {
+  if (path.isAbsolute(entry.command) && !fs.existsSync(entry.command)) return entry.command
+  if (entry.bundlePath !== '' && !fs.existsSync(entry.bundlePath)) return entry.bundlePath
+  return undefined
+}
+
+function mcpPathGoneRow(name: string, mcpPath: string, gone: string, installCommand: string): DoctorResult {
+  return {
+    name,
+    status: 'warn',
+    message: `the token-goat MCP entry in ${displaySafeText(mcpPath)} points at ${displaySafeText(gone)}, which no longer exists; run ${fencedCommand(installCommand)} again to rewrite it.`,
+  }
+}
+
+export function checkJetbrains(mcpPaths: readonly string[]): DoctorResult | null {
+  const found = dedupeByResolvedPath([...mcpPaths]).flatMap((mcpPath) => {
+    const entry = jetbrainsManagedEntry(mcpPath)
+    return entry === null ? [] : [{ mcpPath, entry }]
+  })
+  if (found.length === 0) return null
+  for (const { mcpPath, entry } of found) {
+    const gone = missingRunPath(entry)
+    if (gone !== undefined) return mcpPathGoneRow('JetBrains', mcpPath, gone, 'token-goat install --jetbrains')
+  }
+  return { name: 'JetBrains', status: 'ok', message: `MCP server registered in ${found.map((e) => displaySafeText(e.mcpPath)).join(', ')}.` }
+}
+
 export function checkCursor(mcpPath: string, claudeHooksInstalled: boolean): DoctorResult | null {
   const entry = cursorManagedEntry(mcpPath)
   if (entry === null) return null
+  const gone = missingRunPath(entry)
+  if (gone !== undefined) return mcpPathGoneRow('Cursor', mcpPath, gone, 'token-goat install --cursor')
   return {
     name: 'Cursor',
     status: 'ok',
@@ -287,7 +318,11 @@ export function checkVscodeProjectMcp(projectRoot: string = process.cwd()): Doct
   const mcpPath = path.join(path.resolve(projectRoot), '.vscode', 'mcp.json')
   if (!fs.existsSync(mcpPath)) return null
   // A file token-goat itself wrote is not residue: `install --vscode -p` puts the managed server here, and checkVisualStudio already reports that same file as healthy. Warning "deprecated" on a healthy install would tell the user to delete a file their own install created.
-  if (hasManagedServer(mcpPath, 'VS Code')) return null
+  const managed = managedServerEntry(mcpPath, 'VS Code')
+  if (managed !== null) {
+    const gone = missingRunPath({ command: typeof managed['command'] === 'string' ? managed['command'] : '', bundlePath: (managed['args'] as string[])[0] ?? '' })
+    return gone === undefined ? null : mcpPathGoneRow('VS Code project MCP', mcpPath, gone, 'token-goat install --vscode -p')
+  }
   try {
     const content = fs.readFileSync(mcpPath, 'utf8')
     if (isResidueServersJson(content)) {
