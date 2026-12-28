@@ -254,7 +254,8 @@ export function serializeOutput(
       if (EVENTS_WITH_RAW_STDOUT_CONTEXT.has(eventName) && harness === 'claudecode') {
         return output.context
       }
-      if (EVENTS_WITHOUT_ADDITIONAL_CONTEXT.has(eventName)) {
+      // Qwen Code reads hookSpecificOutput.additionalContext at PreCompact and nothing from a top-level systemMessage there (QwenLM/qwen-code docs/users/features/hooks.md, not captured on a running Qwen here), so it takes the shape below.
+      if (EVENTS_WITHOUT_ADDITIONAL_CONTEXT.has(eventName) && !(harness === 'qwen' && eventName === 'pre_compact')) {
         return JSON.stringify({ systemMessage: output.context })
       }
       // Claude Code caps additionalContext at 10,000 characters and moves anything longer to a file behind a 2,000-character preview (https://code.claude.com/docs/en/hooks), so a shrunk image sent here reached the model as base64 text while the Read loaded the original. preReadImageHandler rewrites the Read's path instead; this keeps any other route from shipping the payload.
