@@ -50,7 +50,7 @@ const CALL_TYPES_BY_LANG: ReadonlyMap<Language, ReadonlySet<string>> = new Map([
   ['typescript', new Set(['call_expression', 'new_expression', 'jsx_self_closing_element', 'jsx_opening_element'])],
   ['javascript', new Set(['call_expression', 'new_expression', 'jsx_self_closing_element', 'jsx_opening_element'])],
   ['python', new Set(['call'])],
-  ['go', new Set(['call_expression'])],
+  ['go', new Set(['call_expression', 'type_conversion_expression'])],
   ['rust', new Set(['call_expression', 'macro_invocation'])],
   ['java', new Set(['method_invocation', 'object_creation_expression'])],
   ['c', new Set(['call_expression'])],
@@ -319,6 +319,47 @@ function cppCalleeName(node: TsNode): string | null {
   }
 }
 
+/** The callee a call's `function` position names once the wrappers that only change a value's type or grouping are peeled: `name!()`, `(name as T)()`, `(name satisfies T)()`, `(name)()`, `(0, mod.name)()` in TypeScript/JavaScript, and a Go generic instantiation `name[T](x)` (an `index_expression` whose operand is the callee). A loop, not recursion, so a deeply wrapped callee costs a walk and no stack. */
+function unwrapCallee(node: TsNode | null, language: Language): TsNode | null {
+  let current = node
+  while (current !== null) {
+    const kids = current.namedChildren.filter((c) => c.type !== 'comment')
+    let next: TsNode | undefined
+    switch (current.type) {
+      case 'parenthesized_expression':
+        if (language === 'typescript' || language === 'javascript' || language === 'go') next = kids[0]
+        break
+      case 'non_null_expression':
+      case 'as_expression':
+      case 'satisfies_expression':
+      case 'instantiation_expression':
+        if (language === 'typescript' || language === 'javascript') next = kids[0]
+        break
+      case 'sequence_expression':
+      case 'type_assertion':
+        if (language === 'typescript' || language === 'javascript') next = kids[kids.length - 1]
+        break
+      case 'index_expression':
+        if (language === 'go') next = current.childForFieldName('operand') ?? undefined
+        break
+    }
+    if (next === undefined) return current
+    current = next
+  }
+  return current
+}
+
+/** The name before the type arguments of a Go conversion to a generic type (`name[T](x)`, `pkg.Name[T](x)`), or null for a conversion to any other type. */
+function goGenericConversionName(call: TsNode): string | null {
+  const type = call.childForFieldName('type')
+  if (type === null || type.type !== 'generic_type') return null
+  const head = type.childForFieldName('type')
+  if (head === null) return null
+  if (head.type === 'type_identifier') return head.text
+  if (head.type === 'qualified_type') return head.childForFieldName('name')?.text ?? null
+  return null
+}
+
 function calleeName(call: TsNode, language: Language): string | null {
   switch (language) {
     case 'typescript':
@@ -333,13 +374,13 @@ function calleeName(call: TsNode, language: Language): string | null {
         return null
       }
       if (call.type === 'new_expression') {
-        const c = call.childForFieldName('constructor')
+        const c = unwrapCallee(call.childForFieldName('constructor'), language)
         if (c === null) return null
         if (c.type === 'identifier') return c.text
         if (c.type === 'member_expression') return c.childForFieldName('property')?.text ?? null
         return null
       }
-      const fn = call.childForFieldName('function')
+      const fn = unwrapCallee(call.childForFieldName('function'), language)
       if (fn === null) return null
       if (fn.type === 'identifier') return fn.text
       if (fn.type === 'member_expression') return fn.childForFieldName('property')?.text ?? null
@@ -353,7 +394,9 @@ function calleeName(call: TsNode, language: Language): string | null {
       return null
     }
     case 'go': {
-      const fn = call.childForFieldName('function')
+      // `name[T](x)` with a single argument is, to the grammar, a conversion of the generic type `name[T]`; it is also the one-argument call of a generic function, which the two are indistinguishable from without types. A conversion to any other type (`[]T(x)`, `int(x)`) names no callee.
+      if (call.type === 'type_conversion_expression') return goGenericConversionName(call)
+      const fn = unwrapCallee(call.childForFieldName('function'), language)
       if (fn === null) return null
       if (fn.type === 'identifier') return fn.text
       if (fn.type === 'selector_expression') return fn.childForFieldName('field')?.text ?? null
@@ -432,13 +475,14 @@ function isMemberCall(call: TsNode, language: Language): boolean {
   switch (language) {
     case 'typescript':
     case 'javascript': {
-      const target = call.type === 'new_expression' ? call.childForFieldName('constructor') : call.type.startsWith('jsx_') ? call.childForFieldName('name') : call.childForFieldName('function')
+      const target = call.type === 'new_expression' ? unwrapCallee(call.childForFieldName('constructor'), language) : call.type.startsWith('jsx_') ? call.childForFieldName('name') : unwrapCallee(call.childForFieldName('function'), language)
       return target?.type === 'member_expression'
     }
     case 'python':
       return call.childForFieldName('function')?.type === 'attribute'
     case 'go':
-      return call.childForFieldName('function')?.type === 'selector_expression'
+      if (call.type === 'type_conversion_expression') return call.childForFieldName('type')?.childForFieldName('type')?.type === 'qualified_type'
+      return unwrapCallee(call.childForFieldName('function'), language)?.type === 'selector_expression'
     case 'rust': {
       let fn = call.childForFieldName('function')
       if (fn?.type === 'generic_function') fn = fn.childForFieldName('function')
