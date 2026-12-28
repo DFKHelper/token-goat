@@ -52,6 +52,8 @@ import type { Grammar, TsNode, TsParser, TsParserCtor } from './parser_ts_types.
 export type { Grammar, TsNode, TsParser, TsParserCtor, TsPoint, TsTree } from './parser_ts_types.js'
 
 import {
+  type BlankedCpp,
+  blankCppMacros,
   extractCppSymbols,
   extractGoSymbols,
   extractJavaSymbols,
@@ -207,15 +209,41 @@ function isCppHeader(lang: Language, filePath: string | undefined, content: stri
   )
 }
 
-// ERROR nodes in a tree, counted iteratively so a deep tree cannot overflow the stack. limit: ERROR nodes only, a MISSING node is not counted (TsNode does not expose it) revisit-when: a header's C++ tree differs from its C tree only in MISSING nodes.
-function countErrorNodes(root: TsNode): number {
-  let count = 0
+// Error sites in a tree, found iteratively so a deep tree cannot overflow the stack: an ERROR node, or a node with an error inside it and no named child that holds it (a MISSING token sits there). A tree whose only fault is a MISSING token still counts one.
+function errorSites(root: TsNode): TsNode[] {
+  const sites: TsNode[] = []
   const stack: TsNode[] = [root]
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    if (node.type === 'ERROR') count++
-    for (const child of node.namedChildren) stack.push(child)
+    if (!(node.hasError ?? node.type === 'ERROR')) continue
+    let inner = false
+    for (const child of node.namedChildren) {
+      if (child.hasError ?? child.type === 'ERROR') {
+        inner = true
+        stack.push(child)
+      }
+    }
+    if (node.type === 'ERROR' || !inner) sites.push(node)
   }
-  return count
+  return sites
+}
+
+function countErrorNodes(root: TsNode): number {
+  return errorSites(root).length
+}
+
+// Symbols the C/C++ tree lost inside a blanked else branch: those the first tree read without error, kept when the kept tree has no symbol of the same name and line.
+function elseBranchSymbols(firstRoot: TsNode, kept: SymbolEntry[], blanked: BlankedCpp, filePath: string, content: string): SymbolEntry[] {
+  if (blanked.elseLines.length === 0) return []
+  const bad = errorSites(firstRoot).map((n) => [n.startPosition.row + 1, n.endPosition.row + 1] as const)
+  const have = new Set(kept.map((x) => x.name + '@' + x.lineStart))
+  const out: SymbolEntry[] = []
+  for (const sym of extractCppSymbols(firstRoot, filePath, content.split(/\r?\n/), content)) {
+    if (have.has(sym.name + '@' + sym.lineStart)) continue
+    if (!blanked.elseLines.some(([lo, hi]) => sym.lineStart >= lo && sym.lineStart <= hi)) continue
+    if (bad.some(([lo, hi]) => sym.lineStart <= hi && sym.lineEnd >= lo)) continue
+    out.push(sym)
+  }
+  return out
 }
 
 /** Hard ceiling on the source text stored in `symbols.body`, in characters. `symbols.body` is written once per symbol and mirrored again into the `symbols_fts` full-text index, so an extractor that emits an oversized body costs roughly double on disk and is tokenized by FTS on every reindex. Any extractor bug that makes body size scale with *file* size rather than with *symbol* size therefore inflates the index quadratically, which is what {@link extractJsonSymbols} used to do for minified JSON (see the comment there). A DB bloated that way makes a reindex of the affected file long enough to hold SQLite's single writer lock past db.ts's 15s `busy_timeout`, which surfaces to a concurrent writer (worker daemon vs. CLI/hook) as "database is locked", and stalls `token-goat index` while FTS re-tokenizes gigabytes of duplicated text. This cap is enforced at the single write path ({@link writeParseResult}) rather than in each extractor, so it bounds every current and future language extractor, not just the one that regressed. 128 KB is far above any realistic single function/class body (~32k tokens) while still bounding the pathological case. */
@@ -471,6 +499,7 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
     }
     parser = parserFor(grammar)
     let root = parser.parse(content).rootNode
+    let usedGrammar: Grammar = grammar
     // A header that passed the C++ test may still be C that the cpp grammar cannot read: parse it with the C grammar as well, only after an error so a clean file is parsed once, and keep the tree with fewer errors (C++ on a tie).
     if (cppHeader) {
       const cppErrors = countErrorNodes(root)
@@ -478,8 +507,22 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
         const cGrammar = loadGrammar('c', filePath)
         if (cGrammar !== null) {
           const cRoot = parserFor(cGrammar).parse(content).rootNode
-          if (countErrorNodes(cRoot) < cppErrors) root = cRoot
+          if (countErrorNodes(cRoot) < cppErrors) {
+            root = cRoot
+            usedGrammar = cGrammar
+          }
         }
+      }
+    }
+    // C and C++ text with an error left is parsed once more with macros and conditional lines blanked (same length, same line breaks); the tree with fewer errors wins, the first on a tie. Names, lines and bodies still come from the original text. A header is parsed at most three times in all, any other C or C++ file at most twice.
+    let blanked: BlankedCpp | null = null
+    const firstRoot = root
+    if ((language === 'c' || language === 'cpp') && (root.hasError ?? countErrorNodes(root) > 0)) {
+      blanked = blankCppMacros(content)
+      if (blanked !== null) {
+        const second = parserFor(usedGrammar).parse(blanked.text).rootNode
+        if (countErrorNodes(second) < countErrorNodes(root)) root = second
+        else blanked = null
       }
     }
     let symbols: SymbolEntry[]
@@ -494,7 +537,11 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
     } else if (language === 'java') {
       symbols = extractJavaSymbols(root, filePath, content.split(/\r?\n/))
     } else if (language === 'cpp' || language === 'c') {
-      symbols = extractCppSymbols(root, filePath, content.split(/\r?\n/))
+      symbols = extractCppSymbols(root, filePath, content.split(/\r?\n/), content)
+      if (blanked !== null && root !== firstRoot) {
+        const extra = elseBranchSymbols(firstRoot, symbols, blanked, filePath, content)
+        if (extra.length > 0) symbols = [...symbols, ...extra].sort((x, y) => x.lineStart - y.lineStart)
+      }
     } else {
       symbols = extractTsJsSymbols(root, filePath, content.split(/\r?\n/))
     }

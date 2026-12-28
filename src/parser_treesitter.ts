@@ -148,6 +148,7 @@ function makeSymbol(
   node: TsNode,
   lines?: readonly string[],
   style?: DocCommentStyle,
+  original?: string,
 ): SymbolEntry {
   const ranged = widenToDeclaration(node)
   const lineStart = ranged.startPosition.row + 1
@@ -157,7 +158,8 @@ function makeSymbol(
     kind,
     lineStart,
     lineEnd: ranged.endPosition.row + 1,
-    body: ranged.text,
+    // A tree read from a blanked copy of the file cuts its body from the original text at the same offsets.
+    body: original !== undefined && ranged.startIndex !== undefined && ranged.endIndex !== undefined ? original.slice(ranged.startIndex, ranged.endIndex) : ranged.text,
     docstring:
       lines !== undefined && style !== undefined ? precedingDocComment(lines, lineStart, style) : '',
       parent: '',
@@ -986,6 +988,7 @@ function extractSimpleSymbols(
   style: DocCommentStyle,
   nameFor: (node: TsNode) => string | readonly string[] | null = nodeName,
   parentFor?: (node: TsNode) => string,
+  original?: string,
 ): SymbolEntry[] {
   const out: SymbolEntry[] = []
 
@@ -998,7 +1001,7 @@ function extractSimpleSymbols(
       const elideBodies = names.length > 1 && fanOutElidesBodies(names.length, widenToDeclaration(node).text.length)
       for (const name of names) {
         if (name !== null && name !== '') {
-          const made = makeSymbol(filePath, name, kind, node, lines, style)
+          const made = makeSymbol(filePath, name, kind, node, lines, style, original)
           const sym = elideBodies ? { ...made, body: '' } : made
           const parent = parentFor === undefined ? '' : parentFor(node)
           out.push(parent !== '' ? { ...sym, parent } : sym)
@@ -1052,7 +1055,7 @@ const CPP_KIND_BY_TYPE: ReadonlyMap<string, string> = new Map([
   ['declaration', 'function'],
 ])
 
-export function extractCppSymbols(root: TsNode, filePath: string, lines: readonly string[]): SymbolEntry[] {
+export function extractCppSymbols(root: TsNode, filePath: string, lines: readonly string[], original?: string): SymbolEntry[] {
   // C/C++ function and typedef-alias names live in a nested `declarator` chain, not a `name` field, so descend it; other specifiers (class/struct/enum/union) do expose a `name` field.
   return extractSimpleSymbols(
     root,
@@ -1071,7 +1074,230 @@ export function extractCppSymbols(root: TsNode, filePath: string, lines: readonl
               ? null
               : nodeName(node),
     cMethodParent,
+    original,
   )
+}
+
+/** A copy of a C or C++ file's text with macro noise blanked, plus the 1-based inclusive line ranges blanked as `#else` branches. */
+export interface BlankedCpp {
+  readonly text: string
+  readonly elseLines: readonly (readonly [number, number])[]
+}
+
+const CPP_CALLING_WORDS: ReadonlySet<string> = new Set(['WINAPI', 'WINBASEAPI', 'CALLBACK', 'APIENTRY'])
+const CPP_EXPORT_SUFFIXES: readonly string[] = ['_EXTERN', '_EXPORT', '_API']
+// Double-underscore words the C and C++ grammars read themselves; any other lowercase one between two words (`static int __init foo(void)`) is a kernel macro.
+const DUNDER_KEPT: ReadonlySet<string> = new Set([
+  '__attribute__', '__declspec', '__asm', '__asm__', '__inline', '__inline__', '__forceinline', '__restrict', '__restrict__', '__extension__',
+  '__volatile', '__volatile__', '__const', '__const__', '__signed__', '__typeof', '__typeof__', '__cdecl', '__stdcall', '__fastcall', '__thiscall',
+  '__vectorcall', '__clrcall', '__int64', '__int128', '__alignof', '__alignof__', '__thread', '__w64', '__ptr32', '__ptr64', '__unaligned', '__based',
+  '__noreturn', '__func__', '__try', '__except', '__finally', '__leave',
+])
+
+const isWordStart = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+const isWordChar = (c: number): boolean => isWordStart(c) || (c >= 48 && c <= 57)
+const isUpperWord = (w: string): boolean => /^[A-Z][A-Z0-9_]*$/.test(w)
+
+/** Blank, in one linear pass, the lines and words that a C or C++ grammar cannot read, keeping every offset and line break: conditional directive lines and the branches after an `#else` or `#elif`; export and calling-convention words; a capital-letter word between `class`, `struct` or `enum` and the name; a line inside a struct, class or union body that is one capital-letter word or a call of one; and a kernel-style `__word` between two words. `null` when nothing was blanked. Linear: the index only moves forward, and every look-ahead stops at the next token. */
+export function blankCppMacros(text: string): BlankedCpp | null {
+  const n = text.length
+  const ranges: [number, number][] = []
+  const elseRanges: [number, number][] = []
+  const conds: boolean[] = []
+  const braces: boolean[] = []
+  let elseCount = 0
+  let elseStart = 0
+  let atLineStart = true
+  let pendingAgg = false
+  let prevWord = ''
+  let lastSig = 0 // char code of the last significant character; 97 stands for the end of a word
+  let i = 0
+  const eolFrom = (from: number): number => {
+    const e = text.indexOf('\n', from)
+    return e < 0 ? n : e
+  }
+  const endsWithBackslash = (eol: number): boolean => {
+    const p = eol > 0 && text.charCodeAt(eol - 1) === 13 ? eol - 2 : eol - 1
+    return p >= 0 && text.charCodeAt(p) === 92
+  }
+  const skipBlank = (from: number): number => {
+    let k = from
+    while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9 || text.charCodeAt(k) === 10 || text.charCodeAt(k) === 13)) k++
+    return k
+  }
+  const wordEnd = (from: number): number => {
+    let k = from
+    while (k < n && isWordChar(text.charCodeAt(k))) k++
+    return k
+  }
+  while (i < n) {
+    const c = text.charCodeAt(i)
+    if (c === 10) {
+      atLineStart = true
+      i++
+      continue
+    }
+    if (c === 32 || c === 9 || c === 13 || c === 12 || c === 11) {
+      i++
+      continue
+    }
+    const wasLineStart = atLineStart
+    atLineStart = false
+    if (c === 35 && wasLineStart) {
+      // A directive, with its backslash-continued lines.
+      let e = eolFrom(i)
+      while (e < n && endsWithBackslash(e)) e = eolFrom(e + 1)
+      const w0 = skipBlank(i + 1)
+      const word = text.slice(w0, wordEnd(w0))
+      if (word === 'if' || word === 'ifdef' || word === 'ifndef') {
+        conds.push(false)
+        if (elseCount === 0) ranges.push([i, e])
+      } else if (word === 'else' || word === 'elif' || word === 'elifdef' || word === 'elifndef') {
+        if (conds.length > 0 && conds[conds.length - 1] === false) {
+          conds[conds.length - 1] = true
+          if (elseCount++ === 0) elseStart = i
+        } else if (elseCount === 0) ranges.push([i, e])
+      } else if (word === 'endif') {
+        const wasElse = conds.pop()
+        if (wasElse === true) {
+          if (--elseCount === 0) elseRanges.push([elseStart, e])
+        } else if (elseCount === 0) ranges.push([i, e])
+      }
+      i = e
+      continue
+    }
+    if (elseCount > 0) {
+      // Inside a branch that is blanked: only the directives that close it matter.
+      i = eolFrom(i)
+      continue
+    }
+    if (c === 47) {
+      const d = text.charCodeAt(i + 1)
+      if (d === 47) {
+        i = eolFrom(i)
+        continue
+      }
+      if (d === 42) {
+        const close = text.indexOf('*/', i + 2)
+        i = close < 0 ? n : close + 2
+        continue
+      }
+      lastSig = c
+      i++
+      continue
+    }
+    if (c === 34 || c === 39) {
+      let j = i + 1
+      while (j < n) {
+        const e = text.charCodeAt(j)
+        if (e === 92) j += 2
+        else if (e === c) {
+          j++
+          break
+        } else if (e === 10) break
+        else j++
+      }
+      i = Math.min(j, n)
+      lastSig = c
+      continue
+    }
+    if (isWordStart(c)) {
+      const j = wordEnd(i)
+      const word = text.slice(i, j)
+      const next = skipBlank(j)
+      const nextCode = next < n ? text.charCodeAt(next) : 0
+      if (word === 'class' || word === 'struct' || word === 'union' || word === 'enum') {
+        // `enum class Color {` is an enum body, not a class body.
+        if (word !== 'enum' && prevWord !== 'enum') pendingAgg = true
+        // `class V8_EXPORT BigInt : public Numeric {`: the capital-letter word before the name.
+        if (isWordStart(nextCode)) {
+          const k2 = wordEnd(next)
+          const w1 = text.slice(next, k2)
+          const after = skipBlank(k2)
+          if (isUpperWord(w1) && isWordStart(after < n ? text.charCodeAt(after) : 0)) {
+            const k3 = wordEnd(after)
+            const tail = skipBlank(k3)
+            const t = tail < n ? text.charCodeAt(tail) : 0
+            if (text.slice(after, k3) !== 'final' && (t === 123 || t === 58 || text.startsWith('final', tail))) {
+              ranges.push([next, k2])
+              i = k2
+              prevWord = word
+              lastSig = 97
+              continue
+            }
+          }
+        }
+      } else if ((CPP_CALLING_WORDS.has(word) || (isUpperWord(word) && CPP_EXPORT_SUFFIXES.some((s) => word.endsWith(s)))) && nextCode !== 40) {
+        ranges.push([i, j])
+      } else if (braces.length > 0 && braces[braces.length - 1] === true && wasLineStart && word.length > 1 && isUpperWord(word)) {
+        // A line inside a struct or class body that is one capital-letter word, or a call of one: `UV_REQ_FIELDS`, `Q_PROPERTY(int a READ a)`.
+        let k = j
+        while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++
+        let end = -1
+        if (k >= n || text.charCodeAt(k) === 10 || text.charCodeAt(k) === 13) end = j
+        else if (text.charCodeAt(k) === 40) {
+          let depth = 0
+          let m = k
+          for (; m < n; m++) {
+            const e = text.charCodeAt(m)
+            if (e === 10) break
+            if (e === 40) depth++
+            else if (e === 41 && --depth === 0) break
+          }
+          if (m < n && text.charCodeAt(m) === 41) {
+            let t = m + 1
+            while (t < n && (text.charCodeAt(t) === 32 || text.charCodeAt(t) === 9)) t++
+            if (t >= n || text.charCodeAt(t) === 10 || text.charCodeAt(t) === 13) end = m + 1
+          }
+        }
+        if (end >= 0) {
+          ranges.push([i, end])
+          i = end
+          continue
+        }
+      } else if (word.charCodeAt(0) === 95 && word.charCodeAt(1) === 95 && /^__[a-z][a-z0-9_]*$/.test(word) && !DUNDER_KEPT.has(word) && !word.startsWith('__builtin') && !word.startsWith('__has_') && (lastSig === 97 || lastSig === 42) && isWordStart(nextCode)) {
+        ranges.push([i, j])
+      }
+      prevWord = word
+      lastSig = 97
+      i = j
+      continue
+    }
+    if (c === 123) {
+      braces.push(pendingAgg)
+      pendingAgg = false
+    } else if (c === 125) braces.pop()
+    else if (c === 59 || c === 40 || c === 41 || c === 61) pendingAgg = false
+    lastSig = c
+    i++
+  }
+  if (elseCount > 0) elseRanges.push([elseStart, n])
+  const all = [...ranges, ...elseRanges].sort((a, b) => a[0] - b[0])
+  if (all.length === 0) return null
+  const out: string[] = []
+  let keep = 0
+  for (const [s, e] of all) {
+    if (s < keep) continue
+    out.push(text.slice(keep, s), text.slice(s, e).replace(/[^\r\n]/g, ' '))
+    keep = e
+  }
+  out.push(text.slice(keep))
+  // The else ranges as line numbers, found in one forward walk over the line breaks.
+  const elseLines: [number, number][] = []
+  let line = 1
+  let at = 0
+  const lineOf = (offset: number): number => {
+    for (let p = text.indexOf('\n', at); p >= 0 && p < offset; p = text.indexOf('\n', at)) {
+      line++
+      at = p + 1
+    }
+    return line
+  }
+  for (const [s, e] of elseRanges) {
+    const first = lineOf(s)
+    elseLines.push([first, lineOf(Math.max(s, e - 1))])
+  }
+  return { text: out.join(''), elseLines }
 }
 
 // A struct/class/union/enum specifier names a definition only when it carries a body. Without one it is a forward declaration (`class Engine;`) or a use of the type (`struct list *next;`, a parameter, a cast), and indexing those buried the one real definition under a symbol per mention.
