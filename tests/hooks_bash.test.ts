@@ -127,6 +127,20 @@ afterEach(() => {
   clearModuleCaches()
 })
 
+/** The pre hook with compression off, so a repeated command gets its recall hint: with it on, the repeat is wrapped instead and the hint is what remains only for a run that cannot be wrapped. */
+function preBashRecall(event: HookEvent): HookOutput {
+  const prev = process.env['TOKEN_GOAT_BASH_COMPRESS']
+  process.env['TOKEN_GOAT_BASH_COMPRESS'] = '0'
+  invalidateConfigCache()
+  try {
+    return preBashHandler(event)
+  } finally {
+    if (prev === undefined) delete process.env['TOKEN_GOAT_BASH_COMPRESS']
+    else process.env['TOKEN_GOAT_BASH_COMPRESS'] = prev
+    invalidateConfigCache()
+  }
+}
+
 describe('postBashHandler', () => {
   beforeEach(() => {
     clearModuleCaches()
@@ -365,7 +379,7 @@ describe('postBashHandler', () => {
       // Post side: store the output
       await postBashHandler(makePostBashEvent('cd C:/Projects/wellsent && npx tsc --noEmit', bigOutput))
       // Pre side: second run should get a recall hint
-      const result = preBashHandler(makeBashEvent('cd C:/Projects/wellsent && npx tsc --noEmit'))
+      const result = preBashRecall(makeBashEvent('cd C:/Projects/wellsent && npx tsc --noEmit'))
       expect(result.hookType).toBe('context')
       if (result.hookType === 'context') {
         expect(result.context).toContain('bash-output')
@@ -396,11 +410,11 @@ describe('postBashHandler', () => {
     }
   })
 
-  it('does NOT compress a single (non-compound) command — that is the pre-hook wrapper\'s job', async () => {
+  // The pre hook wraps a lone command where it can; one that arrives here unwrapped (a host whose pre hook refuses the wrap) is shortened by the post hook instead, and a file read is still passed whole.
+  it('shortens an unwrapped single command after the run, but never a file read', async () => {
     const dup = 'this is a repeated noisy progress line that dedupes away\n'.repeat(3000)
-    // Same large, highly-compressible output, but a single command with no shell operators.
-    const result = await postBashHandler(makePostBashEvent('grep pattern app.log', dup))
-    expect(result.hookType).toBe('pass')
+    expect((await postBashHandler(makePostBashEvent('grep pattern app.log', dup))).hookType).toBe('rewriteOutput')
+    expect((await postBashHandler(makePostBashEvent('cat app.log', dup))).hookType).toBe('pass')
   })
 
   it('does not compress compound output when TOKEN_GOAT_BASH_COMPRESS=0', async () => {
@@ -1101,7 +1115,7 @@ describe('preBashHandler — cat source file recall', () => {
     })
 
     // Pre handler should emit the tailored recall message
-    const result = preBashHandler({
+    const result = preBashRecall({
       eventName: 'pre_tool_use',
       toolName: 'Bash',
       toolInput: { command: cmd },
@@ -3182,7 +3196,7 @@ describe('preBashHandler — stale cache recall by fingerprint (M44 regression)'
       await postBashHandler(makePostBashEvent(cmd, largeOutput, tmpDir))
 
       // Sanity check: immediately after caching (nothing has changed), the recall hint fires.
-      const freshResult = preBashHandler(makeBashEvent(cmd, tmpDir))
+      const freshResult = preBashRecall(makeBashEvent(cmd, tmpDir))
       expect(freshResult.hookType).toBe('context')
       if (freshResult.hookType === 'context') {
         expect(freshResult.context).toContain('is cached')
@@ -4150,7 +4164,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
 
     // Pre: same base command without redirect — must hit cache.
-    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
+    const result = preBashRecall(makeBashEvent(baseCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
@@ -4164,7 +4178,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
 
     await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
 
-    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
+    const result = preBashRecall(makeBashEvent(baseCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')

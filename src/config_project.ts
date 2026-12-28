@@ -236,24 +236,34 @@ export function getProjectConfigInfo(projectRoot?: string): ProjectConfigInfo | 
   return { path: p, keys: flattenRawKeys(raw), values: flattenRawValues(raw), parseError }
 }
 
-/** Whether the user has explicitly set `compact_assist.auto_trigger_multiplier` in their raw config.toml (or per-project .token-goat.toml), as opposed to it merely holding the (indistinguishable) default value. loadConfig()'s merged Config object can't tell these two cases apart, so this reads and parses the raw file text directly to check for the key's real presence. Checks both the global config.toml and any per-project override (mirroring loadConfig()'s own two-file layering), since a project that sets the field solely via .token-goat.toml would otherwise be misread as still holding the default. */
-export function isAutoTriggerMultiplierExplicit(): boolean {
-  const setsMultiplier = (text: string): boolean => {
+/** Whether `section.key` appears in the raw global config.toml or the per-project .token-goat.toml, which the merged Config cannot tell from a default. */
+function isConfigKeyExplicit(section: string, key: string): boolean {
+  const setsKey = (text: string): boolean => {
     const raw = parse(text) as Record<string, unknown>
-    const ca_raw = raw['compact_assist']
+    const ca_raw = raw[section]
     if (ca_raw === null || typeof ca_raw !== 'object' || Array.isArray(ca_raw)) {
       return false
     }
-    return (ca_raw as Record<string, unknown>)['auto_trigger_multiplier'] !== undefined
+    return (ca_raw as Record<string, unknown>)[key] !== undefined
   }
   try {
-    if (setsMultiplier(readConfigSource(configPath()))) return true
+    if (setsKey(readConfigSource(configPath()))) return true
   } catch {
     // no readable global config.toml -- fall through to the per-project check
   }
   try {
-    return setsMultiplier(readConfigSource(projectConfigPath(resolveConfigProjectRoot())))
+    return setsKey(readConfigSource(projectConfigPath(resolveConfigProjectRoot())))
   } catch {
     return false
   }
+}
+
+/** Whether the user has explicitly set `compact_assist.auto_trigger_multiplier` in their raw config.toml (or per-project .token-goat.toml), as opposed to it merely holding the (indistinguishable) default value. loadConfig()'s merged Config object can't tell these two cases apart, so this reads and parses the raw file text directly to check for the key's real presence. Checks both the global config.toml and any per-project override (mirroring loadConfig()'s own two-file layering), since a project that sets the field solely via .token-goat.toml would otherwise be misread as still holding the default. */
+export function isAutoTriggerMultiplierExplicit(): boolean {
+  return isConfigKeyExplicit('compact_assist', 'auto_trigger_multiplier')
+}
+
+/** Whether the user wrote `bash_compress.timeout_seconds` in a config file, as opposed to it holding the default; read the same way as {@link isAutoTriggerMultiplierExplicit}. */
+export function isBashCompressTimeoutExplicit(): boolean {
+  return isConfigKeyExplicit('bash_compress', 'timeout_seconds')
 }

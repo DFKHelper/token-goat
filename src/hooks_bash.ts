@@ -12,7 +12,7 @@ import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
 import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand } from './bash_output_cache.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
-import { loadConfig } from './config.js'
+import { isBashCompressTimeoutExplicit, loadConfig } from './config.js'
 import { largeFileDenyBytes } from './hooks_read.js'
 import { isSecretFileName } from './secret_file_names.js'
 import { detectHarness } from './bridges/registry.js'
@@ -159,11 +159,12 @@ function codexLeavesAlone(body: string): boolean {
   return process.platform === 'win32' && CMD_BUILTIN_RE.test(body)
 }
 
-/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound. */
+/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound, and so does a Claude Code call that names none while the user set no value of their own. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
   if (event.raw['_tg_harness'] === 'codex') return COMPRESS_TIMEOUT_MAX
   const ms = event.toolInput['timeout']
-  return typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
+  if (typeof ms !== 'number' && event.raw['_tg_harness'] === 'claude' && !isBashCompressTimeoutExplicit()) return COMPRESS_TIMEOUT_MAX
+  return typeof ms === 'number' ?Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }
 
 /** Wrap a recognized command in `token-goat compress` so its output is structurally compressed on this run. Returns a `rewriteInput` HookOutput that replaces the Bash tool input wholesale (preserving description/timeout), or null when compression is disabled (`TOKEN_GOAT_BASH_COMPRESS=0` or config), the command is unsuitable, or the chosen filter is disabled. @param event  hook event; its toolInput is preserved verbatim except `command` @param rawCmd original command INCLUDING any `cd … &&` prefix and leading assignments (run by compress) @param cmd    the command with both stripped, used only to pick the filter */
@@ -752,6 +753,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
           '`' + sliceCommand(displaySafePath(catFile), targetFor(displaySafePath(catFile))) + '` to extract only the part you need.'
         )
       }
+      // The hint leaves this run raw, so a run that can be wrapped is wrapped and the hint is what remains for one that cannot.
+      const wrappedMon = maybeCompressRewrite(event, rawCmd, cmd)
+      if (wrappedMon !== null) return wrappedMon
       const cmdSummary = cmd.length > 60 ? cmd.slice(0, 57).trimEnd() + '...' : cmd
       recordStat('bash_compress:recall', monBytes, savedTokensFromBytes(monBytes))
       return contextOutput(
@@ -886,6 +890,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const entry = entryRaw !== null && !isBashEntryStale(entryRaw, cmd, runDir) ? entryRaw : null
   const recallable = entry !== null && cachedRunCoversCommand(entry.command, cmd)
   if (outputId !== null && recallable && recallWorthShowing(outputId, entry)) {
+    // The hint leaves this run raw, so a run that can be wrapped is wrapped and the hint is what remains for one that cannot.
+    const wrappedRepeat = maybeCompressRewrite(event, rawCmd, cmd)
+    if (wrappedRepeat !== null) return wrappedRepeat
     const bytes = entry.sizeBytes
     recordStat('bash_compress:recall', bytes, savedTokensFromBytes(bytes))
     return contextOutput(buildRecallHint(cmd, outputId))

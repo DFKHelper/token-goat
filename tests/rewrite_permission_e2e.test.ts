@@ -112,14 +112,14 @@ describe('shell rewrites honor Claude Code permission rules (built bundle)', () 
   it('with no rules the same command is rewritten, with no decision, so Claude Code still asks', () => {
     const box = sandbox('none-curl')
     const hso = hook(box, 'Bash', { command: 'curl -s https://example.com' })
-    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f curl --timeout 600 -c 'curl -s https://example.com'" })
+    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f curl --timeout 7200 -c 'curl -s https://example.com'" })
     expect(hso !== undefined && 'permissionDecision' in hso).toBe(false)
   })
 
   it('an unproven build command is rewritten with no permissionDecision', () => {
     const box = sandbox('none-go')
     const hso = hook(box, 'Bash', { command: 'go build ./...' })
-    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f go --timeout 600 -c 'go build ./...'" })
+    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f go --timeout 7200 -c 'go build ./...'" })
     expect(hso !== undefined && 'permissionDecision' in hso).toBe(false)
   })
 

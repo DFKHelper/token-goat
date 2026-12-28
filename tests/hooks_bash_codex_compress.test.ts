@@ -58,8 +58,23 @@ describe('Codex output a script parses is not rewritten', () => {
 })
 
 describe('Codex rewrite timeout and long-running commands', () => {
-  it('gives a rewritten Codex command the 7200 s bound and Claude Code its configured 600 s', () => {
+  it('gives a rewritten Codex command and a Claude Code command that names no timeout the 7200 s bound', () => {
     expect(rewritten(preBashHandler(event('cargo build', 'codex')))).toContain('--timeout 7200')
+    expect(rewritten(preBashHandler(event('cargo build', 'claude')))).toContain('--timeout 7200')
+  })
+
+  it('keeps a Claude Code call that names its own timeout, and every other host, at the configured 600 s', () => {
+    const named = makeHookEvent({ toolName: 'Bash', toolInput: { command: 'cargo build', timeout: 120000 }, sessionId: 's', raw: { tool_name: 'Bash', _tg_harness: 'claude' } })
+    expect(rewritten(preBashHandler(named))).toContain('--timeout 600')
+    expect(rewritten(preBashHandler(event('cargo build', 'copilot_cli')))).toContain('--timeout 600')
+  })
+
+  it('lets a timeout the user wrote in config.toml win over the 7200 s bound on Claude Code', () => {
+    fs.writeFileSync(_testConfigPath, '[bash_compress]\ntimeout_seconds = 900\n')
+    invalidateConfigCache()
+    expect(rewritten(preBashHandler(event('cargo build', 'claude')))).toContain('--timeout 900')
+    fs.writeFileSync(_testConfigPath, '[bash_compress]\ntimeout_seconds = 600\n')
+    invalidateConfigCache()
     expect(rewritten(preBashHandler(event('cargo build', 'claude')))).toContain('--timeout 600')
   })
 
