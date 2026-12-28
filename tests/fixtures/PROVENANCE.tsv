@@ -48,6 +48,7 @@ diff_ru_real_captures.ts	CAPTURE	literal `diff -ru a b` and `diff -r a b` output
 eslint_real_captures.ts	CAPTURE	literal eslint 10.10.0 stylish output over 40 synthetic files, temp path rewritten to /home/u/proj/src/ (header comment)	145f26ade101413b05b7156cf2d32a4754883c383ff87be6a8473ec328e39b16
 git_diff_real_captures.ts	CAPTURE	literal `git diff --no-color dd3860dc~1 dd3860dc` output in this repository (header comment)	884c4623ac341a6c72069bfb27beeddab66878b76f7dc087b866a884a8f310fc
 git_log_real_captures.ts	CAPTURE	literal git log output run in this repository (see header comment)	406549165440c3848dd9d3597eb15bec25ae2c0d709e1aaf2d404404c079be6f
+git_merge_hunks_real_captures.ts	CAPTURE	literal stdout of git show --cc of a two-parent and a three-parent merge run in a scratch repository (see header comment)	217e65ead6fb40933be10e0789e9be44a80f469ab732b29d035b04eb34944833
 git_revisions_real_captures.ts	CAPTURE	literal stdout of git show, git log and git commit run in a scratch repository (see header comment)	da6e67bd3c50ba500e7f76dc58982268c9381ceba7af80a88df6508ca0dca893
 harness_hook_payloads.ts	FORMAT-DERIVED	hook stdin payloads for five harnesses; each case names its own CAPTURE, FORMAT-DERIVED or HAND-DERIVED source in its provenance field	a44edd332edad18b85dc93395eb0781d0d29aedd77b62da12d54e382968581b6
 held_cli_server.ts	HARNESS	resident hook server on a chosen slot that blocks its event loop until released, for tests/hook_client_held_slots.test.ts	c2cbeaf8e6cd5cee706ed2391f060d31f183f57a25a617f0f27beab79c324b0c

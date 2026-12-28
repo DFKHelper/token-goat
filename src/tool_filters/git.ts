@@ -536,12 +536,19 @@ function _isRepetitiveJsonHunk(hunkLines: string[]): boolean {
   return valid / added.length >= 0.75 && keySets.size <= 5
 }
 
+// A combined diff opens a hunk with one `@` more than it has parents (`@@@` is two, `@@@@` is three) and gives every row one marker column per parent; a plain hunk has one column.
+function _hunkParentCount(header: string): number {
+  const m = /^(@{2,}) /.exec(header)
+  return m ? m[1]!.length - 1 : 1
+}
+
 /** Trim trailing context lines from a hunk, keeping at most maxTrail after the last changed line. Returns [trimmedLines, nTrimmed]. */
 function _trimHunkTrailingContext(hunkLines: string[], maxTrail = 2): [string[], number] {
+  const parents = _hunkParentCount(hunkLines[0] ?? '')
   let lastChanged = -1
   for (let i = 0; i < hunkLines.length; i++) {
     const ln = hunkLines[i]!
-    if (ln.startsWith('+') || ln.startsWith('-')) lastChanged = i
+    if (ln.startsWith('+') || ln.startsWith('-') || (i > 0 && parents > 1 && ln.slice(0, parents).trim() !== '')) lastChanged = i
   }
   if (lastChanged === -1) return [hunkLines, 0]
   const trailingContext = hunkLines.slice(lastChanged + 1).filter((ln) => ln.startsWith(' '))
@@ -580,8 +587,10 @@ function _normalizeLineForWhitespaceCompare(line: string): string {
 
 // A hunk is whitespace/EOL-only when -/+ counts match and each pair is identical under _normalizeLineForWhitespaceCompare; any other difference (indentation, whitespace inside a string literal, content) makes the whole hunk ineligible. Returns the pair count when eligible, else null.
 function _hunkWhitespaceEolOnlyPairCount(hunkLines: string[]): number | null {
-  const removed = hunkLines.filter(isDiffRemove).map((ln) => ln.slice(1))
-  const added = hunkLines.filter(isDiffAdd).map((ln) => ln.slice(1))
+  // Inside a hunk a `--` or `++` line is content (an SQL comment, `++n;`), so only the first character decides; the file header lines before the first hunk and a merge hunk (one marker column per parent) are not read here.
+  if (_hunkParentCount(hunkLines[0] ?? '') !== 1 || !(hunkLines[0] ?? '').startsWith('@@ ')) return null
+  const removed = hunkLines.slice(1).filter((ln) => ln.startsWith('-')).map((ln) => ln.slice(1))
+  const added = hunkLines.slice(1).filter((ln) => ln.startsWith('+')).map((ln) => ln.slice(1))
   if (removed.length === 0 || added.length === 0) return null
   if (removed.length !== added.length) return null
   for (let i = 0; i < removed.length; i++) {
@@ -592,8 +601,8 @@ function _hunkWhitespaceEolOnlyPairCount(hunkLines: string[]): number | null {
   const after: string[] = []
   for (const ln of hunkLines.slice(1)) {
     const text = _normalizeLineForWhitespaceCompare(ln.slice(1))
-    if (isDiffRemove(ln)) before.push(text)
-    else if (isDiffAdd(ln)) after.push(text)
+    if (ln.startsWith('-')) before.push(text)
+    else if (ln.startsWith('+')) after.push(text)
     else if (ln.startsWith(' ')) {
       before.push(text)
       after.push(text)

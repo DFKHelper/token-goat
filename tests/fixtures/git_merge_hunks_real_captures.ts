@@ -1,0 +1,6 @@
+// Real captures (git version 2.53.0.windows.1) of git show --cc of merges run in a scratch repository: rows changed against one parent only come last in the hunk.
+
+export const SHOW_MERGE_TAIL2 = "commit e5b88cef154c1fb44114d4b4e4a967b64c4ff63c\nMerge: 5f7a6a5 2486cb3\nAuthor: Scratch Author <scratch@example.invalid>\nDate:   Fri Jan 9 10:00:00 2026 +0000\n\n    merge side\n\ndiff --cc a.txt\nindex a9cc051,45bfd1b..039123b\n--- a/a.txt\n+++ b/a.txt\n@@@ -1,9 -1,9 +1,9 @@@\n  beta line 1\n--beta line 2\n++beta merged two\n  beta line 3\n  beta line 4\n -beta side five\n -beta side six\n +beta line 5\n +beta line 6\n  beta line 7\n  beta line 8\n  beta line 9\n"
+
+export const SHOW_MERGE_TAIL3 = "commit 50841b233cfb958544cb0bcfbf713e312799ebe2\nMerge: 5f7a6a5 2486cb3 f033289\nAuthor: Scratch Author <scratch@example.invalid>\nDate:   Thu Jan 1 10:00:00 2026 +0000\n\n    octopus of three\n\ndiff --cc a.txt\nindex a9cc051,45bfd1b,e5a54d0..039123b\n--- a/a.txt\n+++ b/a.txt\n@@@@ -1,11 -1,11 -1,11 +1,11 @@@@\n   beta line 1\n---beta line 2\n+++beta merged two\n   beta line 3\n   beta line 4\n - beta side five\n - beta side six\n + beta line 5\n + beta line 6\n  -beta side2 seven\n  -beta side2 eight\n  +beta line 7\n  +beta line 8\n   beta line 9\n   beta line 10\n   beta line 11\n"
+
