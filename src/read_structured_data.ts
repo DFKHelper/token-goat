@@ -104,6 +104,10 @@ function runCsvQueryPinned(opts: CsvQueryCliOptions): number {
       emit(`No data rows found in ${displaySafeText(opts.file)}`)
       return 0
     }
+    // The order filter read these cells as text, not numbers: the rows it kept or dropped for them are not a numeric answer.
+    if (result.textCompared.length > 0) {
+      emitErr(`note: ${result.textCompared.map((t) => `${t.count} non-empty ${t.count === 1 ? 'cell' : 'cells'} in column ${displaySafeText(t.column)}`).join(', ')} could not be read as numbers, so the filter compared ${result.textCompared.reduce((n, t) => n + t.count, 0) === 1 ? 'it' : 'them'} as text`)
+    }
     const fullSourceBytes = sumFileSizes([opts.file])
     if (opts.json === true) {
       const keys = result.header.map((h) => fenceFileFieldIfMatched(h))
