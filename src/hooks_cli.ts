@@ -179,6 +179,9 @@ const KIMI_TOOL_NAME_MAP: Record<string, string> = {
 }
 
 /** Kimi tool_input key -> internal key, per remapped tool. Kimi's v2 tools name their path argument `path`, not Claude Code's `file_path` (`ReadInputSchema` in `packages/agent-core-v2/src/agent/tools/os/read/readTool.ts` reads `args.path`; `packages/acp-server/src/events-map.ts` states "v2 tools use `path`"). getFilePath() in hooks_common.ts reads `file_path`, so Read/Write/ Edit/ReadMediaFile need that rename or every path-scoped handler silently sees no path at all. Grep and Glob already send `pattern`/`path`, the keys their handlers read, and Bash already sends `command`, so none is remapped. */
+// FORMAT-DERIVED: the host-changelog audit of MoonshotAI/kimi-code (report bug 2: its hook payload cuts the result at 2,000 characters); not re-read from source in this run.
+const KIMI_TOOL_OUTPUT_CUT_CHARS = 2000
+
 const KIMI_INPUT_KEY_MAP: Record<string, Record<string, string>> = {
   // line_offset/n_lines are Kimi's Read paging arguments (ReadInputSchema in MoonshotAI/kimi-code packages/agent-core-v2/src/agent/tools/os/read/read.ts: `path`, `line_offset` "the line number to start reading from", `n_lines` "the number of lines to read"). Unmapped, every ranged Kimi read looked unbounded to hooks_read.ts's estimateRequestedSlice and was gated on the whole file's size -- a small slice of a big file could draw the large-file deny meant for full reads. line_offset's 1-indexed positive form matches Read's own offset semantics exactly; its negative tail-read form has no token-goat equivalent and is clamped to 1 by estimateRequestedSlice's `offset >= 1` guard, degrading to a window of the right SIZE (which is all the gate consumes). ReadMediaFile shares this map via its Read rename and carries only `path`, so the extra entries never touch it.
   Read: { path: 'file_path', line_offset: 'offset', n_lines: 'limit' },
@@ -573,6 +576,9 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
 
   if (harness === 'kimi') {
     const result = remapToolName(obj, toolName, KIMI_TOOL_NAME_MAP, KIMI_INPUT_KEY_MAP)
+    // Kimi's PostToolUse result arrives under `tool_output`, and Kimi cuts it at 2,000 characters: a shorter one is whole, so it is the tool_response; a longer one is a cut copy and stays out, so no cache holds it as the full output.
+    const shown = result['tool_output']
+    if (result['tool_response'] === undefined && typeof shown === 'string' && shown.length < KIMI_TOOL_OUTPUT_CUT_CHARS) result['tool_response'] = shown
     result['_tg_harness'] = harness
     return withShellCallFolder(result, 'cwd')
   }

@@ -4,8 +4,10 @@ import { detectHarness } from './bridges/registry.js'
 import type { HookEvent } from './hook_registry.js'
 import { extractToolResponseField, getCwd, getReadTarget, isReadEvent, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
 import { CUT_SHOWN_END_KEY, hookReadDenied, QWEN_STATUS_RE, readRequestedSliceWindow } from './hooks_read_slice.js'
+import { hostPathOfIndexKey, normalizePath } from './paths.js'
 import { bookReadWindow, toolUseIdOf, unrecordFailedRead } from './session.js'
 import type { HookOutput } from './types.js'
+import { statSize } from './util.js'
 
 // FORMAT-DERIVED: GitHub Copilot CLI 1.0.129 (prebuilds/win32-x64/runtime.node, read only): `File too large to read at once (<size>). Consider using the <tool> tool ...` and `Content too large to read at once, even with forceReadLargeFiles: ...`; each answers the whole view alone, in one line.
 const COPILOT_NOTHING_DELIVERED_RE = /^(?:File|Content) too large to read at once[^\n]*$/
@@ -43,12 +45,29 @@ function bookQwenShownRange(event: HookEvent, target: string, respText: string):
   if (start >= window.offset && end >= start && end < askedEnd) bookReadWindow(target, start, end)
 }
 
+// FORMAT-DERIVED: the host-changelog audit of MoonshotAI/kimi-code (Read input `max_chars`, a 100,000-character page limit); not re-read from source in this run.
+const KIMI_PAGE_LIMIT_CHARS = 100_000
+
+/** True when a Kimi Read may have been cut at the host's own character limit: the file is longer than the page limit or than the call's `max_chars`. Kimi's cut notice is not known, so the shown range cannot be told; the size on disk (bytes, never fewer than characters) stands in, and a doubt counts as cut. */
+export function kimiReadIsCut(event: HookEvent, target: string): boolean {
+  if (event.raw['_tg_harness'] !== 'kimi') return false
+  const size = statSize(hostPathOfIndexKey(normalizePath(target)))
+  if (size === null) return false
+  const asked = event.toolInput['max_chars']
+  const limit = typeof asked === 'number' && asked > 0 ? Math.min(asked, KIMI_PAGE_LIMIT_CHARS) : KIMI_PAGE_LIMIT_CHARS
+  return size > limit
+}
+
 /** Answers a Read whose host cut it short, or null so the ordinary post handler runs. A view answered by the too-large notice alone is taken back: no count, range, stored copy or snapshot stands for lines the model never saw. A whole read with a cut notice of its own leaves the last shown line on the event and returns null: the ordinary handler then books only those lines and marks the file truncated (a ranged read of the rest passes, a repeat of the whole read is refused), and it still does everything else for a delivered read but rewrite it, since a truncated delivery is never folded or elided. */
 export function handleCutNotice(event: HookEvent): HookOutput | null {
   const target = isReadEvent(event) ? getReadTarget(event) : undefined
   if (target === undefined || hookReadDenied(target, getCwd(event))) return null
   const respText = extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)
   if (readDeliveredNothing(event, respText)) {
+    unrecordFailedRead(target, toolUseIdOf(event))
+    return passOutput()
+  }
+  if (kimiReadIsCut(event, target)) {
     unrecordFailedRead(target, toolUseIdOf(event))
     return passOutput()
   }
