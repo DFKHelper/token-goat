@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { run } from '../src/cli.js'
+import { queryJson } from '../src/json_path_eval.js'
+import { parseYamlDocumentKeepingIntegers, runYamlQuery } from '../src/read_structured_data.js'
 
 const FIXTURE = 'mode: 0644\no: 0o644\ne: 1e3\nv: 1.10\ny: yes\nd: 2001-01-01\nn: 42\nbig: 12345678901234567890\n'
 
@@ -52,5 +54,116 @@ describe('yaml-query prints scalars as written', () => {
     expect(await query('e', true)).toBe('1000')
     expect(await query('v', true)).toBe('1.1')
     expect(await query('n', true)).toBe('42')
+  })
+})
+
+/** Provenance of the filter rows below: HAND-DERIVED (the value is what the YAML text spells, the expected answer is arithmetic on that value and the literal, not a read of the matcher). A YAML number kept as written (0.50, 1.0, 1e3, 0644, 0x1F) filters by value like a plain number, and a whole number past the safe range compares by its exact digits. */
+type Num = number | bigint
+
+interface Row {
+  written: string
+  value: Num
+  literals: string[]
+}
+
+const BIG = '1234567890123456789'
+
+const ROWS: Row[] = [
+  { written: '0.50', value: 0.5, literals: ['0.5', '0.50', '0.1', '0.6', '.5'] },
+  { written: '1.0', value: 1, literals: ['1', '1.0', '0.5', '2', '1.00'] },
+  { written: '1e3', value: 1000, literals: ['1000', '1e3', '999', '1001'] },
+  { written: '.5', value: 0.5, literals: ['0.5', '.5', '0.4', '0.6'] },
+  { written: '0644', value: 644, literals: ['644', '0644', '600', '700'] },
+  { written: '0x1F', value: 31, literals: ['31', '30', '32', '0x1F'] },
+  { written: '-0.0', value: -0, literals: ['0', '-0', '-0.0', '1', '-1'] },
+  { written: '.inf', value: Infinity, literals: ['1', '1000', '-1'] },
+  { written: '.nan', value: NaN, literals: ['1', '0'] },
+  { written: BIG, value: BigInt(BIG), literals: [BIG, '1234567890123456788', '1234567890123456790', '1234567890123456800'] },
+]
+
+const OPS = ['=', '!=', '<', '>', '>='] as const
+
+function expected(op: (typeof OPS)[number], a: Num, lit: string): boolean {
+  const b: Num = typeof a === 'bigint' ? BigInt(lit) : Number(lit)
+  const x = a as number
+  const y = b as number
+  switch (op) {
+    case '=':
+      return x === y
+    case '!=':
+      return !(x === y)
+    case '<':
+      return x < y
+    case '>':
+      return x > y
+    default:
+      return x >= y
+  }
+}
+
+function matches(written: string, op: string, lit: string): boolean {
+  const data = parseYamlDocumentKeepingIntegers(`items:\n  - v: ${written}\n    id: a\n`)
+  return queryJson(data, `items[v${op}${lit}].id`).items.length === 1
+}
+
+describe('a filter compares a number kept as written by its value', () => {
+  for (const row of ROWS) {
+    for (const lit of row.literals) {
+      for (const op of OPS) {
+        it(`${row.written} ${op} ${lit}`, () => {
+          expect(matches(row.written, op, lit)).toBe(expected(op, row.value, lit))
+        })
+      }
+    }
+  }
+
+  it('does not throw on a decimal against an ordering operator', () => {
+    expect(() => matches('0.50', '>', '0.1')).not.toThrow()
+  })
+
+  it('prints the number as the file wrote it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tg-yaml-written-'))
+    try {
+      const f = join(dir, 'a.yaml')
+      writeFileSync(f, 'items:\n  - cpu: 0.50\n    name: web\n')
+      let out = ''
+      const orig = process.stdout.write.bind(process.stdout)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(process.stdout as any).write = (s: string) => {
+        out += s
+        return true
+      }
+      try {
+        runYamlQuery({ file: f, path: 'items[0].cpu' })
+      } finally {
+        process.stdout.write = orig
+      }
+      expect(out.trim()).toBe('0.50')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a miss shows a large whole number by its digits', () => {
+  it('lists the digits, not "an object"', () => {
+    const data = parseYamlDocumentKeepingIntegers(`items:\n  - id: 12345678901234567890\n`)
+    const r = queryJson(data, 'items[id=7].id')
+    expect(r.items).toHaveLength(0)
+    expect(r.emptiedBy ?? '').toContain('12345678901234567890')
+    expect(r.emptiedBy ?? '').not.toContain('object')
+  })
+
+  it('still hides it under a secret key', () => {
+    const data = parseYamlDocumentKeepingIntegers(`items:\n  - password: 12345678901234567890\n`)
+    const r = queryJson(data, 'items[password=7].password')
+    expect(r.emptiedBy ?? '').not.toContain('12345678901234567890')
+    expect(r.emptiedBy ?? '').not.toContain('object')
+  })
+
+  it('calls a large number a number when the reached value is described', () => {
+    const data = parseYamlDocumentKeepingIntegers(`n: 12345678901234567890\n`)
+    const r = queryJson(data, 'n[a=1]')
+    expect(r.emptiedBy ?? '').toContain('is a number')
   })
 })

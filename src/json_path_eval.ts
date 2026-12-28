@@ -112,6 +112,7 @@ export interface JsonQueryResult {
 
 function describeValue(value: unknown, withArticle: boolean): string {
   const a = (word: string, article: string): string => (withArticle ? `${article} ${word}` : word)
+  if (value instanceof LargeInteger) return a('number', 'a')
   if (Array.isArray(value)) return value.length === 0 ? a('empty array', 'an') : withArticle ? `an array of ${value.length}` : 'array'
   if (value !== null && typeof value === 'object') return Object.keys(value).length === 0 ? a('empty object', 'an') : a('object', 'an')
   const type = jsonType(value)
@@ -150,10 +151,15 @@ function numericValue(v: unknown): number | null {
   return null
 }
 
-/** The text of a string, number or boolean; null for null, objects and arrays, which a text match never reads. */
-function scalarText(v: unknown): string | null {
-  if (v instanceof LargeInteger) return v.digits
-  return typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null
+/** A whole number too large for a JavaScript number: only its exact digits stand for it. */
+function isLargeWhole(v: LargeInteger): boolean {
+  return DECIMAL_INTEGER.test(v.digits)
+}
+
+/** The texts a text match reads: a string, number or boolean as itself, a number kept as written by the digits the file wrote and by its plain number, a large whole number by its digits alone; null for null, objects and arrays. */
+function scalarTexts(v: unknown): string[] | null {
+  if (v instanceof LargeInteger) return isLargeWhole(v) ? [v.digits] : [v.digits, String(v.numeric)]
+  return typeof v === 'string' ? [v] : typeof v === 'number' || typeof v === 'boolean' ? [String(v)] : null
 }
 
 /** The text `=` compares, as `String()` reads it, or null when it cannot be read: an object that has its own `toString` key makes `String()` throw, and a value no one can read is neither equal nor unequal to anything, so every operator treats it as no match. */
@@ -165,9 +171,18 @@ function stringifyValue(v: unknown): string | null {
   }
 }
 
-/** The text `=` and `!=` compare: a large integer's own digits, since `String()` of it rounds to a double. */
-function comparedText(v: unknown): string | null {
-  return v instanceof LargeInteger ? v.digits : stringifyValue(v)
+/** The texts `=` and `!=` compare: a large whole number's own digits, since `String()` of it rounds to a double; a number kept as written by both its written digits and its plain number. Null when the value cannot be read. */
+function comparedTexts(v: unknown): string[] | null {
+  if (v instanceof LargeInteger) return scalarTexts(v)
+  const text = stringifyValue(v)
+  return text === null ? null : [text]
+}
+
+/** Whether `=` holds: the literal's text is one of the value's texts, or a number kept as written equals an unquoted number literal. */
+function equalsLiteral(texts: readonly string[], val: unknown, lit: CompareCondition['value'], fold: (s: string) => string): boolean {
+  const want = fold(lit.text)
+  if (texts.some((t) => fold(t) === want)) return true
+  return val instanceof LargeInteger && !isLargeWhole(val) && !lit.quoted && lit.number !== null && lit.number === val.numeric
 }
 
 /** A plain number literal as an exact integer over 10^scale. */
@@ -198,7 +213,7 @@ function digitsOrder(val: unknown, lit: CompareCondition['value']): number | nul
   const literal = exactLiteral(lit.text)
   if (literal === null) return null
   if (!(val instanceof LargeInteger) && Number.isSafeInteger(lit.number) && DECIMAL_INTEGER.test(lit.text)) return null
-  const valText = val instanceof LargeInteger ? val.digits : typeof val === 'number' && Number.isSafeInteger(val) ? String(val) : null
+  const valText = val instanceof LargeInteger ? (isLargeWhole(val) ? val.digits : null) : typeof val === 'number' && Number.isSafeInteger(val) ? String(val) : null
   if (valText === null) return null
   const scaled = BigInt(valText) * pow10(literal.scale)
   return scaled < literal.value ? -1 : scaled > literal.value ? 1 : 0
@@ -210,22 +225,24 @@ function testCompare(c: CompareCondition, val: unknown, op: FilterOperator = c.o
   const lit = c.value
   switch (op) {
     case '=': {
-      const text = val === undefined ? null : comparedText(val)
-      return text !== null && fold(text) === fold(lit.text)
+      const texts = val === undefined ? null : comparedTexts(val)
+      return texts !== null && equalsLiteral(texts, val, lit, fold)
     }
     case '!=': {
       if (val === undefined) return true
-      const text = comparedText(val)
-      return text !== null && fold(text) !== fold(lit.text)
+      const texts = comparedTexts(val)
+      return texts !== null && !equalsLiteral(texts, val, lit, fold)
     }
     case '*=':
     case '^=':
     case '$=': {
-      const text = scalarText(val)
-      if (text === null) return false
-      const hay = fold(text)
+      const texts = scalarTexts(val)
+      if (texts === null) return false
       const needle = fold(lit.text)
-      return op === '*=' ? hay.includes(needle) : op === '^=' ? hay.startsWith(needle) : hay.endsWith(needle)
+      return texts.some((text) => {
+        const hay = fold(text)
+        return op === '*=' ? hay.includes(needle) : op === '^=' ? hay.startsWith(needle) : hay.endsWith(needle)
+      })
     }
     default: {
       let order: number
@@ -233,6 +250,10 @@ function testCompare(c: CompareCondition, val: unknown, op: FilterOperator = c.o
       const n = !lit.quoted && lit.number !== null ? numericValue(val) : null
       if (exact !== null) {
         order = exact
+      } else if (typeof val === 'number' && !Number.isFinite(val) && !lit.quoted && lit.number !== null) {
+        // An infinity orders by arithmetic and a NaN is before and after nothing.
+        if (Number.isNaN(val)) return false
+        order = val < 0 ? -1 : 1
       } else if (n !== null && lit.number !== null) {
         order = n < lit.number ? -1 : n > lit.number ? 1 : 0
       } else {
@@ -368,7 +389,7 @@ function similarFieldNames(query: string, names: ReadonlyMap<string, number>): s
 function describeObservedValues(label: string, values: readonly unknown[], plural = false, fieldKey = ''): string {
   // A value the field's own name marks as secret is shown as its placeholder, numbers included, and never in a range.
   const hiddenText = (v: unknown): string | null => {
-    const text = typeof v === 'string' ? v : typeof v === 'number' ? String(v) : null
+    const text = typeof v === 'string' ? v : typeof v === 'number' ? String(v) : v instanceof LargeInteger ? v.digits : null
     if (text === null) return null
     const hidden = redactKeyedValue(fieldKey, text)
     return hidden === text ? null : hidden
@@ -385,7 +406,7 @@ function describeObservedValues(label: string, values: readonly unknown[], plura
   }
   const counts = new Map<string, number>()
   for (const v of values) {
-    const key = hiddenText(v) ?? (typeof v === 'string' ? (noticeText(v) ?? 'other text') : v === null ? 'null' : Array.isArray(v) ? 'an array' : typeof v === 'object' ? 'an object' : String(v))
+    const key = hiddenText(v) ?? (typeof v === 'string' ? (noticeText(v) ?? 'other text') : v === null ? 'null' : v instanceof LargeInteger ? v.digits : Array.isArray(v) ? 'an array' : typeof v === 'object' ? 'an object' : String(v))
     if (counts.has(key) || counts.size < 50) counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   const ranked = [...counts].sort((a, b) => b[1] - a[1])
@@ -586,7 +607,8 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           for (const el of item) {
             if (typeof el === 'object' && el !== null && !Array.isArray(el)) {
               const val = getNestedField(el, op.field)
-              if (val !== undefined && comparedText(val) === op.value) {
+              const texts = val === undefined ? null : comparedTexts(val)
+              if (texts !== null && equalsLiteral(texts, val, { text: op.value, quoted: false, number: NUMBER_TEXT.test(op.value) ? Number(op.value) : null, typed: null }, (t) => t)) {
                 next.push(el)
               }
             }

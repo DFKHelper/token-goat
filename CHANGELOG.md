@@ -335,6 +335,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `yaml-query` filters again compare a number written as `0.50`, `1.0`, `1e3`, `.5`, `0644` or `0x1F` by its value: `items[cpu>0.1]` no longer stops with "Cannot convert 0.50 to a BigInt", and `[cpu=0.5]`, `[x=1]` and `[mode=644]` match again; a whole number too large for JavaScript still matches only its exact digits, and a quoted literal still compares text. A fanned query still prints such a number in its plain form (`0.5`); a lone number prints as written.
+- A "matched no element" note that meets a whole number too large for JavaScript now shows its digits (hidden under a secret key, as before) instead of calling it "an object".
 - A session that re-reads a file it already read no longer gets the "Verified cross-session evidence exists" note when the host's post event for that read named a different `tool_use_id` than its pre event (the read stayed unconfirmed and the session's own evidence was passed off as another session's); a different session reading the same unchanged file still gets the note.
 - The hook server now keeps the permission answers (the claude process check and the two settings scans) for up to 32 sessions at once, so sessions that take turns no longer start a new process query on every call; an answer from a query that gave nothing is still never kept, and every freshness check is unchanged.
 - A Read that gets a hint no longer asks git whether `settings.local.json` is tracked; git is asked only when a shell rewrite reads an allow rule, and a tracked local file is still never trusted to approve a command.
