@@ -64,7 +64,7 @@ export function fenceIfScanMatched(text: string, tag: string): string {
 
 /** One string of a `--json` envelope from a source the user named rather than wrote: redacted, then fenced under `tag` only when the scan flags it, and escaped for display when it does not. */
 export function fenceFieldIfMatched(text: string, tag: string): string {
-  const redacted = redactOrWithhold(text, false)
+  const redacted = redactOrWithhold(text, false, true)
   const fenced = fenceIfScanMatched(redacted, tag)
   return fenced === redacted ? displaySafeText(redacted) : fenced
 }
