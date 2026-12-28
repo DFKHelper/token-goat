@@ -1052,6 +1052,12 @@ export function runLocate(opts: LocateOptions): number {
   const scanOpts: SymbolScanScope = {}
 
   if (targetFile !== undefined) {
+    // The same refusal `exports` gives a file that indexing.cross_project_symbols = false puts out of reach.
+    const confined = fileConfinementRefusal('This file', targetFile, opts.projectRoot)
+    if (confined !== null) {
+      emitErr(formatCommandError(confined))
+      return 1
+    }
     scanOpts.filePath = resolveSpecPath(targetFile, rootDir)
     healStaleIndex(scanOpts.filePath)
   } else {
@@ -1062,18 +1068,20 @@ export function runLocate(opts: LocateOptions): number {
   const isAllowed = deniedFileFilter()
   const specLower = targetSpec.toLowerCase()
   // Walked in full rather than fetched as one capped page, for the reason runFind gives above: the name tests below are JS string matches with no SQL equivalent, and a cap ahead of them hides matches that sorted past it behind the near-name fallback. Exact matches are kept ahead of contains matches, and each list stops at `limit` because that is all `shown` can display -- the counts beside them stay exact, so the totals reported below still describe every match in the project rather than the rows held in memory.
-  interface LocateScan { exact: FirstRows<SymbolHead>; exactCount: number; partial: FirstRows<SymbolHead>; partialCount: number; names: Set<string>; files: Set<string> }
+  interface LocateScan { exact: FirstRows<SymbolHead>; exactCount: number; partial: FirstRows<SymbolHead>; partialCount: number; names: Set<string>; files: Set<string>; matchedFiles: Set<string> }
   const scan = (): LocateScan => {
-    const found: LocateScan = { exact: new FirstRows(limit), exactCount: 0, partial: new FirstRows(limit), partialCount: 0, names: new Set(), files: new Set() }
+    const found: LocateScan = { exact: new FirstRows(limit), exactCount: 0, partial: new FirstRows(limit), partialCount: 0, names: new Set(), files: new Set(), matchedFiles: new Set() }
     forEachAllowedSymbol(isAllowed, scanOpts, (s: SymbolHead) => {
       found.names.add(s.name)
       found.files.add(s.filePath)
       const nameLower = s.name.toLowerCase()
       if (nameLower === specLower) {
         found.exactCount++
+        found.matchedFiles.add(s.filePath)
         found.exact.offer(s)
       } else if (nameLower.includes(specLower)) {
         found.partialCount++
+        found.matchedFiles.add(s.filePath)
         found.partial.offer(s)
       }
     })
@@ -1082,7 +1090,8 @@ export function runLocate(opts: LocateOptions): number {
 
   let found = scan()
   if (targetFile === undefined) {
-    const heal = healStaleResultFiles([...found.files])
+    // The files of the matched rows, as `find` does; with no match the whole scan's list stays, since the near-name answer below comes from any of those rows.
+    const heal = healStaleResultFiles([...(found.matchedFiles.size > 0 ? found.matchedFiles : found.files)])
     if (heal.healed) found = scan()
   }
 
