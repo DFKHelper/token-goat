@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { loadConfig, withSettingsRead } from './config.js'
 import * as fs from 'fs'
 import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
@@ -17,21 +18,25 @@ import { UNTRUSTED_HTML_TAG } from './injection_scan.js'
 import { formatJsonOutline, noMatchMessage, outlineJson, parseJsonPath, queryJson } from './json_query.js'
 import { LargeInteger, largeIntegerFor, parseJsonOrJsonc, writtenNumberFor } from './jsonc_text.js'
 import {
-  extractOperations,
   findOperation,
   formatOperationDetail,
   formatOpenApiOutline,
+  listOperations,
+  openOperationToFit,
   operationLabel,
   parseOpenApiSpec,
+  type OpenApiOperation,
+  type OpenApiOperationRow,
 } from './openapi_query.js'
+import { decodeDataSource } from './encoding.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
-import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
+import { capListField, fenceResultCell, guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
+import { didYouMeanLines, isDotPathSafeKey, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
 import { fenceFieldIfMatched, fenceFileFieldIfMatched, fenceJsonStrings } from './untrusted_fence.js'
-import { extractErrorMessage, requireNonNegativeStrictInt } from './util.js'
+import { extractErrorMessage, PER_FILE_COUNTERFACTUAL_CEILING, requireNonNegativeStrictInt } from './util.js'
 import {
   formatXmlOutline,
   outlineXml,
@@ -43,6 +48,7 @@ import {
   type XmlOutlineSummary,
 } from './xml_query.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
+import { estimateTokens } from './overflow_guard.js'
 import { couldNotReadError } from './could_not_read.js'
 
 /** {@link fenceFieldIfMatched} under the HTML tag, for one string of an html-query or html-outline `--json` envelope. */
@@ -61,7 +67,11 @@ export interface CsvQueryCliOptions {
 }
 
 export function runCsvQuery(opts: CsvQueryCliOptions): number {
-  const text = readFileText(opts.file)
+  return withSettingsRead(() => runCsvQueryPinned(opts))
+}
+
+function runCsvQueryPinned(opts: CsvQueryCliOptions): number {
+  const text = readFileText(opts.file, { decode: decodeDataSource })
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
     return 1
@@ -95,10 +105,14 @@ export function runCsvQuery(opts: CsvQueryCliOptions): number {
       emit(`No data rows found in ${displaySafeText(opts.file)}`)
       return 0
     }
+    // The order filter read these cells as text, not numbers: the rows it kept or dropped for them are not a numeric answer.
+    if (result.textCompared.length > 0) {
+      emitErr(`note: ${result.textCompared.map((t) => `${t.count} non-empty ${t.count === 1 ? 'cell' : 'cells'} in column ${displaySafeText(t.column)}`).join(', ')} could not be read as numbers, so the filter compared ${result.textCompared.reduce((n, t) => n + t.count, 0) === 1 ? 'it' : 'them'} as text`)
+    }
     const fullSourceBytes = sumFileSizes([opts.file])
     if (opts.json === true) {
       const keys = result.header.map((h) => fenceFileFieldIfMatched(h))
-      const rowsJson = result.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, fenceFileFieldIfMatched(r[i] ?? '')])))
+      const rowsJson = result.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, fenceResultCell(r[i] ?? '')])))
       const headTruncated = result.rows.length < result.totalRows
       const capped = guardJsonRows(rowsJson)
       const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated || headTruncated, totalCount: result.totalRows, ...(result.totalRows === 0 && result.preFilterRows > 0 ? { filteredFromRows: result.preFilterRows } : {}) }, 0)
@@ -123,7 +137,11 @@ export interface CsvProfileCliOptions {
 }
 
 export function runCsvProfile(opts: CsvProfileCliOptions): number {
-  const text = readFileText(opts.file)
+  return withSettingsRead(() => runCsvProfilePinned(opts))
+}
+
+function runCsvProfilePinned(opts: CsvProfileCliOptions): number {
+  const text = readFileText(opts.file, { decode: decodeDataSource })
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
     return 1
@@ -258,7 +276,7 @@ export interface JsonQueryCliOptions {
   json?: boolean
 }
 
-function readQueryInput(file: string): string | null {
+function readQueryInput(file: string, decode?: (bytes: Buffer) => string): string | null {
   if (file === '-') {
     if (process.stdin.isTTY) {
       emitErr(formatCommandError('stdin is a terminal: pipe a document in or pass a file'))
@@ -277,7 +295,7 @@ function readQueryInput(file: string): string | null {
     }
     return text
   }
-  return readFileText(file)
+  return decode === undefined ? readFileText(file) : readFileText(file, { decode })
 }
 
 /** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing; a secret name earlier on the path is returned in its place, since everything below it is hidden (`users[1].password.child` names `password`). The key-anchored redaction patterns need it, since the value alone carries no name. */
@@ -383,7 +401,11 @@ export function limitQueriedArray(node: unknown, head: number | undefined, tail:
   return undefined
 }
 
-function runQueryCommand(
+function runQueryCommand(opts: JsonQueryCliOptions, parse: (text: string) => unknown, formatLabel: string, guardTag: string, kind: string): number {
+  return withSettingsRead(() => runQueryCommandPinned(opts, parse, formatLabel, guardTag, kind))
+}
+
+function runQueryCommandPinned(
   opts: JsonQueryCliOptions,
   parse: (text: string) => unknown,
   formatLabel: string,
@@ -417,7 +439,7 @@ function runQueryCommand(
   try {
     const result = queryJson(data, opts.path)
     const key = queriedKey(opts.path)
-    const fullSourceBytes = opts.file === '-' ? Buffer.byteLength(text) : sumFileSizes([opts.file])
+    const fullSourceBytes = opts.file === '-' ? Math.min(Buffer.byteLength(text), PER_FILE_COUNTERFACTUAL_CEILING) : sumFileSizes([opts.file])
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
     if (!result.fanned) {
@@ -683,7 +705,7 @@ export interface XmlQueryCliOptions {
 }
 
 export function runXmlQuery(opts: XmlQueryCliOptions): number {
-  const text = readQueryInput(opts.file)
+  const text = readQueryInput(opts.file, decodeDataSource)
   if (text === null) {
     if (opts.file !== '-') {
       emitErr(formatCommandError(couldNotReadError(opts.file)))
@@ -694,6 +716,14 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
   const queryPath = (opts.xpath ?? opts.path ?? '').trim()
   if (!queryPath) {
     emitErr(formatCommandError('Must provide a path or --xpath <expression>'))
+    return 1
+  }
+
+  // Git Bash rewrites an argument that starts with a slash into the Git install folder plus the rest, so the selector arrives as `C:/Program Files/Git/feed/entry`.
+  const mangled = /^[A-Za-z]:[\\/](?:[^\\/]+[\\/])*?Git[\\/](.+)$/.exec(queryPath)?.[1]
+  if (mangled !== undefined && /Program Files/i.test(queryPath)) {
+    const command = ['token-goat', 'xml-query', opts.file === '-' ? '-' : quotedArg(opts.file), ...(opts.xpath !== undefined ? ['--xpath'] : []), quotedArg(mangled)].join(' ')
+    emitErr(formatCommandError(`${echoedValue(queryPath)} is a Windows path: Git Bash turned the slash that starts the selector into one. Leave the first slash off: ${command}`))
     return 1
   }
 
@@ -708,7 +738,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
   try {
     const result = queryXml(text, queryPath, { ...(opts.xpath !== undefined ? { xpath: opts.xpath } : {}) })
     const pathSecret = xmlPathSecretName(queryPath)
-    const fullSourceBytes = opts.file === '-' ? Buffer.byteLength(text) : sumFileSizes([opts.file])
+    const fullSourceBytes = opts.file === '-' ? Math.min(Buffer.byteLength(text), PER_FILE_COUNTERFACTUAL_CEILING) : sumFileSizes([opts.file])
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
     if (result.attributeValues !== undefined) {
@@ -1162,7 +1192,12 @@ export interface OpenApiOutlineCliOptions {
   json?: boolean
 }
 
-function loadOpenApiOperations(file: string): ReturnType<typeof extractOperations> | null {
+interface LoadedOpenApi {
+  spec: unknown
+  rows: OpenApiOperationRow[]
+}
+
+function loadOpenApiOperations(file: string): LoadedOpenApi | null {
   const text = readFileText(file)
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(file)))
@@ -1177,15 +1212,21 @@ function loadOpenApiOperations(file: string): ReturnType<typeof extractOperation
     return null
   }
 
-  return extractOperations(spec)
+  return { spec, rows: listOperations(spec) }
 }
 
 export function runOpenApiOutline(opts: OpenApiOutlineCliOptions): number {
-  const operations = loadOpenApiOperations(opts.file)
-  if (operations === null) return 1
+  const loaded = loadOpenApiOperations(opts.file)
+  if (loaded === null) return 1
+  const operations = loaded.rows
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = redactReadJson(operations, 0)
+    // A bare array has no room to say it was cut, so a cut listing becomes the {items, truncated, totalCount} envelope every other capped --json listing uses; an uncut one stays the array it always was. The cap is measured on the text as printed, envelope included.
+    const jsonText = capListField({ items: operations }, 'items', (o) => redactReadJson(o.truncated === true ? o : o.items, 0))
+    if (jsonText.startsWith('{')) {
+      const cut = JSON.parse(jsonText) as { items: unknown[]; totalCount: number }
+      emitErr(`token-goat: openapi-outline --json shows ${cut.items.length} of ${cut.totalCount} operations, the most that fit overflow_guard.max_tokens; open one with openapi-op ${displaySafeText(quotedArg(opts.file))} "METHOD /path".`)
+    }
     emit(jsonText)
     recordReadStat('openapi_outline', fullSourceBytes, jsonText, opts.file)
   } else {
@@ -1202,10 +1243,48 @@ export interface OpenApiOpCliOptions {
   json?: boolean
 }
 
+/** The dot path a local reference `#/a/b` has in the document, or the deepest prefix of it whose keys the dot grammar can spell (no dot, bracket or leading digit in a key) and whether that prefix is the whole of it. */
+function refDotPath(ref: string): { path: string; whole: boolean } {
+  const keys = ref
+    .slice(2)
+    .split('/')
+    .map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'))
+  const safe: string[] = []
+  for (const key of keys) {
+    if (!isDotPathSafeKey(key) || /^\d/.test(key)) break
+    safe.push(key)
+  }
+  return { path: safe.join('.'), whole: safe.length === keys.length }
+}
+
+/** The note an `openapi-op` answer carries when some references stayed as names: how many, and the command that opens the first one. The file and the path are fenced as printed text and quoted as command arguments. */
+function unexpandedNote(unexpanded: readonly string[], file: string): string | undefined {
+  const first = unexpanded[0]
+  if (first === undefined) return undefined
+  const { path: dotPath, whole } = refDotPath(first)
+  const tool = /\.json$/i.test(file) ? 'json-query' : 'yaml-query'
+  const count = `${unexpanded.length} reference${unexpanded.length === 1 ? ' is' : 's are'} shown by name and not expanded, to fit the output cap`
+  const where = whole ? '' : ' (the deepest part of it the path grammar can spell)'
+  return displaySafeText(`note: ${count}; first: ${first}. Open it${where} with: token-goat ${tool} ${quotedArg(file)} ${quotedArg(dotPath)}`)
+}
+
+/** The `--json` form of an operation, with the references left unexpanded and a note naming the command that opens the first, when there are any. */
+function withUnexpanded(op: OpenApiOperation, unexpanded: readonly string[], file: string): OpenApiOperation & { unexpanded?: string[]; note?: string } {
+  if (unexpanded.length === 0) return op
+  return { ...op, unexpanded: [...unexpanded], note: unexpandedNote(unexpanded, file) as string }
+}
+
 export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
-  const operations = loadOpenApiOperations(opts.file)
-  if (operations === null) return 1
-  const match = findOperation(operations, opts.operation)
+  const loaded = loadOpenApiOperations(opts.file)
+  if (loaded === null) return 1
+  const operations = loaded.rows
+  const row = findOperation(operations, opts.operation)
+  const cfg = loadConfig()
+  const capTokens = cfg.overflow_guard.enabled ? cfg.overflow_guard.max_tokens : Number.POSITIVE_INFINITY
+  const renderFor = (op: OpenApiOperation, unexpanded: string[]): string =>
+    opts.json === true ? redactReadJson(withUnexpanded(op, unexpanded, opts.file), 0) : formatOperationDetail(op, unexpandedNote(unexpanded, opts.file))
+  const opened = row === undefined ? undefined : openOperationToFit(loaded.spec, row, (op, unexpanded) => estimateTokens(renderFor(op, unexpanded)) <= capTokens)
+  const match = opened?.op
 
   if (match === undefined) {
     const messages = [`Operation ${echoedValue(opts.operation)} not found in ${echoedValue(opts.file)}`]
@@ -1218,11 +1297,11 @@ export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
 
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = redactReadJson(match, 0)
+    const jsonText = renderFor(match, opened?.unexpanded ?? [])
     emit(jsonText)
     recordReadStat('openapi_op', fullSourceBytes, jsonText, opts.operation)
   } else {
-    const text = formatOperationDetail(match)
+    const text = renderFor(match, opened?.unexpanded ?? [])
     emitGuarded(text, 'openapi-op')
     recordReadStat('openapi_op', fullSourceBytes, text, opts.operation)
   }

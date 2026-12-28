@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import { withSettingsRead } from './config.js'
 
 import { parse as parseToml } from 'smol-toml'
 
@@ -29,7 +30,7 @@ import { parseJsonOrJsonc } from './jsonc_text.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { parseYamlDocument, parseYamlDocumentAsWritten } from './read_structured_data.js'
 import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, sinkGoneRows, sumFileSizes, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
-import { capListField, guardAndFenceFileText, redactKeyedValue, redactReadJson, redactReadText } from './fence_cap.js'
+import { capListField, fenceResultCell, guardAndFenceFileText, maskRowsTheCapCanKeep, redactKeyedValue, redactReadJson, redactReadText, WITHHELD_PLACEHOLDER } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { emit, emitErr } from './emit.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -37,6 +38,7 @@ import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
 import { listSections } from './section_reader.js'
 import { compareBinary, FirstRows, forEachSymbol, type SymbolHead, type SymbolScanScope } from './symbol_scan.js'
 import {
+  formatSqliteCell,
   formatSqliteQueryTable,
   formatSqliteSchema,
   formatSqliteTables,
@@ -49,8 +51,10 @@ import {
   compileGrepMatcher,
   escapeRegExp,
   extractErrorMessage,
+  PER_FILE_COUNTERFACTUAL_CEILING,
   requireNonNegativeStrictInt,
 } from './util.js'
+import { deliveredOutputBytes } from './delivery_cap.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { fenceFileFieldIfMatched, fenceJsonStrings } from './untrusted_fence.js'
 import { ZipInputTooLargeError, ZipOutputTooLargeError } from './zip_bounds.js'
@@ -240,7 +244,16 @@ export interface SqliteQueryCliOptions {
   json?: boolean
 }
 
+// The cut-free answer is the baseline a booking compares with: what the host would have shown of it, never more than one file's ceiling.
+function cutAnswerBytes(text: string): number {
+  return Math.min(deliveredOutputBytes(Buffer.byteLength(text, 'utf8')), PER_FILE_COUNTERFACTUAL_CEILING)
+}
+
 export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
+  return withSettingsRead(() => runSqliteQueryPinned(opts))
+}
+
+function runSqliteQueryPinned(opts: SqliteQueryCliOptions): number {
   let head: number | undefined
   try {
     head = opts.head !== undefined ? requireNonNegativeStrictInt('--head', opts.head) : undefined
@@ -260,13 +273,21 @@ export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
     // The --json object reports the true row count, which a read that stops one row past --head cannot know, so only the table form stops early.
     const read = runReadOnlySqliteQuery(databasePath, opts.sql, head === undefined || opts.json === true ? {} : { limit: head })
     // Each string cell is judged with its column name, so a plain value under `password` is hidden as csv-query hides it.
-    const result = { ...read, rows: read.rows.map((row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, typeof cell === 'string' ? redactKeyedValue(column, cell) : cell]))) }
+    const masking = maskRowsTheCapCanKeep(
+      read.rows,
+      (row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, typeof cell === 'string' ? redactKeyedValue(column, cell) : cell])),
+      (row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, typeof cell === 'string' ? WITHHELD_PLACEHOLDER : cell])),
+      (row) => Object.values(row).reduce<number>((sum, cell) => sum + (typeof cell === 'string' ? cell.length : 0) + 1, 1),
+    )
+    const result = { ...read, rows: masking.rows }
     const totalCount = result.rows.length
     const headTruncated = head !== undefined && result.rows.length > head
     const rows = head !== undefined ? result.rows.slice(0, head) : result.rows
 
     if (opts.json === true) {
-      const capped = guardJsonRows(rows.map((r) => fenceJsonStrings(r, fenceFileFieldIfMatched)))
+      // A row past the ones masked is withheld whole and cut by the cap, so it is not fenced key by key; a blob prints as its size, as in the table form.
+      const blobsAsText = (row: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, cell instanceof Uint8Array ? formatSqliteCell(cell) : cell]))
+      const capped = guardJsonRows(rows.map((r, i) => (i < masking.masked ? fenceJsonStrings(blobsAsText(r), fenceResultCell) : blobsAsText(r))))
       const jsonText = displaySafeJson({
         columns: result.columns.map(fenceFileFieldIfMatched),
         items: capped.items,
@@ -275,7 +296,7 @@ export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
         rowCapped: result.rowCapped,
       }, 0)
       emit(jsonText)
-      const uncappedFull = guardJsonRows(result.rows)
+      const uncappedFull = guardJsonRows(result.rows.map(blobsAsText))
       const baselineJsonText = displaySafeJson({
         columns: result.columns,
         items: uncappedFull.items,
@@ -283,12 +304,12 @@ export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
         totalCount,
         rowCapped: result.rowCapped,
       }, 0)
-      recordReadStat('sqlite_query', Buffer.byteLength(baselineJsonText, 'utf8'), jsonText, opts.file)
+      recordReadStat('sqlite_query', cutAnswerBytes(baselineJsonText), jsonText, opts.file)
     } else {
       const text = guardAndFenceFileText(formatSqliteQueryTable({ ...result, rows }, { headTruncated }), 'sqlite-query')
       emit(text)
       const baselineText = formatSqliteQueryTable({ ...result, rows: result.rows }, { headTruncated: false })
-      recordReadStat('sqlite_query', Buffer.byteLength(baselineText, 'utf8'), text, opts.file)
+      recordReadStat('sqlite_query', cutAnswerBytes(baselineText), text, opts.file)
     }
     return 0
   } catch (e) {

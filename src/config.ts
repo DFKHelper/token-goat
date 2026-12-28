@@ -508,7 +508,22 @@ export function isConfigUnread(): boolean {
   return _configUnread
 }
 
+/** The settings one {@link withSettingsRead} call pinned; null outside such a call, so a long-lived process never holds settings between commands. */
+let _pinnedSettings: Config | null = null
+
+/** Runs `fn` with `loadConfig()` answering from one read of the settings files, so a result with thousands of cells does not read and hash them for each cell. Synchronous only: the pin is dropped when `fn` returns or throws, never carried to the next command or hook. */
+export function withSettingsRead<T>(fn: () => T): T {
+  if (_pinnedSettings !== null) return fn()
+  _pinnedSettings = loadConfig()
+  try {
+    return fn()
+  } finally {
+    _pinnedSettings = null
+  }
+}
+
 export function loadConfig(projectRoot?: string): Config {
+  if (projectRoot === undefined && _pinnedSettings !== null) return _pinnedSettings
   const p = configPath()
   const root = projectRoot ?? resolveConfigProjectRoot()
   const projPath = projectConfigPath(root)

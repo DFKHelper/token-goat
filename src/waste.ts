@@ -161,6 +161,7 @@ export function parseTranscript(transcriptPath: string): ParsedTranscript {
   const calls: ParsedToolCall[] = []
   const resultTextById = new Map<string, string>()
   const assistantTurns: number[] = []
+  const seenCallIds = new Set<string>()
   const resident = createResidentContextStats()
   let seq = 0
   let transcriptLines = 0
@@ -182,6 +183,8 @@ export function parseTranscript(transcriptPath: string): ParsedTranscript {
     const o = obj as Record<string, unknown>
     // Before the `message` gate below, not after: attachment and compaction-boundary lines have no `message` at all, so anything placed after that early-continue would never see one.
     accumulateResidentLine(resident, o, trimmed.length)
+    // Claude Code repeats assistant messages in `api-request-blob` lines: they are copies, never new calls or turns.
+    if (o['type'] === 'api-request-blob') continue
     const message = o['message']
     if (message === null || typeof message !== 'object') continue
     const messageObj = message as Record<string, unknown>
@@ -199,6 +202,9 @@ export function parseTranscript(transcriptPath: string): ParsedTranscript {
       const b = block as Record<string, unknown>
 
       if (b['type'] === 'tool_use' && typeof b['id'] === 'string' && typeof b['name'] === 'string') {
+        // A call is counted by its tool-use id, so a copy on a line type this build does not know is still one call.
+        if (seenCallIds.has(b['id'])) continue
+        seenCallIds.add(b['id'])
         const name = b['name']
         const input = b['input']
         const filePath = extractFilePath(name, input)
@@ -237,11 +243,11 @@ export interface ToolCallCost extends ParsedToolCall {
   tokens: number
 }
 
-/** Attach an estimated result-token cost (via {@link estimateTokens}) to every parsed call. */
+/** Attach an estimated token cost (via {@link estimateTokens}) to every parsed call: the result the tool returned plus the input the model wrote for the call. */
 export function costPerCall(parsed: ParsedTranscript): ToolCallCost[] {
   return parsed.calls.map((c) => ({
     ...c,
-    tokens: estimateTokens(parsed.resultTextById.get(c.id) ?? ''),
+    tokens: estimateTokens(parsed.resultTextById.get(c.id) ?? '') + estimateTokens(safeStringify(c.input)),
   }))
 }
 

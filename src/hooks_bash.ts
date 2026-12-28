@@ -11,7 +11,7 @@ import { resolveIndexPath, displaySafePath, hostPathOfTypedPath, isFileAtIndexKe
 import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
 import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand } from './bash_output_cache.js'
-import { recordStat, savedTokensFromBytes } from './stats.js'
+import { recordStat } from './stats.js'
 import { isBashCompressTimeoutExplicit, loadConfig } from './config.js'
 import { largeFileDenyBytes } from './hooks_read.js'
 import { isSecretFileName } from './secret_file_names.js'
@@ -744,10 +744,10 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const monEntryRaw = monOutputId !== null ? getBashOutput(monOutputId) : null
     const monEntry = monEntryRaw !== null && !isBashEntryStale(monEntryRaw, cmd, runDir) ? monEntryRaw : null
     if (monOutputId !== null && monEntry !== null && cachedRunCoversCommand(monEntry.command, cmd) && recallWorthShowing(monOutputId, monEntry)) {
-      const monBytes = monEntry.sizeBytes
       const catFile = extractCatSourceFile(cmd)
       if (catFile !== null) {
-        recordStat('bash_compress:recall', monBytes, savedTokensFromBytes(monBytes))
+        // The command still runs after this hint, so the event is kept and no bytes are booked.
+        recordStat('bash_compress:recall', 0, 0)
         return contextOutput(
           'Prior output from `' + cmd + '`' + pipelineDivergenceNote(cmd, monEntry.command) + ' is cached. ' +
           'Use `token-goat bash-output ' + monOutputId + '` to recall the full file, or ' +
@@ -758,7 +758,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       const wrappedMon = maybeCompressRewrite(event, rawCmd, cmd)
       if (wrappedMon !== null) return wrappedMon
       const cmdSummary = cmd.length > 60 ? cmd.slice(0, 57).trimEnd() + '...' : cmd
-      recordStat('bash_compress:recall', monBytes, savedTokensFromBytes(monBytes))
+      recordStat('bash_compress:recall', 0, 0)
       return contextOutput(
         'Prior output from `' + cmdSummary + '`' + pipelineDivergenceNote(cmd, monEntry.command) + ' is cached.\n' +
         'Use `token-goat bash-output ' + monOutputId + ' ' + monitoringHint + '` to re-inspect without re-running.'
@@ -797,8 +797,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const curlEntryRaw = curlOutputId !== null ? getBashOutput(curlOutputId) : null
     const curlEntry = curlEntryRaw !== null && !isBashEntryStale(curlEntryRaw, cmd, runDir) ? curlEntryRaw : null
     if (curlOutputId !== null && curlEntry !== null && recallWorthShowing(curlOutputId, curlEntry)) {
-      const curlBytes = curlEntry.sizeBytes
-      recordStat('bash_compress:recall', curlBytes, savedTokensFromBytes(curlBytes))
+      recordStat('bash_compress:recall', 0, 0)
       const curlPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
       const curlHeading = hintTarget('', 'section', { content: curlEntry.output })
       return contextOutput(
@@ -817,8 +816,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const ghEntryRaw = ghOutputId !== null ? getBashOutput(ghOutputId) : null
     const ghEntry = ghEntryRaw !== null && !isBashEntryStale(ghEntryRaw, cmd, runDir) ? ghEntryRaw : null
     if (ghOutputId !== null && ghEntry !== null && recallWorthShowing(ghOutputId, ghEntry)) {
-      const ghBytes = ghEntry.sizeBytes
-      recordStat('bash_compress:recall', ghBytes, savedTokensFromBytes(ghBytes))
+      recordStat('bash_compress:recall', 0, 0)
       const ghPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
       return contextOutput(
         'gh api response cached (`' + ghPreview + '`).' + pipelineDivergenceNote(cmd, ghEntry.command) + ' ' +
@@ -835,8 +833,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const gitScopedEntryRaw = gitScopedOutputId !== null ? getBashOutput(gitScopedOutputId) : null
     const gitScopedEntry = gitScopedEntryRaw !== null && !isBashEntryStale(gitScopedEntryRaw, cmd, runDir) ? gitScopedEntryRaw : null
     if (gitScopedOutputId !== null && gitScopedEntry !== null && recallWorthShowing(gitScopedOutputId, gitScopedEntry)) {
-      const gitScopedBytes = gitScopedEntry.sizeBytes
-      recordStat('bash_compress:recall', gitScopedBytes, savedTokensFromBytes(gitScopedBytes))
+      recordStat('bash_compress:recall', 0, 0)
       const gitScopedPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
       return contextOutput(
         'Output from `' + gitScopedPreview + '`' + pipelineDivergenceNote(cmd, gitScopedEntry.command) + ' is cached and unchanged (no edits to that path or HEAD since). ' +
@@ -894,8 +891,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     // The hint leaves this run raw, so a run that can be wrapped is wrapped and the hint is what remains for one that cannot.
     const wrappedRepeat = maybeCompressRewrite(event, rawCmd, cmd)
     if (wrappedRepeat !== null) return wrappedRepeat
-    const bytes = entry.sizeBytes
-    recordStat('bash_compress:recall', bytes, savedTokensFromBytes(bytes))
+    recordStat('bash_compress:recall', 0, 0)
     return contextOutput(buildRecallHint(cmd, outputId))
   }
 

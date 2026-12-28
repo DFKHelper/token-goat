@@ -75,6 +75,10 @@ export async function readOoxmlZip(filePath: string, kind: '.docx' | '.pptx' | '
     // The file can vanish between the stat above and this read. Classified the same way, so the same situation does not get two different shapes depending on which call happened to see it.
     throw new Error(accessFailureMessage(err, filePath), { cause: err })
   }
+  // The signature of an OLE2 compound file: what Office writes for a password-protected package and for the old binary formats (.doc, .xls, .ppt). Neither is a zip, and the bare "not a valid file" sent the reader to check for corruption.
+  if (data.length >= 4 && data[0] === 0xd0 && data[1] === 0xcf && data[2] === 0x11 && data[3] === 0xe0) {
+    throw new NotAnOfficeDocumentError(`not a valid ${kind} file: ${filePath} (password-protected or old binary Office file)`)
+  }
   try {
     return unzipBounded(fflate, new Uint8Array(data), { limitBytes: MAX_ZIP_OUTPUT_BYTES, shouldExtract: () => true })
   } catch (err) {

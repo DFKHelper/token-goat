@@ -36,11 +36,13 @@ function hook(event: 'pre_tool_use' | 'post_tool_use', session: string, command:
   return res.stdout ?? ''
 }
 
-function recallBytes(): number {
+/** The recall rows in the ledger: how many events fired and how many bytes they booked as saved. A hint after which the command still runs is an event and saves nothing. */
+function recallRows(): { events: number; bytes: number } {
   const res = spawnSync(process.execPath, [BUNDLE, 'stats', '--json', '--full', '--window-days', '0'], { cwd: work, env: env(), encoding: 'utf8', timeout: 30000 })
   const text = res.stdout ?? ''
-  const parsed = JSON.parse(text.slice(text.indexOf('{'))) as { by_kind?: Record<string, { bytes_saved?: number }> }
-  return parsed.by_kind?.['bash_compress:recall']?.bytes_saved ?? 0
+  const parsed = JSON.parse(text.slice(text.indexOf('{'))) as { by_kind?: Record<string, { events?: number; bytes_saved?: number }> }
+  const row = parsed.by_kind?.['bash_compress:recall']
+  return { events: row?.events ?? 0, bytes: row?.bytes_saved ?? 0 }
 }
 
 const OUTPUT = Array.from({ length: 20 }, (_, i) => 'report row ' + (i + 1) + ' ' + 'x'.repeat(180)).join('\n') + '\n'
@@ -88,20 +90,22 @@ describe('monitoring recall hint against a sliced cached run', () => {
     expect(out).toContain('is cached')
   })
 
-  it('gives no hint and books no saving for a window the cached head -20 cannot hold', () => {
+  it('gives no hint and books no event for a window the cached head -20 cannot hold', () => {
     const session = seed('node scripts/report.mjs | head -20')
-    const before = recallBytes()
+    const before = recallRows()
     const out = hook('pre_tool_use', session, 'node scripts/report.mjs | sed -n 40,60p')
     expect(out).not.toContain('is cached')
-    expect(recallBytes() - before).toBe(0)
+    expect(recallRows().events - before.events).toBe(0)
   })
 
-  it('still hints for a smaller head of the cached head -20, and books its saving', () => {
+  it('still hints for a smaller head of the cached head -20, and books the event and no bytes', () => {
     const session = seed('node scripts/report.mjs | head -20')
-    const before = recallBytes()
+    const before = recallRows()
     const out = hook('pre_tool_use', session, 'node scripts/report.mjs | head -10')
     expect(out).toContain('is cached')
-    expect(recallBytes() - before).toBeGreaterThan(0)
+    const after = recallRows()
+    expect(after.events - before.events).toBe(1)
+    expect(after.bytes - before.bytes).toBe(0)
   })
 
   it('gives no hint for an unsliced re-run of a cached head -20 run', () => {

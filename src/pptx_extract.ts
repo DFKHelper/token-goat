@@ -188,7 +188,7 @@ export async function pptxOutline(filePath: string, deadline: number = ooxmlWork
 }
 
 /** The actual per-slide extraction, given an archive already opened by the caller (listSlideParts's `entries`/`slidePaths`). Split out of pptxSlideText so a bulk walk over every slide (pptxAllSlidesText) can reuse one already-decompressed archive instead of each slide re-triggering listSlideParts's own readOoxmlZip. */
-async function slideTextFromParts(entries: Record<string, Uint8Array>, slidePaths: string[], slideNumber: number, includeNotes: boolean, budget: OoxmlPartBudget): Promise<string> {
+async function slideTextFromParts(entries: Record<string, Uint8Array>, slidePaths: string[], slideNumber: number, includeNotes: boolean, budget: OoxmlPartBudget, noteLeftOut = false): Promise<string> {
   if (slideNumber < 1 || slideNumber > slidePaths.length) {
     throw new Error(`slide ${slideNumber} out of range (this deck has ${slidePaths.length} slides)`)
   }
@@ -201,12 +201,33 @@ async function slideTextFromParts(entries: Record<string, Uint8Array>, slidePath
     const notes = await notesTextFor(entries, await notesPathFor(entries, path, budget), budget)
     if (notes.length > 0) lines.push('', '## Speaker notes', notes)
   }
+  // The closing line is for the reader of `pptx-slide`; the bulk path that feeds the search index leaves it off.
+  if (noteLeftOut) {
+    const missing = slideLeftOut(entries, path, budget)
+    if (missing.length > 0) lines.push(`[Left out of this slide: ${missing.join(', ')}]`)
+  }
   return lines.join('\n\n')
+}
+
+/** The charts and SmartArt a slide points to through its relationships; their text is not in the output. */
+function slideLeftOut(entries: Record<string, Uint8Array>, slidePath: string, budget: OoxmlPartBudget): string[] {
+  const rels = decodeZipEntry(entries, relsPathFor(slidePath), budget)
+  if (rels === null) return []
+  let charts = 0
+  let smartArt = 0
+  for (const m of rels.matchAll(/<Relationship\b[^>]*\bType="[^"]*\/(chart|diagramData)"/g)) {
+    if (m[1] === 'chart') charts++
+    else smartArt++
+  }
+  const out: string[] = []
+  if (charts > 0) out.push(charts === 1 ? '1 chart' : `${charts} charts`)
+  if (smartArt > 0) out.push('SmartArt')
+  return out
 }
 
 export async function pptxSlideText(filePath: string, slideNumber: number, includeNotes: boolean): Promise<string> {
   const { entries, slidePaths, budget } = await listSlideParts(filePath)
-  return slideTextFromParts(entries, slidePaths, slideNumber, includeNotes, budget)
+  return slideTextFromParts(entries, slidePaths, slideNumber, includeNotes, budget, true)
 }
 
 /** Every slide's text from one archive read, for callers that need the whole deck rather than one slide at a time (the embeddings pipeline via doc_embed_extract.ts). Looping pptxSlideText itself N times used to cost N+1 full archive reads for an N-slide deck -- pptxOutline's own read plus one per slide, each re-running readOoxmlZip's fs.readFileSync-and-unzipBounded from scratch -- because listSlideParts has no cache and nothing bounded how many times a document could make it run. `deadline` defaults to a fresh {@link ooxmlWorkDeadline} so a caller can pass one down across several documents (or its own remaining budget) but doesn't have to. */

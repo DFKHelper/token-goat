@@ -291,13 +291,13 @@ export function cmdBudget(
 ): void {
   const root = process.cwd()
   const result = measureFiles(root, expandGlobs(root, patterns))
+  // Falls back to the configured context.model_window_tokens (in thousands, matching --context's own units) so the % line shows up without requiring --context on every call.
+  const contextK = opts.context !== undefined
+    ? requirePositiveInt('--context', opts.context)
+    : Math.round(loadConfig().context.model_window_tokens / 1000)
   if (opts.json === true) {
-    out(displaySafeJson(result))
+    out(displaySafeJson({ ...result, context_tokens: contextK * 1000, percent_of_context: Math.round((result.total_tokens / (contextK * 1000)) * 100) }))
   } else {
-    // Falls back to the configured context.model_window_tokens (in thousands, matching --context's own units) so the % line shows up without requiring --context on every call.
-    const contextK = opts.context !== undefined
-      ? requirePositiveInt('--context', opts.context)
-      : Math.round(loadConfig().context.model_window_tokens / 1000)
     out(formatBudgetText(result, contextK))
   }
 }

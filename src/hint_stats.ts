@@ -3,6 +3,7 @@
 import { getDb, SCHEMA_VERSION } from './db.js'
 import { globalDbPath } from './constants.js'
 import { getHarnessName } from './bridges/registry.js'
+import { PRE_TOOL_CONTEXT_DROPPED, isShellToolName } from './harness_channels.js'
 import { loadConfig } from './config.js'
 import type { HintStatsConfig } from './config_types.js'
 import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
@@ -200,6 +201,11 @@ export function applyHintTracking(event: HookEvent, output: HookOutput, classify
   const correlator = output.correlators === undefined ? classified.correlator : joinCorrelators(output.correlators)
   // A pre_tool_use-emitted hint (bash_redirect/bash_recall from preBashHandler, read_structural_nav/read_reread_dedup from preReadHandler) is always followed, in a guaranteed-next, separate `token-goat hook post_tool_use` process invocation, by resolvePendingHintsForEvent processing that SAME tool call's own post_tool_use event before any genuinely later tool call can occur -- consuming one calls_remaining unit against the very command the hint was warning about, not a "further" call. A post_tool_use-emitted hint (edit_reread_suggest from postEditHandler, or any hint from postReadHandler) does not have this problem: resolvePendingHintsForEvent is registered before those handlers (hint_stats.ts is pulled in transitively by hooks_read.ts, the first hook module relay.ts imports), so it runs earlier in the same runHook pass and never sees a row that handler hasn't inserted yet. Compensate only for the pre_tool_use case so both paths get the documented ACTED_ON_WINDOW worth of genuinely subsequent chances.
   const compensateSelfResolve = event.eventName === 'pre_tool_use'
+  if (compensateSelfResolve && PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())) {
+    // The host throws a context-only pre-tool answer away, so the agent never saw this hint: a detection, not an emission.
+    logSuppressedDetection(category, event.sessionId, correlator)
+    return passOutput()
+  }
   if (shouldSuppress(category, event.sessionId)) {
     const occasion = bumpSuppressionStreak(category)
     const thresholds = loadConfig().hints.backoff_thresholds
@@ -295,7 +301,7 @@ const EVENT_PATH_KEYS = ['file_path', 'filePath', 'notebook_path', 'path'] as co
 
 /** The text of this event that a correlator can be looked for in: the Bash command, or the file path a Read/Edit-shaped tool was pointed at. A suppression hint is defied by a plain `Read` just as much as by a `cat`, so both shapes have to be visible here. */
 function eventTargetText(event: HookEvent): string {
-  if (event.toolName === 'Bash') {
+  if (isShellToolName(event.toolName)) {
     const c = event.toolInput['command']
     return typeof c === 'string' ? c : ''
   }
@@ -323,8 +329,9 @@ function toolUseIdOf(event: HookEvent): string | null {
 
 /** True when this event re-reads the very path a suppression hint just said was already in hand, by a route that costs the full file. Only a Read or a Bash command counts: an Edit or Write of that path is not a re-read. Both sides go through normalizePathForwardSlash, so `C:\x` from the host and `c:/x` stored by the hint match. A token-goat invocation is excluded: taking the surgical route is following the hint, not defying it. */
 function isDefiance(event: HookEvent, correlator: string): boolean {
-  if (event.toolName !== 'Read' && event.toolName !== 'Bash') return false
-  const target = event.toolName === 'Bash' ? foldPathTokens(eventTargetText(event)) : normalizePathForwardSlash(eventTargetText(event))
+  const shell = isShellToolName(event.toolName)
+  if (event.toolName !== 'Read' && !shell) return false
+  const target = shell ? foldPathTokens(eventTargetText(event)) : normalizePathForwardSlash(eventTargetText(event))
   if (target === '') return false
   if (TOKEN_GOAT_INVOCATION_RE.test(target)) return false
   return splitCorrelators(correlator).some((c) => commandMentionsCorrelator(target, normalizePathForwardSlash(c)))
@@ -342,7 +349,7 @@ function isActedOn(category: HintCategory, correlator: string, command: string):
 export function resolvePendingHintsForEvent(event: HookEvent): void {
   try {
     const db = getDb(globalDbPath())
-    const command = event.toolName === 'Bash' && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
+    const command = isShellToolName(event.toolName) && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
     const toolUseId = toolUseIdOf(event)
     const pending = db
       .prepare(`SELECT id, category, correlator, calls_remaining, tool_call_id, agent_key FROM hint_emissions WHERE session_id = ? AND resolved = 0`)

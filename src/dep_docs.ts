@@ -10,6 +10,7 @@ import { decodeSource, stripBom } from './encoding.js'
 import { trimToBudget, capJsonRows, estimateTokens, type JsonRowCapResult } from './overflow_guard.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { suggestPackageNames } from './util_suggest.js'
+import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js'
 import { loadTs } from './ts_compiler.js'
 import { guardAndFenceFileText } from './fence_cap.js'
 import { fileExists } from './read_commands.js'
@@ -389,9 +390,9 @@ export function runDepDocs(opts: DepDocsOptions): DepDocsResult {
   const declarations = dtsContent !== null ? extractDtsOutline(typesLocation?.path ?? '', dtsContent) : null
 
   const fullSourceBytes =
-    (readmeFile !== null ? Buffer.byteLength(readmeRaw, 'utf8') : 0) +
-    Buffer.byteLength(pkgJsonRaw, 'utf8') +
-    (dtsContent !== null ? Buffer.byteLength(dtsContent, 'utf8') : 0)
+    (readmeFile !== null ? Math.min(Buffer.byteLength(readmeRaw, 'utf8'), PER_FILE_COUNTERFACTUAL_CEILING) : 0) +
+    Math.min(Buffer.byteLength(pkgJsonRaw, 'utf8'), PER_FILE_COUNTERFACTUAL_CEILING) +
+    (dtsContent !== null ? Math.min(Buffer.byteLength(dtsContent, 'utf8'), PER_FILE_COUNTERFACTUAL_CEILING) : 0)
 
   if (opts.json === true) {
     // README and declarations share ONE overflow_guard.max_tokens budget for the combined JSON payload (matching the text path's single trimToBudget() pass over the whole assembled string, src/dep_docs.ts below). Budgeting each field against the full max_tokens independently would let their combined output run up to ~2x the configured ceiling.

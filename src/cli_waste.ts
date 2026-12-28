@@ -158,6 +158,7 @@ function printReport(report: WasteReport): void {
   } else {
     w(`Total tokens: ${report.totalTokens}${report.unparseableLines > 0 ? ` (lower bound: ${skipped})` : ''}\n`)
   }
+  w('Counted: the results the tools returned plus the input the model wrote for each call (a Write or Edit body included); `api-request-blob` copies are skipped.\n')
 
   w('\n## Tokens by tool\n')
   if (report.tokensByTool.length === 0) {

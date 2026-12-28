@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { zipSync, strToU8, unzipSync, Unzip, UnzipInflate } from 'fflate'
 
 import { unzipBounded, ZipOutputTooLargeError, type ZipStreamModule } from '../src/zip_bounds.js'
-import { buildLyingSizeZip, withCorruptDeflateStream, zeroPayload } from './helpers/zip_bomb_fixture.js'
+import { buildLyingSizeZip, buildStreamedZip, withCorruptDeflateStream, zeroPayload } from './helpers/zip_bomb_fixture.js'
 
 const fflateModule: ZipStreamModule = { Unzip, UnzipInflate, unzipSync }
 
@@ -70,6 +70,67 @@ describe('unzipBounded', () => {
     const decompressedSoFarMB = Number(match?.[1])
     expect(decompressedSoFarMB).toBeGreaterThanOrEqual(1)
     expect(decompressedSoFarMB).toBeLessThan(30) // real payload is 60MB; this proves it never got close
+  })
+
+  describe('an archive written to a stream, whose entries carry no size in their local header', () => {
+    const inner = zipSync({ 'inner/part.xml': strToU8('<w:document>inner</w:document>') }, { level: 0 })
+    const all = { limitBytes: 1024 * 1024, shouldExtract: () => true }
+    const caught = (zip: Uint8Array, opts = all): Error | undefined => {
+      try {
+        unzipBounded(fflateModule, zip, opts)
+      } catch (err) {
+        return err as Error
+      }
+      return undefined
+    }
+
+    it('reads a Word file with another Word file stored inside', () => {
+      const outer = buildStreamedZip([
+        { name: 'word/document.xml', data: strToU8('<w:document>outer</w:document>') },
+        { name: 'word/embeddings/Attached.docx', data: inner },
+        { name: 'word/styles.xml', data: strToU8('<w:styles/>') },
+      ])
+      const out = unzipBounded(fflateModule, outer, all)
+      expect(Object.keys(out)).toEqual(['word/document.xml', 'word/embeddings/Attached.docx', 'word/styles.xml'])
+      expect(Buffer.from(out['word/embeddings/Attached.docx']).equals(Buffer.from(inner))).toBe(true)
+      expect(Buffer.from(out['word/styles.xml']).toString()).toBe('<w:styles/>')
+      expect(Buffer.from(out['word/document.xml']).toString()).toBe('<w:document>outer</w:document>')
+    })
+
+    it('reads a stored entry that holds another archive', () => {
+      const outer = buildStreamedZip([{ name: 'lib/inner.zip', data: inner, method: 0 }, { name: 'README.md', data: strToU8('hello') }])
+      const out = unzipBounded(fflateModule, outer, all)
+      expect(Buffer.from(out['lib/inner.zip']).equals(Buffer.from(inner))).toBe(true)
+      expect(Buffer.from(out['README.md']).toString()).toBe('hello')
+    })
+
+    it('still refuses an archive whose directory names a smaller size than its data unpacks to', () => {
+      const zip = buildStreamedZip([{ name: 'bomb.bin', data: zeroPayload(8), central: { uncompressedSize: 100 } }])
+      expect(caught(zip)).toBeInstanceOf(ZipOutputTooLargeError)
+    })
+
+    it('refuses an archive whose directory names a larger size than the limit', () => {
+      const zip = buildStreamedZip([{ name: 'a.txt', data: strToU8('small'), central: { uncompressedSize: 8 * 1024 * 1024 } }])
+      expect(caught(zip)).toBeInstanceOf(ZipOutputTooLargeError)
+    })
+
+    it('refuses two entries whose directory rows overlap', () => {
+      const zip = buildStreamedZip([
+        { name: 'a.txt', data: strToU8('first entry') },
+        { name: 'b.txt', data: strToU8('second entry'), central: { localOffset: 0 } },
+      ])
+      expect(caught(zip)).toBeDefined()
+    })
+
+    it('refuses a directory row that points outside the file', () => {
+      const zip = buildStreamedZip([{ name: 'a.txt', data: strToU8('first entry'), central: { localOffset: 1_000_000 } }])
+      expect(caught(zip)).toBeDefined()
+    })
+
+    it('refuses a directory row whose compressed size runs past the end of the file', () => {
+      const zip = buildStreamedZip([{ name: 'a.txt', data: strToU8('first entry'), central: { compressedSize: 5 * 1024 * 1024 } }])
+      expect(caught(zip)).toBeDefined()
+    })
   })
 
   it('rejects a malformed/corrupt zip, same as unzipSync', () => {

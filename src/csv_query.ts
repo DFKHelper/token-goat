@@ -108,6 +108,14 @@ export interface CsvQueryResult {
   totalRows: number
   /** Data rows present in the file before any --where filtering, so the CLI layer can tell "this filter matched nothing" apart from "this file has no data rows" -- totalRows alone is 0 in both cases. */
   preFilterRows: number
+  /** For each column an order comparison (`>`, `<`, `>=`, `<=`) read with a number, how many non-empty cells were no number and so were compared as text; empty when every such cell was a number. */
+  textCompared: Array<{ column: string; count: number }>
+}
+
+/** A first line `sep=;` is what Excel writes to name the separator; it is not the header. Returns the content without it and the separator it named, or the content as it was. */
+function splitSepLine(content: string): { content: string; delimiter?: string } {
+  const m = /^\uFEFF?sep=([^\r\n"])\r?\n/.exec(content)
+  return m === null ? { content } : { content: content.slice(m[0].length), delimiter: m[1] as string }
 }
 
 // The column-capture excludes = < > ~ outright (they can each start a real single-char operator, so a naive split must stop there and defer to resolveWhereColumn below). A bare '!' or '~' is different: neither is a valid standalone operator on its own -- only '!=' and '~=' are -- so each is only excluded when immediately followed by '=' -- this lets a column literally named e.g. 'wow!thing' or 'temp~F' parse directly instead of hard-failing with no operator match at all.
@@ -150,6 +158,26 @@ function resolveWhereColumn(where: CsvWhere, allColumns: string[]): CsvWhere {
   return best
 }
 
+// An amount as a spreadsheet prints it: brackets or a minus for a negative, one currency sign, then digits with commas at every third digit (so 1,5 is a decimal comma and no amount) and an optional fraction.
+const AMOUNT_RE = /^(\()?([-+])?\p{Sc}?([-+])?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(\))?$/u
+
+/** The number a cell or a filter value stands for, or null when it is not one: a plain number as Number reads it, else an amount with a currency sign, a leading minus, brackets or thousands commas. */
+function cellNumber(raw: string): number | null {
+  const text = raw.trim()
+  if (text === '') return null
+  const plain = Number(text)
+  if (!Number.isNaN(plain)) return plain
+  const m = AMOUNT_RE.exec(text)
+  if (m === null) return null
+  const bracketed = m[1] !== undefined
+  if (bracketed !== (m[5] !== undefined)) return null
+  if (m[2] !== undefined && m[3] !== undefined) return null
+  const negative = m[2] === '-' || m[3] === '-'
+  if (bracketed && negative) return null
+  const magnitude = Number((m[4] as string).replaceAll(',', ''))
+  return bracketed || negative ? -magnitude : magnitude
+}
+
 function matchesWhere(row: Record<string, string>, where: CsvWhere): boolean {
   const cell = row[where.column] ?? ''
   switch (where.op) {
@@ -168,8 +196,8 @@ function matchesWhere(row: Record<string, string>, where: CsvWhere): boolean {
     case '<=': {
       // `Number('')` is 0, not NaN, so a blank cell would otherwise be silently coerced to the literal value 0 and wrongly match filters like `col<10` or `col>-1`. Treat a blank cell as "no value" -- it never satisfies a numeric comparison -- unless the cell is genuinely the string "0" (which is non-blank and compares normally below).
       if (cell.trim() === '') return false
-      const cellNum = Number(cell)
-      const valNum = Number(where.value)
+      const cellNum = cellNumber(cell) ?? Number.NaN
+      const valNum = cellNumber(where.value) ?? Number.NaN
       const useNum = !Number.isNaN(cellNum) && !Number.isNaN(valNum)
       const lhs: number | string = useNum ? cellNum : cell
       const rhs: number | string = useNum ? valNum : where.value
@@ -187,7 +215,10 @@ function matchesWhere(row: Record<string, string>, where: CsvWhere): boolean {
   }
 }
 
-export function queryCsv(content: string, opts: CsvQueryOptions): CsvQueryResult {
+export function queryCsv(source: string, options: CsvQueryOptions): CsvQueryResult {
+  const sep = splitSepLine(source)
+  const content = sep.content
+  const opts: CsvQueryOptions = sep.delimiter !== undefined && options.delimiter === undefined ? { ...options, delimiter: sep.delimiter } : options
   const { records, columns: allHeader } = parseRecords(content, opts)
 
   // allColumns stays [] for a header-only (zero data row) file with no explicit --columns -- that emptiness is what tells the CLI layer to print "No data rows found" instead of an empty table (see read_commands.ts's runCsvQuery). realHeader is the true header column list regardless of data-row count, used only to validate that a --columns/--where name is genuinely known -- see csvHeader's doc comment for why the two must not be conflated.
@@ -218,7 +249,19 @@ export function queryCsv(content: string, opts: CsvQueryOptions): CsvQueryResult
   const limited = opts.head !== undefined ? filtered.slice(0, opts.head) : filtered
   const rows = limited.map((r) => columns.map((c) => r[c] ?? ''))
 
-  return { header: columns, rows, totalRows, preFilterRows: records.length }
+  // Counted over every data row of the column, so the figure does not move with --head or another filter.
+  const textCompared: Array<{ column: string; count: number }> = []
+  for (const w of wheres) {
+    if (w.op !== '>' && w.op !== '<' && w.op !== '>=' && w.op !== '<=') continue
+    if (cellNumber(w.value) === null || textCompared.some((t) => t.column === w.column)) continue
+    const count = records.reduce((n, r) => {
+      const cell = r[w.column] ?? ''
+      return cell.trim() !== '' && cellNumber(cell) === null ? n + 1 : n
+    }, 0)
+    if (count > 0) textCompared.push({ column: w.column, count })
+  }
+
+  return { header: columns, rows, totalRows, preFilterRows: records.length, textCompared }
 }
 
 export function quoteCsvCell(cell: string): string {
@@ -261,7 +304,10 @@ function looksLikeDate(v: string): boolean {
 }
 
 /** Per-column type inference + null/distinct counts + min/max (or top values for low-cardinality columns), so an agent can understand a CSV's shape without reading every row. */
-export function profileCsv(content: string, opts: { delimiter?: string; noHeader?: boolean } = {}): CsvColumnProfile[] {
+export function profileCsv(source: string, options: { delimiter?: string; noHeader?: boolean } = {}): CsvColumnProfile[] {
+  const sep = splitSepLine(source)
+  const content = sep.content
+  const opts = sep.delimiter !== undefined && options.delimiter === undefined ? { ...options, delimiter: sep.delimiter } : options
   const { records, columns: allHeader } = parseRecords(content, opts)
   // Deliberately [] on zero data rows (not the real header): an empty result here is what tells the CLI layer to print "No data rows found" instead of a header with no stats to show (see read_commands.ts's runCsvProfile and queryCsv's allColumns doc comment above).
   const columns = records.length > 0 ? allHeader : []
@@ -279,9 +325,10 @@ export function profileCsv(content: string, opts: { delimiter?: string; noHeader
 
     if (nonEmpty.length > 0) {
       if (isNumber) {
-        const nums = nonEmpty.map(Number)
-        profile.min = String(nums.reduce((a, b) => Math.min(a, b)))
-        profile.max = String(nums.reduce((a, b) => Math.max(a, b)))
+        // The cell as written, not the number it reads as: String(Number('00501')) is '501', and a ZIP code or an id with a leading zero is a label.
+        const byValue = [...nonEmpty].sort((a, b) => Number(a) - Number(b))
+        profile.min = byValue[0] as string
+        profile.max = byValue[byValue.length - 1] as string
       } else if (isDate) {
         // A plain lexicographic sort on the raw date strings (the string-column path below) silently swaps min/max whenever lexicographic and chronological order diverge, e.g. non-zero-padded "10/1/2026" sorts before "9/1/2026" as a string. Sort by parsed timestamp instead, keeping the original string as the reported value.
         const sorted = [...nonEmpty].sort((a, b) => Date.parse(a) - Date.parse(b))
