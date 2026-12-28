@@ -6,8 +6,9 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { globalDbPath } from '../src/constants.js'
-import { closeAllDbs } from '../src/db.js'
+import { closeAllDbs, getDb } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
+import { normalizePath } from '../src/paths.js'
 import { findSymbolCandidates } from '../src/read_spec.js'
 
 let dir: string
@@ -41,10 +42,12 @@ describe('findSymbolCandidates with backslashes in the file spec', () => {
   })
 
   it.skipIf(process.platform === 'win32')('an exact name wins first: a file whose name really holds a backslash is found by that name', () => {
-    const odd = path.join(dir, 'a\\b.ts')
-    fs.writeFileSync(odd, 'export function oddOne(): number {\n  return 2\n}\n')
-    indexFileSync(odd, globalDbPath())
-    const r = findSymbolCandidates('a\\b.ts', odd, 'oddOne', dir)
-    expect(r.candidates.map((c) => c.filePath)).toEqual([odd])
+    // HAND-DERIVED: the row a writer that kept the name as typed would store. The indexer cannot make it on Linux or macOS, because its key spells every separator `/` (normalizePath) and the key is what it opens, so indexing the file `a\b.ts` reads `a/b.ts`, finds nothing and writes no row; the row is seeded here to reach the as-typed spelling the lookup tries first.
+    const stored = `${normalizePath(dir)}/a\\b.ts`
+    getDb(globalDbPath())
+      .prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(stored, 'oddOne', 'function', 1, 3, 'export function oddOne(): number {\n  return 2\n}', '')
+    const r = findSymbolCandidates('a\\b.ts', elsewhere('a\\b.ts'), 'oddOne', dir)
+    expect(r.candidates.map((c) => c.filePath)).toEqual([stored])
   })
 })

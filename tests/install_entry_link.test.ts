@@ -24,7 +24,8 @@ let skipReason: string | undefined
 const realArgv = process.argv.slice()
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-entry-link-'))
+  // The temp folder can itself be reached through a link (macOS /var to /private/var), and the code answers real paths, so the expected side starts from the real one.
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-entry-link-')))
   const dist = path.join(root, 'lib', 'node_modules', 'token-goat', 'dist')
   fs.mkdirSync(path.join(dist, 'native', TARGET), { recursive: true })
   target = path.join(dist, 'token-goat.mjs')

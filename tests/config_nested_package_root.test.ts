@@ -10,9 +10,9 @@ import { tempDir } from './helpers/temp-config.js'
 
 // allow-cwd: the directory these tests chdir into and restore, not a repo root
 const cwdBefore = process.cwd()
-/** One spelling of a path for comparison: real path, with the drive letter case folded on Windows. */
+/** One spelling of a path for comparison: the native real path (plain realpathSync keeps a Windows 8.3 short folder name such as runner~1 as written, while the working directory reads back long), with the drive letter case folded on Windows. */
 function canon(p: string): string {
-  const real = fs.realpathSync(p)
+  const real = fs.realpathSync.native(p)
   return process.platform === 'win32' ? real.toLowerCase() : real
 }
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { endRowProcesses, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
+import { processAlive } from './helpers/process_alive.js'
 import { pause, processesCarrying } from './helpers/process_listing.js'
 
 // A failure bound only: every wait below ends on an event, this ends a wait that never completes.
@@ -14,16 +15,8 @@ const waitFor = (done: () => boolean): boolean => {
   while (!done() && Date.now() < until) pause(100)
   return done()
 }
-// Read from the OS, not from the handle: the waits here block the thread, so the handle's exit event never gets to run.
-const alive = (child: ChildProcess): boolean => {
-  if (child.pid === undefined) return false
-  try {
-    process.kill(child.pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
+// Read from the OS, not from the handle: the waits here block the thread, so the handle's exit event never gets to run and a killed child stays an unreaped zombie, which still answers signal 0 on Linux and macOS; processAlive reads its state.
+const alive = (child: ChildProcess): boolean => child.pid !== undefined && processAlive(child.pid)
 
 // A shell that carries the row directory in its arguments and no tag: it waits for a `go` file, then starts a child carrying the tag, as a leg or a stand-in does when it is still running at the sweep. Its own limit ends it after two minutes whoever owns it.
 const LATE_SHELL = [

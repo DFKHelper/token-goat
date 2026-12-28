@@ -130,7 +130,7 @@ function inspectXargs(
   if (rest.length === 0) return null
   // A list read from a file is not the lister's output, so no lister can vouch for it.
   if (args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))) return refuse('xargs')
-  const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [] }
+  const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [], xargsInner: true }
   // `xargs xargs xargs ...` recurses once per word, so it stops at the nesting limit like a nested script does.
   const hit = depth < MAX_NESTING ? inspectSegment(inner, ctx, depth + 1, false) : atNestingLimit(rest.map((w) => w.text).join(' '))
   if (hit !== null) return hit
@@ -211,7 +211,7 @@ function inspectSegment(
     && !(ctx.powershell && (seg.group !== 0 || /[.[(]/.test(name) || args.every((w) => w.text === '}')))
     && !(args.length === 0 && seg.endOp === '|'
       && /^([%?]|[A-Z][A-Za-z]+-[A-Z][A-Za-z]+)$/.test(next === undefined ? '' : commandWord(next.words, ctx)))
-  if (headVariable && (args.length === 0 || anyRoot(args)
+  if (headVariable && (args.length === 0 || anyRoot(args, false, ctx.powershell)
     || (root && args.some((w) => isRelativeStart(w.text))))) return refuse('obscured')
   if (script !== null) {
     const hit = sub(script, shellCtx)
@@ -242,7 +242,7 @@ function inspectWalker(
     case 'fdfind':
       return inspectFd(args, fromRoot)
     case 'rg':
-      return inspectRg(args, fromRoot)
+      return inspectRg(args, fromRoot, (seg.pipedIn || seg.redirectedIn) && seg.xargsInner !== true)
     case 'grep':
     case 'egrep':
     case 'fgrep':
@@ -286,7 +286,11 @@ function walkScan(
   // Whether the shell sits in a root or the home directory, per `( ... )` group: a subshell starts from its parent's state and its `cd` does not reach the commands after it.
   const atRoot = new Map<number, boolean>([[0, startsAtRoot]])
   const { segments } = scan(command, posix, psEscape, !ctx.powershell)
+  // A `cd` before `||` lands only if it worked: the command right after it runs in the old folder, and the statements after that may be in the new one.
+  let deferred: { group: number; value: boolean } | null = null
   for (const [n, seg] of segments.entries()) {
+    const prior = deferred
+    deferred = null
     if (!atRoot.has(seg.group)) atRoot.set(seg.group, atRoot.get(seg.parentGroup) ?? startsAtRoot)
     const fromRoot = atRoot.get(seg.group)!
     const hit = inspectSegment(seg, ctx, depth, fromRoot, segments[n + 1], segments[n - 1])
@@ -294,6 +298,11 @@ function walkScan(
     // A `cd` piped to or from another command, or sent to the background, runs in its own process and leaves the shell where it was; one followed by `||` leaves what follows to run only after it failed.
     const landed = seg.pipedIn || seg.endOp !== '' ? null : cdLandsAtRoot(seg, fromRoot, ctx)
     if (landed !== null) atRoot.set(seg.group, landed)
+    if (!seg.pipedIn && seg.endOp === '||') {
+      const value = cdLandsAtRoot(seg, fromRoot, ctx)
+      if (value !== null) deferred = { group: seg.group, value }
+    }
+    if (prior !== null) atRoot.set(prior.group, prior.value || (prior.group === seg.group && landed === true))
   }
   return null
 }
