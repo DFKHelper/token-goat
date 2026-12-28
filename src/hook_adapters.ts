@@ -246,7 +246,7 @@ function kimiHintText(parsed: unknown): string {
   return ''
 }
 
-function kimiTranslate(stdout: string): string {
+function kimiTranslate(stdout: string, event = ''): string {
   let parsed: unknown
   try {
     parsed = JSON.parse(stdout)
@@ -259,6 +259,8 @@ function kimiTranslate(stdout: string): string {
     return JSON.stringify({ message: reason, hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: reason } })
   }
   const hint = kimiHintText(parsed)
+  // Kimi's SessionStart reads only hookSpecificOutput.additionalContext, as KIMI_HOOK_SCRIPT sends it; every other event keeps the message alone.
+  if (hint && event === 'session_start') return JSON.stringify({ hookSpecificOutput: { additionalContext: hint } })
   if (hint) return JSON.stringify({ message: hint })
   return ''
 }
@@ -272,7 +274,7 @@ const kimi: Adapter = {
     if (!HOOK_EVENT_SET.has(req.event)) return done('')
     try {
       const stdout = await relayAsShim(req.event, req.input, io, req.harnessWaitMs)
-      return done(stdout === undefined ? '' : kimiTranslate(stdout))
+      return done(stdout === undefined ? '' : kimiTranslate(stdout, req.event))
     } catch {
       return done('')
     }
