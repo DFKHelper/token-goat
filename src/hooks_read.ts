@@ -941,7 +941,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         if (relPathWithinRoot(project.root, normalized) === null) return null
         // A link inside the project can point out of it, so resolve links before any bytes are opened.
         if (!isInsideRoot(normalized, project.root)) return null
-        const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized))
+        const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized), sessionStateKey(event))
         if (evidence === null) return null
         const slice = hintTarget(normalized, sliceForPath(normalized))
         const narrowCommand = slice.real ? sliceCommand(shown, slice) : 'token-goat outline ' + quotedArg(shown)

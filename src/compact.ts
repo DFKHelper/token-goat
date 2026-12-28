@@ -184,7 +184,7 @@ export function measurePromptTokens(transcriptPath: string): number | null {
 
 /** Return the estimated context fill fraction and pressure tier. */
 // Effective auto-compact window, scaled by the harness-tuned (or user-overridden) multiplier: different harnesses reach their own real auto-compact point at very different token counts, so CONTEXT_AUTOCOMPACT_TOKENS (Claude Code's own figure) needs scaling before it means anything for other harnesses.
-function getEffectiveAutoTriggerWindow(): number {
+export function getEffectiveAutoTriggerWindow(): number {
   const ca = loadConfig().compact_assist
   const isConfigDefault = !isAutoTriggerMultiplierExplicit()
   const multiplier = getAutoTriggerMultiplier(

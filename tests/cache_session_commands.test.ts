@@ -729,6 +729,34 @@ describe('cmdCompactHint', () => {
     expect(parsed.fillFraction).toBeGreaterThan(0.5)
     expect(parsed.eventCount).toBe(500)
   })
+
+  // HAND-DERIVED: the default window is 660000 tokens and an explicit multiplier of 3 makes the limit 1980000; the room left is the limit minus the tokens the fill fraction measures, so it must be computed against that same limit.
+  it('--trigger auto prints the limit the fill is measured against and the room left under it', () => {
+    const webFetches: Array<[string, string]> = Array.from({ length: 200 }, (_, i) => [`https://example.com/${i}`, `w${i}`])
+    const bashOutputs: Array<[string, string]> = Array.from({ length: 300 }, (_, i) => [`hash${i}`, `out${i}`])
+    storeBlob(SESSIONS_SUBDIR, 'compact-hint-auto-room', { files: [], hintsShown: [], webFetches, bashOutputs, curlDownloads: [] })
+    const cfg = structuredClone(loadConfig())
+    const originalMultiplier = cfg.compact_assist.auto_trigger_multiplier
+    cfg.compact_assist.auto_trigger_multiplier = 3
+    saveConfig(cfg)
+    invalidateConfigCache()
+    try {
+      cmdCompactHint({ sessionId: 'compact-hint-auto-room', json: true })
+      const fill = (JSON.parse(capturedOutput()) as { fillFraction: number }).fillFraction
+      cmdCompactHint({ sessionId: 'compact-hint-auto-room', trigger: 'auto' })
+      const m = /Auto-compact at ([\d,]+) tokens; ~([\d,]+) remaining/.exec(capturedOutput())
+      expect(m).not.toBeNull()
+      const limit = Number(m![1]!.replaceAll(',', ''))
+      const remaining = Number(m![2]!.replaceAll(',', ''))
+      expect(limit).toBe(1_980_000)
+      expect(Math.abs(remaining - Math.max(0, limit - fill * limit))).toBeLessThanOrEqual(1)
+    } finally {
+      const restoreCfg = structuredClone(loadConfig())
+      restoreCfg.compact_assist.auto_trigger_multiplier = originalMultiplier
+      saveConfig(restoreCfg)
+      invalidateConfigCache()
+    }
+  })
 })
 
 // ── D2: session-summary ───────────────────────────────────────────────────────

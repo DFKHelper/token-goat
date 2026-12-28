@@ -27,6 +27,8 @@ export interface EvidenceEntry {
   text: string
   createdAt: number
   embedding?: string
+  /** The session that recorded this entry; absent on an entry written before the key was stored. */
+  sessionKey?: string
 }
 
 function cachePath(): string {
@@ -49,7 +51,8 @@ function isEntry(entry: unknown): entry is EvidenceEntry {
     typeof (entry as EvidenceEntry).contentHash === 'string' &&
     typeof (entry as EvidenceEntry).text === 'string' &&
     typeof (entry as EvidenceEntry).createdAt === 'number' &&
-    ((entry as EvidenceEntry).embedding === undefined || typeof (entry as EvidenceEntry).embedding === 'string')
+    ((entry as EvidenceEntry).embedding === undefined || typeof (entry as EvidenceEntry).embedding === 'string') &&
+    ((entry as EvidenceEntry).sessionKey === undefined || typeof (entry as EvidenceEntry).sessionKey === 'string')
 }
 
 function readCache(): CacheRead {
@@ -193,6 +196,7 @@ export function recordEvidence(input: {
     contentHash,
     text,
     createdAt: Date.now(),
+    ...(input.sessionKey !== undefined ? { sessionKey: input.sessionKey } : {}),
   }
   const wrote = updateCache((entries) => [
     entry,
@@ -213,13 +217,16 @@ export function findVerifiedFileEvidence(
   projectRoot: string,
   source: string,
   currentText: string | (() => string | null),
+  callerSessionKey?: string,
 ): EvidenceEntry | null {
   const normalizedRoot = normalizePath(projectRoot)
   const normalizedSource = normalizePath(source)
+  // The caller's own entry is text it read earlier and may have lost to a compaction, so it is not evidence from elsewhere; an entry with no key is kept, as before.
   const candidates = load().filter((entry) =>
     entry.projectRoot === normalizedRoot &&
     entry.source === normalizedSource &&
-    entry.representation === 'file',
+    entry.representation === 'file' &&
+    (callerSessionKey === undefined || entry.sessionKey !== callerSessionKey),
   )
   if (candidates.length === 0) return null
 
