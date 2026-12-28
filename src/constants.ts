@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { VERSION } from './version.js'
 
@@ -104,32 +105,72 @@ function platformDataDir(): string {
   if (explicit) {
     return path.resolve(explicit)
   }
+  return envPlatformDataDir() ?? homeFallbackOrGuard()
+}
 
+/** The data folder the platform's own variable names (LOCALAPPDATA on Windows, XDG_DATA_HOME elsewhere), or undefined when that variable is unset or unusable. TOKEN_GOAT_DATA_DIR is not consulted. */
+function envPlatformDataDir(): string | undefined {
   const platform = process.platform
   if (platform === 'win32') {
     const raw = process.env['LOCALAPPDATA'] ?? ''
     const base = raw ? safeEnvDir(raw) : undefined
-    if (base !== undefined) {
-      return path.join(base, 'dfk-helper', 'token-goat')
-    }
-    return homeFallbackOrGuard()
+    return base === undefined ? undefined : path.join(base, 'dfk-helper', 'token-goat')
   }
   if (platform === 'darwin') {
     // macOS has no native LOCALAPPDATA/XDG_DATA_HOME equivalent, but tests/setup/isolate-home.ts unconditionally pins XDG_DATA_HOME for every platform (defense in depth) specifically so an isolated override is available here too -- without this check, darwin skipped straight to homeFallbackOrGuard(), which throws unconditionally inside any Vitest worker regardless of whether the override was set, so every test touching dataDir() failed on macOS CI (first darwin CI run, all local runs and win32/linux CI had been green because their branches check their own env var first). A real Mac essentially never sets XDG_DATA_HOME, so this mirrors the win32/ linux override pattern with no observed change to real-machine behavior.
     const raw = process.env['XDG_DATA_HOME'] ?? ''
     const base = raw ? safeEnvDir(raw) : undefined
-    if (base !== undefined) {
-      return path.join(base, 'token-goat')
-    }
-    return homeFallbackOrGuard()
+    return base === undefined ? undefined : path.join(base, 'token-goat')
   }
   // Linux / BSD / WSL — honour XDG_DATA_HOME.
   const xdg = process.env['XDG_DATA_HOME'] ?? ''
   const base = xdg ? safeEnvDir(xdg) : undefined
-  if (base !== undefined) {
-    return path.join(base, 'token-goat')
+  return base === undefined ? undefined : path.join(base, 'token-goat')
+}
+
+/** Whether `file` is, or lies in, a folder that is a default data folder for this process: the one derived from the home folder, or the one the platform variable names. A folder named only by TOKEN_GOAT_DATA_DIR and equal to neither is not. Pure: no file access, so a caller that finds the index current pays nothing. Case is folded on Windows. */
+export function isInDefaultDataFolder(file: string): boolean {
+  const fold = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p))
+  const target = fold(file)
+  const defaults = [dataDirForHome(os.homedir()), envPlatformDataDir()]
+  return defaults.some((dir) => {
+    if (dir === undefined) return false
+    const relative = path.relative(fold(dir), target)
+    return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..'
+  })
+}
+
+/** The root of the token-goat package this code is running from: the bundle's `dist/` parent once installed, the repository root under the test runner. Symlinks are resolved first, so a global install made with a link resolves to the checkout it points at. Null when no package.json named token-goat sits above the module (a bundle copied into a plain folder). */
+export function runningPackageRoot(moduleUrl: string = import.meta.url): string | null {
+  let dir: string
+  try {
+    dir = fs.realpathSync(path.dirname(fileURLToPath(moduleUrl)))
+  } catch {
+    return null
   }
-  return homeFallbackOrGuard()
+  for (;;) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown }
+      if (pkg.name === 'token-goat') return dir
+    } catch {
+      // no package.json here, or not JSON: keep walking up
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
+
+/** Whether the build at `root` may raise an existing index in a default data folder: an installed package (under a node_modules folder) or a clone whose `.git` is a folder. A linked worktree (`.git` is a file), a bundle copied out of a package (null root) and anything else may not, since the installed release refuses an index newer than its own schema. */
+export function mayRaiseDefaultIndex(root: string | null): boolean {
+  if (root === null) return false
+  if (root.split(/[\\/]/).some((part) => part.toLowerCase() === 'node_modules')) return true
+  return fs.statSync(path.join(root, '.git'), { throwIfNoEntry: false })?.isDirectory() === true
+}
+
+/** Whether this running build must leave the default data folder `dir` alone: `dir` is a default folder and the build may not raise the default index. A hook server or worker started from such a build would run the wrong code on the user's real data. */
+export function buildMustAvoidDefaultFolder(dir: string): boolean {
+  return isInDefaultDataFolder(dir) && !mayRaiseDefaultIndex(runningPackageRoot())
 }
 
 // Computed once at module load: the data directory never changes within a process lifetime, so caching avoids repeated env reads on the hot hook path.
