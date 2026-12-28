@@ -136,7 +136,8 @@ async function openChat(query: string): Promise<void> {
   const hint = await ensureDecoderSetup()
     ? '\n\n(This message contains token-goat-compressed text. Decode it with the recovery command in the payload.)'
     : ''
-  await vscode.commands.executeCommand('workbench.action.chat.open', { query: query + hint })
+  // isPartialQuery puts the text in the box and sends nothing; without it VS Code submits at once. Agent mode is the only one that can call the decoder tool; a VS Code that does not know the field ignores it.
+  await vscode.commands.executeCommand('workbench.action.chat.open', { query: query + hint, isPartialQuery: true, mode: 'agent' })
 }
 
 // The payload is only readable by the chat model when the workspace has token-goat's MCP decoder (token-goat install --vscode). Check once per session and offer to set it up instead of leaving the user staring at a base64 blob.
@@ -774,25 +775,28 @@ export function activate(context: vscode.ExtensionContext): void {
         if (token.isCancellationRequested || signal.aborted) return
         stream.markdown(content)
       }
-      const reply = (content: string): void => {
-        markdown(`${content}\n\n*Compressed with token-goat. Send this to Copilot in Agent mode to decode.*`)
+      // The message goes in the chat box with what was typed after the command, unsent. It starts with the payload and never names this participant, so pressing Enter cannot reach this handler again.
+      const reply = async (content: string): Promise<void> => {
+        throwIfCancelled(signal)
+        await openChat(request.prompt ? `${content}\n\n${request.prompt}` : content)
+        markdown('The compressed message is in the chat box. Press Enter to send it.')
       }
       if (request.command === 'selection') {
-        reply(`Use this local token-goat compressed selection when useful:\n${await compressSelectionPayload(signal)}`)
+        await reply(`Use this local token-goat compressed selection when useful:\n${await compressSelectionPayload(signal)}`)
       } else if (request.command === 'context') {
-        reply(await compressSurgicalPayload(signal))
+        await reply(await compressSurgicalPayload(signal))
       } else if (request.command === 'symbol') {
-        reply(await compressSymbolPayload(signal))
+        await reply(await compressSymbolPayload(signal))
       } else if (request.command === 'file') {
-        reply(await compressFilePayload(undefined, signal))
+        await reply(await compressFilePayload(undefined, signal))
       } else if (request.command === 'diff') {
-        reply(await compressDiffPayload(signal))
+        await reply(await compressDiffPayload(signal))
       } else if (request.command === 'paste') {
-        reply(await compressClipboardPayload(signal))
+        await reply(await compressClipboardPayload(signal))
       } else if (request.command === 'errors') {
-        reply(await compressErrorsPayload(undefined, signal))
+        await reply(await compressErrorsPayload(undefined, signal))
       } else if (request.command && request.command in CANNED_PROMPTS) {
-        reply(await cannedPromptPayload(request.command, signal))
+        await reply(await cannedPromptPayload(request.command, signal))
       } else {
         markdown(
           'Ask me to shrink something before it goes into chat. Subcommands: ' +

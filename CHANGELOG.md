@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Every Send and Ask command of the VS Code extension now puts its message in the chat box and waits for you to press Enter, where it used to open chat with the message already sent, and it opens chat in Agent mode (a VS Code that does not know that setting ignores it and keeps the mode it had); `@token-goat` with a command now puts the message and your typed question in the box the same way, with a one-line reply in chat, where it used to print the compressed block in the reply and never read your question, and a cancelled request opens nothing.
 - The VS Code extension no longer runs `token-goat stats --json` every 30 seconds in a window that is not focused; it refreshes the savings bar once when the window regains focus, and the README now says `install --vscode` defaults to the project scope.
 - `install --jetbrains` (and `--all` or `--auto`, which reach it) now writes no file and says that nothing is wired for JetBrains, where it printed "Installed" for an MCP file and an instructions file that no JetBrains product reads; `uninstall --jetbrains` still removes the files an older release wrote, and `doctor --probe jetbrains` adds the same sentence to its no-headless-mode line.
 - `uninstall` now names a VS Code install it did not remove, in project scope and in user scope, with the shared Copilot hooks file that stays for VS Code and the command that removes it, where `uninstall --copilot` used to finish without a word about it.

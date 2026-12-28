@@ -76,9 +76,10 @@ server itself, so there is nothing to configure: VS Code starts it on demand
 the first time the model needs to decode something. You do not need to run
 `token-goat install --vscode`, edit `mcp.json`, or reload the window.
 
-Two things are still on you: chat has to be in **Agent mode** (other modes
-cannot call MCP tools at all), and the CLI has to be on your PATH per the
-requirements above.
+The extension opens chat in **Agent mode** for you, because other modes
+cannot call MCP tools at all. A VS Code that does not know that setting opens
+chat in whatever mode it had: switch it to Agent mode yourself then. The CLI
+also has to be on your PATH per the requirements above.
 
 ## Build and install manually
 
