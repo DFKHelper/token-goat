@@ -246,6 +246,23 @@ function elseBranchSymbols(firstRoot: TsNode, kept: SymbolEntry[], blanked: Blan
   return out
 }
 
+// References the C/C++ tree lost inside a blanked else branch: those the first tree read outside every error site, kept once each when the kept tree has none of the same name, line and context.
+function elseBranchRefs(firstRoot: TsNode, kept: RefEntry[], blanked: BlankedCpp, filePath: string, language: Language): RefEntry[] {
+  if (blanked.elseLines.length === 0) return []
+  const bad = errorSites(firstRoot).map((n) => [n.startPosition.row + 1, n.endPosition.row + 1] as const)
+  const have = new Set(kept.map((x) => `${x.name}\0${x.line}\0${x.context}`))
+  const out: RefEntry[] = []
+  for (const ref of extractRefs(firstRoot, filePath, language)) {
+    const key = `${ref.name}\0${ref.line}\0${ref.context}`
+    if (have.has(key)) continue
+    if (!blanked.elseLines.some(([lo, hi]) => ref.line >= lo && ref.line <= hi)) continue
+    if (bad.some(([lo, hi]) => ref.line >= lo && ref.line <= hi)) continue
+    have.add(key)
+    out.push(ref)
+  }
+  return out
+}
+
 /** Hard ceiling on the source text stored in `symbols.body`, in characters. `symbols.body` is written once per symbol and mirrored again into the `symbols_fts` full-text index, so an extractor that emits an oversized body costs roughly double on disk and is tokenized by FTS on every reindex. Any extractor bug that makes body size scale with *file* size rather than with *symbol* size therefore inflates the index quadratically, which is what {@link extractJsonSymbols} used to do for minified JSON (see the comment there). A DB bloated that way makes a reindex of the affected file long enough to hold SQLite's single writer lock past db.ts's 15s `busy_timeout`, which surfaces to a concurrent writer (worker daemon vs. CLI/hook) as "database is locked", and stalls `token-goat index` while FTS re-tokenizes gigabytes of duplicated text. This cap is enforced at the single write path ({@link writeParseResult}) rather than in each extractor, so it bounds every current and future language extractor, not just the one that regressed. 128 KB is far above any realistic single function/class body (~32k tokens) while still bounding the pathological case. */
 export const MAX_SYMBOL_BODY_CHARS = SYMBOL_BODY_CHAR_CAP
 
@@ -545,7 +562,11 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
     } else {
       symbols = extractTsJsSymbols(root, filePath, content.split(/\r?\n/))
     }
-    const refs = REF_LANGUAGES.has(language) ? extractRefs(root, filePath, language) : []
+    let refs = REF_LANGUAGES.has(language) ? extractRefs(root, filePath, language) : []
+    if (blanked !== null && root !== firstRoot && REF_LANGUAGES.has(language)) {
+      const extraRefs = elseBranchRefs(firstRoot, refs, blanked, filePath, language)
+      if (extraRefs.length > 0) refs = [...refs, ...extraRefs].sort((x, y) => x.line - y.line || x.col - y.col)
+    }
     const parsed = { symbols, refs }
     return language === 'javascript' && isLwcFile(filePath, '.js')
       ? mergeParseResults(parsed, salesforceFrontend().extractLwcJavaScript(content, filePath))

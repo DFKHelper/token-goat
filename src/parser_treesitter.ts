@@ -1391,8 +1391,7 @@ function cDeclaratorAliasName(start: TsNode): string | null {
 }
 
 
-/** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
-// The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference. The name a C/C++ qualified_identifier stands for, from its text in one forward pass: the last top-level `::` or `.` piece, template arguments dropped, and the last word of it, because a macro between the return type and the name parses into the same node ("PASCAL_CALL WinMain"). An operator keeps its full spelling ("operator bool", "operator<").
+// The name a C/C++ qualified_identifier stands for, from its text in one forward pass: the last top-level `::` or `.` piece, template arguments dropped, and the last word of it, because a macro between the return type and the name parses into the same node ("PASCAL_CALL WinMain"). An operator keeps its full spelling ("operator bool", "operator<").
 export function cNameFromText(text: string): string {
   let depth = 0
   let segStart = 0
@@ -1414,12 +1413,14 @@ export function cNameFromText(text: string): string {
   return words[words.length - 1] || text
 }
 
+// The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference.
 function innerDeclarator(node: TsNode): TsNode | null {
   const named = node.childForFieldName('declarator')
   if (named !== null) return named
   return node.type === 'reference_declarator' ? (node.namedChildren[0] ?? null) : null
 }
 
+/** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
 export function cFunctionName(node: TsNode): string | null {
   let cur: TsNode | null = node.childForFieldName('declarator')
   // Bound the walk so a malformed/unexpected tree can never loop forever.

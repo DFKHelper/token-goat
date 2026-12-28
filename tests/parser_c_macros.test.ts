@@ -45,6 +45,12 @@ async function parse(name: string, source: string) {
   return (await parseFile(file)).symbols
 }
 
+async function parseRefs(name: string, source: string) {
+  const file = path.join(TMP, name)
+  fs.writeFileSync(file, source)
+  return (await parseFile(file)).refs
+}
+
 const lines = (...l: string[]): string => l.join('\n') + '\n'
 
 describe('C and C++ files past a construct the grammar cannot read', () => {
@@ -247,6 +253,27 @@ describe('C and C++ files past a construct the grammar cannot read', () => {
     )
     const fns = (await parse('else.c', source)).filter((s) => s.kind === 'function').map((s) => `${s.name}@${s.lineStart}`)
     expect(fns).toEqual(['one@2', 'two@4', 'three@8'])
+  })
+
+  it('keeps the calls made in a blanked else branch, each once and in line order', async () => {
+    // HAND-DERIVED: the struct with a bare macro line makes the first tree faulty, so the blanked text wins; beta is called only in the else branch (line 4).
+    const source = lines(
+      '#if A', // 1
+      'int one(int a) { return alpha(a); }', // 2
+      '#else', // 3
+      'int two(int a) { return beta(a); }', // 4
+      '#endif', // 5
+      'struct s {', // 6
+      '  UV_FIELDS', // 7
+      '};', // 8
+      'int three(int a) { return gamma(a); }', // 9
+    )
+    for (const name of ['elsecall.c', 'elsecall.cpp']) {
+      const refs = (await parseRefs(name, source)).filter((r) => ['alpha', 'beta', 'gamma'].includes(r.name))
+      expect(refs.map((r) => `${r.name}@${r.line}/${r.context}`), name).toEqual(['alpha@2/one', 'beta@4/two', 'gamma@9/three'])
+      const orig = source.split('\n')
+      for (const r of refs) expect(orig[r.line - 1]?.slice(r.col, r.col + r.name.length), name).toBe(r.name)
+    }
   })
 
   it('does not blank a legitimate return type or a capital-letter word that is not a macro line', async () => {
