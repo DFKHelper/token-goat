@@ -152,7 +152,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
     const ttlMs = config.hints.mcp_dedup_ttl_secs * 1000
     // Idempotent: a re-fired post for an already-cached, still-fresh call writes nothing.
     if (getMcpOutput(sessionStateKey(event), toolName, toolInput, ttlMs, event.sessionId)) return passOrFence()
-    id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText)
+    id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText, true)
   }
   // Deterministic structural compression (see mcp_compress.ts and mcp_compress_packs.ts) is gated on compressibility, not on cache-eligibility: it used to require id !== null (i.e. the call was already read-only-cached), which silently excluded every non-idempotent tool a compression pack was written for -- e.g. chrome-devtools-mcp's take_snapshot, which trips MUTATING_VERBS_RE's `snapshot` token, never reached mcp_compress_packs.ts's dedicated browser-snapshot pack in production even though that pack exists specifically for it. Size-gated so small results are never touched, and opt-out (not opt-in) via TOKEN_GOAT_MCP_COMPRESS=0 to match TOKEN_GOAT_BASH_COMPRESS's existing convention elsewhere in this codebase. Per-server packs run first (GitHub, browser-automation): a schema-aware pack strips known boilerplate before handing the result to the same generic table-ifying pass. When no pack matches or pays off, the generic pass runs on the untransformed text exactly as before the packs existed.
   if (resultText.length >= MCP_COMPRESS_MIN_BYTES && process.env['TOKEN_GOAT_MCP_COMPRESS'] !== '0') {
@@ -160,7 +160,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
     const compressed = compressMcpResultWithPacks(toolName, redactedResult.text) ?? compressMcpResult(redactedResult.text)
     if (compressed !== null) {
       // A mutating/non-idempotent call was never cached above (readOnly is false), but the "full via mcp-output <id>" label still needs somewhere to resolve, so store it now purely for recall -- this never feeds preMcpHandler's dedup check, which independently re-gates on isMcpReadOnly.
-      if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText)
+      if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText, true)
       if (id !== null) {
         // Defense-in-depth re-pass, normally a no-op now that compression consumes already-redacted text above: neither mcp_compress.ts nor mcp_compress_packs.ts run their own redaction, so this still catches any redaction-shaped text a pack's own transform might introduce.
         const redactedBody = redactSecrets(compressed, config).text
@@ -196,7 +196,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
   // Reached when compression did not fire or did not pay off. Oversized MCP result recovery: when a raw result is >= MCP_OVERSIZED_THRESHOLD_BYTES, Claude Code's internal harness will spill it to disk (e.g. content.json) and recommend reading it with read_file, bypassing surgical read discipline. Intercept by storing the full raw payload in the cache and returning a recovery notice with exact mcp-output query commands plus a clipped preview.
   const rawBytes = Buffer.byteLength(resultText, 'utf-8')
   if (rawBytes >= MCP_OVERSIZED_THRESHOLD_BYTES && process.env['TOKEN_GOAT_MCP_COMPRESS'] !== '0') {
-    if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText)
+    if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText, true)
     if (id !== null) {
       // A heading the payload really carries, double-quoted as hint_target.ts vetted it; this rewrite never passes the relay's suggestion guard, so the vetting is the only check it gets.
       const heading = hintTarget('', 'section', { content: redactedResult.text })

@@ -180,7 +180,8 @@ export function cmdWebHistory(opts: { limit?: string; json?: boolean }): void {
 // MCP results share BASH_OUTPUT_SUBDIR with plain bash-output entries (see mcp_cache.ts's storeMcpOutput), distinguished only by the `mcp_` id prefix it mints; this listing filters bash-history's underlying blob set down to just those. `command` is stored as `mcp:<toolName> <input preview>` (see mcp_cache.ts's mcpInputPreview) — split off the `mcp:` marker and first space to recover the tool name for its own column instead of the raw label.
 export function cmdMcpHistory(opts: { limit?: string; json?: boolean }): void {
   const limit = parseLimitOpt('mcp-history', opts.limit)
-  const blobs = listBlobs(BASH_OUTPUT_SUBDIR).filter((b) => b.id.startsWith('mcp_') && !isMcpWriteMarker(b.value))
+  // A call-key pointer at the newest answer (a bare `latestId`, no command) names no tool and would list as a blank zero-byte row beside the entry it points at.
+  const blobs = listBlobs(BASH_OUTPUT_SUBDIR).filter((b) => b.id.startsWith('mcp_') && !isMcpWriteMarker(b.value) && typeof (b.value as Record<string, unknown> | null)?.['command'] === 'string')
   const allItems = blobs
     .map(({ id, mtime, value }) => {
       if (typeof value !== 'object' || value === null) return null

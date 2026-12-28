@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- An MCP result id named in a compressed or oversized notice keeps the text it was offered for: a second answer to the same tool call (a change-state call, or a read-only call repeated after the 45-second window) now gets its own id instead of overwriting the first, an identical answer keeps one id, and `mcp-history` does not list the pointer a read-only call leaves for its newest answer.
 - A shortened `ffmpeg` result keeps the ebur128 loudness summary and the text a hash format (`md5`, `framecrc` and the other hash muxers) writes to stdout, drops metadata key rows only below a `Metadata:` heading, and still hides stdout that is muxed media.
 - A `--dry-run` of `uv` and `dart pub` keeps the rows that name the packages that would change, a `bundle` row ending in `(was ...)` stays, and an install that is no dry run is still collapsed (the exact `uv` dry-run wording is not confirmed, so every `+` or `-` row is kept).
 - A shortened PowerShell error keeps a one-line `Install-Module: ...` row, and a `curl -v` result keeps the `retry-after` and `x-ratelimit-*` response headers while other response headers are still dropped.
