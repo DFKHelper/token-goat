@@ -343,7 +343,7 @@ export function maskHtmlNoise(text: string): string {
 }
 
 // ATX-style HTML/Liquid `<h1>`-`<h6>` headings. `s` (dotall) lets `.*?` cross newlines so a heading formatted across multiple lines (e.g. `<h1>\n  Title\n</h1>`, common HTML-formatter/pretty-printer output) still matches -- the non-greedy `.*?` still stops at the first matching `</hN>`, so this doesn't introduce over-greedy matches.
-const HTML_HEADING_OPEN_RE = /<h([1-6])[^>]*>/gi
+const HTML_HEADING_OPEN_RE = /<h([1-6])/gi
 const HTML_HEADING_CLOSE_RE = /<\/h([1-6])>/gi
 const HTML_HEADING_TAG_STRIP_RE = /<[^>]+>/g
 
@@ -374,20 +374,26 @@ export function findHtmlHeadingMatches(content: string): HtmlHeadingMatch[] {
   for (const c of masked.matchAll(HTML_HEADING_CLOSE_RE)) closers[Number(c[1])]?.push(c.index ?? 0)
   const next: number[] = [0, 0, 0, 0, 0, 0, 0]
   const open = new RegExp(HTML_HEADING_OPEN_RE.source, 'gi')
+  // The opener's `>` is looked up once per rising position, and a level with no closer left is skipped, so hostile text with many `<h1` and no `>` costs one scan.
+  let gtAt = -2
+  const exhausted = [false, false, false, false, false, false, false]
   for (let m = open.exec(masked); m !== null; m = open.exec(masked)) {
     const level = Number(m[1])
+    if (exhausted[level]) continue
+    if (gtAt !== -1 && gtAt < m.index) gtAt = masked.indexOf('>', m.index)
+    if (gtAt === -1) break
     const list = closers[level] ?? []
-    const bodyStart = m.index + m[0].length
+    const bodyStart = gtAt + 1
     let k = next[level] ?? 0
     while (k < list.length && (list[k] ?? 0) < bodyStart) k++
     next[level] = k
     const closeAt = list[k]
     if (closeAt === undefined) {
-      open.lastIndex = m.index + 1
+      exhausted[level] = true
       continue
     }
     const end = closeAt + 5
-    const heading = masked.slice(bodyStart, closeAt).replace(HTML_HEADING_TAG_STRIP_RE, '').trim()
+    const heading = replaceTags(masked.slice(bodyStart, closeAt), '').trim()
     matches.push({ level, heading, offset: m.index, tag: masked.slice(m.index, end) })
     open.lastIndex = end
   }
