@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Hook calls now start faster because about 73 KB less code is read before the first answer: the image shrink loads only when a Read names an image, and the MCP result packs load only when a large MCP result arrives.
+
 - `config set image_shrink.ocr_lang "fra,spa"` (the form the README gives) now works and saves `fra+spa`, the spelling the loader reads, and `config validate` no longer reports `TOKEN_GOAT_OCR_LANG=fra,spa` or the same text in `config.toml` or a project file as ignored; text with no known language is still refused or reported.
 - `config validate` now reports a number written for an on/off key, a list or text (`offline = 1`) as ignored, naming the kind expected, and exits 1 as it does for the other wrong kinds.
 - `config set` no longer warns that a project `.token-goat.toml` overrides a key in a locked section or locked key list, since a project file cannot set one.

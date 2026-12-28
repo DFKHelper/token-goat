@@ -26,12 +26,11 @@ import { getCwd, getFilePath } from './hooks_common.js'
 import { readDenial } from './read_deny.js'
 import { preToolPathDeclined, vscodePathAllowed } from './vscode_path_gate.js'
 import type { HookEvent } from './hook_registry.js'
-import { registerHook } from './hook_registry.js'
 import { VSCODE_TOOL_NAME_KEY } from './hooks_cli.js'
 import { contextOutput, passOutput } from './hooks_common.js'
 import { materializeShrunkImageFile } from './bridges/vscode_hooks.js'
 import { detectHarness } from './bridges/registry.js'
-import { agentTypeOf, loadingHiddenRuleCheck, permissionNeutralRewrite } from './rewrite_permission.js'
+import { agentTypeOf, permissionNeutralRewrite } from './rewrite_permission.js'
 import type { HarnessName } from './bridges/types.js'
 import { displaySafePath } from './paths.js'
 import { recordFileRead } from './session.js'
@@ -633,4 +632,4 @@ export async function preReadImageHandler(event: HookEvent): Promise<HookOutput>
   return finalizeShrinkResult(result, filePath, event)
 }
 
-registerHook('pre_tool_use', loadingHiddenRuleCheck(preReadImageHandler), { toolName: 'Read' })
+// The Read registration of preReadImageHandler lives in hooks_read.ts (deferredPreReadImage), which loads this module only for an image path.

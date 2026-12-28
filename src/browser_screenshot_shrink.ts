@@ -5,11 +5,12 @@ import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { getToolName } from './hooks_common.js'
 import { loadConfig } from './config.js'
-import { formatShrinkSummary, imageQualifiesForShrink, probeImageMeta, shrinkCoordinateNote, shrinkImage, visionTokens, visionTokensSaved } from './image_shrink.js'
-import { BROWSER_TOOL_RE } from './mcp_compress_packs.js'
 import { isLatestSeenImage, recordSeenImage } from './session.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/index.js'
+
+/** The browser-automation MCP tool names (`claude-in-chrome`, `chrome-devtools-mcp`, `@playwright/mcp`) this module and hooks_browser_image.ts act on; mcp_compress_packs.ts re-exports it for its browser pack. Defined here so the hook entry reads it without loading the packs. */
+export const BROWSER_TOOL_RE = /^mcp__.*(?:chrome-devtools|claude-in-chrome|playwright).*__/i
 
 export interface ContentBlock {
   readonly type?: unknown
@@ -51,7 +52,8 @@ export async function shrinkImageBlock(block: ContentBlock): Promise<ShrunkImage
     return { text: originalDataUrl, changed: false, savedBytes: 0, savedTokens: 0 }
   }
 
-  // A screenshot the model has already been shown is the one case where the cheapest thing to send is no image at all. "Identical to the last one" is not a lossy summary of those pixels -- it is strictly more informative than the pixels, because it answers the question the second screenshot was taken to ask. Same shape as dedupTabContext below, on the block beside this one. Decoded once here rather than inside each branch below: the repeat-screenshot notice and the resize both price their saving from the original's dimensions, and this is a header-only read.
+  // A screenshot the model has already been shown is the one case where the cheapest thing to send is no image at all. "Identical to the last one" is not a lossy summary of those pixels -- it is strictly more informative than the pixels, because it answers the question the second screenshot was taken to ask. Same shape as dedupTabContext below, on the block beside this one. Decoded once here rather than inside each branch below: the repeat-screenshot notice and the resize both price their saving from the original's dimensions, and this is a header-only read. Loaded here, after the early returns, so a call with no base64 image never loads the image engine.
+  const { formatShrinkSummary, imageQualifiesForShrink, probeImageMeta, shrinkCoordinateNote, shrinkImage, visionTokens, visionTokensSaved } = await import('./image_shrink.js')
   const meta = await probeImageMeta(buffer)
   const tier = loadConfig().image_shrink.vision_tier
 

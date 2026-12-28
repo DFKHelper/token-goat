@@ -8,7 +8,6 @@ import { isMcpReadOnly, getMcpOutput, markMcpServerWrite, mcpOutputBytes, storeM
 import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js'
 import { loadConfig, loadConfigOrDefaults } from './config.js'
 import { compressMcpResult, MCP_COMPRESS_MIN_BYTES } from './mcp_compress.js'
-import { compressMcpResultWithPacks } from './mcp_compress_packs.js'
 import { redactSecrets } from './secret_redact.js'
 import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
 import { scanAndRecord, fenceWithMatches } from './untrusted_fence.js'
@@ -114,7 +113,7 @@ function preMcpHandler(event: HookEvent): HookOutput {
   )
 }
 
-function postMcpHandler(event: HookEvent): HookOutput {
+async function postMcpHandler(event: HookEvent): Promise<HookOutput> {
   const toolName = getToolName(event)
   if (!toolName || !(toolName.startsWith('mcp__') || isTokenGoatServerMcpName(toolName) || isTokenGoatMcpTool(toolName))) return passOutput()
   const toolInput = getToolInput(event)
@@ -156,8 +155,8 @@ function postMcpHandler(event: HookEvent): HookOutput {
   }
   // Deterministic structural compression (see mcp_compress.ts and mcp_compress_packs.ts) is gated on compressibility, not on cache-eligibility: it used to require id !== null (i.e. the call was already read-only-cached), which silently excluded every non-idempotent tool a compression pack was written for -- e.g. chrome-devtools-mcp's take_snapshot, which trips MUTATING_VERBS_RE's `snapshot` token, never reached mcp_compress_packs.ts's dedicated browser-snapshot pack in production even though that pack exists specifically for it. Size-gated so small results are never touched, and opt-out (not opt-in) via TOKEN_GOAT_MCP_COMPRESS=0 to match TOKEN_GOAT_BASH_COMPRESS's existing convention elsewhere in this codebase. Per-server packs run first (GitHub, browser-automation): a schema-aware pack strips known boilerplate before handing the result to the same generic table-ifying pass. When no pack matches or pays off, the generic pass runs on the untransformed text exactly as before the packs existed.
   if (resultText.length >= MCP_COMPRESS_MIN_BYTES && process.env['TOKEN_GOAT_MCP_COMPRESS'] !== '0') {
-    // Compress the already-redacted text (redactedResult, computed above before every early return), not raw resultText. mcp_compress_packs.ts's truncateSnapshotLine (and any other per-field truncation inside a pack or the generic compressor) can cut a credential mid-value; if that truncation runs on raw text before redaction, the surviving fragment can fall under a pattern's minimum-length floor and ship raw on this live, model-visible rewrite -- the same mechanism as the confirmed mcpInputPreview/tool_filters bugs. Feeding compression the pre-redacted text means every truncation point inside it only ever cuts placeholder text.
-    const compressed = compressMcpResultWithPacks(toolName, redactedResult.text) ?? compressMcpResult(redactedResult.text)
+    // Compress the already-redacted text (redactedResult, computed above before every early return), not raw resultText. mcp_compress_packs.ts's truncateSnapshotLine (and any other per-field truncation inside a pack or the generic compressor) can cut a credential mid-value; if that truncation runs on raw text before redaction, the surviving fragment can fall under a pattern's minimum-length floor and ship raw on this live, model-visible rewrite -- the same mechanism as the confirmed mcpInputPreview/tool_filters bugs. Feeding compression the pre-redacted text means every truncation point inside it only ever cuts placeholder text. The packs load here, only for a result over the compression size floor.
+    const compressed = (await import('./mcp_compress_packs.js')).compressMcpResultWithPacks(toolName, redactedResult.text) ?? compressMcpResult(redactedResult.text)
     if (compressed !== null) {
       // A mutating/non-idempotent call was never cached above (readOnly is false), but the "full via mcp-output <id>" label still needs somewhere to resolve, so store it now purely for recall -- this never feeds preMcpHandler's dedup check, which independently re-gates on isMcpReadOnly.
       if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText, true)
@@ -228,6 +227,6 @@ const POST_MCP_TOOL_PATTERN = [MCP_TOOL_PATTERN, ...TOKEN_GOAT_MCP_SERVER_NAMES.
 registerHook('pre_tool_use', preMcpHandler, { toolPattern: MCP_TOOL_PATTERN })
 // A result with text beside its screenshot is answered here, so the screenshot hook registered after this one never sees it; the picture is shrunk on this answer instead.
 async function postMcpWithScreenshots(event: HookEvent): Promise<HookOutput> {
-  return shrinkPreservedScreenshots(event, postMcpHandler(event))
+  return shrinkPreservedScreenshots(event, await postMcpHandler(event))
 }
 registerHook('post_tool_use', postMcpWithScreenshots, { toolPattern: POST_MCP_TOOL_PATTERN })

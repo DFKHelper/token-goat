@@ -10,7 +10,7 @@ import { registerHook, sessionStateKey } from './hook_registry.js'
 import { applyHintTracking, classifyReadHint, logSuppressedDetection, meetsSavingsFloor } from './hint_stats.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
 import { detectHarness } from './bridges/registry.js'
-import { readHintCrossesRule } from './rewrite_permission.js'
+import { loadingHiddenRuleCheck, readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
 import { escapeHintName, firstLinesCommand, headingTreeParts, hintIndexProbe, hintTarget, hintTargetFromNames, queryPathArg, sectionOrRangeCommand, sliceCommand, sliceForPath, structureCommandsRun, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { addSectionReadReceipt } from './served_extent.js'
@@ -84,7 +84,7 @@ function recordStat(...args: Parameters<typeof writeStat>): void {
 }
 import { findProject, makeProjectAt } from './project.js'
 import { isCompactStale, contentHash, getCompactAnySessionSync } from './skill_cache.js'
-import { isImagePath } from './image_shrink.js'
+import { isImagePath } from './asset_extensions.js'
 import { compactPathFor, isCompactFresh, readCompactBody } from './doc_compact.js'
 import { findVerifiedFileEvidence, readEvidenceFileText } from './evidence_cache.js'
 import { cutLinesToCap, getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
@@ -2013,6 +2013,13 @@ export function preReadHandler(event: HookEvent): HookOutput {
   return tracked
 }
 
+// The image Read shrink loads image_shrink.ts and the image engine only for a Read of an image path. It is registered ahead of preReadHandler, where evaluating image_shrink.ts used to register it, so a delivered shrink still answers before the Read is counted.
+async function deferredPreReadImage(event: HookEvent): Promise<HookOutput> {
+  const filePath = getFilePath(event)
+  if (filePath === undefined || !isImagePath(filePath)) return passOutput()
+  return (await import('./image_shrink.js')).preReadImageHandler(event)
+}
+registerHook('pre_tool_use', loadingHiddenRuleCheck(deferredPreReadImage), { toolName: 'Read' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Read' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'view' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Grep' })
