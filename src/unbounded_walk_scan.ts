@@ -184,7 +184,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
   const segments: Segment[] = []
   const owners: Segment[] = []
   let subs: string[] = []
-  let dqFrom = 0
+  let raw = ''
   let ansi = false
   let words: Word[] = []
   let text = ''
@@ -205,6 +205,20 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     quoted = false
   }
   let cutBySubstitution = false
+  let insertAt: number | null = null
+  // An open command, process or arithmetic substitution or array keeps the words around it until its closing bracket.
+  const around: { words: Word[]; text: string; has: boolean; quoted: boolean; piped: boolean; subs: string[]; depth: number; at: number }[] = []
+  const restoreAround = (): void => {
+    const saved = around.pop()!
+    words = saved.words
+    text = saved.text
+    has = saved.has
+    quoted = saved.quoted
+    piped = saved.piped
+    subs = saved.subs
+    cutBySubstitution = true
+    insertAt = Math.min(insertAt ?? saved.at, saved.at)
+  }
   const endSegment = (nextPiped: boolean, endOp: '' | '|' | '&' | '||' = ''): void => {
     endWord()
     if (words.length > 0) {
@@ -229,7 +243,9 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       }
       subs = []
       cutBySubstitution = false
-      segments.push(seg)
+      if (insertAt === null) segments.push(seg)
+      else segments.splice(insertAt, 0, seg)
+      insertAt = null
       for (const w of words) if (!w.quoted && w.text === '<<H') owners.push(seg)
     }
     words = []
@@ -240,10 +256,12 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     if (quote !== null) {
       if (psEscape && quote === '"' && ch === '`' && i + 1 < command.length) {
         text += command[++i]!
+        raw += command[i]!
         continue
       }
       if (escapedQuote && !posix && quote === '"' && ch === '\\' && command[i + 1] === '"') {
         text += '"'
+        raw += '\\"'
         i++
         continue
       }
@@ -251,6 +269,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         && (ansi || (quote === '"' && '$`"\\'.includes(command[i + 1]!)))) {
         // `$'...'` escapes are not decoded: the word is unknown, which a `$` in a command word reports.
         text += ansi ? '$' : command[i + 1]!
+        raw += ch + command[i + 1]!
         i++
         continue
       }
@@ -272,12 +291,15 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         }
       }
       if (ch === quote) {
-        if (quote === '"') subs.push(...substitutions(text.slice(dqFrom)))
+        if (quote === '"') subs.push(...substitutions(raw))
         quote = null
         ansi = false
         subshells = 0
         quotedHeredocs.length = 0
-      } else text += ch
+      } else {
+        text += ch
+        raw += ch
+      }
       continue
     }
     if (ch === '#' && !has) {
@@ -296,7 +318,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     if (ch === '$' && (command[i + 1] === "'" || command[i + 1] === '"')) {
       quote = command[i + 1]!
       ansi = posix && quote === "'"
-      dqFrom = text.length
+      raw = ''
       i++
       has = true
       quoted = true
@@ -304,7 +326,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     }
     if (ch === '"' || ch === "'") {
       quote = ch
-      dqFrom = text.length
+      raw = ''
       has = true
       quoted = true
       continue
@@ -354,7 +376,26 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       continue
     }
     if (ch === '(' || ch === ')') {
-      if (ch === '(' && has && text.endsWith('$')) cutBySubstitution = true
+      if (ch === '(' && has && /[$<>=]$/.test(text)) {
+        // `$(`, `<(`, `>(` and `NAME=(` open a nested command or list; the words before it carry on after the bracket closes.
+        const saved = { words, text: /[<>]$/.test(text) ? `${text.slice(0, -1)}$` : text, has, quoted, piped, subs, depth: groups.length + 1, at: segments.length }
+        around.push(saved)
+        piped = false
+        words = []
+        subs = []
+        text = ''
+        has = false
+        quoted = false
+        cutBySubstitution = false
+        groups.push(++groupCount)
+        continue
+      }
+      if (ch === ')' && around.length > 0 && around[around.length - 1]!.depth === groups.length) {
+        endSegment(false)
+        groups.pop()
+        restoreAround()
+        continue
+      }
       endSegment(false)
       if (ch === '(') groups.push(++groupCount)
       else if (groups.length > 1) groups.pop()
@@ -381,8 +422,12 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     text += ch
     has = true
   }
-  if (quote === '"') subs.push(...substitutions(text.slice(dqFrom)))
+  if (quote === '"') subs.push(...substitutions(raw))
   endSegment(false)
+  while (around.length > 0) {
+    restoreAround()
+    endSegment(false)
+  }
   return { segments, open: quote !== null }
 }
 
