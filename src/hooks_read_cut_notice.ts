@@ -4,6 +4,7 @@ import { detectHarness } from './bridges/registry.js'
 import type { HookEvent } from './hook_registry.js'
 import { extractToolResponseField, getCwd, getReadTarget, isReadEvent, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
 import { CUT_SHOWN_END_KEY, hookReadDenied, QWEN_STATUS_RE, readRequestedSliceWindow } from './hooks_read_slice.js'
+import { readWindowFromDiskStreaming } from './hooks_read_window_stream.js'
 import { hostPathOfIndexKey, normalizePath } from './paths.js'
 import { bookReadWindow, toolUseIdOf, unrecordFailedRead } from './session.js'
 import type { HookOutput } from './types.js'
@@ -47,15 +48,27 @@ function bookQwenShownRange(event: HookEvent, target: string, respText: string):
 
 // FORMAT-DERIVED: the host-changelog audit of MoonshotAI/kimi-code (Read input `max_chars`, a 100,000-character page limit); not re-read from source in this run.
 const KIMI_PAGE_LIMIT_CHARS = 100_000
+// limit: a file past 64 MiB keeps the whole-file rule for a slice revisit-when: a ranged read of a huge file must not count as read
+const KIMI_SLICE_MEASURE_MAX_BYTES = 64 * 1024 * 1024
 
-/** True when a Kimi Read may have been cut at the host's own character limit: the file is longer than the page limit or than the call's `max_chars`. Kimi's cut notice is not known, so the shown range cannot be told; the size on disk (bytes, never fewer than characters) stands in, and a doubt counts as cut. */
+/** True when a Kimi Read may have been cut at the host's own character limit: the file is longer than the page limit or than the call's `max_chars`. Kimi's cut notice is not known, so the shown range cannot be told; the size on disk (bytes, never fewer than characters) stands in, and a doubt counts as cut. A read naming a line range is measured by the bytes of the lines it asked for. */
 export function kimiReadIsCut(event: HookEvent, target: string): boolean {
   if (event.raw['_tg_harness'] !== 'kimi') return false
-  const size = statSize(hostPathOfIndexKey(normalizePath(target)))
+  const hostPath = hostPathOfIndexKey(normalizePath(target))
+  const size = statSize(hostPath)
   if (size === null) return false
   const asked = event.toolInput['max_chars']
   const limit = typeof asked === 'number' && asked > 0 ? Math.min(asked, KIMI_PAGE_LIMIT_CHARS) : KIMI_PAGE_LIMIT_CHARS
-  return size > limit
+  if (size <= limit) return false
+  const window = readRequestedSliceWindow(event)
+  const lines = window.limit
+  if (!window.isExplicitSlice || lines === undefined || size > KIMI_SLICE_MEASURE_MAX_BYTES) return true
+  try {
+    const text = readWindowFromDiskStreaming(hostPath, window.offset ?? 1,Math.min(lines, limit + 2))
+    return text === undefined || Buffer.byteLength(text) > limit
+  } catch {
+    return true
+  }
 }
 
 /** Answers a Read whose host cut it short, or null so the ordinary post handler runs. A view answered by the too-large notice alone is taken back: no count, range, stored copy or snapshot stands for lines the model never saw. A whole read with a cut notice of its own leaves the last shown line on the event and returns null: the ordinary handler then books only those lines and marks the file truncated (a ranged read of the rest passes, a repeat of the whole read is refused), and it still does everything else for a delivered read but rewrite it, since a truncated delivery is never folded or elided. */

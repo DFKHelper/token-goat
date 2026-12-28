@@ -70,6 +70,51 @@ describe('a Kimi Read the host cut short is not counted as whole', () => {
     expect(kimiReadIsCut(event, file)).toBe(cut)
   })
 
+  // HAND-DERIVED: sizes computed from the fixture text (each short line is 12 bytes), not from the matcher; the host's own handling of a ranged read past its limit is not captured.
+  describe('a ranged Kimi read is measured by the lines it asks for', () => {
+    const manyLines = (n: number): string => Array.from({ length: n }, (_, i) => `line ${String(i + 1).padStart(6, '0')}`).join('\n') + '\n'
+    const ranged = (ws: string, file: string, extra: Record<string, unknown>) => buildEvent('pre_tool_use', normalizePayload(payload(ws, 's', { path: file, ...extra }), 'kimi'))
+
+    it('a ten-line slice of a 200000-character file is not cut, and its repeat counts as read', async () => {
+      const { ws, file, sid } = scratch(1)
+      fs.writeFileSync(file, manyLines(17_000))
+      expect(fs.statSync(file).size).toBeGreaterThan(200_000)
+      expect(kimiReadIsCut(ranged(ws, file, { line_offset: 500, n_lines: 10 }), file)).toBe(false)
+      loadSessionState(sid)
+      try {
+        const input = { path: file, line_offset: 500, n_lines: 10 }
+        await readOnce(ws, sid, input, body(500, 509))
+        expect(getSessionFileEntry(file)?.readCount ?? 0).toBeGreaterThan(0)
+      } finally {
+        saveSessionState(sid)
+      }
+    })
+
+    it('a slice whose own lines pass the limit is still cut', () => {
+      const { ws, file } = scratch(1)
+      fs.writeFileSync(file, `${'a'.repeat(60_000)}\n${'b'.repeat(60_000)}\nshort\n`)
+      expect(kimiReadIsCut(ranged(ws, file, { line_offset: 1, n_lines: 2 }), file)).toBe(true)
+    })
+
+    it('a read with no range of a file over the limit is still cut', () => {
+      const { ws, file } = scratch(1)
+      fs.writeFileSync(file, manyLines(17_000))
+      expect(kimiReadIsCut(ranged(ws, file, {}), file)).toBe(true)
+    })
+
+    it('a slice starting past the last line is a doubt and counts as cut', () => {
+      const { ws, file } = scratch(1)
+      fs.writeFileSync(file, manyLines(17_000))
+      expect(kimiReadIsCut(ranged(ws, file, { line_offset: 90_000, n_lines: 10 }), file)).toBe(true)
+    })
+
+    it('max_chars below the slice bytes still cuts the slice', () => {
+      const { ws, file } = scratch(1)
+      fs.writeFileSync(file, manyLines(17_000))
+      expect(kimiReadIsCut(ranged(ws, file, { line_offset: 500, n_lines: 10, max_chars: 50 }), file)).toBe(true)
+    })
+  })
+
   it('a small file shown whole still stands as served whole', async () => {
     const { ws, file, sid } = scratch(30)
     loadSessionState(sid)
