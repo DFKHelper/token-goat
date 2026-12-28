@@ -1308,7 +1308,9 @@ const C_TAG_SPECIFIER_TYPES: ReadonlySet<string> = new Set(['struct_specifier', 
 // The class a C++ member function belongs to: the class whose body holds it, else the scope written before the name of an out-of-class definition (`Widget::~Widget`, `ns::Widget::run`). `''` for a free function or anything that is not a function.
 function cMethodParent(node: TsNode): string {
   if (node.type !== 'function_definition' && node.type !== 'declaration' && node.type !== 'field_declaration') return ''
-  const body = node.parent
+  // A member declared under `template <...>` sits in a template_declaration; look through it to the class body.
+  let body = node.parent
+  if (body !== null && body.type === 'template_declaration') body = body.parent
   const owner = body?.parent ?? null
   if (body !== null && body.type === 'field_declaration_list' && owner !== null && (owner.type === 'class_specifier' || owner.type === 'struct_specifier' || owner.type === 'union_specifier')) {
     return owner.childForFieldName('name')?.text ?? ''
@@ -1423,8 +1425,12 @@ function operatorCastChild(node: TsNode): TsNode | null {
 
 // The name of a conversion operator, spelled the way a call site and cNameFromText spell it: `operator bool`, with the text up to its parameter list and single spaces.
 function cOperatorCastName(node: TsNode): string {
-  const paren = node.text.indexOf('(')
-  return (paren < 0 ? node.text : node.text.slice(0, paren)).replace(/\s+/g, ' ').trim()
+  // The parameter list is the `declarator` field; a first `(` would cut a target type that holds one (`std::function<void(int)>`).
+  const declarator = node.childForFieldName('declarator')
+  const from = node.startIndex
+  const to = declarator?.startIndex
+  const cut = from !== undefined && to !== undefined ? to - from : node.text.indexOf('(')
+  return (cut < 0 ? node.text : node.text.slice(0, cut)).replace(/\s+/g, ' ').trim()
 }
 
 // The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference.
