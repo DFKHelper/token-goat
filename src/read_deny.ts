@@ -69,11 +69,6 @@ interface Compiled {
 const MAX_ALTERNATIVES = 64
 const CACHE_TTL_MS = 1000
 
-/** Whether paths fold case on this platform: win32 and darwin only, a Linux path keeps its case. */
-function foldsCase(platform: NodeJS.Platform): boolean {
-  return platform === 'win32' || platform === 'darwin'
-}
-
 function posixForMatch(p: string, platform: NodeJS.Platform): string {
   let input = p
   if (platform === process.platform) {
@@ -85,7 +80,13 @@ function posixForMatch(p: string, platform: NodeJS.Platform): string {
   if (drive !== null) s = `/${drive[1] as string}${s.slice(2)}`
   s = s.replace(/\/{2,}/g, '/')
   if (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1)
-  return foldsCase(platform) ? s.toLowerCase() : s
+  return foldAccents(s, platform)
+}
+
+/** Folds a name as the platform's filesystem does: win32 and darwin fold case, and macOS also treats composed and decomposed accents as one name, so both sides of a match are composed there; a Linux name keeps its case and its accent spelling. Only more spellings match, never fewer. */
+function foldAccents(s: string, platform: NodeJS.Platform): string {
+  if (platform === 'darwin') return s.normalize('NFC').toLowerCase()
+  return platform === 'win32' ? s.toLowerCase() : s
 }
 
 function expandBraces(pattern: string): string[] {
@@ -201,7 +202,7 @@ function anchoredGlobs(
   const out: string[] = []
   const px = (p: string): string => posixForMatch(p, platform)
   const esc = (p: string): string => escapeGlobBase(px(p))
-  const fold = (s: string): string => (foldsCase(platform) ? s.toLowerCase() : s)
+  const fold = (s: string): string => foldAccents(s, platform)
   const projectRoot = projectRootOf(source, home, platform)
   const bases = projectRoot === null ? cwdBases : [...cwdBases, projectRoot]
   const variants = content.includes('\\') ? [content, content.replace(/\\/g, '/')] : [content]

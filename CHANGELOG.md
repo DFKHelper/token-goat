@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- On macOS a Read deny rule now matches a name whatever the spelling of its accents (composed or decomposed), on both the rule's and the path's side, as the filesystem does; on Linux and Windows the two spellings stay two names, so a rule for one still does not cover the other, and no rule on any system matches less than before.
+- `index` and the other walk-index commands now refuse the home folder when it is reached through a link or junction (the folder it points at, or the link itself), as they already refused it by its plain name; a folder inside the home is still walked.
+- A `file::symbol` spec typed with backslashes (`src\widget.ts::run`) now finds the file the forward-slash spelling finds when the file is not at the given place; a file whose name really holds a backslash (Linux) is still matched by that exact name first.
 - A file list piped into `pack` now reads the names `git diff --name-only` prints: a name git put in quotes (an accented one, or one with a quote or tab) is unquoted, a name relative to the repository root is found when `pack` runs from a subfolder (a file in the current folder still wins), and a name that matches no file is listed as skipped instead of dropped without a word. Files still have to lie under the current folder or the repository root.
 - The tracked-file listing behind `index`, `arch` and the worker's sweeps now asks git for NUL-separated names, so a tracked file whose name holds a quote, tab or backslash is no longer lost.
 - The reads a refused Edit makes the session forget (whole-read marks, read counts, booked lines and served outputs of that file) no longer come back when an older saved copy of the session is merged in afterwards; a read made after the forget is still booked, and the file's edit flags and surgical-read symbols are still kept.

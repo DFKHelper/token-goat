@@ -510,21 +510,26 @@ export function findSymbolCandidates(
   // Basename fallback only for a path with no indexed rows that is also absent on disk, and only inside the given project or the current directory's; an indexed or present file lacking the symbol is a miss.
   const borrowRoot = borrow === 'allow' && candidates.length === 0 && !fileExists(resolved) ? (projectRoot ?? findProject(process.cwd())?.root) : undefined
   if (borrowRoot !== undefined && query({ filePath: resolved, limit: 1 }).length === 0) {
-    const foldedFile = foldPath(file)
-    const baseName = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)
-    candidates = query({
-      name: lookupName,
-      limit: 50,
-      ...(baseName !== '' ? { fileBaseName: baseName } : {}),
-      rootDir: borrowRoot,
-    }).filter((s) => {
-      const foldedFilePath = foldPath(s.filePath)
-      return (
-        foldedFilePath === foldedFile ||
-        endsWithPathBoundary(foldedFilePath, foldedFile) ||
-        endsWithPathBoundary(foldedFile, foldedFilePath)
-      )
-    })
+    // The spelling as typed is tried first, since a Linux file name may hold a real backslash; the forward-slash spelling follows.
+    const spellings = file.includes('\\') ? [file, file.replace(/\\/g, '/')] : [file]
+    for (const spelled of spellings) {
+      const foldedFile = foldPath(spelled)
+      const baseName = spelled.slice(spelled.lastIndexOf('/') + 1)
+      candidates = query({
+        name: lookupName,
+        limit: 50,
+        ...(baseName !== '' ? { fileBaseName: baseName } : {}),
+        rootDir: borrowRoot,
+      }).filter((s) => {
+        const foldedFilePath = foldPath(s.filePath)
+        return (
+          foldedFilePath === foldedFile ||
+          endsWithPathBoundary(foldedFilePath, foldedFile) ||
+          endsWithPathBoundary(foldedFile, foldedFilePath)
+        )
+      })
+      if (candidates.length > 0) break
+    }
   }
 
   // A qualifier always narrows, even for a single candidate, and a qualifier that names no enclosing chain is a miss rather than a fallback to the unscoped rows
