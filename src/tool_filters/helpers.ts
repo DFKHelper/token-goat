@@ -1066,7 +1066,7 @@ const _GREP_BAIL_LONG = new Set([
 // Short flags that consume the following token as their value, so it is not the pattern.
 const _GREP_VALUE_SHORT = new Set(['A', 'B', 'C', 'm', 'd', 'D'])
 // rg-only value-taking short flags. Kept off the shared set because `-r` is plain recursion for grep but `--replace` for rg.
-const _GREP_RG_VALUE_SHORT = new Set(['g', 't', 'T', 'M', 'j', 'r'])
+const _GREP_RG_VALUE_SHORT = new Set(['g', 't', 'T', 'M', 'j', 'r', 'E'])
 const _GREP_VALUE_LONG = new Set([
   '--max-count', '--context', '--after-context', '--before-context', '--include', '--exclude',
   '--exclude-dir', '--glob', '--iglob', '--type', '--type-not', '--binary-files', '--devices',
@@ -1124,6 +1124,49 @@ export function grepLiteralPattern(argv: string[]): string | null {
   if (pattern === null || pattern.length < 3 || pattern.includes('\n')) return null
   if (!fixed && _GREP_REGEX_META_RE.test(pattern)) return null
   return pattern
+}
+
+/** A grep-family argv (binary and git subcommand already removed) split into the words that are not flags. `operands` holds those before a `--`, `paths` those after it (null without one), and `patternByFlag` is set when `-e`/`--regexp`/`-f`/`--file` supplied the pattern, so no operand is it. The value of a flag that takes one is stepped over, using the same sets {@link grepLiteralPattern} reads. */
+export function splitGrepArgs(rest: string[], isRg: boolean): { operands: string[]; paths: string[] | null; patternByFlag: boolean } {
+  const operands: string[] = []
+  let paths: string[] | null = null
+  let patternByFlag = false
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!
+    if (paths !== null) {
+      paths.push(tok)
+      continue
+    }
+    if (tok === '--') {
+      paths = []
+      continue
+    }
+    if (tok.startsWith('--')) {
+      const eq = tok.indexOf('=')
+      const name = eq >= 0 ? tok.slice(0, eq) : tok
+      if (name === '--regexp' || name === '--file') {
+        patternByFlag = true
+        if (eq < 0) i++
+      } else if (eq < 0 && _GREP_VALUE_LONG.has(name)) i++
+      continue
+    }
+    if (tok.length > 1 && tok.startsWith('-')) {
+      const letters = tok.slice(1)
+      for (let k = 0; k < letters.length; k++) {
+        const ch = letters[k]!
+        const byFlag = ch === 'e' || ch === 'f'
+        if (byFlag || _GREP_VALUE_SHORT.has(ch) || (isRg && _GREP_RG_VALUE_SHORT.has(ch))) {
+          if (byFlag) patternByFlag = true
+          // A trailing value flag (`-C 3`) eats the next token; an attached value (`-C3`) eats the rest of the cluster.
+          if (k === letters.length - 1) i++
+          break
+        }
+      }
+      continue
+    }
+    operands.push(tok)
+  }
+  return { operands, paths, patternByFlag }
 }
 
 // Back off one UTF-16 code unit when `idx` would split a surrogate pair, so a cut never leaves a lone surrogate that serialises as U+FFFD.

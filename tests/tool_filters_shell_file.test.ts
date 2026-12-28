@@ -475,6 +475,68 @@ describe('GrepFilter over-long line clipping', () => {
   })
 })
 
+// A summary names a file only when a row or the command proves it. PROVENANCE: HAND-DERIVED rows in the `path:lineno:text` form the CAPTURE rows above show; the argv shapes are the ones the 2026-12-27 session transcripts held (`rg -n -t ts <word>`, `grep -n <word> tests/*.ts`, `rg -n -e A -e B <file>`).
+describe('GrepFilter names only files a search really hit', () => {
+  const f = new GrepFilter()
+  const rows = (names: string[], perFile: number): string =>
+    names.flatMap((n) => Array.from({ length: perFile }, (_, i) => `${n}:${i + 1}:  compressOutput(x)`)).join('\n')
+  const bare = (n: number): string => Array.from({ length: n }, (_, i) => `${i + 1}:  alpha beta ${i}`).join('\n')
+  const files17 = Array.from({ length: 17 }, (_, i) => `src/mod_${i}.ts`)
+
+  it('a type flag with a value, hits in 17 files: the value is no operand and the real names show', () => {
+    const out = compress(f, rows(files17, 3), ['rg', '-n', '-t', 'ts', 'compressOutput'])
+    expect(out).toContain('grep: 51 matches across 17 files')
+    expect(out).toContain('  src/mod_0.ts: 3 matches')
+    expect(out).not.toContain('  compressOutput: ')
+  })
+
+  it('a glob operand is not a file: names come from the rows', () => {
+    const names = Array.from({ length: 9 }, (_, i) => `tests/t_${i}.ts`)
+    const out = compress(f, rows(names, 4), ['grep', '-n', 'compressOutput', 'tests/*.ts'])
+    expect(out).toContain('grep: 36 matches across 9 files')
+    expect(out).toContain('  tests/t_0.ts: 4 matches')
+    expect(out).not.toContain('  tests/*.ts: ')
+    expect(out).not.toContain('unattributed')
+  })
+
+  it('-e names the pattern, so the one operand left is the file', () => {
+    const out = compress(f, bare(40), ['rg', '-n', '-e', 'alpha', '-e', 'beta', 'one.txt'])
+    expect(out).toContain('grep: 40 matches across 1 file')
+    expect(out).toContain('  one.txt: 40 matches')
+  })
+
+  it('-f names the pattern file, so the one operand left is the file', () => {
+    const out = compress(f, bare(40), ['grep', '-n', '-f', 'pats.txt', 'one.txt'])
+    expect(out).toContain('  one.txt: 40 matches')
+    expect(out).not.toContain('  pats.txt')
+  })
+
+  it('names no file when bare rows meet a glob operand: the count stands alone', () => {
+    const out = compress(f, bare(40), ['grep', '-n', 'alpha', 'tests/*.ts'])
+    expect(out).toContain('grep: 40 matches')
+    expect(out).not.toMatch(/across \d+ files?/)
+    expect(out).not.toContain('*.ts: ')
+  })
+
+  it('names no file when bare rows meet a git revision operand', () => {
+    const out = compress(f, bare(40), ['git', 'grep', '-n', 'alpha', 'HEAD~2'])
+    expect(out).not.toContain('HEAD~2: ')
+    expect(out).not.toMatch(/across \d+ files?/)
+  })
+
+  it('still names the one file of a one-file search', () => {
+    const out = compress(f, bare(40), ['grep', '-n', 'alpha', 'notes.txt'])
+    expect(out).toContain('grep: 40 matches across 1 file')
+    expect(out).toContain('  notes.txt: 40 matches')
+  })
+
+  it('a value flag before the pattern does not shift it: -m 5 leaves the file in place', () => {
+    const out = compress(f, bare(40), ['grep', '-n', '-m', '50', 'alpha', 'notes.txt'])
+    expect(out).toContain('  notes.txt: 40 matches')
+    expect(out).not.toContain('  alpha: ')
+  })
+})
+
 describe('RgFilter over-long line clipping', () => {
   const f = new RgFilter()
 

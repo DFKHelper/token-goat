@@ -13,7 +13,7 @@ import {
   normalise,
   pathName,
   pathStem,
-  positionalArgs,
+  splitGrepArgs,
   truncateMiddle,
   clipGrepLines,
   clipPlainLine,
@@ -34,12 +34,25 @@ const _GREP_ERROR_LINE_RE = /\b(?:error|fatal|cannot|denied|no such|failed|inval
 // grep 3.0 and ripgrep print binary-file notices on stdout; newer grep sends its notice to stderr.
 const _GREP_BINARY_NOTICE_RE = /^(?:Binary file .+ matches|binary file matches \(found )/
 
-/** Operands of a grep-family argv, pattern first; for `git`, its global options and the subcommand are stepped over. */
-function grepOperands(argv: string[]): string[] {
-  if (pathStem(argv[0] ?? '').toLowerCase() === 'git') {
-    return positionalArgs(gitSubcommandSplit(argv.slice(1))?.rest ?? [])
-  }
-  return positionalArgs(argv.slice(1))
+/** What a search names to look in: the operands left after the pattern (none is the pattern when `-e`/`-f` supplied it), with flag values stepped over and, for `git`, its global options and the subcommand too. `uncertain` is set when an operand may not be one file (a glob, or for git a revision), so no name may be read out of it. */
+function grepSearchTargets(argv: string[]): { files: string[]; uncertain: boolean } {
+  const isGit = pathStem(argv[0] ?? '').toLowerCase() === 'git'
+  const split = splitGrepArgs(isGit ? (gitSubcommandSplit(argv.slice(1))?.rest ?? []) : argv.slice(1), isRgCommand(argv))
+  const before = split.patternByFlag ? split.operands : split.operands.slice(1)
+  // For git, what stands before `--` is a revision; only what follows it is a path.
+  const candidates = isGit && split.paths !== null ? split.paths : [...before, ...(split.paths ?? [])]
+  const revisionLike = isGit && split.paths === null
+  const files = candidates.filter((o) => !_GREP_UNCERTAIN_OPERAND_RE.test(o) && !(revisionLike && _gitRevisionLike(o)))
+  const hiddenRevision = isGit && split.paths !== null && before.length > 0
+  return { files, uncertain: files.length !== candidates.length || hiddenRevision }
+}
+
+// A glob character or a revision spelling (`HEAD~2`, `a^`, `$VAR`): the operand may stand for several files or none.
+const _GREP_UNCERTAIN_OPERAND_RE = /[*?[{~$]/
+
+/** A `git grep` operand with no `--` before it may be a revision: a hash, a ref spelling, or a bare word such as `HEAD` or `main`. A name with a dot or a slash is taken as a path. */
+function _gitRevisionLike(operand: string): boolean {
+  return /^[0-9a-f]{7,40}$/i.test(operand) || /[\^@:]|\.\./.test(operand) || /^[^./\\]+$/.test(operand)
 }
 
 /** True when a grep/rg command asks for one of the two output shapes whose lines are not matches. `-l`/`--files-with-matches` emits a bare path per line and `-c`/`--count` emits `path:count`. Neither is a `path:lineno:text` match line, and GrepFilter's summarizer reads every line as one match on the text before its first colon. So `-l` attributed all 385 paths of an `rg -l export src/` to `src/` -- the search root, which is not a file -- and reported "385 matches across 1 file(s)", destroying the only thing the caller asked for. `-c` was worse in kind: each `path:6` became one match for `path`, so every real count printed as 1, the header's total was the file count, and the top-20 cap then ranked on a number the filter had fabricated. Short flags are matched inside a cluster, not just alone: `grep -rl` and `grep -rc` are the ordinary spellings and an exact-token test misses both. Case is load-bearing -- `-c` is count, `-C` is context. A cluster is only flags up to the first one that takes a value, because that flag consumes the rest of the token: `rg -tcss` is `--type=css`, not `-t -c -s -s`, and reading a `c` out of `css` claimed a match-listing search was a count-only one and shipped every match line uncompressed. Which letters eat the rest is a property of the tool, so the caller passes its own set: {@link _GREP_GLUED_VALUE_SHORT_FLAGS} or {@link _RG_GLUED_VALUE_SHORT_FLAGS}. */
@@ -153,10 +166,13 @@ export class GrepFilter extends ToolFilter {
     const fileCounts = new Map<string, number>()
     let unattributed = 0
     // grep only prefixes a filename when the search covers more than one file, so a single-file search (e.g. `grep -n alpha b1.txt`) emits bare `12:text` or `12-text` lines with nothing to attribute -- every such line used to fall into the unattributed bucket even though the target file is right there in argv. When the command names exactly one file, attribute those bare lines to it instead.
-    const searchFiles = grepOperands(argv).slice(1)
-    const singleFile = searchFiles.length === 1 ? searchFiles[0] : undefined
+    const targets = grepSearchTargets(argv)
+    const searchFiles = targets.files
+    // The one-operand shortcut needs exactly one certain operand: a glob or a revision beside it may stand for many files.
+    const singleFile = searchFiles.length === 1 && !targets.uncertain ? searchFiles[0] : undefined
     const operandRoots = searchFiles.map(_grepOperandRoot)
-    const searchesCwd = operandRoots.length === 0 || operandRoots.includes('')
+    // With an operand that may stand for many files, any name the rows carry is taken from the rows.
+    const searchesCwd = operandRoots.length === 0 || operandRoots.includes('') || targets.uncertain
     // One operand that no output line starts under is a file: every line belongs to it, and no name is read out of the text.
     const singleIsFile = singleFile !== undefined && !matchLines.some((l) => _grepPathUnder(_grepLinePath(l), operandRoots[0]!))
     for (const line of matchLines) {
@@ -185,10 +201,11 @@ export class GrepFilter extends ToolFilter {
 
     const totalMatches = [...fileCounts.values()].reduce((a, b) => a + b, 0) + unattributed
     const numFiles = fileCounts.size
-    // These counts are the answer the caller wanted, not a description of what this filter did, so when the clamp dropped part of the input they are a floor and have to say so. Stated flat, a 985,533-byte search of 9,000 matching lines reported `grep: 4685 matches across 40 file(s)`, and the per-file counts below are understated the same way.
+    // These counts are the answer the caller wanted, not a description of what this filter did, so when the clamp dropped part of the input they are a floor and have to say so. Stated flat, a 985,533-byte search of 9,000 matching lines reported `grep: 4685 matches across 40 file(s)`, and the per-file counts below are understated the same way. No file is certain: the count stands alone, since "across 0 files" would be a claim about files that no row or operand backs.
+    const acrossFiles = numFiles > 0 ? ` across ${countNoun(numFiles, 'file')}` : ''
     const outLines: string[] = ctx.inputTruncated
-      ? [`grep: at least ${countNoun(totalMatches, 'match', 'matches')} across ${countNoun(numFiles, 'file')} (counted over a truncated input; per-file counts below are lower bounds)`]
-      : [`grep: ${countNoun(totalMatches, 'match', 'matches')} across ${countNoun(numFiles, 'file')}`]
+      ? [`grep: at least ${countNoun(totalMatches, 'match', 'matches')}${acrossFiles} (counted over a truncated input; per-file counts below are lower bounds)`]
+      : [`grep: ${countNoun(totalMatches, 'match', 'matches')}${acrossFiles}`]
 
     outLines.push(...diagnostics.slice(0, _GREP_MAX_DIAGNOSTIC_LINES))
     if (diagnostics.length > _GREP_MAX_DIAGNOSTIC_LINES) {
