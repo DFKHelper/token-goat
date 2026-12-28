@@ -39,7 +39,7 @@ fn run_case(case: &Map<String, Value>) -> Result<Value, String> {
     Ok(match op {
         "dataDir" => {
             let env: HashMap<String, String> = case.get("env").and_then(Value::as_object).ok_or("missing env")?.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect();
-            json!(paths::resolve_data_dir(&env, Platform::HOST, || paths::node_homedir(&env, Platform::HOST)))
+            json!(paths::resolve_data_dir(&env, Platform::HOST, &paths::RealPlace(&env, Platform::HOST)))
         }
         "path" => {
             let flavor = match str_field(case, "flavor")? {

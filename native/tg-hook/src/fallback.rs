@@ -164,6 +164,8 @@ trait Host {
     fn record(&self, write: Box<dyn FnOnce() + Send>, deadline: Option<Instant>, wait: out::RecordWait, answer: Answer) -> bool;
     /// Writes one line to stderr, bounded by the call's deadline.
     fn diagnostic(&self, _text: &str) {}
+    /// Clears the notice events from before `began` after a route served, bounded by the call's deadline.
+    fn clear_notice(&self, dir: &str, began: &str, deadline: Option<Instant>);
 }
 
 struct Live;
@@ -193,11 +195,18 @@ impl Host for Live {
     fn diagnostic(&self, text: &str) {
         let _ = out::stderr_diagnostic(text.as_bytes());
     }
+
+    fn clear_notice(&self, dir: &str, began: &str, deadline: Option<Instant>) {
+        let (dir, began) = (dir.to_string(), began.to_string());
+        out::record_bounded(move || notice::clear(&dir, &began), deadline);
+    }
 }
 
 fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &dyn Host) -> Ended {
     // A timed-out read leaves no stdin for any route; the deadline has passed, so none starts.
     let timed_out = matches!(input, Input::TimedOut);
+    // Whether the process's own stdin is still whole: nothing read, and no route has run that may have read it.
+    let mut stdin_whole = matches!(input, Input::Untouched);
     let bytes = match input {
         Input::Untouched | Input::TimedOut => None,
         Input::Read { bytes, more: false } => Some(bytes),
@@ -210,7 +219,7 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
         out::finish(0)
     }
     let first_in = || bytes.as_deref().map_or(Stdin::Inherit, Stdin::Bytes);
-    let later_in = || bytes.as_deref().map_or(Stdin::Null, Stdin::Bytes);
+    let later_in = |whole: bool| bytes.as_deref().map_or(if whole { Stdin::Inherit } else { Stdin::Null }, Stdin::Bytes);
     let data_dir = host.data_dir();
     // Notices are written after the call is answered, so a slow disk never delays the host.
     let notes = std::cell::RefCell::new(Vec::<(&str, String, String)>::new());
@@ -231,14 +240,17 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
             // A server answered while the call waited for a lane: served as it is, with no route failure recorded.
             Ok(capture::Routed::Answered(code)) => return Ended::Served(code),
             Ok(capture::Routed::Ran(done)) => {
-                if let Some(dir) = data_dir.clone() {
-                    out::record_bounded(move || notice::clear(&dir, &began), opts.deadline);
+                // With no notice there is nothing to clear, and clearing takes a lock file.
+                if let Some(dir) = data_dir.as_deref().filter(|dir| Path::new(dir).join(notice::FILE_NAME).exists()) {
+                    host.clear_notice(dir, &began, opts.deadline);
                 }
                 return Ended::Served(finish(done));
             }
             Err(failure) => {
                 lane_busy |= failure.is_busy_lane();
                 lane_unusable = lane_unusable.or_else(|| failure.unusable_lane());
+                // A route that never started cannot have read stdin; one that did may have, so the second gets none.
+                stdin_whole &= matches!(failure, capture::Failure::Spawn(_) | capture::Failure::NoCommand | capture::Failure::NoLane(_));
                 if !failure.is_lane_refusal() {
                     record("node-argv", &missing_piece(argv), &failure.to_string());
                 }
@@ -250,8 +262,15 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
         match second {
             Ok(second) if failed_argv.as_deref() != Some(second.as_slice()) => {
                 if let Some(timeout) = budget(opts) {
-                    match host.exec(&second, later_in(), "pointer-route", timeout, opts) {
-                        Ok(capture::Routed::Answered(code)) => return Ended::Served(code),
+                    match host.exec(&second, later_in(stdin_whole), "pointer-route", timeout, opts) {
+                        Ok(capture::Routed::Answered(code)) => {
+                            // The first route's failure is saved as for a second route that ran; with none, nothing is written.
+                            let pending = pending_notes(None);
+                            if !pending.is_empty() {
+                                record_notes(pending, data_dir.clone(), opts.deadline, host, Answer::Already);
+                            }
+                            return Ended::Served(code);
+                        }
                         Ok(capture::Routed::Ran(done)) => {
                             record_notes(pending_notes(None), data_dir.clone(), opts.deadline, host, Answer::Already);
                             return Ended::Served(finish(done));
@@ -292,6 +311,7 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
         }
         return Ended::SafeAnswered;
     }
+    // Ruling 401-F: when every route failed or timed out, even a write or shell call gets the safe answer, never busy, because our own failure must not block the user's work.
     record_notes(safe_answer_notes(pending_notes(None)), data_dir.clone(), opts.deadline, host, Answer::Safe);
     Ended::SafeAnswered
 }
@@ -505,12 +525,17 @@ mod tests {
         assert!(matches!(note_wait(&[]), out::RecordWait::Grace), "with no failed route the normal grace stands");
     }
 
+    /// The scripted route end that stands for the resident server answering while the call waited for a lane; no real route ends with this code.
+    const SERVER_ANSWERED: i32 = 99;
+
     /// A host whose routes end as scripted and whose records are logged as (answer, wait) instead of written.
     struct Scripted {
         dir: String,
         routes: std::cell::RefCell<std::collections::VecDeque<Result<Outcome, capture::Failure>>>,
         records: std::cell::RefCell<Vec<(&'static str, &'static str)>>,
         stderr: std::cell::RefCell<Vec<String>>,
+        stdins: std::cell::RefCell<Vec<&'static str>>,
+        cleared: std::cell::RefCell<Vec<String>>,
     }
 
     impl Host for Scripted {
@@ -518,8 +543,18 @@ mod tests {
             Some(self.dir.clone())
         }
 
-        fn exec(&self, _: &[OsString], _: Stdin, _: &str, _: Duration, _: &Opts) -> Result<capture::Routed, capture::Failure> {
-            self.routes.borrow_mut().pop_front().expect("a route ran that the script did not give an end").map(capture::Routed::Ran)
+        fn exec(&self, _: &[OsString], stdin: Stdin, _: &str, _: Duration, _: &Opts) -> Result<capture::Routed, capture::Failure> {
+            let given = match stdin {
+                Stdin::Inherit => "inherit",
+                Stdin::Bytes(_) => "bytes",
+                Stdin::Null => "null",
+            };
+            self.stdins.borrow_mut().push(given);
+            let end = self.routes.borrow_mut().pop_front().expect("a route ran that the script did not give an end");
+            match end {
+                Ok(Outcome { code: SERVER_ANSWERED }) => Ok(capture::Routed::Answered(0)),
+                other => other.map(capture::Routed::Ran),
+            }
         }
 
         fn record(&self, write: Box<dyn FnOnce() + Send>, _: Option<Instant>, wait: out::RecordWait, answer: Answer) -> bool {
@@ -536,6 +571,10 @@ mod tests {
 
         fn diagnostic(&self, text: &str) {
             self.stderr.borrow_mut().push(text.to_string());
+        }
+
+        fn clear_notice(&self, dir: &str, _: &str, _: Option<Instant>) {
+            self.cleared.borrow_mut().push(dir.to_string());
         }
     }
 
@@ -561,7 +600,14 @@ mod tests {
     /// Like `drive_input`, also returning each line the call wrote to stderr.
     fn drive_input_stderr(name: &str, harness: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> (CallOutcome, Vec<String>) {
         let (root, dir) = pointer_dir(name, true);
-        let host = Scripted { dir: dir.clone(), routes: std::cell::RefCell::new(routes.into()), records: Default::default(), stderr: Default::default() };
+        let host = Scripted {
+            dir: dir.clone(),
+            routes: std::cell::RefCell::new(routes.into()),
+            records: Default::default(),
+            stderr: Default::default(),
+            stdins: Default::default(),
+            cleared: Default::default(),
+        };
         let opts = Opts::for_call(harness, "PreToolUse", Instant::now(), None);
         let ended = run_with(&[OsString::from("tg-missing-bin")], input, "test", &opts, &host);
         let noted = noted_routes(&dir);
@@ -596,6 +642,32 @@ mod tests {
         let (records, ended) = drive("all-failed", vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::Exit(1))]);
         assert!(matches!(ended, Ended::SafeAnswered));
         assert_eq!(records, [("safe answer first", "deadline")], "the safe-answer note must go through the host's record, after the answer, waited for to the deadline");
+    }
+
+    /// HAND-DERIVED: a server answer that ends the second route's lane wait still saves the first route's failure, as the arm after a second route that ran does.
+    #[test]
+    fn a_late_server_answer_on_the_second_route_saves_the_first_routes_failure() {
+        let (records, ended, noted, _) = drive_call("late-answer-after-failed", "codex", b"{}", vec![Err(capture::Failure::Exit(1)), Ok(Outcome { code: SERVER_ANSWERED })]);
+        assert!(matches!(ended, Ended::Served(0)));
+        assert_eq!(noted, ["node-argv"], "the failed first route was served over without a note");
+        assert_eq!(records, [("answer already out", "deadline")], "the note must go through the host's record, after the answer, waited for to the deadline");
+    }
+
+    /// HAND-DERIVED: a server answer after routes that failed for want of a lane only (no route broke) writes nothing.
+    #[test]
+    fn a_late_server_answer_after_no_failed_route_writes_nothing() {
+        let (records, ended, noted, counts) =
+            drive_call("late-answer-no-failure", "codex", b"{}", vec![Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy)), Ok(Outcome { code: SERVER_ANSWERED })]);
+        assert!(matches!(ended, Ended::Served(0)));
+        assert_eq!((records, noted, counts), (vec![], Vec::<String>::new(), (0, 0)), "a call no route broke wrote a note");
+    }
+
+    /// HAND-DERIVED: a call the server answers on its first lane wait writes nothing.
+    #[test]
+    fn a_server_answer_on_the_first_route_writes_nothing() {
+        let (records, ended, noted, _) = drive_call("first-answer", "codex", b"{}", vec![Ok(Outcome { code: SERVER_ANSWERED })]);
+        assert!(matches!(ended, Ended::Served(0)));
+        assert!(records.is_empty() && noted.is_empty(), "records {records:?} notes {noted:?}");
     }
 
     /// HAND-DERIVED: a call whose routes all failed for other reasons records each route failure and no safe-answer note beside them.
@@ -798,6 +870,93 @@ mod tests {
         assert!(matches!(ended, Ended::SafeAnswered));
         assert_eq!(records, [("safe answer first", "deadline")], "a lane-busy read on copilot_cli with a readable body must keep the safe answer; it recorded {records:?}");
         assert_eq!(busy, 0, "a lane-busy read on copilot_cli with a readable body must count no busy answer");
+    }
+
+    /// The stdin each route was given when `input` was the call's stdin and the routes ended as `routes` say.
+    fn stdins_given(name: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> Vec<&'static str> {
+        let (root, dir) = pointer_dir(name, true);
+        let host = Scripted { dir, routes: std::cell::RefCell::new(routes.into()), records: Default::default(), stderr: Default::default(), stdins: Default::default(), cleared: Default::default() };
+        let opts = Opts::for_call("copilot_cli", "SessionStart", Instant::now(), None);
+        let _ = run_with(&[OsString::from("tg-missing-bin")], input, "test", &opts, &host);
+        let _ = std::fs::remove_dir_all(&root);
+        host.stdins.take()
+    }
+
+    /// The data folders `run_with` asked to clear a notice in, when a route served the call and the folder did or did not hold `hook-broken.json`.
+    fn cleared_in(name: &str, with_notice: bool) -> (Vec<String>, String) {
+        let (root, dir) = pointer_dir(name, true);
+        if with_notice {
+            std::fs::write(root.join(notice::FILE_NAME), "{}").unwrap();
+        }
+        let host = Scripted {
+            dir: dir.clone(),
+            routes: std::cell::RefCell::new(vec![Ok(Outcome { code: 0 })].into()),
+            records: Default::default(),
+            stderr: Default::default(),
+            stdins: Default::default(),
+            cleared: Default::default(),
+        };
+        let opts = Opts::for_call("codex", "PreToolUse", Instant::now(), None);
+        let ended = run_with(&[OsString::from("tg-missing-bin")], Input::Untouched, "test", &opts, &host);
+        assert!(matches!(ended, Ended::Served(0)));
+        let _ = std::fs::remove_dir_all(&root);
+        (host.cleared.take(), dir)
+    }
+
+    /// HAND-DERIVED: a route that served with no notice in the data folder asks for nothing to clear, so no lock file is made.
+    #[test]
+    fn a_served_call_leaves_a_missing_notice_alone() {
+        let (cleared, _) = cleared_in("no-notice", false);
+        assert!(cleared.is_empty(), "no hook-broken.json is there, yet the call asked to clear it in {cleared:?}");
+    }
+
+    /// HAND-DERIVED: a route that served with a notice in the data folder still clears it.
+    #[test]
+    fn a_served_call_clears_a_notice_that_is_there() {
+        let (cleared, dir) = cleared_in("with-notice", true);
+        assert_eq!(cleared, [dir], "a notice was there and the call did not clear it");
+    }
+
+    /// HAND-DERIVED: ruling 401-F, when every route timed out a write call keeps the safe answer and is never answered busy, whichever host sent it.
+    #[test]
+    fn every_route_timing_out_gives_a_write_call_the_safe_answer_and_never_busy() {
+        let timed_out = || vec![Err(capture::Failure::Timeout(Duration::from_millis(5))), Err(capture::Failure::Timeout(Duration::from_millis(5)))];
+        for (harness, payload) in [("copilot_cli", write_payload("copilot_cli")), ("claudecode", write_payload("claudecode"))] {
+            let (records, ended, _, (busy, lane)) = drive_call("all-timed-out-write", harness, &payload, timed_out());
+            assert!(matches!(ended, Ended::SafeAnswered), "{harness}");
+            assert_eq!(records, [("safe answer first", "deadline")], "{harness}: a write call whose routes all timed out must get the safe answer");
+            assert_eq!((busy, lane), (0, 0), "{harness}: our own timeout must never answer busy and block the user's work");
+        }
+    }
+
+    /// HAND-DERIVED: a first route that could not start leaves stdin unread, so the second route inherits it whole.
+    #[test]
+    fn a_second_route_inherits_stdin_when_the_first_never_started() {
+        let started_not = |failure| stdins_given("never-started", Input::Untouched, vec![Err(failure), Ok(Outcome { code: 0 })]);
+        let spawn = started_not(capture::Failure::Spawn("no such file".into()));
+        assert_eq!(spawn, ["inherit", "inherit"], "a first route that never started must leave stdin to the second");
+        let lane = started_not(capture::Failure::NoLane(crate::lanes::LaneError::Busy));
+        assert_eq!(lane, ["inherit", "inherit"], "a first route that never ran for want of a lane must leave stdin to the second");
+        let none = started_not(capture::Failure::NoCommand);
+        assert_eq!(none, ["inherit", "inherit"], "a first route with no command must leave stdin to the second");
+    }
+
+    /// HAND-DERIVED: a first route that started may have read stdin, so the second never gets a half input.
+    #[test]
+    fn a_second_route_gets_no_stdin_when_the_first_started_and_failed() {
+        for failure in [capture::Failure::Exit(1), capture::Failure::Signal, capture::Failure::Timeout(Duration::from_millis(5)), capture::Failure::Output("empty")] {
+            let label = failure.to_string();
+            let given = stdins_given("started-failed", Input::Untouched, vec![Err(failure), Ok(Outcome { code: 0 })]);
+            assert_eq!(given, ["inherit", "null"], "a first route that started ({label}) must leave the second no stdin");
+        }
+    }
+
+    /// HAND-DERIVED: a payload this process read is given to both routes whatever happened to the first.
+    #[test]
+    fn a_read_payload_goes_to_both_routes() {
+        let input = || Input::Read { bytes: b"{}".to_vec(), more: false };
+        let given = stdins_given("read-both", input(), vec![Err(capture::Failure::Spawn("x".into())), Ok(Outcome { code: 0 })]);
+        assert_eq!(given, ["bytes", "bytes"]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 /** Cross-cutting helpers shared across token-goat modules. Kept intentionally small: only utilities with no natural owner that would otherwise be duplicated. Imports only Node built-ins and other Layer 1 files. IMPORTANT: `runGit` is the ONLY place in the entire codebase that spawns git. A structural test (tests/guards/git_is_spawned_only_by_runGit.test.ts) scans every src/*.ts for git spawn patterns outside this file and fails if any are found. */
 
-import { chmodSync, chownSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { chmodSync, chownSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import * as path from 'node:path'
 
 import { createdBackupsFor, forgetCreatedBackup, recordCreatedBackup } from './bridges/created_configs.js'
@@ -37,6 +37,7 @@ export {
   quoteShellPath,
   quotePowershellPath,
   resolveOnPath,
+  resolveSymlinkChain,
   installEpipeGuard,
 } from './process_util.js'
 import {
@@ -47,6 +48,7 @@ import {
   quoteShellPath,
   quotePowershellPath,
   resolveOnPath,
+  resolveSymlinkChain,
   sleepSync,
 } from './process_util.js'
 
@@ -268,24 +270,6 @@ export function withRetryOnLock(fn: () => void): void {
   }
   // Unreachable: the loop either returns or throws, but satisfies tsc.
   throw lastErr
-}
-
-/** Follows `p` through any chain of symlinks to the path a write has to land on, resolving a relative link against the directory that holds it. A link whose target does not exist yet resolves to that missing target, which is why this is not `realpathSync`: that throws on a dangling link, and the write would then replace the link instead of creating the file it points at. A path that is not a link, or does not exist, comes back unchanged. On POSIX a link owned by another user is not followed and comes back as itself, so the rename replaces it (or the sticky bit refuses it) as before: `fetch-image` writes into the shared temp directory, where anyone can plant a link at a predictable name pointing at the victim's own files, the attack the kernel's `protected_symlinks` blocks for `open()` but not for a readlink-then-rename done in user space. */
-export function resolveSymlinkChain(p: string): string {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
-  let current = p
-  for (let hops = 0; hops < 40; hops++) {
-    let st: ReturnType<typeof lstatSync>
-    try {
-      st = lstatSync(current)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return current
-      throw err
-    }
-    if (!st.isSymbolicLink() || (uid !== undefined && st.uid !== uid && st.uid !== 0)) return current
-    current = path.resolve(path.dirname(current), readlinkSync(current))
-  }
-  throw Object.assign(new Error(`ELOOP: too many levels of symbolic links, resolving ${p}`), { code: 'ELOOP' })
 }
 
 function writePathKey(filePath: string): string {
@@ -914,7 +898,7 @@ export function isWithinQuietHours(spec: string, now: Date = new Date()): boolea
 
 /** Build a hook command line that invokes the shim via `process.execPath` directly rather than relying on PATH/cmd.exe resolution (root cause of a real fail-closed deny-all class of bugs on both Codex and Copilot CLI when `node` wasn't on the spawned hook's PATH). `entryPath` (process.argv[1], the token-goat entry point that ran this install) is baked in as a trailing arg so the shim's own inner `token-goat hook <event>` call can invoke it directly too, instead of depending on PATH for that inner call as well. Omitted when unavailable (should never happen under a real `node <script>` invocation) rather than baking in something wrong; the shim's inner call falls back to its old PATH-based lookup. */
 export function hookCommandFor(scriptPath: string, event: string): string {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   const entryArg = entryPath ? ` ${quoteShellPath(entryPath)}` : ''
   return `${quoteShellPath(process.execPath)} ${quoteShellPath(scriptPath)} ${event}${entryArg}`
 }
@@ -928,7 +912,7 @@ export function hookExecPartsFor(scriptPath: string, event: string): { command: 
 
 /** hookCommandFor's PowerShell form: the same shape, single-quoted so PowerShell cannot expand a `$` in any embedded path. */
 export function hookPowershellCommand(scriptPath: string, event: string): string {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   const entryArg = entryPath ? ` ${quotePowershellPath(entryPath)}` : ''
   return `${quotePowershellPath(process.execPath)} ${quotePowershellPath(scriptPath)} ${event}${entryArg}`
 }

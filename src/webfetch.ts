@@ -9,7 +9,7 @@ import { promisify } from 'util';
 import { lookup as dnsLookup, type LookupOptions } from 'dns';
 import { dataDir } from './constants.js';
 import { loadConfig } from './config.js';
-import { redactUrlQuery } from './util.js';
+import { redactUrlQuery, safeSlice } from './util.js';
 import { isPrivateIpv4Octets, isPrivateIpv6Groups, urlPolicyDenialReason } from './url_policy.js';
 
 // Loaded through require, never `import`: on Node 22 an ESM import of `http` reads every export to build its facade, one of them is a lazy WebSocket getter that loads undici, and undici compiles WebAssembly as it loads, so under --jitless every command died at startup (tests/guards/bundle_never_imports_http_as_esm.test.ts).
@@ -34,7 +34,7 @@ const BLOCKED_HOSTNAMES = new Set([
 
 function truncateUrl(url: string, maxLen: number = MAX_URL_IN_ERROR): string {
   const sanitized = redactUrlQuery(url).replace(/[\r\n]/g, '');
-  return sanitized.length > maxLen ? sanitized.slice(0, maxLen) + '…' : sanitized;
+  return sanitized.length > maxLen ? safeSlice(sanitized, maxLen) + '…' : sanitized;
 }
 
 type SsrfResolution =

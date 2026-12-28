@@ -12,11 +12,9 @@ function runBundle(args: string[], env: NodeJS.ProcessEnv, cwd: string): RunResu
   return sharedRunBundle(args, { cwd, env, timeout: 30000 })
 }
 
-/** Mirrors constants.ts's defaultDataDir() platform join -- see worker_daemon_e2e.test.ts's identical helper for why this can't just import constants.ts. */
-function effectiveDataDir(base: string): string {
-  if (process.platform === 'win32') return path.join(base, 'dfk-helper', 'token-goat')
-  if (process.platform === 'darwin') return path.join(base, 'token-goat')
-  return path.join(base, 'token-goat')
+/** The data folder this test names through TOKEN_GOAT_DATA_DIR: a folder equal to a default one counts as default and keeps a worktree build from starting a worker, so it differs from what LOCALAPPDATA or XDG_DATA_HOME gives. */
+function ownDataDir(base: string): string {
+  return path.join(base, 'tg-data')
 }
 
 function sleep(ms: number): Promise<void> {
@@ -72,11 +70,11 @@ describe('a CLI enqueue path revives a dead worker (not just the edit hook)', ()
     const dataBase = mkIsolated('tg-enqueue-revive-data-')
     const repo = indexableDir()
     // Real spawn is what this test is about: unset the isolation env this suite's own tests/setup/isolate-home.ts pins to '1' in THIS process, or it would ride along via spawnSync's `...process.env` spread and silently make ensureWorkerAlive a no-op.
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: dataBase, USERPROFILE: dataBase, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase }
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: dataBase, USERPROFILE: dataBase, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase, TOKEN_GOAT_DATA_DIR: ownDataDir(dataBase) }
     delete env['TOKEN_GOAT_NO_WORKER_SPAWN']
 
     const started = Date.now()
-    const dataDir = effectiveDataDir(dataBase)
+    const dataDir = ownDataDir(dataBase)
     const queueDir = path.join(dataDir, 'queue')
     const pidFile = path.join(dataDir, 'worker.pid')
     const pendingState = (): string => {
@@ -128,9 +126,9 @@ describe('a CLI enqueue path revives a dead worker (not just the edit hook)', ()
   it('calibration: with the dead pid left in place and no enqueue call, the worker never comes alive on its own', async () => {
     const dataBase = mkIsolated('tg-enqueue-revive-calib-data-')
     const repo = indexableDir()
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: dataBase, USERPROFILE: dataBase, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase }
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: dataBase, USERPROFILE: dataBase, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase, TOKEN_GOAT_DATA_DIR: ownDataDir(dataBase) }
     delete env['TOKEN_GOAT_NO_WORKER_SPAWN']
-    const dataDir = effectiveDataDir(dataBase)
+    const dataDir = ownDataDir(dataBase)
     const queueDir = path.join(dataDir, 'queue')
     fs.mkdirSync(queueDir, { recursive: true })
     fs.writeFileSync(path.join(dataDir, 'worker.pid'), '999999\n')

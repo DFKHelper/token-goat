@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
-import { POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
+import { installEntryPath, POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { userConfigText } from '../util_config.js'
@@ -127,7 +127,7 @@ function isCurrentQwenTokenGoatCommand(command: string, desiredCommand: string):
 
 /** Bakes the absolute node/entry-script path, same robustness rationale as gemini_install.ts's geminiHookCommand: no assumption that `token-goat` resolves on Qwen Code's subprocess PATH. The trailing `--harness qwen` flag exists because detectHarness() (src/bridges/registry.ts) has no ambient env var that identifies a real Qwen Code subprocess -- unlike pi.ts and copilot_cli.ts, which are full JS relay scripts loaded in-process by their host tool and can set process.env.TOKEN_GOAT_HARNESS_OVERRIDE directly before invoking token-goat's hook logic, this bridge only writes a bare command string into Qwen Code's settings.json, so there is no JS relay in the middle to set an env var -- the override has to travel as a CLI flag instead. */
 function qwenHookCommand(eventArg: string): string {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   if (!entryPath) return `token-goat hook ${eventArg} --harness qwen`
   // Qwen Code starts a Windows hook through cmd.exe without verbatim arguments, which escapes the quotes; the PowerShell form has none.
   if (process.platform === 'win32') return powershellHookLine(`${quotePowershellPath(process.execPath)} ${quotePowershellPath(entryPath)} hook ${eventArg} --harness qwen`)

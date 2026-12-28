@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { dataDir } from './constants.js'
+import { buildMustAvoidDefaultFolder, dataDir } from './constants.js'
 import { keepNewestHalf, liveWriteMarks } from './db_write_marks.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
@@ -536,6 +536,8 @@ let startupWakeRequested = false
 export function ensureWorkerAlive(dir: string = dataDir()): void {
   // Test-isolation escape hatch: this is the one auto-heal path that fires as an incidental side effect of exercising unrelated code (any test that drives postEditHandler), not a deliberate "test worker spawning" call -- without this, every such test spawned a REAL detached daemon child process, relying only on that daemon's own data-dir-deleted self-check to eventually notice and exit rather than never spawning it in the first place. tests/setup/isolate-home.ts pins TOKEN_GOAT_NO_WORKER_SPAWN='1' for exactly this reason; a test that deliberately wants real spawning through this function (worker.test.ts's own ensureWorkerAlive suite) opts back out by setting the var itself, the same override pattern used for the harness/embeddings pins. Never gates startDetachedWorker itself -- the explicit `worker start` CLI command and dedicated daemon e2e tests call that directly and must still spawn for real.
   if (process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] === '1') return
+  // A build that may not raise the default index leaves the default folder's worker to the installed release; an explicit `worker start` is unchanged.
+  if (buildMustAvoidDefaultFolder(dir)) return
   try {
     if (readWorkerCooldown(dir) !== null) return
   } catch {

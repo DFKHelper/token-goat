@@ -7,7 +7,7 @@ import { hostPathOfIndexKey, resolveIndexPath, normalizePath, TOOL_RESULTS_ID_CH
 import type { HookEvent } from './hook_registry.js'
 import { hasBareBackgroundOrNewline, hasUnquotedOperator, isRedirectAmpersand } from './tool_filters/index.js'
 import { dropFileLineRangesIfChanged, getFileLineRanges } from './session.js'
-import { escapeRegExp, pushAll } from './util.js'
+import { escapeRegExp, pushAll, safeSlice } from './util.js'
 import { FALSY_ENV_VALUES } from './env.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
@@ -1701,7 +1701,7 @@ export function isDevServerCommand(cmd: string): boolean {
 
 /** Build the recall hint text for a cached build command output. Returns a hint tailored to the command type (tsc, dev server, or generic). */
 export function buildRecallHint(cmd: string, outputId: string): string {
-  const cmdPreview = cmd.length > 60 ? cmd.slice(0, 57) + '...' : cmd
+  const cmdPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
   if (isTscCommand(cmd)) {
     return (
       'Output from a prior `' + cmdPreview + '` run is cached. ' +

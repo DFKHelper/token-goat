@@ -183,10 +183,7 @@ fn execute(args: &[OsString]) -> Result<String, String> {
     if args.last().is_some_and(|arg| arg.to_str().is_some_and(|text| text.starts_with("--session-start-deadline="))) {
         crate::out::stderr_diagnostic(&diagnostics).map_err(|e| e.to_string())?;
     }
-    let candidate: serde_json::Value = serde_json::from_slice(&output).map_err(|e| format!("hook helper returned invalid JSON: {e}"))?;
-    if !candidate.is_object() {
-        return Err("hook helper returned a non-object response".into());
-    }
+    let candidate = candidate_of(&output)?;
     Ok(serde_json::json!({
         "protocol": "tg-session-start-owner-v1", "capability": "atomic-job-list",
         "activeProcesses": 0, "rootExited": true, "pipesDrained": true,
@@ -194,6 +191,15 @@ fn execute(args: &[OsString]) -> Result<String, String> {
         "candidate": candidate,
     })
     .to_string())
+}
+
+/// The start answer the hook helper printed, which must be one JSON object.
+fn candidate_of(output: &[u8]) -> Result<serde_json::Value, String> {
+    let candidate = crate::protocol::parse_json_lossy(output).map_err(|e| format!("hook helper returned invalid JSON: {e}"))?;
+    if !candidate.is_object() {
+        return Err("hook helper returned a non-object response".into());
+    }
+    Ok(candidate)
 }
 
 pub fn take_worker_wake(diagnostics: Vec<u8>) -> (bool, Vec<u8>) {
@@ -244,6 +250,18 @@ mod tests {
     }
 
     use super::*;
+
+    /// FORMAT-DERIVED: Node's JSON.stringify writes a lone surrogate as a `\ud83d` escape (ECMA-262 well-formed JSON.stringify); a note cut inside an emoji prints one.
+    #[test]
+    fn a_start_answer_holding_half_an_emoji_is_accepted_and_still_must_be_one_object() {
+        let half = candidate_of(br#"{"hookSpecificOutput":{"additionalContext":"note \ud83d"}}"#).expect("a lone surrogate escape must be read like JSON.parse reads it");
+        assert_eq!(half["hookSpecificOutput"]["additionalContext"], "note \u{fffd}");
+        let bad_utf8 = candidate_of(b"{\"a\":\"\xff\"}").expect("invalid UTF-8 becomes U+FFFD as JSON.parse of a utf8 buffer does");
+        assert_eq!(bad_utf8["a"], "\u{fffd}");
+        assert!(candidate_of(b"[1]").is_err(), "a non-object answer is still refused");
+        assert!(candidate_of(b"{\"a\":").is_err(), "invalid JSON is still refused");
+    }
+
     #[test]
     fn worker_request_is_only_an_exact_bounded_marker() {
         let (wake, diagnostics) = take_worker_wake(b"before\n\x1eTG_WORKER_WAKE_V1\x1e\nafter\n".to_vec());

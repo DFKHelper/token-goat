@@ -1,0 +1,116 @@
+[
+ {
+  "harness": "copilot_cli",
+  "env": null,
+  "ms": 12000,
+  "why": "variable unset: the Copilot CLI default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "",
+  "ms": 12000,
+  "why": "empty: default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "   ",
+  "ms": 12000,
+  "why": "blank: default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "5000",
+  "ms": 5000,
+  "why": "inside the range"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": " 5000 ",
+  "ms": 5000,
+  "why": "trimmed"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "+5000",
+  "ms": 5000,
+  "why": "a plus sign is accepted"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "1",
+  "ms": 1,
+  "why": "the minimum"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "0",
+  "ms": 1,
+  "why": "below the minimum is raised to it"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "-5",
+  "ms": 1,
+  "why": "negative is raised to the minimum"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "45000",
+  "ms": 45000,
+  "why": "the maximum"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "60000",
+  "ms": 45000,
+  "why": "above the maximum is cut to it"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "99999999999999999999",
+  "ms": 45000,
+  "why": "twenty digits are cut to the maximum"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+  "ms": 12000,
+  "why": "a number past the float range is not finite: default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "1.5",
+  "ms": 12000,
+  "why": "a fraction is rejected: default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "1e3",
+  "ms": 12000,
+  "why": "an exponent is rejected: default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "abc",
+  "ms": 12000,
+  "why": "text: default"
+ },
+ {
+  "harness": "copilot_cli",
+  "env": "5000ms",
+  "ms": 12000,
+  "why": "a unit suffix is rejected: default"
+ },
+ {
+  "harness": "codex",
+  "env": "5000",
+  "ms": 120000,
+  "why": "the variable is for Copilot CLI only"
+ },
+ {
+  "harness": "claudecode",
+  "env": null,
+  "ms": 120000,
+  "why": "any other host keeps the shipping limit"
+ }
+]

@@ -5,12 +5,11 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as https from 'node:https'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
 import { VERSION } from './version.js'
 import { loadConfig } from './config.js'
 import { displaySafeJson } from './paths.js'
 import { formatCommandError, writeCommandFailure } from './command_error.js'
-import { dataDir } from './constants.js'
+import { dataDir, runningPackageRoot } from './constants.js'
 import { hookPointerPath } from './hook_pointer.js'
 import { ensureDirSync } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
@@ -100,26 +99,7 @@ function hostNpm(): NpmInvocation | null {
   return npmInvocation({ platform: process.platform, env: process.env, execPath: process.execPath, exists: (p) => fs.existsSync(p) })
 }
 
-/** The root of the token-goat package this code is running from: the bundle's `dist/` parent once installed, the repository root under the test runner. Symlinks are resolved first, so a global install made with `npm install -g .` (a link) resolves to the checkout it points at. */
-export function runningPackageRoot(moduleUrl: string = import.meta.url): string | null {
-  let dir: string
-  try {
-    dir = fs.realpathSync(path.dirname(fileURLToPath(moduleUrl)))
-  } catch {
-    return null
-  }
-  for (;;) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown }
-      if (pkg.name === 'token-goat') return dir
-    } catch {
-      // no package.json here, or not JSON: keep walking up
-    }
-    const parent = path.dirname(dir)
-    if (parent === dir) return null
-    dir = parent
-  }
-}
+export { runningPackageRoot }
 
 /** Whether a package root is a development checkout rather than a published install: the published tarball carries neither `.git` nor the build script. */
 export function isDevCheckout(root: string | null): boolean {

@@ -64,10 +64,15 @@ struct HookArgs {
 
 /// Splits the hook-call command line. `call` is `None` when the flags are incomplete or malformed, which leaves the wrapped command to run exactly as it would have without this client; `--response-timeout-ms` exists for tests of the lost-request path and is never written by an installer.
 fn parse_hook_args(args: &[OsString]) -> Option<HookArgs> {
+    parse_hook_args_with(args, &|key| std::env::var(key).ok())
+}
+
+/// [`parse_hook_args`] with the environment read through `env`, so a test sets a variable without touching the process.
+fn parse_hook_args_with(args: &[OsString], env: &dyn Fn(&str) -> Option<String>) -> Option<HookArgs> {
     let split = args.iter().position(|a| a == "--")?;
     let (flags, fallback) = (&args[..split], args[split + 1..].to_vec());
     let (mut harness, mut event, mut entry, mut script_dir) = (None, None, None, None);
-    let mut response_timeout = client::RESPONSE_TIMEOUT;
+    let mut response_timeout = None;
     let mut limit = None;
     let mut ok = true;
     let mut it = flags.iter();
@@ -79,7 +84,7 @@ fn parse_hook_args(args: &[OsString]) -> Option<HookArgs> {
             (Some("--entry"), Some(v)) => entry = Some(v),
             (Some("--script-dir"), Some(v)) => script_dir = Some(v),
             (Some("--response-timeout-ms"), Some(v)) => match v.parse::<u64>() {
-                Ok(ms) => response_timeout = Duration::from_millis(ms),
+                Ok(ms) => response_timeout = Some(Duration::from_millis(ms)),
                 Err(_) => ok = false,
             },
             (Some("--hook-limit-ms"), Some(v)) => match v.parse::<u64>() {
@@ -91,6 +96,7 @@ fn parse_hook_args(args: &[OsString]) -> Option<HookArgs> {
     }
     let call = match (ok, harness, event, entry) {
         (true, Some(harness), Some(event), Some(entry)) => {
+            let response_timeout = response_timeout.unwrap_or_else(|| client::response_timeout_for(&harness, env));
             let call = client::Call { harness, event, entry, script_dir, response_timeout, deadline: None };
             Some(call)
         }
@@ -208,6 +214,28 @@ mod tests {
         assert_eq!(call.response_timeout, client::RESPONSE_TIMEOUT);
         assert_eq!((call.harness.as_str(), call.event.as_str(), call.entry.as_str(), call.script_dir), ("codex", "PreToolUse", "/d/token-goat.mjs", None));
         assert_eq!(hook.fallback, args(&["node", "shim.cjs"]));
+    }
+
+    /// HAND-DERIVED from src/hook_client.ts::responseTimeoutFor and src/env.ts::envInt; tests/native_hook_answer_limits.test.ts runs the same rows through the Node function.
+    #[test]
+    fn the_response_timeout_table_gives_each_row_its_limit() {
+        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!("../response_timeouts.json")).unwrap();
+        assert!(rows.len() >= 15, "the shared table lost rows");
+        for row in rows {
+            let (harness, env, ms) = (row["harness"].as_str().unwrap(), row["env"].as_str().map(String::from), row["ms"].as_u64().unwrap());
+            let read = |key: &str| if key == "TOKEN_GOAT_COPILOT_HOOK_CLIENT_TIMEOUT_MS" { env.clone() } else { None };
+            let hook = parse_hook_args_with(&args(&["--harness", harness, "--event", "e", "--entry", "x", "--", "n"]), &read).unwrap();
+            let got = hook.call.unwrap().response_timeout;
+            assert_eq!(got, Duration::from_millis(ms), "{harness} with {env:?}: {}", row["why"]);
+        }
+    }
+
+    /// HAND-DERIVED: the test flag still wins over the Copilot CLI default and its variable.
+    #[test]
+    fn the_test_knob_beats_the_copilot_cli_limit() {
+        let read = |_: &str| Some("5000".to_string());
+        let flags = ["--response-timeout-ms", "500", "--harness", "copilot_cli", "--event", "e", "--entry", "x", "--", "n"];
+        assert_eq!(parse_hook_args_with(&args(&flags), &read).unwrap().call.unwrap().response_timeout, Duration::from_millis(500));
     }
 
     #[test]

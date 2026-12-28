@@ -196,6 +196,14 @@ describe('normalizePath', () => {
       expect(spy).toHaveBeenCalledWith('C:/AAAA~1/BBBB~1')
     })
 
+    // A queue of 200,000 paths under one short-named temp folder made a native lookup per path; on a CI runner that took a drain from 3 s to 50 s.
+    it('looks a short-named folder up once for many paths under it', () => {
+      setPlatform('win32')
+      const spy = vi.spyOn(fs.realpathSync, 'native').mockReturnValue('C:\\RUNNERLONG')
+      for (let i = 0; i < 5; i++) expect(normalizePath(`C:\\RUNNER~9\\f${i}.ts`)).toBe(`c:/RUNNERLONG/f${i}.ts`)
+      expect(spy).toHaveBeenCalledTimes(1)
+    })
+
     it('falls back to the original path when the native lookup throws (path does not exist)', () => {
       setPlatform('win32')
       vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {

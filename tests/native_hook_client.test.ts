@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 
-import { dataDirForHome } from '../src/constants.js'
 import { queryProcessCommandLine } from '../src/resident_process.js'
 import {
   challengeMacV2,
@@ -29,6 +28,7 @@ import {
 import { BUNDLE } from './helpers/bundle.js'
 import { HARNESS_DETECTION_ENV_KEYS } from './helpers/harness-env.js'
 import { slotStatus, waitIdle } from './helpers/hook_server_probe.js'
+import { scratchDataEnv } from './helpers/hook_server_sandbox.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { buildNative } from './helpers/native_bin.js'
 import { waitGone } from './helpers/process_alive.js'
@@ -61,7 +61,6 @@ function sandboxEnv(base: string, dataDir: string, tmp: string): Env {
   const env: Env = {}
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v
   for (const k of HARNESS_DETECTION_ENV_KEYS) delete env[k]
-  const envRoot = WIN ? path.dirname(path.dirname(dataDir)) : path.dirname(dataDir)
   return {
     ...env,
     HOME: base,
@@ -70,8 +69,7 @@ function sandboxEnv(base: string, dataDir: string, tmp: string): Env {
     CODEX_HOME: path.join(base, '.codex'),
     KIMI_CODE_HOME: path.join(base, '.kimi-code'),
     COPILOT_HOME: path.join(base, '.copilot'),
-    LOCALAPPDATA: envRoot,
-    XDG_DATA_HOME: envRoot,
+    ...scratchDataEnv(base).vars,
     APPDATA: path.join(base, 'AppData', 'Roaming'),
     XDG_CONFIG_HOME: path.join(base, '.config'),
     TOKEN_GOAT_HOME: path.join(base, 'tg-home'),
@@ -372,7 +370,7 @@ const SILENT: Script = async (c, f) => {
 
 beforeAll(() => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-native-client-')))
-  const dataDir = dataDirForHome(base)
+  const { dataDir } = scratchDataEnv(base)
   // The data directory's socket path is too long here, so every endpoint moves to `token-goat-<uid>` under this temp directory, which has to be short for that path to fit the ~104-byte Unix socket limit. Under the run's own temp root it is not on macOS: CAPTURE, CI's test-macos job on 57c9fbb3 bound `/private/var/folders/36/.../T/tg-run-wJAHtZ/tg-native-client-d7NKZn/tmp/token-goat-501/c78dd622d3d3e0ab-0.sock`, 137 bytes, and 31 cases failed with EADDRINUSE. A real macOS temp directory leaves about 87.
   const tmp = WIN ? path.join(base, 'tmp') : fs.realpathSync.native(fs.mkdtempSync('/tmp/tgn-'))
   const proj = path.join(base, 'proj')
@@ -635,7 +633,8 @@ describe('falls back when nothing was dispatched', () => {
     const busy: Script = async (c, f) => {
       if ((await hello(c, f)) !== undefined) c.send({ t: 'busy' })
     }
-    await expectFallback([busy, busy, busy], { hellos: [1, 1, 1] })
+    // Each slot is asked in the short pass and again in the full pass; no request reaches any of them.
+    await expectFallback([busy, busy, busy], { hellos: [2, 2, 2] })
   })
 
   it('a stale server, without trying the other slots', async () => {

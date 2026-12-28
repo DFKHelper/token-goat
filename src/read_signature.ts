@@ -254,6 +254,57 @@ function cobolSignature(body: string, kind?: string): string | undefined {
   return declaration
 }
 
+// Lua, Elixir, Ruby and Julia open a body with a keyword, so a `{` in it is a table, map or hash and the header ends at its line.
+const LINE_END_EXTENSIONS = ['.lua', '.ex', '.exs', '.rb', '.jl']
+
+function signatureFamily(filePath: string | undefined): 'line-end' | 'rust' | undefined {
+  const lower = filePath?.toLowerCase()
+  if (lower === undefined) return undefined
+  if (lower.endsWith('.rs')) return 'rust'
+  return LINE_END_EXTENSIONS.some((ext) => lower.endsWith(ext)) ? 'line-end' : undefined
+}
+
+// The text up to the first line end that sits outside every bracket pair; a quote ends at its line.
+function lineEndSignature(body: string): string {
+  let depth = 0
+  let inString: string | null = null
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+    if (ch === '\n') {
+      inString = null
+      if (depth === 0) return body.slice(0, i).trimEnd()
+      continue
+    }
+    if (inString !== null) {
+      if (ch === '\\') i++
+      else if (ch === inString) inString = null
+    } else if (ch === '"' || ch === "'") inString = ch
+    else if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
+  }
+  return depth === 0 ? body.trimEnd() : firstBodyLine(body)
+}
+
+const RUST_CHAR_LITERAL = /'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\n])|[^\\'\n])'/y
+
+// Where a Rust comment or char literal starting at `i` ends, or `i` when none starts there; a lifetime such as `'a` is neither.
+function rustSkipEnd(body: string, i: number): number {
+  if (body[i] === '/' && body[i + 1] === '/') {
+    const nl = body.indexOf('\n', i)
+    return nl < 0 ? body.length : nl
+  }
+  if (body[i] === '/' && body[i + 1] === '*') {
+    const close = body.indexOf('*/', i + 2)
+    return close < 0 ? body.length : close + 2
+  }
+  if (body[i] === "'") {
+    RUST_CHAR_LITERAL.lastIndex = i
+    const m = RUST_CHAR_LITERAL.exec(body)
+    return m === null ? i : i + m[0].length
+  }
+  return i
+}
+
 /** Extracts a compact declaration signature from a symbol's body. Skips implementation blocks { ... }, Python suites, or multiline method bodies, returning the declaration header up to the opening brace, colon, or semicolon. */
 export function extractSignature(body: string, kind?: string, filePath?: string): string {
   // Java annotations are part of the declaration signature; other languages keep the decorator-stripping behavior.
@@ -262,6 +313,10 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
   if (cleanBody === '') return ''
   const cobol = cobolSignature(cleanBody, kind)
   if (cobol !== undefined) return cobol
+
+  const family = signatureFamily(filePath)
+  if (family === 'line-end') return lineEndSignature(cleanBody)
+  const rust = family === 'rust'
 
   // Look for implementation block open `{` or `:` that is outside of parentheses `()` or angle brackets `<>`
   let parenDepth = 0
@@ -280,6 +335,15 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
         inString = null
       }
       continue
+    }
+
+    if (rust) {
+      const skipTo = rustSkipEnd(cleanBody, i)
+      if (skipTo > i) {
+        i = skipTo - 1
+        continue
+      }
+      if (ch === "'") continue
     }
 
     if (ch === '"' || ch === "'" || ch === '`') {

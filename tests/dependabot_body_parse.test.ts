@@ -109,6 +109,29 @@ describe('rows the body carries but Dependabot did not propose', () => {
   })
 })
 
+describe('a table-shaped line inside a details block', () => {
+  // HAND-DERIVED: shaped after the details blocks of the captured bodies above; the note text is invented, the row shape is the parser's own table row.
+  const note = ['<details>', '<summary>Release notes</summary>', '<pre><code>', '| evil-package | `9.9.9` | `9.9.9` |', '</code></pre>', '</details>']
+
+  it('is not read as the package list when the body has no table of its own', () => {
+    expect(packageNamesFromBody(['Bumps the npm-dependencies group with 1 update.', '', ...note].join('\n'))).toEqual([])
+  })
+
+  it('does not displace the Updates lines of a batch too small for a table', () => {
+    const small = ['Bumps the npm-dependencies group with 1 update: zod.', '', 'Updates `zod` from 1.0.0 to 1.0.1', ...note].join('\n')
+    expect(packageNamesFromBody(small)).toEqual(['zod'])
+  })
+
+  it('is skipped even when it comes before the real table', () => {
+    const both = [...note, '', '| Package | From | To |', '| --- | --- | --- |', '| zod | `1.0.0` | `1.0.1` |', '', ...note].join('\n')
+    expect(packageNamesFromBody(both)).toEqual(['zod'])
+  })
+
+  it('leaves a body with only the real table as it was', () => {
+    expect(packageNamesFromBody('| zod | `1.0.0` | `1.0.1` |\n| tsx | `1.0.0` | `1.0.1` |')).toEqual(['zod', 'tsx'])
+  })
+})
+
 describe('package names reaching the command line', () => {
   // HAND-DERIVED from npm's package-name grammar: these are the shapes npm itself publishes under, written independently of the regex so the test is not the implementation restated.
   it('accepts the names npm actually allows', () => {

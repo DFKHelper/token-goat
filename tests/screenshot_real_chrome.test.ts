@@ -9,8 +9,31 @@ import type { Browser, Page } from 'puppeteer-core'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { resolveBrowserExecutablePath, withdrawUninterceptedEgress } from '../src/screenshot.js'
+import { ensureChromeProfileTree } from './helpers/chrome_profile_tree.js'
 
 const chrome = resolveBrowserExecutablePath()
+
+// Chrome on Windows never opens its DevTools port when %USERPROFILE%/AppData/Local is missing, and puppeteer then reports "The browser is already running" (observed with Chrome 159 here: no DevTools port in 30 s without the folder, one at once with it). The suite points the profile variables at an empty sandbox, so a launch borrows the real ones for the moment it starts, as screenshot_redirect_ssrf does, and the child keeps them.
+const PROFILE_ENV_KEYS = ['LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME', 'USERPROFILE'] as const
+
+function borrowRealProfileEnv(): Partial<Record<string, string | undefined>> {
+  const sandboxed: Partial<Record<string, string | undefined>> = {}
+  for (const key of PROFILE_ENV_KEYS) {
+    sandboxed[key] = process.env[key]
+    const real = process.env[`TG_REAL_${key}`]
+    if (real !== undefined) process.env[key] = real
+  }
+  ensureChromeProfileTree(process.env['USERPROFILE'])
+  return sandboxed
+}
+
+function restoreSandboxedProfileEnv(sandboxed: Partial<Record<string, string | undefined>>): void {
+  for (const key of PROFILE_ENV_KEYS) {
+    const saved = sandboxed[key]
+    if (saved === undefined) delete process.env[key]
+    else process.env[key] = saved
+  }
+}
 
 // CAPTURE: real Chrome (puppeteer-core, headless) driven against a loopback server on a random port; the init script is the one takeScreenshot sends under screenshot.block_private_targets.
 describe.skipIf(chrome === null)('withdrawn sockets in a real Chrome page', () => {
@@ -51,6 +74,7 @@ describe.skipIf(chrome === null)('withdrawn sockets in a real Chrome page', () =
     let browser: Browser | undefined
     for (let attempt = 0; browser === undefined; attempt++) {
       profile = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-real-chrome-'))
+      const sandboxed = borrowRealProfileEnv()
       try {
         browser = await puppeteer.launch({ headless: true, executablePath: chrome!, args: ['--no-sandbox', '--no-first-run', '--no-default-browser-check'], userDataDir: profile, timeout: 10_000 })
       } catch (err) {
@@ -60,6 +84,8 @@ describe.skipIf(chrome === null)('withdrawn sockets in a real Chrome page', () =
           // The dead Chrome may still hold the profile for a moment; the run's TEMP directory is removed at the end.
         }
         if (attempt >= 2) throw err
+      } finally {
+        restoreSandboxedProfileEnv(sandboxed)
       }
     }
     const started = browser

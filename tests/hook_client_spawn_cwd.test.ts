@@ -7,7 +7,7 @@ import type * as HookIpcModule from '../src/hook_ipc.js'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { dataDir } from '../src/constants.js'
+import { _resetDataDirCacheForTesting, dataDir } from '../src/constants.js'
 
 // Under vitest the client runs from src/, where no built launcher sits beside it and startServer returns before spawning. Only the launcher path is redirected, to a file that exists; the spawn is faked so nothing really starts.
 const state = vi.hoisted(() => ({
@@ -39,11 +39,18 @@ class FakeChild extends EventEmitter {
 let trigger: string
 let originalCwd: string
 let savedServerEnv: string | undefined
+let savedDataDirEnv: string | undefined
+let scratchData: string
 
 beforeEach(() => {
   originalCwd = process.cwd()
   savedServerEnv = process.env['TOKEN_GOAT_HOOK_SERVER']
   process.env['TOKEN_GOAT_HOOK_SERVER'] = '1'
+  // A worktree build starts no server on a default folder, so this test names its own folder.
+  savedDataDirEnv = process.env['TOKEN_GOAT_DATA_DIR']
+  scratchData = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hs-data-'))
+  process.env['TOKEN_GOAT_DATA_DIR'] = scratchData
+  _resetDataDirCacheForTesting()
   trigger = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hs-trigger-')))
   state.launcher = path.join(trigger, 'token-goat.mjs')
   fs.writeFileSync(state.launcher, '')
@@ -59,6 +66,10 @@ afterEach(() => {
   if (savedServerEnv === undefined) delete process.env['TOKEN_GOAT_HOOK_SERVER']
   else process.env['TOKEN_GOAT_HOOK_SERVER'] = savedServerEnv
   fs.rmSync(trigger, { recursive: true, force: true })
+  if (savedDataDirEnv === undefined) delete process.env['TOKEN_GOAT_DATA_DIR']
+  else process.env['TOKEN_GOAT_DATA_DIR'] = savedDataDirEnv
+  _resetDataDirCacheForTesting()
+  fs.rmSync(scratchData, { recursive: true, force: true })
 })
 
 describe('hook server autostart working directory', () => {

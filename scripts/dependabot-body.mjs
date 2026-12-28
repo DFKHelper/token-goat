@@ -12,7 +12,7 @@ export function isValidPackageName(name) {
 /** A grouped body carries one markdown row per package, the name cell optionally a link. The link target is skipped rather than parsed, since only the name is wanted. The two backticked version cells are what distinguish a package row from the header and the separator rule, so no separate header check is needed and none is kept: an explicit `!== 'Package'` test was here and survived being deleted, which is how it was found to be doing nothing. Only the first contiguous run of rows is taken, and that bound is the security-relevant part. A Dependabot body does not stop at its summary table: it goes on to embed each dependency's release notes and changelog, which are written by whoever owns that dependency. Dependabot renders that upstream markdown to HTML, so an upstream table becomes `<table>` and cannot match here -- but a fenced code block becomes `<pre><code>`, and the lines inside it keep their leading pipe. Measured: a body whose summary table named only `zod`, followed by a release note carrying a code block with two table-shaped lines, parsed as `['zod', 'evil-package', 'another-one']`. That would hand `npm update` packages no maintainer reviewed and Dependabot never proposed, on the say-so of a dependency's release notes. The summary table is contiguous and comes first, so stopping at the first gap is both the shape of the real document and the whole of the fix. */
 export function packageNamesFromBody(body) {
   const names = []
-  for (const line of String(body ?? '').split('\n')) {
+  for (const line of linesOutsideDetails(body)) {
     const match = /^\|\s*\[?([^\]|[]+?)\]?(?:\([^)]*\))?\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|/.exec(line.trim())
     if (match) names.push(match[1].trim())
     else if (names.length > 0) break
@@ -26,14 +26,24 @@ function packageNamesFromUpdateLines(body) {
   const declared = /^Bumps the \S+ group with (\d+) updates?\b/.exec(text)
   if (!declared) return []
   const names = []
-  let depth = 0
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    const match = depth === 0 ? /^Updates `([^`]+)` from \S+ to \S+$/.exec(trimmed) : null
+  for (const line of linesOutsideDetails(text)) {
+    const match = /^Updates `([^`]+)` from \S+ to \S+$/.exec(line.trim())
     if (match) names.push(match[1])
-    depth += (trimmed.match(/<details>/g) ?? []).length - (trimmed.match(/<\/details>/g) ?? []).length
   }
   return names.length === Number(declared[1]) ? names : []
+}
+
+/** The lines of a body that sit outside every `<details>` block, and that do not open or close one. Both package-list readers use it: a release note inside a block is upstream text, and a `<pre><code>` there keeps a table row or an `Updates` line verbatim, so reading it would take a package the pull request never proposed and, when it came first, hide the ones it did. */
+function linesOutsideDetails(body) {
+  const kept = []
+  let depth = 0
+  for (const line of String(body ?? '').split('\n')) {
+    const opens = (line.match(/<details>/g) ?? []).length
+    const closes = (line.match(/<\/details>/g) ?? []).length
+    if (depth === 0 && opens === 0 && closes === 0) kept.push(line)
+    depth = Math.max(0, depth + opens - closes)
+  }
+  return kept
 }
 
 /** Turns a failed guard run into a message, and never into an empty one. The caller treats a falsy return as the guard having passed, so every path out of here has to be truthy. The first draft returned only the assertion lines, which is fine when vitest ran and reported: when it did not run at all -- a config error, a missing binary, an out-of-memory kill -- nothing matched, it returned the empty string, and the script announced that the disclosure guard accepted the lock file. A guard that could not run is not a guard that passed. */

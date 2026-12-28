@@ -15,8 +15,35 @@ use crate::protocol::{self, HARNESS_PROTOCOL_VERSION, SERVER_SLOTS};
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(150);
 /// `FIND_BUDGET_MS`: no slot is tried once this much time has gone on finding one. An attempt already under way is not cut short by it, as in `callServer`.
 pub const FIND_BUDGET: Duration = Duration::from_millis(300);
+/// `HEDGE_MS`: how long a slot gets to answer the hello on the first look before the next slot is asked. An idle server answers in 1 to 3 ms.
+pub const HEDGE: Duration = Duration::from_millis(40);
 /// `RESPONSE_TIMEOUT_MS`: a dispatched request not answered by now is failed open.
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(120_000);
+/// `COPILOT_HOOK_RESPONSE_TIMEOUT_MS`: the Copilot CLI wait for a dispatched request, used when its variable is unset or unusable.
+const COPILOT_RESPONSE_TIMEOUT_MS: f64 = 12_000.0;
+/// `MAX_COPILOT_HOOK_RESPONSE_TIMEOUT_MS`: the most the variable can raise it to.
+const COPILOT_RESPONSE_TIMEOUT_MAX_MS: f64 = 45_000.0;
+/// The variable that sets the Copilot CLI wait.
+const COPILOT_RESPONSE_TIMEOUT_VAR: &str = "TOKEN_GOAT_COPILOT_HOOK_CLIENT_TIMEOUT_MS";
+
+/// `responseTimeoutFor` for a hook call: Copilot CLI waits 12 s, or the integer in `env`'s variable clamped to 1..=45000 as `envInt` clamps it (a trimmed `^[+-]?\d+$`, anything else the default); every other harness waits [`RESPONSE_TIMEOUT`]. Held to the Node function by response_timeouts.json.
+pub fn response_timeout_for(harness: &str, env: &dyn Fn(&str) -> Option<String>) -> Duration {
+    if harness != "copilot_cli" {
+        return RESPONSE_TIMEOUT;
+    }
+    let ms = env(COPILOT_RESPONSE_TIMEOUT_VAR).and_then(|raw| {
+        let norm = js_trim(&raw);
+        let digits = norm.strip_prefix(['+', '-']).unwrap_or(norm);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // parseInt reads digits as a double: a value past the double range is Infinity, which envInt refuses.
+        norm.parse::<f64>().ok().filter(|v| v.is_finite())
+    });
+    let ms = ms.map_or(COPILOT_RESPONSE_TIMEOUT_MS, |v| v.clamp(1.0, COPILOT_RESPONSE_TIMEOUT_MAX_MS));
+    Duration::from_millis(ms as u64)
+}
+
 /// `DISABLED_MARKER_TTL_MS`.
 const DISABLED_MARKER_TTL: Duration = Duration::from_millis(10 * 60_000);
 
@@ -124,7 +151,7 @@ fn challenge_noops(msg: &Map<String, Value>) -> Option<(String, Vec<(String, Str
 }
 
 /// One attempt against `slot`: connect (by `connect_by`), hello, verified challenge, request, then the `out` frames and the `done` frame.
-fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Option<Instant>, limit: Option<Instant>) -> Outcome {
+fn attempt(endpoint: &str, key: &[u8], call: &Call, make_body: &dyn Fn() -> String, connect_by: Option<Instant>, limit: Option<Instant>) -> Outcome {
     let started = Instant::now();
     let cap = |t: Instant| call.deadline.map_or(t, |d| t.min(d));
     let handshake_deadline = limit.map_or(cap(started + HANDSHAKE_TIMEOUT), |end| cap(started + HANDSHAKE_TIMEOUT).min(end));
@@ -161,8 +188,9 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
         return Outcome::NoSlotWill;
     }
     let reply = noops.iter().find(|(event, _)| *event == call.event).map_or(noop.clone(), |(_, out)| out.clone());
-    let lost = Outcome::Lost { noop: lost_reply(call, body, reply), busy: lost_is_busy(call, body) };
-    let request = protocol::encode_message(&json!({ "t": "req", "mac": protocol::request_mac_v2(key, &nc, ns, &call.harness, body), "body": body }));
+    // The body is built here, once the slot has answered and just before it is signed and sent, so `elapsedMs` counts the wait on every slot asked before this one.
+    let body = make_body();
+    let request = protocol::encode_message(&json!({ "t": "req", "mac": protocol::request_mac_v2(key, &nc, ns, &call.harness, &body), "body": body }));
     // The server hangs up on a frame this long before reading any of it.
     if !protocol::frame_fits(&request) {
         return Outcome::NoSlotWill;
@@ -174,6 +202,8 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
     if conn.send(&request, response_deadline).is_err() {
         return Outcome::Refused;
     }
+    // Only a request that went out can be lost, so the answer for a lost one is prepared here, with the one parse of its input.
+    let lost = lost_outcome(call, &body, reply);
     let mut seq: u64 = 0;
     loop {
         let Ok(msg) = conn.next(response_deadline) else { return lost };
@@ -208,16 +238,41 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts the request-body parses `lost_is_busy` makes, so a test can pin how many a lost outcome costs.
+    static PARSES: Cell<u32> = const { Cell::new(0) };
+}
+
 /// Whether `lost_answer` names the busy answer for a lost request's stdin.
 fn lost_is_busy(call: &Call, body: &str) -> bool {
+    #[cfg(test)]
+    PARSES.with(|p| p.set(p.get() + 1));
     let request: Option<Value> = serde_json::from_str(body).ok();
     let payload = request.as_ref().and_then(|value| value.get("input")).and_then(Value::as_str).map(str::as_bytes);
     crate::deadline::lost_answer(&call.harness, &call.event, payload) == crate::deadline::Deadline::Busy
 }
 
-/// What a lost request answers: the busy answer for its harness `lost_is_busy` names, else the no-op.
+/// What a lost request answers: the busy answer for its harness `lost_is_busy` names, else the no-op; the input is parsed once.
+fn lost_outcome(call: &Call, body: &str, noop: String) -> Outcome {
+    let busy = lost_is_busy(call, body);
+    Outcome::Lost { noop: if busy { crate::deadline::busy_answer(&call.harness).to_owned() } else { noop }, busy }
+}
+
+/// The answer text of `lost_outcome`.
+#[cfg(test)]
 fn lost_reply(call: &Call, body: &str, noop: String) -> String {
-    if lost_is_busy(call, body) { crate::deadline::busy_answer(&call.harness).to_owned() } else { noop }
+    match lost_outcome(call, body, noop) {
+        Outcome::Lost { noop, .. } => noop,
+        _ => unreachable!("lost_outcome always returns Lost"),
+    }
+}
+
+/// The request body with `elapsedMs` set to `elapsed_ms`, the one field that changes between builds.
+fn request_body(base: &Value, elapsed_ms: f64) -> String {
+    let mut request = base.clone();
+    request["elapsedMs"] = json!(elapsed_ms);
+    request.to_string()
 }
 
 /// The text `record_busy_notice` records; the lane path's own note lives in fallback.rs.
@@ -247,14 +302,12 @@ pub fn relay(call: Call, input: &str, main_start: Instant) -> (Ending, Option<Pr
         "input": input,
         "env": env_snapshot(),
         "cwd": cwd,
-        "elapsedMs": crate::sys::process_elapsed_ms(main_start),
     });
     if let Some(dir) = &call.script_dir {
         request["scriptDir"] = Value::String(dir.clone());
     }
-    let body = request.to_string();
     let slots = Slots::new(SERVER_SLOTS, Box::new(move |slot| paths::endpoint_for(slot, &data_dir, &bundle_dir)));
-    let pipe = Prepared { call, slots, key: key.to_vec(), body, retry: Cell::new(Retry::default()) };
+    let pipe = Prepared { call, slots, key: key.to_vec(), request, main_start, retry: Cell::new(Retry::default()) };
     let ending = pipe.first_pass();
     match ending {
         Ending::Served(_) => (ending, None),
@@ -267,22 +320,41 @@ pub struct Prepared {
     call: Call,
     slots: Slots,
     key: Vec<u8>,
-    body: String,
+    request: Value,
+    main_start: Instant,
     retry: Cell<Retry>,
 }
 
 impl Prepared {
+    /// The body of one send, stamped with the time this call has run as of now.
+    fn body(&self) -> String {
+        request_body(&self.request, crate::sys::process_elapsed_ms(self.main_start))
+    }
+
     /// The first pass over every slot, before any lane is waited for; its answers and fallbacks are the ones `relay` always gave.
     fn first_pass(&self) -> Ending {
         let find_end = Instant::now() + FIND_BUDGET;
         let deadline = self.call.deadline.map_or(find_end, |d| find_end.min(d));
-        first_pass_over(&self.slots, deadline, self.call.deadline, |endpoint| attempt(endpoint, &self.key, &self.call, &self.body, None, None))
+        first_pass_over(&self.slots, deadline, self.call.deadline, |endpoint, pass| {
+            let limit = match pass {
+                Pass::Hedge => Some(Instant::now() + HEDGE),
+                Pass::Full => None,
+            };
+            attempt(endpoint, &self.key, &self.call, &|| self.body(), None, limit)
+        })
     }
 
     /// One lane poll of a waiting call: a server answer ends the wait, otherwise `pause` is spent on this poll.
     pub fn poll(&self, pause: Duration, end: Instant) -> Option<i32> {
         let mut retry = self.retry.get();
-        let answer = lane_poll(&mut retry, &self.slots, pause, |endpoint, connect_by| attempt(endpoint, &self.key, &self.call, &self.body, Some(connect_by), Some(end)));
+        let answer = lane_poll(
+            &mut retry,
+            &self.slots,
+            pause,
+            self.call.deadline,
+            |endpoint, connect_by| attempt(endpoint, &self.key, &self.call, &|| self.body(), Some(connect_by), Some(end)),
+            answer_lost_busy,
+        );
         self.retry.set(retry);
         answer
     }
@@ -309,36 +381,53 @@ impl Slots {
     }
 }
 
+/// How long a slot is asked in one pass of the search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// The short first look at a slot: at most `HEDGE` for its handshake, so a held slot does not use up the search before a free one is asked.
+    Hedge,
+    /// The whole handshake allowance, for what is left of the budget.
+    Full,
+}
+
 /// The deadline the busy note's record waits for: the call's own, since the find budget has often passed by the time a lost request is known and a record waited for until then is cut off.
 fn busy_record_deadline(call_deadline: Option<Instant>) -> Option<Instant> {
     call_deadline
 }
 
+/// The busy answer for a lost guarded call, and its notice recorded against the call's own deadline.
+fn answer_lost_busy(call_deadline: Option<Instant>) {
+    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, busy_record_deadline(call_deadline), crate::out::RecordWait::Grace);
+}
+
 /// One pass over the slots in order, stopping at the first answer that ends the call; `step` makes each attempt.
-fn first_pass_over(slots: &Slots, deadline: Instant, call_deadline: Option<Instant>, mut step: impl FnMut(&str) -> Outcome) -> Ending {
-    for slot in 0..slots.len() {
-        if Instant::now() >= deadline {
-            break;
-        }
-        match step(slots.endpoint(slot)) {
-            Outcome::Served { stdout, exit } => {
-                emit(&stdout);
-                return Ending::Served(exit);
+fn first_pass_over(slots: &Slots, deadline: Instant, call_deadline: Option<Instant>, mut step: impl FnMut(&str, Pass) -> Outcome) -> Ending {
+    // A request goes out only after a slot's verified challenge and the passes are sequential, so no request reaches two servers: a slot left after its short look never received it.
+    for pass in [Pass::Hedge, Pass::Full] {
+        for slot in 0..slots.len() {
+            if Instant::now() >= deadline {
+                return Ending::Fallback("busy");
             }
-            // What relayViaServer answers for a request a server took and never answered, in this harness's form.
-            Outcome::Lost { noop, busy } => {
-                if busy {
-                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, busy_record_deadline(call_deadline), crate::out::RecordWait::Grace);
-                } else {
-                    emit(&noop);
+            match step(slots.endpoint(slot), pass) {
+                Outcome::Served { stdout, exit } => {
+                    emit(&stdout);
+                    return Ending::Served(exit);
                 }
-                return Ending::Served(0);
+                // What relayViaServer answers for a request a server took and never answered, in this harness's form.
+                Outcome::Lost { noop, busy } => {
+                    if busy {
+                        answer_lost_busy(call_deadline);
+                    } else {
+                        emit(&noop);
+                    }
+                    return Ending::Served(0);
+                }
+                // No server on this slot: the Node command starts one in the background, so the next call is served.
+                Outcome::Absent => return Ending::Fallback("absent"),
+                Outcome::Stale => return Ending::Fallback("stale"),
+                Outcome::NoSlotWill => return Ending::Fallback("refused"),
+                Outcome::Busy | Outcome::Refused => {}
             }
-            // No server on this slot: the Node command starts one in the background, so the next call is served.
-            Outcome::Absent => return Ending::Fallback("absent"),
-            Outcome::Stale => return Ending::Fallback("stale"),
-            Outcome::NoSlotWill => return Ending::Fallback("refused"),
-            Outcome::Busy | Outcome::Refused => {}
         }
     }
     Ending::Fallback("busy")
@@ -356,7 +445,14 @@ struct Retry {
 }
 
 /// One lane poll: on a try poll each endpoint is connected to, bounded by `pause`, in place of the sleep; otherwise the poll sleeps.
-fn lane_poll(retry: &mut Retry, slots: &Slots, pause: Duration, mut step: impl FnMut(&str, Instant) -> Outcome) -> Option<i32> {
+fn lane_poll(
+    retry: &mut Retry,
+    slots: &Slots,
+    pause: Duration,
+    call_deadline: Option<Instant>,
+    mut step: impl FnMut(&str, Instant) -> Outcome,
+    mut on_busy_lost: impl FnMut(Option<Instant>),
+) -> Option<i32> {
     retry.polls += 1;
     let early = std::mem::take(&mut retry.again);
     if !early && !retry.polls.is_multiple_of(PIPE_POLL_EVERY) {
@@ -375,7 +471,7 @@ fn lane_poll(retry: &mut Retry, slots: &Slots, pause: Duration, mut step: impl F
             }
             Outcome::Lost { noop, busy } => {
                 if busy {
-                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, Some(Instant::now() + pause), crate::out::RecordWait::Grace);
+                    on_busy_lost(call_deadline);
                 } else {
                     emit(&noop);
                 }
@@ -422,10 +518,17 @@ mod tests {
         let mut tried_on = Vec::new();
         for poll in 1..=8u32 {
             let before = calls.get();
-            lane_poll(&mut retry, &endpoints(), Duration::ZERO, |_, _| {
-                calls.set(calls.get() + 1);
-                Outcome::Absent
-            });
+            lane_poll(
+                &mut retry,
+                &endpoints(),
+                Duration::ZERO,
+                None,
+                |_, _| {
+                    calls.set(calls.get() + 1);
+                    Outcome::Absent
+                },
+                |_| {},
+            );
             if calls.get() > before {
                 tried_on.push(poll);
             }
@@ -441,10 +544,17 @@ mod tests {
         let mut tried_on = Vec::new();
         for poll in 1..=16u32 {
             let before = calls.get();
-            lane_poll(&mut retry, &endpoints(), Duration::ZERO, |_, _| {
-                calls.set(calls.get() + 1);
-                if calls.get() <= 2 { Outcome::Busy } else { Outcome::Absent }
-            });
+            lane_poll(
+                &mut retry,
+                &endpoints(),
+                Duration::ZERO,
+                None,
+                |_, _| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() <= 2 { Outcome::Busy } else { Outcome::Absent }
+                },
+                |_| {},
+            );
             if calls.get() > before {
                 tried_on.push(poll);
             }
@@ -460,10 +570,17 @@ mod tests {
         let mut tries = 0u32;
         for _ in 1..=64u32 {
             let before = calls.get();
-            lane_poll(&mut retry, &endpoints(), Duration::ZERO, |_, _| {
-                calls.set(calls.get() + 1);
-                Outcome::Busy
-            });
+            lane_poll(
+                &mut retry,
+                &endpoints(),
+                Duration::ZERO,
+                None,
+                |_, _| {
+                    calls.set(calls.get() + 1);
+                    Outcome::Busy
+                },
+                |_| {},
+            );
             if calls.get() > before {
                 tries += 1;
             }
@@ -494,11 +611,54 @@ mod tests {
         assert_eq!(busy_record_deadline(None), None, "a call with no deadline must leave the record on the smallest hook limit");
     }
 
+    /// HAND-DERIVED: a busy lost-reply note from a lane poll is recorded against the call's own deadline, not the poll's pause.
+    #[test]
+    fn a_lane_polls_lost_busy_note_is_recorded_against_the_calls_deadline() {
+        let call_end = Instant::now() + Duration::from_secs(30);
+        let seen: Cell<Option<Option<Instant>>> = Cell::new(None);
+        let mut retry = Retry { again: true, ..Retry::default() };
+        let answer = lane_poll(&mut retry, &endpoints(), Duration::ZERO, Some(call_end), |_, _| Outcome::Lost { noop: String::new(), busy: true }, |deadline| seen.set(Some(deadline)));
+        assert_eq!(answer, Some(0));
+        assert_eq!(seen.get(), Some(Some(call_end)), "the note must wait to the call's deadline, as the first pass does");
+        let seen_none: Cell<Option<Option<Instant>>> = Cell::new(None);
+        lane_poll(
+            &mut Retry { again: true, ..Retry::default() },
+            &endpoints(),
+            Duration::ZERO,
+            None,
+            |_, _| Outcome::Lost { noop: String::new(), busy: true },
+            |deadline| seen_none.set(Some(deadline)),
+        );
+        assert_eq!(seen_none.get(), Some(None), "a call with no deadline keeps the smallest hook limit");
+    }
+
+    /// HAND-DERIVED: a lost outcome parses the request body once, whatever the answer, and its answers are the ones `lost_reply` gave.
+    #[test]
+    fn a_lost_outcome_parses_the_body_once() {
+        let call = Call { harness: "claudecode".into(), event: "PreToolUse".into(), entry: String::new(), script_dir: None, response_timeout: Duration::from_secs(1), deadline: None };
+        let body = serde_json::json!({ "kind": "hook", "input": r#"{"tool_name":"Write","tool_input":{"file_path":"a.txt"}}"# }).to_string();
+        PARSES.with(|p| p.set(0));
+        let Outcome::Lost { noop, busy } = lost_outcome(&call, &body, "NOOP".into()) else { panic!("not lost") };
+        assert_eq!(PARSES.with(Cell::get), 1, "the body was parsed more than once");
+        assert!(busy);
+        assert_eq!(noop, crate::deadline::BUSY_ANSWER);
+    }
+
+    /// HAND-DERIVED: a body is stamped with the clock reading of the moment it is built, so a later build reports a later time.
+    #[test]
+    fn a_body_carries_the_elapsed_time_given_when_it_is_built() {
+        let base = json!({ "kind": "hook", "event": "e" });
+        let at = |ms: f64| serde_json::from_str::<Value>(&request_body(&base, ms)).unwrap()["elapsedMs"].as_f64().unwrap();
+        assert_eq!(at(3.0), 3.0);
+        assert_eq!(at(250.5), 250.5, "a wait of 250.5 ms on held slots is reported, not the earlier reading");
+        assert!(base.get("elapsedMs").is_none(), "the base request must not carry a stamp");
+    }
+
     /// HAND-DERIVED: a pass answered by slot 0 computes the endpoint of slot 0 and no other.
     #[test]
     fn a_pass_answered_by_slot_zero_computes_one_endpoint() {
         let (slots, computed) = counted_slots();
-        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_| Outcome::Stale);
+        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_, _| Outcome::Stale);
         assert!(matches!(ending, Ending::Fallback("stale")), "the pass did not end at slot 0");
         assert_eq!(computed.get(), 1, "a pass answered by slot 0 computed {} endpoints, not 1", computed.get());
     }
@@ -508,14 +668,94 @@ mod tests {
     fn a_pass_reaching_slot_two_computes_three_endpoints_and_a_later_poll_none() {
         let (slots, computed) = counted_slots();
         let mut steps = vec![Outcome::Busy, Outcome::Refused, Outcome::Absent].into_iter();
-        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_| steps.next().expect("one step per slot"));
+        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_, _| steps.next().expect("one step per slot"));
         assert!(matches!(ending, Ending::Fallback("absent")), "the pass did not end at slot 2");
         assert_eq!(computed.get(), 3, "a pass reaching slot 2 computed {} endpoints, not 3", computed.get());
         let mut retry = Retry::default();
         for _ in 0..PIPE_POLL_EVERY {
-            lane_poll(&mut retry, &slots, Duration::ZERO, |_, _| Outcome::Absent);
+            lane_poll(&mut retry, &slots, Duration::ZERO, None, |_, _| Outcome::Absent, |_| {});
         }
         assert_eq!(computed.get(), 3, "a later poll computed endpoints again: {} in all, not 3", computed.get());
+    }
+
+    /// Runs a pass whose step answers by `(slot, pass)` from `rule` and returns the ending with every `(slot, pass)` asked, in order.
+    fn run_pass(deadline: Instant, rule: impl Fn(usize, Pass) -> Outcome) -> (Ending, Vec<(usize, Pass)>) {
+        let (slots, _) = counted_slots();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ending = first_pass_over(&slots, deadline, None, |endpoint, pass| {
+            let slot: usize = endpoint.trim_start_matches("pipe-").parse().expect("a counted endpoint");
+            asked.borrow_mut().push((slot, pass));
+            rule(slot, pass)
+        });
+        (ending, asked.into_inner())
+    }
+
+    fn served() -> Outcome {
+        Outcome::Served { stdout: String::new(), exit: 7 }
+    }
+
+    /// HAND-DERIVED: slots 0 and 1 held (a handshake that times out is Busy), slot 2 free: slot 2 serves the call, each slot looked at once and briefly.
+    #[test]
+    fn a_free_third_slot_serves_while_the_first_two_are_held() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, _| if slot == 2 { served() } else { Outcome::Busy });
+        assert_eq!(ending, Ending::Served(7));
+        assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge), (2, Pass::Hedge)], "every slot is asked briefly before any is waited on in full");
+    }
+
+    /// HAND-DERIVED: a free slot 0 serves at once and no other slot is asked.
+    #[test]
+    fn a_free_first_slot_serves_and_no_other_slot_is_asked() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |_, _| served());
+        assert_eq!(ending, Ending::Served(7));
+        assert_eq!(asked, vec![(0, Pass::Hedge)]);
+    }
+
+    /// HAND-DERIVED: a slot held a little past the short look, with every other slot held, is served in the second pass, which asks the slots again in order.
+    #[test]
+    fn a_slot_freed_after_the_short_look_is_served_in_the_second_pass() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, pass| if pass == Pass::Full && slot == 0 { served() } else { Outcome::Busy });
+        assert_eq!(ending, Ending::Served(7));
+        assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge), (2, Pass::Hedge), (0, Pass::Full)]);
+    }
+
+    /// HAND-DERIVED: every slot held through both passes falls back as busy, each slot asked once per pass.
+    #[test]
+    fn every_slot_held_through_both_passes_falls_back_busy() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |_, _| Outcome::Refused);
+        assert_eq!(ending, Ending::Fallback("busy"));
+        let expected: Vec<_> = [Pass::Hedge, Pass::Full].into_iter().flat_map(|pass| (0..3).map(move |slot| (slot, pass))).collect();
+        assert_eq!(asked, expected);
+    }
+
+    /// HAND-DERIVED: an absent, stale or refusing slot ends the search in the short pass as it ended it before, and no later slot is asked.
+    #[test]
+    fn an_absent_stale_or_refusing_slot_ends_the_search_in_the_short_pass() {
+        for (name, reason) in [("absent", "absent"), ("stale", "stale"), ("refusing", "refused")] {
+            let make = || match name {
+                "absent" => Outcome::Absent,
+                "stale" => Outcome::Stale,
+                _ => Outcome::NoSlotWill,
+            };
+            let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, _| if slot == 1 { make() } else { Outcome::Busy });
+            assert_eq!(ending, Ending::Fallback(reason), "{name}");
+            assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge)], "{name}: no slot after the one that ended the search");
+        }
+    }
+
+    /// HAND-DERIVED: a request lost after dispatch ends the call in the short pass, and no other slot is asked.
+    #[test]
+    fn a_lost_request_ends_the_search_and_no_other_slot_is_asked() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, _| if slot == 1 { Outcome::Lost { noop: String::new(), busy: false } } else { Outcome::Busy });
+        assert_eq!(ending, Ending::Served(0));
+        assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge)]);
+    }
+
+    /// HAND-DERIVED: a budget already spent asks no slot in either pass.
+    #[test]
+    fn a_spent_budget_asks_no_slot() {
+        let (ending, asked) = run_pass(Instant::now() - Duration::from_millis(1), |_, _| Outcome::Busy);
+        assert_eq!(ending, Ending::Fallback("busy"));
+        assert!(asked.is_empty(), "asked {asked:?}");
     }
 
     /// HAND-DERIVED: a lost write or shell call gets the busy answer; every other lost call keeps the no-op.

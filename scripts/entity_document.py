@@ -93,7 +93,7 @@ class MarkupMasker:
 
 def iter_text(path: Path) -> Iterator[DocumentChunk]:
     """Bound reads even for files with a single very long physical line."""
-    with path.open("r", encoding="utf-8", errors="replace") as stream:
+    with path.open("r", encoding="utf-8-sig", errors="replace") as stream:
         line_number = 1
         page = 1
         parts: list[str] = []
@@ -133,7 +133,7 @@ def iter_text(path: Path) -> Iterator[DocumentChunk]:
 
 
 def iter_csv(path: Path) -> Iterator[DocumentChunk]:
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as stream:
+    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
         reader = csv.reader(stream, delimiter="\t" if path.suffix.lower() == ".tsv" else ",")
         previous_line = 0
         for row in reader:
@@ -159,7 +159,7 @@ def iter_markdown(path: Path) -> Iterator[DocumentChunk]:
             line_start=start, line_end=end, continuous=continuous,
         )
 
-    with path.open("r", encoding="utf-8", errors="replace") as stream:
+    with path.open("r", encoding="utf-8-sig", errors="replace") as stream:
         parts: list[str] = []
         start = number = 1
         size = 0
@@ -222,7 +222,7 @@ def _json_chunk(path: Path, item: Any, index: int, start: int, end: int) -> Docu
 
 
 def iter_jsonl(path: Path) -> Iterator[DocumentChunk]:
-    with path.open("r", encoding="utf-8", errors="replace") as stream:
+    with path.open("r", encoding="utf-8-sig", errors="replace") as stream:
         for number, line in enumerate(stream, start=1):
             if not line.strip():
                 continue
@@ -236,7 +236,7 @@ def iter_jsonl(path: Path) -> Iterator[DocumentChunk]:
 def iter_json(path: Path) -> Iterator[DocumentChunk]:
     # JSON arrays/objects require structural decoding. JSONL takes the separate
     # incremental path above and never reads or reparses the complete file.
-    content = path.read_text(encoding="utf-8", errors="replace")
+    content = path.read_text(encoding="utf-8-sig", errors="replace")
     try:
         data = json.loads(content)
     except json.JSONDecodeError:

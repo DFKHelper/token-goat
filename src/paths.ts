@@ -77,6 +77,8 @@ const UNC_HOST_SHARE_RE = /^\/\/([^/]+)\/([^/]+)/
 
 // Cheap heuristic for a Windows 8.3 short-name path segment (e.g. `JOHNDO~1.ACM`): a tilde followed by a digit. Used to skip the syscall in expandShortPath for the overwhelming majority of paths that don't contain one.
 const SHORT_NAME_RE = /~\d/
+// Short-named prefix to its long form, found once: a queue of 200,000 paths under a short-named temp folder otherwise made a native lookup per path. Only found prefixes are kept, and the map is emptied at 256 entries.
+const shortPrefixCache = new Map<string, string>()
 
 // Expands a Windows 8.3 short-name path segment to its long form. `%TEMP%`/`%USERPROFILE%` can be pinned to the short 8.3 form on Windows, so every `os.tmpdir()`-based path -- including every test fixture directory `fs.mkdtempSync` creates -- inherits that short form and a child process spawned with it as `cwd` preserves it verbatim, while `git` always normalizes its own output paths to long form; without this expansion the same physical directory normalizes to two different index keys depending on whether the path came from `process.cwd()` or from `git diff --name-only`, so writes and lookups silently disagree. `fs.realpathSync` (the POSIX-style implementation) does NOT resolve 8.3 short names on Windows; only `fs.realpathSync.native` does. Guarded so it's a no-op off Windows, a no-op when the path doesn't look like it contains a short name, and falls back to the original string if the path doesn't exist yet (e.g. a file about to be created) or the native call throws for any other reason.
 export function expandShortPath(p: string): string {
@@ -91,7 +93,12 @@ export function expandShortPath(p: string): string {
   const prefix = segments.slice(0, lastShortIdx + 1).join('/')
   const suffix = segments.slice(lastShortIdx + 1).join('/')
   try {
-    const expandedPrefix = fs.realpathSync.native(prefix).replace(/\\/g, '/')
+    let expandedPrefix = shortPrefixCache.get(prefix)
+    if (expandedPrefix === undefined) {
+      expandedPrefix = fs.realpathSync.native(prefix).replace(/\\/g, '/')
+      if (shortPrefixCache.size >= 256) shortPrefixCache.clear()
+      shortPrefixCache.set(prefix, expandedPrefix)
+    }
     return suffix ? `${expandedPrefix}/${suffix}` : expandedPrefix
   } catch {
     // Fall back unchanged: the short-named directory itself doesn't exist (unusual, but possible for a path built purely as a string in a test).

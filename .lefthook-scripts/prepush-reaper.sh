@@ -409,6 +409,7 @@ mark_gone() {
   [[ -z "$GONE_AT" ]] || return 0
   GONE_AT=$SECONDS
   rec "hook gone: $GONE_AT"
+  rec "ticks at hook gone: $TICKS"
 }
 
 # Stamps the moment the hook is first seen gone, from inside do_kill's waits as well as from the main loop: the grace runs from the hook's death, and a request being ended when the hook exited (up to 5 s window plus 3 confirm ticks) must not push the stamp, and so the exit, that far late.
@@ -492,6 +493,7 @@ finish() {
   # The watchdog is ended only while it still has the start time recorded at launch; without one it ends itself once this process is gone.
   if [[ -n "$WD_PID" ]] && proc_is_same "$WD_PID" "$WD_START"; then kill -KILL "$WD_PID" 2>/dev/null || true; fi
   rec "exit: $SECONDS"
+  rec "ticks at exit: $TICKS"
   for (( i = 0; i < K_N; i++ )); do
     if [[ -n "${K_JOB[$i]}" ]] && ent_ours "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
   done

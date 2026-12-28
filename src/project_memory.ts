@@ -8,7 +8,7 @@ import { findProject } from './project.js';
 import { fenceUntrustedFileContent } from './injection_scan.js';
 import { redactOrWithhold } from './redact_or_withhold.js';
 import { formatAge } from './skill_cache.js';
-import { atomicWriteText, countNoun, ensureDirSync, LOCK_WAIT_MS_HARDENED, sleepSync, withFileLock, withRetryOnLock } from './util.js';
+import { atomicWriteText, countNoun, ensureDirSync, LOCK_WAIT_MS_HARDENED, safeSlice, sleepSync, withFileLock, withRetryOnLock } from './util.js';
 
 export const MAX_ENTRIES = 30;
 const MAX_VALUE_LEN = 300;
@@ -95,7 +95,7 @@ export function detailsLabel(note: NoteEntry): string {
   if (note.cue !== undefined) {
     // A hand-edited notes file can hold a line break the set path would have folded, and it must not start a line of its own in the block.
     const cue = oneLineNoteValue(note.cue);
-    parts.push(`cue: ${cue.length <= MAX_CUE_LEN ? cue : cue.slice(0, MAX_CUE_LEN) + '…'}`);
+    parts.push(`cue: ${cue.length <= MAX_CUE_LEN ? cue : safeSlice(cue, MAX_CUE_LEN) + '…'}`);
   }
   return parts.length === 0 ? '' : ` [${parts.join('; ')}]`;
 }
@@ -436,7 +436,7 @@ export function buildInjection(projectHash: string, root?: string, statusOf?: An
     const shown: string[] = [];
     for (const [key, note] of entries_list.slice(0, MAX_ENTRIES)) {
       const val = note.value;
-      const display = val.length <= MAX_VALUE_LEN ? val : val.slice(0, MAX_VALUE_LEN) + '…';
+      const display = val.length <= MAX_VALUE_LEN ? val : safeSlice(val, MAX_VALUE_LEN) + '…';
       // The anchor marker is part of the line too, so the cap counts it. Without the project root there is nothing to resolve the anchored file against, and without a resolver nothing to ask, and the note shows unmarked.
       const flag = root === undefined || statusOf === undefined || note.anchor === undefined ? '' : anchorLabel(statusOf(root, note.anchor));
       const line = `- **${key}**${noteAgeLabel(note, now)}${flag}${detailsLabel(note)}: ${oneLineNoteValue(display)}`;

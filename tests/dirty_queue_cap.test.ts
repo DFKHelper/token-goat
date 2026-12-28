@@ -36,6 +36,7 @@ const { DIRTY_QUEUE_MAX_BYTES, appendDirtyQueuePaths, dirtyQueuePathFor, getDirt
 const { drainOnce } = await import('../src/worker.js')
 const { closeAllDbs } = await import('../src/db.js')
 const { recordIndexedRoot } = await import('../src/indexed_roots.js')
+const { normalizePath } = await import('../src/paths.js')
 
 let tmp = ''
 let dir = ''
@@ -108,7 +109,7 @@ describe('a dirty queue past its byte cap', () => {
 
     expect(queueBytes()).toBeLessThan(DIRTY_QUEUE_MAX_BYTES)
     const requested = parseReconcileRequests(fs.readFileSync(reconcileRequestPathFor(dir), 'utf8')).map((p) => p.replaceAll('\\', '/').toLowerCase())
-    expect(requested).toContain(root.replaceAll('\\', '/').toLowerCase())
+    expect(requested).toContain(normalizePath(root).toLowerCase())
     expect(reachable().has(stray), 'a path of no project stays queued').toBe(true)
   })
 
@@ -179,16 +180,18 @@ describe('a dirty queue past its byte cap', () => {
     fs.mkdirSync(path.join(root, '.git'), { recursive: true })
     recordIndexedRoot(root, path.join(dir, 'global.db'))
     const base = root.replaceAll('\\', '/')
-    const count =Math.floor((DIRTY_QUEUE_MAX_BYTES * 0.8) / (base.length + 20))
+    const lineBytes = `${base}/s/m0000000.ts\n`.length
+    const count = Math.floor((DIRTY_QUEUE_MAX_BYTES * 0.8) / lineBytes)
+    const repeats = Math.ceil((DIRTY_QUEUE_MAX_BYTES * 1.05 - count * lineBytes) / lineBytes)
     const inProject = Array.from({ length: count }, (_, i) => `${base}/s/m${String(i).padStart(7, '0')}.ts`)
-    fs.writeFileSync(hook.queuePath, `${inProject.join('\n')}\n${inProject.slice(0, 5000).join('\n')}\n`)
+    fs.writeFileSync(hook.queuePath, `${inProject.join('\n')}\n${inProject.slice(0, repeats).join('\n')}\n`)
     expect(queueBytes(), 'calibration: past the cap by repeats only').toBeGreaterThan(DIRTY_QUEUE_MAX_BYTES)
 
     appendDirtyQueuePaths(dir, [`${base}/s/late.ts`])
 
     expect(queueBytes()).toBeLessThanOrEqual(DIRTY_QUEUE_MAX_BYTES / 2)
     const requested = parseReconcileRequests(fs.readFileSync(reconcileRequestPathFor(dir), 'utf8')).map((p) => p.replaceAll('\\', '/').toLowerCase())
-    expect(requested).toContain(base.toLowerCase())
+    expect(requested).toContain(normalizePath(base).toLowerCase())
   })
 
   it('keeps every path of a repository the sweep would drop, and some paths of one it accepts', () => {

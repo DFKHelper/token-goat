@@ -6,7 +6,7 @@ import * as path from 'node:path'
 
 import { atomicWriteText, extractErrorMessage, quoteShellPath, removeFileInScope, writeJsonSettings } from '../util.js'
 import { userConfigText } from '../util_config.js'
-import { batchShimBody } from '../process_util.js'
+import { batchShimBody, installEntryPath } from '../process_util.js'
 
 import { ensureDirRecordingCreation, hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedIfEmpty, takeCreatedConfig } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
@@ -100,7 +100,7 @@ function readJsonObject(p: string, label: string, opts: { strict?: boolean; comm
 
 /** Batch-file contents of the Windows shim. `%` is doubled because cmd expands `%name%` inside a batch file even between quotes, so a path holding a literal `%` would otherwise be rewritten before node ever saw it. CRLF because cmd's parser is line-based on CRLF and mis-reads labels and continuations in an LF-only batch file. */
 function shimContent(): string {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   const escape = (value: string): string => quoteShellPath(value, 'batchFile').replace(/%/g, '%%')
   const invocation = entryPath ? `${escape(process.execPath)} ${escape(entryPath)}` : 'token-goat'
   return batchShimBody(`@${invocation} hook %1 ${SHIM_MARKER}`, 'propagate')
@@ -109,7 +109,7 @@ function shimContent(): string {
 /** The command string written into hooks.json for `eventArg`. Windows: the relative shim, for the reasons in the file comment. Elsewhere: the absolute node and entry paths, same robustness rationale as qwenHookCommand -- no assumption that `token-goat` resolves on agy's subprocess PATH. `--harness antigravity` travels as a flag because agy sets no env var detectHarness() could read that the parent session's own vars do not shadow: its hooks inherit the launching shell's CLAUDE_CODE_* variables (CAPTURE, agy 1.2.11). */
 export function antigravityHookCommand(eventArg: string, platform: NodeJS.Platform = process.platform): string {
   if (platform === 'win32') return `.\\${SHIM_FILE} ${eventArg}`
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   if (!entryPath) return `token-goat hook ${eventArg} ${SHIM_MARKER}`
   return `${quoteShellPath(process.execPath)} ${quoteShellPath(entryPath)} hook ${eventArg} ${SHIM_MARKER}`
 }

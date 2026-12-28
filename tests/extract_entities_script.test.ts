@@ -391,6 +391,33 @@ app.listen(port);
     expect(entities[0]).toMatchObject({ id: 1, content: 'First', line_start: 1, line_end: 1 });
   });
 
+  // HAND-DERIVED: Windows PowerShell 5.1 `Set-Content -Encoding UTF8` and `Out-File` start a file with EF BB BF; these bodies are small documents of each reader's own format, written independently of the readers.
+  const bomBodies: Array<[string, string]> = [
+    ['json', '[{"text":"Activity 1: First"},{"text":"Activity 2: Second"}]\n'],
+    ['json', '{"pages":[{"unit":"Section A","text":"Activity 1: First"}]}\n'],
+    ['jsonl', '{"text":"Activity 1: First"}\n{"text":"Activity 2: Second"}\n'],
+    ['csv', 'Activity 1: First,a\nActivity 2: Second,b\n'],
+    ['md', '# Title\nActivity 1: First\n'],
+    ['txt', 'Activity 1: First\nActivity 2: Second\n'],
+    ['xls', 'Activity 1: First\nActivity 2: Second\n'],
+  ];
+  const view = (entities: Array<Record<string, unknown>>) => entities.map(({ id, content, unit, line_start, line_end, metadata }) => ({ id, content, unit, line_start, line_end, metadata }));
+
+  it.each(bomBodies)('reads %s with a leading byte order mark as it reads it without one', (extension, content) => {
+    const plain = JSON.parse(run(fixture(`plain.${extension}`, content), ['--format', 'json']));
+    const marked = JSON.parse(run(fixture(`marked.${extension}`, `\ufeff${content}`), ['--format', 'json']));
+    expect(plain.length).toBeGreaterThan(0);
+    expect(view(marked)).toEqual(view(plain));
+  });
+
+  it('keeps a byte order mark that is not the first character of the file', () => {
+    // Observed on the unchanged reader: a mark at the start of a later line is not dropped, so that line is not an entity start.
+    const text = JSON.parse(run(fixture('middle.txt', 'Activity 1: First\n\ufeffActivity 2: Second\n'), ['--format', 'json']));
+    expect(text.map((entity: { content: string }) => entity.content)).toEqual(['First Activity 2: Second']);
+    const json = JSON.parse(run(fixture('middle.json', '[{"text":"Activity 1: First"},{"text":"\ufeffActivity 2: Second"}]'), ['--format', 'json']));
+    expect(json.map((entity: { content: string }) => entity.content)).toEqual(['First']);
+  });
+
   it.each([['# C#', 'C#'], ['# C# ##', 'C#'], ['# Topic ###', 'Topic']])('preserves literal hash suffixes in %s', (heading, title) => {
     const input = fixture('hash.md', `${heading}\nActivity 1: Compile\n`);
     const entities = JSON.parse(run(input, ['--format', 'json']));

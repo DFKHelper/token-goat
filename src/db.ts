@@ -2,14 +2,13 @@
 
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
-import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import Database from './sqlite_driver.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 
-import { dataDir, dataDirForHome, globalDbPath, MAX_FULL_SCAN_BYTES, SYMBOL_BODY_CHAR_CAP } from './constants.js'
+import { dataDir, globalDbPath, isInDefaultDataFolder, MAX_FULL_SCAN_BYTES, mayRaiseDefaultIndex, runningPackageRoot, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { isDotenvPath } from './dotenv_redact.js'
 import { isLockContention, withDbWriteMark } from './db_write_marks.js'
 import { mtimeProvesUnchanged } from './fingerprint.js'
@@ -680,29 +679,15 @@ function newerSchemaError(storedVersion: number): Error {
   )
 }
 
-/** The package root of the code running here: the nearest ancestor of this module holding a package.json, six levels at most. */
-function runningPackageRoot(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url))
-  let dir = here
-  for (let i = 0; i < 6; i++) {
-    if (fs.existsSync(path.join(dir, 'package.json'))) return dir
-    const up = path.dirname(dir)
-    if (up === dir) break
-    dir = up
-  }
-  return path.dirname(path.dirname(here))
-}
-
-/** A build run from a linked worktree (its package root holds a `.git` file) must not raise the default index: the installed release refuses any index newer than its own schema. Returns the one-line refusal, or null when the raise may run. Called only where a raise is about to happen, so a call that finds the index current does no file access here. */
+/** Only an installed build (under node_modules) or a clone with a `.git` folder may raise a non-empty index in a default data folder (constants.ts::mayRaiseDefaultIndex): a linked worktree, a bundle copied out of its package and any other build must not, since the installed release refuses any index newer than its own schema. Returns the one-line refusal, or null when the raise may run. Called only where a raise is about to happen, so a call that finds the index current does no file access here. */
 function linkedWorktreeRaiseRefusal(conn: SqliteDatabase, storedVersion: number): string | null {
-  const relative = path.relative(path.resolve(dataDirForHome(os.homedir())), path.resolve(conn.name))
-  if (relative === '' || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return null
+  if (!isInDefaultDataFolder(conn.name)) return null
   if (conn.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get() === undefined) return null
   const root = runningPackageRoot()
-  const dotGit = fs.statSync(path.join(root, '.git'), { throwIfNoEntry: false })
-  if (dotGit === undefined || !dotGit.isFile()) return null
+  if (mayRaiseDefaultIndex(root)) return null
+  const where = root === null ? `a bundle at ${path.dirname(fileURLToPath(import.meta.url))}, outside any token-goat package` : `a linked worktree or an unpackaged build (${root})`
   return (
-    `token-goat: this build runs from a linked worktree (${root}) and will not raise the default index from schema ${storedVersion} to ${SCHEMA_VERSION}, ` +
+    `token-goat: this build runs from ${where} and will not raise the default index from schema ${storedVersion} to ${SCHEMA_VERSION}, ` +
     'since the installed release refuses that index. Run the installed token-goat, or set TOKEN_GOAT_DATA_DIR to a scratch folder.'
   )
 }

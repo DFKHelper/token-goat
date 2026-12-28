@@ -176,6 +176,55 @@ describe('data directory', () => {
     expectConforms(cases, expected)
   })
 
+  // HAND-DERIVED: each `want` is worked out from the rule (trim, resolve, drop a trailing separator) and the host's default-folder formula; a row without one (relative, drive-less) depends on the working directory and is compared across the two languages only.
+  const EXPLICIT_HOME = WIN ? 'C:\\Users\\fake home' : '/home/fake'
+  const EXPLICIT_DEFAULT = WIN ? 'C:\\Users\\fake home\\AppData\\Local\\dfk-helper\\token-goat' : '/home/fake/.local/share/token-goat'
+  const EXPLICIT_ROWS: Array<{ value: string | undefined; want?: string }> = WIN
+    ? [
+        { value: undefined, want: EXPLICIT_DEFAULT },
+        { value: 'D:\\tg-data', want: 'D:\\tg-data' },
+        { value: 'D:\\tg-data\\', want: 'D:\\tg-data' },
+        { value: '  D:\\tg-data  ', want: 'D:\\tg-data' },
+        { value: 'D:/a/../b', want: 'D:\\b' },
+        { value: '', want: EXPLICIT_DEFAULT },
+        { value: '   ', want: EXPLICIT_DEFAULT },
+        { value: EXPLICIT_DEFAULT, want: EXPLICIT_DEFAULT },
+        { value: `${EXPLICIT_DEFAULT}\\`, want: EXPLICIT_DEFAULT },
+        { value: 'rel\\tg' },
+        { value: '\\tg-data' },
+        { value: '.' },
+      ]
+    : [
+        { value: undefined, want: EXPLICIT_DEFAULT },
+        { value: '/srv/tg-data', want: '/srv/tg-data' },
+        { value: '/srv/tg-data/', want: '/srv/tg-data' },
+        { value: '  /srv/tg-data  ', want: '/srv/tg-data' },
+        { value: '/a/b/../c', want: '/a/c' },
+        { value: '', want: EXPLICIT_DEFAULT },
+        { value: '   ', want: EXPLICIT_DEFAULT },
+        { value: EXPLICIT_DEFAULT, want: EXPLICIT_DEFAULT },
+        { value: `${EXPLICIT_DEFAULT}/`, want: EXPLICIT_DEFAULT },
+        { value: 'rel/tg' },
+        { value: '.' },
+      ]
+
+  it('follows the TOKEN_GOAT_DATA_DIR override that platformDataDir follows, whatever the platform variable says', () => {
+    const cases: object[] = []
+    const expected: unknown[] = []
+    for (const platformVar of [undefined, WIN ? 'D:\\platform-var' : '/platform-var']) {
+      for (const { value, want } of EXPLICIT_ROWS) {
+        const env: Record<string, string> = { [HOME_VAR]: EXPLICIT_HOME }
+        if (value !== undefined) env['TOKEN_GOAT_DATA_DIR'] = value
+        if (platformVar !== undefined) env[DATA_VAR] = platformVar
+        cases.push({ op: 'dataDir', env })
+        const node = nodeDataDir({ TOKEN_GOAT_DATA_DIR: value, [DATA_VAR]: platformVar, [HOME_VAR]: EXPLICIT_HOME })
+        if (want !== undefined && platformVar === undefined) expect(node).toBe(want)
+        expected.push(node)
+      }
+    }
+    expectConforms(cases, expected)
+  })
+
   function real(env: NodeJS.ProcessEnv, names: string[] = []): { dataDir: string; homedir: string; env: Record<string, string | null> } {
     // libuv on Windows copies USERPROFILE (among others) from the parent into a child environment that lacks it, so a variable meant to be absent in the child is removed from this process for the spawn.
     const absent = [DATA_VAR, HOME_VAR].filter((k) => !Object.keys(env).some((e) => e.toUpperCase() === k))
@@ -196,6 +245,19 @@ describe('data directory', () => {
     const drop = new Set(names.map((n) => n.toUpperCase()))
     return Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.has(k.toUpperCase())))
   }
+
+  it('follows TOKEN_GOAT_DATA_DIR when resolved from the real process environment', () => {
+    const mismatches: object[] = []
+    for (const value of [path.join(scratch, 'tg-data'), `  ${path.join(scratch, 'tg-data')}${path.sep}  `, 'rel-data', '  ', '']) {
+      const env = envWithout(DATA_VAR, HOME_VAR, 'TOKEN_GOAT_DATA_DIR')
+      env[HOME_VAR] = HOMES[0] as string
+      env['TOKEN_GOAT_DATA_DIR'] = value
+      const got = real(env)
+      const want = nodeDataDir({ TOKEN_GOAT_DATA_DIR: value, [DATA_VAR]: undefined, [HOME_VAR]: HOMES[0] as string })
+      if (got.dataDir !== want) mismatches.push({ value, node: want, rust: got.dataDir })
+    }
+    expect(mismatches).toEqual([])
+  })
 
   it('matches defaultDataDir when resolved from the real process environment', () => {
     const mismatches: object[] = []

@@ -10,7 +10,7 @@ import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
 import type { HookEventName } from '../types.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
-import { POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
+import { installEntryPath, POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { userConfigText } from '../util_config.js'
@@ -146,7 +146,7 @@ function isCurrentGeminiTokenGoatCommand(command: string, desiredCommand: string
 
 /** Build the shell command Gemini should run for one hook entry. Invoked via the absolute Node binary (`process.execPath`) and the running token-goat entry path (`process.argv[1]`), not a bare `token-goat` command -- see the module doc comment and `hookCommandFor` in `./codex_install.ts` / `./copilot_cli_install.ts` for the Windows global-install rationale. Falls back to the old PATH-based bare command when `process.argv[1]` is unavailable (should never happen under a real `node <script>` invocation). */
 function geminiHookCommand(eventArg: string): string {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   // The trailing flag names the host: detectHarness() knows Gemini only by an API key variable, which a user signed in with a Google account never sets.
   if (!entryPath) return `token-goat hook ${eventArg} --harness gemini`
   // Gemini CLI runs hook lines in PowerShell on Windows, where two adjacent quoted paths are a parse error.

@@ -6,6 +6,7 @@ import type { DoctorResult } from './doctor_result.js'
 import { displaySafeText } from './paths.js'
 import { cLocaleEnv, psBinary } from './process_gone.js'
 import { isTokenGoatResidentProcess } from './resident_process.js'
+import { safeSlice } from './util.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
 
@@ -40,7 +41,7 @@ function describeProcess(commandLine: string): string {
     if (!INTERPRETER_BASENAMES.has(basename.toLowerCase())) return basename
   }
   const trimmed = commandLine.trim()
-  return trimmed.length > 0 ? (trimmed.length > 60 ? trimmed.slice(0, 60) + '…' : trimmed) : '(no command line)'
+  return trimmed.length > 0 ? (trimmed.length > 60 ? safeSlice(trimmed, 60) + '…' : trimmed) : '(no command line)'
 }
 
 export { isTokenGoatResidentProcess }

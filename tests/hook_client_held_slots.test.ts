@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { callServer, serverStatuses } from '../src/hook_client.js'
 import { envSnapshot, type ServerReply } from '../src/hook_ipc.js'
+import { buildNative } from './helpers/native_bin.js'
 import { tsxProcessArgs } from './helpers/tsx_process.js'
 
 const SERVER = path.join(process.cwd(), 'tests', 'fixtures', 'held_cli_server.ts')
@@ -101,6 +102,72 @@ describe('callServer with slots held in synchronous work', () => {
     fs.writeFileSync(release, '')
     await Promise.all(held)
     await sleep(500)
+    expect(events()).toEqual(['hold 0', 'hold 1', 'hold 2'])
+  }, 60_000)
+})
+
+/** The native hook client against the same three real servers: it is the path every hook call takes, and it asks the slots one at a time, so each slot it asks and keeps waiting on has to be a held one for the budget to run out. Fixture provenance: HAND-DERIVED. The wrapped command (`FALLBACK_SCRIPT`) is this file's own and counts its runs in a file; the argument form is the one tests/native_hook_client.test.ts `hookArgs` uses. The hook payload is a synthetic Bash call. The native client is not built for macOS, where this suite runs no case. */
+const NATIVE_SKIP = process.platform === 'darwin' ? 'the native hook client is not built for macOS' : undefined
+
+const FALLBACK_SCRIPT = ["require('node:fs').appendFileSync(process.argv[2], 'x')", "process.stdin.resume()", "process.stdin.on('end', () => process.stdout.write(JSON.stringify({ fallback: 'FALLBACK' })))", ''].join('\n')
+
+interface NativeRun {
+  stdout: string
+  stderr: string
+  exit: number | null
+}
+
+/** One `pre_tool_use` call through the native client, with the wrapped command counting its runs in `counter`. The child is killed on every path. */
+async function runNative(counter: string): Promise<NativeRun> {
+  const script = path.join(dir, 'fallback.cjs')
+  fs.writeFileSync(script, FALLBACK_SCRIPT)
+  const entry = path.join(process.cwd(), 'src', 'token-goat.mjs')
+  const args = ['--harness', 'claudecode', '--event', 'pre_tool_use', '--entry', entry, '--script-dir', dir, '--', process.execPath, script, counter]
+  const child = spawn(buildNative(), args, { cwd: dir, env: { ...process.env, TOKEN_GOAT_HOOK_SERVER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  try {
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d: Buffer) => (stdout += d.toString('utf8')))
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString('utf8')))
+    const closed = new Promise<number | null>((resolve) => child.once('close', (code) => resolve(code)))
+    child.stdin.on('error', () => {})
+    child.stdin.end(JSON.stringify({ session_id: 'held-slots-synthetic', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo held' }, cwd: dir }))
+    const exit = await closed
+    return { stdout, stderr, exit }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+  }
+}
+
+async function servedCounts(): Promise<Record<number, number>> {
+  return Object.fromEntries((await serverStatuses()).map((s) => [s.slot, s.served]))
+}
+
+describe.skipIf(NATIVE_SKIP !== undefined)('the native client with slots held in synchronous work', () => {
+  it('is served by the free third slot while the first two are held, and runs no wrapped command', async () => {
+    const held = await hold(2)
+    const counter = path.join(dir, 'fallback-runs')
+    const run = await runNative(counter)
+    expect(run.stdout, 'the wrapped command ran instead of the free slot').not.toContain('FALLBACK')
+    expect(fs.existsSync(counter), 'the wrapped command ran').toBe(false)
+    expect(run.exit).toBe(0)
+    fs.writeFileSync(release, '')
+    await Promise.all(held)
+    // Each held slot served its hold; the third served the hook.
+    expect(await servedCounts()).toEqual({ 0: 1, 1: 1, 2: 1 })
+    expect(events()).toEqual(['hold 0', 'hold 1'])
+  }, 60_000)
+
+  it('runs the wrapped command once when every slot is held, and no held slot runs the request afterwards', async () => {
+    const held = await hold(3)
+    const counter = path.join(dir, 'fallback-runs')
+    const run = await runNative(counter)
+    expect(run.stdout, `exit ${String(run.exit)}, counter ${fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8') : 'absent'}, stderr ${run.stderr}`).toContain('FALLBACK')
+    expect(fs.readFileSync(counter, 'utf8'), 'the wrapped command ran once').toBe('x')
+    fs.writeFileSync(release, '')
+    await Promise.all(held)
+    // A status request queues behind any request a held slot still had, so the counts below include it.
+    expect(await servedCounts()).toEqual({ 0: 1, 1: 1, 2: 1 })
     expect(events()).toEqual(['hold 0', 'hold 1', 'hold 2'])
   }, 60_000)
 })

@@ -18,7 +18,7 @@ import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnown
 import { collectNewestBlobs } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
-import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource } from './util.js'
+import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource, safeSlice } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { configPath } from './constants.js'
 import { RETIRED_CONFIG_KEYS } from './config_defaults.js'
@@ -938,7 +938,7 @@ export function cmdHistory(opts: { limit?: string; json?: boolean }): void {
   const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.length))
   emit(`${pad('type', 5)}  ${pad('id', 18)}  summary`)
   for (const item of items) {
-    const preview = item.summary.length > 80 ? item.summary.slice(0, 77) + '...' : item.summary
+    const preview = item.summary.length > 80 ? safeSlice(item.summary, 77) + '...' : item.summary
     emit(`${pad(item.type, 5)}  ${pad(displaySafeText(item.id), 18)}  ${displaySafeText(preview)}`)
   }
 }

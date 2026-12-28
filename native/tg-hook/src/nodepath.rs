@@ -573,9 +573,62 @@ pub fn parse_root(flavor: Flavor, p: &str) -> String {
     }
 }
 
+/// `path[flavor].resolve(p)` for one argument: `cwd` stands for `process.cwd()` and `drive_cwd("D:")` for `process.env["=D:"]`, the per-drive directory win32 keeps. The result carries no trailing separator unless it is a root.
+pub fn resolve(flavor: Flavor, p: &str, cwd: &str, drive_cwd: &dyn Fn(&str) -> Option<String>) -> String {
+    let joined = match flavor {
+        Flavor::Posix if p.starts_with('/') => p.to_string(),
+        Flavor::Posix => format!("{cwd}/{p}"),
+        Flavor::Win32 => win32_absolutize(p, cwd, drive_cwd),
+    };
+    let mut out = normalize(flavor, &joined);
+    let root_len = parse_root(flavor, &out).encode_utf16().count();
+    while out.encode_utf16().count() > root_len && out.chars().last().is_some_and(|c| is_sep(c as u16)) {
+        out.pop();
+    }
+    out
+}
+
+fn win32_absolutize(p: &str, cwd: &str, drive_cwd: &dyn Fn(&str) -> Option<String>) -> String {
+    let root = parse_root(Flavor::Win32, p);
+    if win32_is_absolute(&utf16(p)) && root != "\\" && root != "/" {
+        return p.to_string();
+    }
+    if win32_is_absolute(&utf16(p)) {
+        let cwd_root = parse_root(Flavor::Win32, cwd);
+        return format!("{}{p}", cwd_root.trim_end_matches(['\\', '/']));
+    }
+    let mut chars = p.chars();
+    if let (Some(letter), Some(':')) = (chars.next(), chars.next())
+        && letter.is_ascii_alphabetic()
+    {
+        let device = &p[..2];
+        let base = drive_cwd(device).unwrap_or_else(|| cwd.to_string());
+        let other_drive = !base.get(..2).is_some_and(|d| d.eq_ignore_ascii_case(device));
+        let base = if other_drive && base.as_bytes().get(2) == Some(&b'\\') { format!("{device}\\") } else { base };
+        return format!("{base}\\{}", &p[2..]);
+    }
+    format!("{cwd}\\{p}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_completes_a_relative_path_against_the_working_directory_and_drops_a_trailing_separator() {
+        let none = |_: &str| None;
+        assert_eq!(resolve(Flavor::Posix, "/a/b/", "/cwd", &none), "/a/b");
+        assert_eq!(resolve(Flavor::Posix, "x/../y/", "/cwd/z", &none), "/cwd/z/y");
+        assert_eq!(resolve(Flavor::Posix, "/a/..", "/cwd", &none), "/");
+        assert_eq!(resolve(Flavor::Win32, r"D:\a\", r"C:\cwd", &none), r"D:\a");
+        assert_eq!(resolve(Flavor::Win32, r"rel\x", r"C:\cwd", &none), r"C:\cwd\rel\x");
+        assert_eq!(resolve(Flavor::Win32, r"\x", r"C:\cwd", &none), r"C:\x");
+        assert_eq!(resolve(Flavor::Win32, r"\x", r"\\srv\share\cwd", &none), r"\\srv\share\x");
+        assert_eq!(resolve(Flavor::Win32, "D:", r"C:\cwd", &none), r"D:\");
+        assert_eq!(resolve(Flavor::Win32, "c:y", r"C:\cwd", &none), r"C:\cwd\y");
+        let per_drive = |d: &str| (d == "D:").then(|| r"D:\kept".to_string());
+        assert_eq!(resolve(Flavor::Win32, "D:y", r"C:\cwd", &per_drive), r"D:\kept\y");
+    }
 
     #[test]
     fn win32_join_normalizes_separators_and_dots() {

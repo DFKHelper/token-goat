@@ -24,6 +24,7 @@ import { nativeHookBinary, nativeHookCommandLine, HookCommandRewriteError, hookC
 import { KIMI_HOOK_SCRIPT } from './kimi.js'
 import { LEGACY_SHIM_FILE, SHIM_FILE, legacyShimForwarder } from './shim_common.js'
 import { buildGuidanceBlock, buildGuidanceBody, skillDescriptionLine } from './guidance_block.js'
+import { installEntryPath } from '../process_util.js'
 import { loadConfig } from '../config.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 
@@ -186,7 +187,7 @@ export function installKimi(): KimiInstallResult {
   const result = recordCreatedBy(paths, () =>
     undoCreatedOnFailure(paths, () => verifiedInstall([kimiConfigPath()], installKimiFiles)))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
@@ -376,7 +377,7 @@ export function uninstallKimi(): boolean {
 
 /** Kimi runs hooks by create_subprocess_shell (kimi-cli hooks/runner.py @9ab1286): cmd.exe on Windows. */
 export function kimiHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   const native = nativeHookCommandLine(
     process.platform === 'win32' ? 'cmd' : 'sh',
     bin,

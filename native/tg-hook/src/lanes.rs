@@ -13,6 +13,12 @@ const RETRY: Duration = Duration::from_millis(2);
 /// The directory under the data dir that holds the lane files.
 const LANE_DIR: &str = "hook-lanes";
 
+#[cfg(test)]
+thread_local! {
+    /// Lane file opens made by this thread, so a row counts them instead of timing a wait.
+    static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     Ordinary,
@@ -77,10 +83,17 @@ impl Lanes {
             Class::Ordinary => (0..ORDINARY_LANES).collect(),
             Class::Deny => (ORDINARY_LANES..ORDINARY_LANES + RESERVED_LANES).chain(0..ORDINARY_LANES).collect(),
         };
+        // Each lane file is opened once and only its lock is retried; a file seen again at its path is checked once a lock is won.
+        let mut opened: Vec<Option<File>> = indices.iter().map(|_| None).collect();
         loop {
-            for index in &indices {
-                if let Some(lane) = try_take(data, *index).map_err(LaneError::Unusable)? {
-                    return Ok(Waited::Lane(lane));
+            for (slot, index) in indices.iter().enumerate() {
+                let file = match opened[slot].take() {
+                    Some(file) => file,
+                    None => open_lane(data, *index).map_err(LaneError::Unusable)?,
+                };
+                match settle(data, *index, file).map_err(LaneError::Unusable)? {
+                    Settled::Taken(lane) => return Ok(Waited::Lane(lane)),
+                    Settled::Held(file) => opened[slot] = Some(file),
                 }
             }
             if Instant::now() >= deadline {
@@ -111,17 +124,45 @@ fn lane_path(dir: &Path, index: usize) -> PathBuf {
 }
 
 fn open_lane(dir: &Path, index: usize) -> Result<File, String> {
+    #[cfg(test)]
+    OPENS.with(|opens| opens.set(opens.get() + 1));
     let path = lane_path(dir, index);
     OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn try_take(dir: &Path, index: usize) -> Result<Option<Lane>, String> {
-    let file = open_lane(dir, index)?;
+/// One lock attempt on an open lane file: `Ok(true)` when taken, `Ok(false)` when another holder has it.
+fn lock_once(dir: &Path, index: usize, file: &File) -> Result<bool, String> {
     match file.try_lock() {
-        Ok(()) => Ok(Some(Lane { _file: file })),
-        Err(TryLockError::WouldBlock) => Ok(None),
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
         Err(TryLockError::Error(e)) => Err(format!("{}: {e}", lane_path(dir, index).display())),
     }
+}
+
+/// What one pass left of a lane: taken, or an open file still worth retrying.
+enum Settled {
+    Taken(Lane),
+    Held(File),
+}
+
+/// Locks `file`; a lock won on a file that was removed and remade since it was opened is let go and the path's own file is locked instead, so two holders never count as one for a pass longer than when every pass reopened the path.
+fn settle(dir: &Path, index: usize, file: File) -> Result<Settled, String> {
+    if !lock_once(dir, index, &file)? {
+        return Ok(Settled::Held(file));
+    }
+    // Dropped first: a second handle's lock on the same file would otherwise refuse against this one's.
+    drop(file);
+    let current = open_lane(dir, index)?;
+    if lock_once(dir, index, &current)? {
+        return Ok(Settled::Taken(Lane { _file: current }));
+    }
+    Ok(Settled::Held(current))
+}
+
+#[cfg(test)]
+fn try_take(dir: &Path, index: usize) -> Result<Option<Lane>, String> {
+    let file = open_lane(dir, index)?;
+    Ok(lock_once(dir, index, &file)?.then_some(Lane { _file: file }))
 }
 
 #[cfg(test)]
@@ -243,6 +284,53 @@ mod tests {
         let held = hold_ordinary(&lanes);
         assert_eq!(held.len(), ORDINARY_LANES, "the two ordinary acquires did not both hold a lane");
         assert!(matches!(lanes.acquire(Class::Ordinary, Instant::now()), Err(LaneError::Busy)), "a third ordinary lane was granted while both were held");
+    }
+
+    /// Lane file opens this thread made since `before`.
+    fn opens_since(before: usize) -> usize {
+        OPENS.with(|opens| opens.get()) - before
+    }
+
+    /// HAND-DERIVED: a wait of fifty passes over two held ordinary lanes opens the directory's first file for the readiness check and each lane file once, not once per pass.
+    #[test]
+    fn a_long_wait_opens_each_lane_file_once() {
+        let scratch = Scratch::new("open-once");
+        let lanes = scratch.lanes();
+        let _held = hold_ordinary(&lanes);
+        let passes = std::cell::Cell::new(0usize);
+        let before = OPENS.with(|opens| opens.get());
+        let between = |_: Duration| -> Option<usize> {
+            passes.set(passes.get() + 1);
+            (passes.get() == 50).then_some(passes.get())
+        };
+        let waited = lanes.acquire_while(Class::Ordinary, Instant::now() + Duration::from_secs(600), &between);
+        assert!(matches!(waited, Ok(Waited::Answer(50))), "the wait did not end at the answer of its fiftieth pass");
+        assert_eq!(opens_since(before), 1 + ORDINARY_LANES, "the wait reopened lane files on its passes");
+    }
+
+    /// HAND-DERIVED: a lane file removed and remade mid-wait, its old holder gone and the new file held by another call, is still busy, as it is when every pass reopens the path.
+    #[test]
+    fn a_lane_file_remade_mid_wait_is_not_taken_while_its_new_file_is_held() {
+        let scratch = Scratch::new("remade");
+        let lanes = scratch.lanes();
+        let old_holders = std::cell::RefCell::new(hold_ordinary(&lanes));
+        let dir = scratch.0.join(LANE_DIR);
+        let new_holder: std::cell::RefCell<Option<Lane>> = std::cell::RefCell::new(None);
+        let passes = std::cell::Cell::new(0usize);
+        let between = |_: Duration| -> Option<usize> {
+            passes.set(passes.get() + 1);
+            if passes.get() == 2 {
+                // The old file of lane 0 goes, a new one takes its name and is held, then the old holder lets go.
+                let old_lane_zero = old_holders.borrow_mut().remove(0);
+                std::fs::remove_file(lane_path(&dir, 0)).expect("remove the lane file");
+                *new_holder.borrow_mut() = Some(try_take(&dir, 0).expect("remake the lane file").expect("the remade file is free"));
+                drop(old_lane_zero);
+            }
+            (passes.get() == 6).then_some(passes.get())
+        };
+        let waited = lanes.acquire_while(Class::Ordinary, Instant::now() + Duration::from_secs(600), &between);
+        assert!(matches!(waited, Ok(Waited::Answer(6))), "a lane was taken while the remade file of lane 0 and the old lane 1 were both held");
+        assert!(new_holder.borrow().is_some(), "the row never remade the lane file");
     }
 
     /// Starts a holder child under the spawn lock every spawn and inheritance clear shares.

@@ -86,11 +86,14 @@ function applyTypedRefsTier(
   results: RefEntry[],
   qualifiedDef: SymbolEntry | undefined,
   setAside: { rows: number },
+  rootDir?: string,
 ): RefEntry[] {
   if (results.length === 0) return results
   try {
     const symbolQueryOpts: Parameters<typeof querySymbols>[0] = { name: symName, limit: 2 }
     if (file !== undefined) symbolQueryOpts.filePath = file
+    // A query scoped to one project looks for its definition there, so a second checkout defining the same name does not make it ambiguous.
+    if (rootDir !== undefined) symbolQueryOpts.rootDir = rootDir
     // A qualified spec already named its one definition, which a same-file name collision (Circle.area / Square.area) would otherwise make ambiguous here.
     const defs = qualifiedDef !== undefined ? [qualifiedDef] : querySymbols(symbolQueryOpts)
     if (defs.length !== 1) return results
@@ -179,6 +182,8 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const allowedRows = dropDeniedRows(scanned, (r) => r.filePath, notedDenied)
   // A full page that lost rows to the deny rules is cut before the drop: ask again without the cap so allowed rows further on fill it (the page is sliced again below).
   const deniedPage = allowedRows.length < scanned.length && (queryOpts.limit ?? DEFAULT_QUERY_LIMIT) >= 0 && scanned.length >= (queryOpts.limit ?? DEFAULT_QUERY_LIMIT)
+  // The SQL count includes call sites in denied files, so a page that lost rows counts its own survivors instead.
+  const deniedRows = allowedRows.length < scanned.length
   if (deniedPage) {
     queryOpts.limit = UNBOUNDED_QUERY_LIMIT
     scanned = queryRefs(queryOpts)
@@ -187,7 +192,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   } else scanned = allowedRows
   const scanLimit = queryOpts.limit ?? DEFAULT_QUERY_LIMIT
   const setAside = { rows: 0 }
-  let results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside)
+  let results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside, queryOpts.rootDir)
   // Whether the type-based tier filter itself dropped anything, not merely whether it ran: a query where it dropped nothing is still entitled to the exact-total form. Measured before --exclude-tests/--grep can drop further rows of their own, so this reflects only the typed filter's own effect on the scanned window.
   const typedFilterDropped = results.length < scanned.length
   let suppressed = 0
@@ -201,7 +206,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const matchesGrep = refGrepFilter(opts.grep)
   if (matchesGrep !== undefined) results = results.filter(matchesGrep)
   // The typed-tier filter is a client-side filter over the same window as --exclude-tests/--grep, so a query where it alone dropped rows reports a floor whenever that window was finite: see refsTotal's doc comment.
-  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage
+  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage || deniedRows
   const filteredTotal = clientFiltered ? results.length : undefined
   // Ahead of the page slice, so a page cut short keeps the live call sites and lets the dead ones fall off the end: see sinkGoneRows.
   results = sinkGoneRows(results, (r) => r.filePath)

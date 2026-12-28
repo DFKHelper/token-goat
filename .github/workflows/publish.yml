@@ -77,6 +77,14 @@ jobs:
           export XDG_DATA_HOME="$DATA_DIR"
           "$BIN" index .
           "$BIN" symbol indexFileSync
+          # Run the install through npm's bin link with a scratch HOME: node keeps the link as argv[1], and on Linux the written hook command must still name the native client that sits beside the real bundle (macOS keeps the Node command by design).
+          if [ "$(uname -s)" = "Linux" ]; then
+            SCRATCH="$RUNNER_TEMP/link-home"
+            mkdir -p "$SCRATCH/home" "$SCRATCH/cfg" "$SCRATCH/data" "$SCRATCH/proj"
+            ( cd "$SCRATCH/proj" && HOME="$SCRATCH/home" XDG_CONFIG_HOME="$SCRATCH/cfg" XDG_DATA_HOME="$SCRATCH/data" TOKEN_GOAT_HOME="$SCRATCH/data/tg" "$BIN" install )
+            HOME="$SCRATCH/home" XDG_CONFIG_HOME="$SCRATCH/cfg" XDG_DATA_HOME="$SCRATCH/data" TOKEN_GOAT_HOME="$SCRATCH/data/tg" "$BIN" doctor > "$SCRATCH/doctor.txt" 2>&1 || true
+            grep -F 'Native hooks (Claude Code (user)): native,' "$SCRATCH/doctor.txt" || { cat "$SCRATCH/doctor.txt"; echo "the install through the npm link did not write the native hook command"; exit 1; }
+          fi
         shell: bash
       - name: Upload the built bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

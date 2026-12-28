@@ -14,7 +14,7 @@ import { loadSessionState } from './session_store.js'
 import { resolveSessionTranscript } from './session_read.js'
 import { runStats } from './cli_stats.js'
 import { buildProjectMap, formatProjectMap, formatMemSuggestions, findMemSuggestionCandidates } from './baseline.js'
-import { pad, requireNonNegativeStrictInt, countNoun } from './util.js'
+import { pad, requireNonNegativeStrictInt, countNoun, safeSlice } from './util.js'
 import { loadConfig } from './config.js'
 import { envBool } from './env.js'
 import { displaySafeText, displaySafeJson } from './paths.js'
@@ -143,7 +143,7 @@ export function cmdBashHistory(opts: { limit?: string; json?: boolean }): void {
     for (const item of items) {
       // A multi-line command (heredoc, chained script) embeds literal newlines/tabs into item.command; printed raw, each embedded line would break this fixed-width table's one-row-per-entry structure. Same defect class already fixed in mcp_compress.ts's cellText and resume.ts's bash-command line. displaySafeText subsumes the old `[\t\r\n]+ -> ' '` flattening: it escapes those same characters (as `\n`, `\r`, `\t`) so a multi-line command still cannot break this table's one-row-per-entry structure, and it additionally neutralizes the `[tg]` and `[token-goat` spellings, which the strip alone left verbatim.
       const flatCommand = displaySafeText(item.command)
-      const preview = flatCommand.length > 80 ? flatCommand.slice(0, 77) + '...' : flatCommand
+      const preview = flatCommand.length > 80 ? safeSlice(flatCommand, 77) + '...' : flatCommand
       process.stdout.write(`${pad(displaySafeText(item.id), 18)}  ${pad(String(item.sizeBytes), 8)}  ${pad(String(item.exitCode), 4)}  ${preview}\n`)
     }
   }, true)
