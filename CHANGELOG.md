@@ -375,6 +375,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `dep-docs` now prints, for each name in an `export { a, b } from 'mod'` list, a short line of its own (the name and its module) instead of repeating the whole list against every name, and no signature runs past 200 characters; it takes a package's main `exports` entry (also when it is a plain string, using the declaration file beside it) before any sub-path, and its did-you-mean list now includes symlinked or linked packages.
 - `csv-query` and `xlsx-query` now compare an equal or not-equal `--where` value without its outer spaces, so `--where "sku != SKU-1044"` no longer returns that row; `csv-profile` no longer labels a column such as `SKU-1044` a date, and still reads `2026-01-05`, `01/05/2026` and `2026-01-05T10:00:00Z` as dates.
 - When a Hermes, Codex or Kimi Code config file fails to parse, the install and doctor message now carries only the first line of the parser's error, with control characters escaped, instead of the lines around the typo, which could hold a secret; the file is still left untouched.
 - A `build-info.json` whose stamp or version is not a short run of letters, digits and `.`, `_`, `+` or `-` is now read as no stamp, so a hand-edited file can no longer put text into the stale-build note or the doctor Build row.
