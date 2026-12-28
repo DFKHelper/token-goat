@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A session that has edited 500 files now keeps recording new reads: 100 of the 500 tracked places are held for the newest files read without an edit, and a place one group does not use goes to the other, so the repeat-read refusals and the manifest rows work for the rest of a long session; the total stays 500, and the newest edited files are still kept before older ones
+- A bash command run again now counts as the newest one, so the resume packet's "Recent bash commands" and the subagent briefing's cached ids list it; before, it kept its first position and dropped out of the last few
 - A secret that a colour code split from its name, such as `password=` then an escape code then the value, is now masked both when a command prints it and in the recall index, where the code was stripped after the masking and left the value in clear; ordinary coloured text still prints with its words intact.
 - `sqlite-query`, `xlsx-head`, `xlsx-columns`, `xlsx-range`, `docx-tables` (text and `--json`) and `csv-profile` now hide a plain value under a secret-named column such as `password`, as `csv-query` and `xlsx-query` already did; a column with an ordinary name still shows its values, and a non-text cell is shown as before.
 - A bare `sk-svcacct-` or `sk-admin-` OpenAI key is now masked as `sk-proj-` already was; a hyphenated word such as `sk-admin-panel` is still left alone. Upgrading reindexes, because the masking rules decide the text that is embedded.

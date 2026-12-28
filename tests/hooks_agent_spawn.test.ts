@@ -239,6 +239,30 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
     }
   })
 
+  // HAND-DERIVED: the briefing lists the newest three; commands a, b, c, d ran in that order and a ran again last, so a must be listed and b (now the oldest) must not.
+  it('lists a command run again among the newest cached ids', async () => {
+    _realisticProjectMapOverride = true
+    try {
+      const ids: Record<string, string> = {}
+      for (const name of ['a', 'b', 'c', 'd']) {
+        ids[name] = await storedBashOutput(`echo rerun-${name}`, `out ${name}`, 0)
+        recordBashOutput(`hash-${name}`, ids[name] as string, 10)
+      }
+      ids['a2'] = await storedBashOutput('echo rerun-a', 'out a again', 0)
+      recordBashOutput('hash-a', ids['a2'], 10)
+
+      const result = await runHook(buildEvent('pre_tool_use', { tool_name: 'Agent', tool_input: { prompt: 'Look at the build.' }, session_id: sessionId }))
+      expect(result.hookType).toBe('rewriteInput')
+      if (result.hookType === 'rewriteInput') {
+        const updatedPrompt = result.updatedInput['prompt'] as string
+        expect(updatedPrompt).toContain('token-goat bash-output ' + ids['a2'])
+        expect(updatedPrompt).not.toContain('token-goat bash-output ' + ids['b'])
+      }
+    } finally {
+      _realisticProjectMapOverride = false
+    }
+  })
+
   it('includes the cache-ids block against a realistic mid-size project map, independent of the host repo\'s own index state (regression test for cycle 121: BRIEFING_TARGET_TOKENS left near-zero headroom once the reminder grew, so a modest map + 1 cached id silently dropped the cache-ids block on essentially every real spawn)', async () => {
     _realisticProjectMapOverride = true
     try {

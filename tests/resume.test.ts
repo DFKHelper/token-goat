@@ -3,10 +3,10 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { storeBlob } from '../src/disk_cache.js'
-import { SESSIONS_SUBDIR } from '../src/session_store.js'
+import { SESSIONS_SUBDIR, saveSessionState } from '../src/session_store.js'
 import { storeBashOutput } from '../src/bash_output_cache.js'
 import { storeOutput, setSkillOutputsDirForTesting } from '../src/skill_cache.js'
-import { WEB_FETCH_KEY_SEP, exportSessionState, recordWebFetch } from '../src/session.js'
+import { WEB_FETCH_KEY_SEP, exportSessionState, recordBashOutput, recordWebFetch } from '../src/session.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type * as gitAsyncModule from '../src/git_async.js'
 import type { GitResult } from '../src/types.js'
@@ -434,6 +434,22 @@ describe('buildResumePacket — Skills section', () => {
     const packet = await buildResumePacket(sessionId)
     expect(packet).not.toBeNull()
     expect(packet).not.toContain('## Recent bash commands')
+  })
+
+  // HAND-DERIVED: the expected rows follow from the order the commands ran (a, b, c, then a again) and the packet's two-row window, not from the store's own ordering.
+  it('lists a command run again among the recent bash commands, through record and save', async () => {
+    const sessionId = 'sid-bash-rerun-order'
+    clearModuleCaches()
+    for (const name of ['cmd-a', 'cmd-b', 'cmd-c']) recordBashOutput(name, (await storeBashOutput(name, `out ${name} 1`, 0)) ?? '', 10)
+    saveSessionState(sessionId)
+    recordBashOutput('cmd-a', (await storeBashOutput('cmd-a', 'out cmd-a 2', 0)) ?? '', 10)
+    saveSessionState(sessionId)
+
+    const packet = await buildResumePacket(sessionId)
+    expect(packet).not.toBeNull()
+    expect(packet).toContain('- cmd-a')
+    expect(packet).toContain('- cmd-c')
+    expect(packet).not.toContain('- cmd-b')
   })
 
   it('omits the web section entirely when the session fetched nothing', async () => {

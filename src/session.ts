@@ -797,6 +797,8 @@ export function getSessionWebFetches(): ReadonlyMap<string, string> {
 
 /** Index a bash-output result: `commandHash` -> `outputId`. `sizeBytes` is accepted to match the spec'd signature; the size itself lives with the full entry in the bash-output cache, so it is not stored here. */
 export function recordBashOutput(commandHash: string, outputId: string, _sizeBytes: number): void {
+  // A command run again moves to the end: the resume packet and the subagent briefing take the last entries as the recent ones, and Map.set keeps an existing key's old position.
+  _bashOutputs.delete(commandHash)
   _bashOutputs.set(commandHash, outputId)
 }
 

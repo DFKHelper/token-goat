@@ -19,6 +19,8 @@ import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from '.
 
 /** Cap on tracked file entries kept per session; oldest by last-read are evicted. */
 const MAX_FILES = 500
+/** Places of MAX_FILES held for the newest reads that are not edits, so 500 edited files cannot shut every later read out. */
+const READ_RESERVE = 100
 export { SESSIONS_SUBDIR }
 
 /** The sanitized form of relay.ts's `sessionStateKey` agent-salt separator (`:agent:`), as it actually appears in an on-disk filename after {@link sessionPath}'s sanitization (`:` -> `_`). Exported so any code that needs to recognize or exclude a subagent-scoped session blob by filename (sibling-blob discovery for the pre_compact manifest, "latest session" resolution) derives the marker from the same sanitization logic rather than hardcoding a string that could drift out of sync with it. */
@@ -584,6 +586,8 @@ function mergePairs<V>(disk: Array<[string, V]>, mem: Array<[string, V]>, atLoad
   const merged = new Map(disk)
   for (const [key, value] of mem) {
     if (atLoad && merged.has(key) && atLoad.get(key) === value) continue
+    // Delete first: Map.set keeps an existing key's old position, and a changed pair must count as the newest.
+    merged.delete(key)
     merged.set(key, value)
   }
   return Array.from(merged.entries())
@@ -812,19 +816,21 @@ export function isEphemeralScratchPath(filePath: string): boolean {
 
 function capFiles(s: SerializedSession, max: number): SerializedSession {
   if (s.files.length <= max) return s
-  const kept = [...s.files]
+  // The later of the read and edit times: an edited-only entry has lastReadAt 0 and would otherwise rank oldest.
+  const newest = (a: FileEntry, b: FileEntry): number => Math.max(b.lastReadAt, b.lastEditedAt ?? 0) - Math.max(a.lastReadAt, a.lastEditedAt ?? 0)
+  const edited = s.files
+    .filter((f) => f.wasEdited)
     .sort((a, b) => {
-      if (a.wasEdited !== b.wasEdited) return a.wasEdited ? -1 : 1
-      if (a.wasEdited && b.wasEdited) {
-        const aTemporary = isEphemeralScratchPath(a.path)
-        const bTemporary = isEphemeralScratchPath(b.path)
-        if (aTemporary !== bTemporary) return aTemporary ? 1 : -1
-      }
-      // The later of the read and edit times: an edited-only entry has lastReadAt 0 and would otherwise rank oldest.
-      return Math.max(b.lastReadAt, b.lastEditedAt ?? 0) - Math.max(a.lastReadAt, a.lastEditedAt ?? 0)
+      const aTemporary = isEphemeralScratchPath(a.path)
+      const bTemporary = isEphemeralScratchPath(b.path)
+      if (aTemporary !== bTemporary) return aTemporary ? 1 : -1
+      return newest(a, b)
     })
-    .slice(0, max)
-  return { ...s, files: kept }
+  const reads = s.files.filter((f) => !f.wasEdited).sort(newest)
+  // Edited files may not take every place: READ_RESERVE places go to the newest reads, and a place one group leaves unused goes to the other.
+  const editedKeep = Math.min(edited.length, max - Math.min(reads.length, READ_RESERVE))
+  const readKeep = Math.min(reads.length, max - editedKeep)
+  return { ...s, files: [...edited.slice(0, editedKeep), ...reads.slice(0, readKeep)] }
 }
 
 /** Read the on-disk JSON for `sessionPath`, coerced; null on miss/corrupt. */
