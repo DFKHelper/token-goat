@@ -38,6 +38,7 @@ import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
 import { listSections } from './section_reader.js'
 import { compareBinary, FirstRows, forEachSymbol, type SymbolHead, type SymbolScanScope } from './symbol_scan.js'
 import {
+  formatSqliteCell,
   formatSqliteQueryTable,
   formatSqliteSchema,
   formatSqliteTables,
@@ -277,8 +278,9 @@ function runSqliteQueryPinned(opts: SqliteQueryCliOptions): number {
     const rows = head !== undefined ? result.rows.slice(0, head) : result.rows
 
     if (opts.json === true) {
-      // A row past the ones masked is withheld whole and is cut by the cap, so it is not fenced key by key.
-      const capped = guardJsonRows(rows.map((r, i) => (i < masking.masked ? fenceJsonStrings(r, fenceResultCell) : r)))
+      // A row past the ones masked is withheld whole and cut by the cap, so it is not fenced key by key; a blob prints as its size, as in the table form.
+      const blobsAsText = (row: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, cell instanceof Uint8Array ? formatSqliteCell(cell) : cell]))
+      const capped = guardJsonRows(rows.map((r, i) => (i < masking.masked ? fenceJsonStrings(blobsAsText(r), fenceResultCell) : blobsAsText(r))))
       const jsonText = displaySafeJson({
         columns: result.columns.map(fenceFileFieldIfMatched),
         items: capped.items,
@@ -287,7 +289,7 @@ function runSqliteQueryPinned(opts: SqliteQueryCliOptions): number {
         rowCapped: result.rowCapped,
       }, 0)
       emit(jsonText)
-      const uncappedFull = guardJsonRows(result.rows)
+      const uncappedFull = guardJsonRows(result.rows.map(blobsAsText))
       const baselineJsonText = displaySafeJson({
         columns: result.columns,
         items: uncappedFull.items,

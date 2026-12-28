@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `sqlite-query --json` now prints a blob cell as `<blob N bytes>`, the text the table form prints, where it printed one key per byte; every other cell prints as before.
 - `csv-query`, `xlsx-query`, `sqlite-query` and the other table commands now read your settings once per printed result instead of once per cell, and mask only the rows the output cap can keep, so a 1 MB CSV prints in under a second where it took 17 seconds; a changed settings file still counts at the next command, a secret in a row that prints is still masked, and rows past the cap are never printed (their cells show `[REDACTED:withheld]` and the row count stays right).
 
 - `install` and the hook repair commands now read their own bundle through the same link-following lookup as every installer, so the check that refuses a git checkout as the hook entry names the real file when token-goat is started through a linked folder; a checkout run in place is still refused unless `--dev` is given, and a new guard test fails when any other source file reads `process.argv[1]` outside a short list with a reason each.
