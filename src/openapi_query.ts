@@ -73,8 +73,16 @@ function resolveJsonPointer(root: unknown, ref: string): unknown {
 // limit: 1000 $ref expansions per operation revisit-when: a real spec needs more than 1000 in one operation
 const MAX_REF_EXPANSIONS = 1000
 
+/** How far one expansion may go: `left` references in all, and, when `maxDepth` is set, references nested no deeper than that (a reference past it stays as written and sets `cutByDepth`); `cutByBudget` is set when `left` ran out. */
+interface ExpansionBudget {
+  left: number
+  maxDepth?: number
+  cutByDepth?: boolean
+  cutByBudget?: boolean
+}
+
 /** Replace internal `$ref` pointers with the schema they point at, so `openapi-op` shows the actual request/response shape instead of a bare `{"$ref": "#/components/schemas/Pet"}` the caller then has to chase by hand. Only local (`#/…`) refs are followed — an external or URL ref is left untouched, since fetching it would be an unbounded, network-touching operation. A ref already on the current resolution path is left as-is to break recursive-schema cycles. */
-function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<string>, budget: { left: number }): unknown {
+function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<string>, budget: ExpansionBudget): unknown {
   if (Array.isArray(node)) return node.map((item) => dereferenceLocalRefs(item, root, seen, budget))
   if (typeof node !== 'object' || node === null) return node
   const rec = node as Record<string, unknown>
@@ -83,7 +91,14 @@ function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<st
     if (seen.has(ref)) return node
     const target = resolveJsonPointer(root, ref)
     if (target === undefined || target === null) return node
-    if (budget.left <= 0) return { ...rec, 'x-token-goat-cut': 'expansion limit reached; this $ref is not expanded' }
+    if (budget.maxDepth !== undefined && seen.size >= budget.maxDepth) {
+      budget.cutByDepth = true
+      return node
+    }
+    if (budget.left <= 0) {
+      budget.cutByBudget = true
+      return { ...rec, 'x-token-goat-cut': 'expansion limit reached; this $ref is not expanded' }
+    }
     budget.left -= 1
     return dereferenceLocalRefs(target, root, new Set([...seen, ref]), budget)
   }
@@ -172,6 +187,42 @@ export function openOperation(spec: unknown, row: OpenApiOperationRow): OpenApiO
   return buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
 }
 
+/** One operation opened as far as `fits` allows. References are expanded one level at a time (the references of the operation, then those inside what they pointed at, and so on) and the deepest expansion that `fits` accepts is kept, so every response code, parameter and body of the operation stays listed and a reference that does not fit stays as its name. The unexpanded local references that could still be opened are returned in `unexpanded`, each once. Level 0 (nothing expanded) is always kept, whether or not it fits. Only this operation's references are read. */
+export function openOperationToFit(spec: unknown, row: OpenApiOperationRow, fits: (op: OpenApiOperation, unexpanded: string[]) => boolean): { op: OpenApiOperation; unexpanded: string[] } | undefined {
+  const src = sourceOf(spec, row)
+  if (src === undefined) return undefined
+  const attempt = (maxDepth: number): { op: OpenApiOperation; unexpanded: string[]; budget: ExpansionBudget } => {
+    const budget: ExpansionBudget = { left: MAX_REF_EXPANSIONS, maxDepth }
+    const op = buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+    return { op, unexpanded: [...new Set(openRefs(op, spec))], budget }
+  }
+  let best = attempt(0)
+  for (let depth = 1; best.budget.cutByDepth === true; depth++) {
+    const next = attempt(depth)
+    if (next.budget.cutByBudget === true || !fits(next.op, next.unexpanded)) break
+    best = next
+  }
+  return { op: best.op, unexpanded: best.unexpanded }
+}
+
+/** The local references still written in `node` that point at something, in the order they appear. A cut marker's reference counts too, since the target exists. */
+function openRefs(node: unknown, root: unknown, out: string[] = []): string[] {
+  if (Array.isArray(node)) {
+    for (const item of node) openRefs(item, root, out)
+    return out
+  }
+  if (typeof node !== 'object' || node === null) return out
+  const rec = node as Record<string, unknown>
+  const ref = rec['$ref']
+  if (typeof ref === 'string' && ref.startsWith('#/')) {
+    const target = resolveJsonPointer(root, ref)
+    if (target !== undefined && target !== null) out.push(ref)
+    return out
+  }
+  for (const value of Object.values(rec)) openRefs(value, root, out)
+  return out
+}
+
 /** Every operation of a spec in full, each with up to {@link MAX_REF_EXPANSIONS} references expanded. The commands do not use it (an outline lists rows and `openapi-op` opens one operation); it is the whole-document form for a caller that wants every operation at once. */
 export function extractOperations(spec: unknown): OpenApiOperation[] {
   return collectOperations(spec).map((src) => {
@@ -224,18 +275,23 @@ function indentedJson(value: unknown, indent: string): string {
 }
 
 /** Full detail for one operation: summary/description/tags, every parameter (name, location, required, description, schema), the request body schema, and the response schema per status code -- everything `openapi-op` promises instead of the compact `openapi-outline` listing. */
-export function formatOperationDetail(op: OpenApiOperation): string {
+export function formatOperationDetail(op: OpenApiOperation, note?: string): string {
   const lines: string[] = [`${displaySafeText(op.method)} ${displaySafeText(op.path)}`]
   if (op.operationId !== undefined) lines.push(`operationId: ${displaySafeText(op.operationId)}`)
   if (op.summary !== undefined) lines.push(`summary: ${displaySafeText(op.summary)}`)
   if (op.description !== undefined) lines.push(`description: ${displaySafeText(op.description)}`)
   if (op.tags !== undefined && op.tags.length > 0) lines.push(`tags: ${op.tags.map(displaySafeText).join(', ')}`)
+  if (note !== undefined) lines.push(note)
 
   if (op.parameters.length > 0) {
     lines.push('', 'parameters:')
     for (const paramRaw of op.parameters) {
       if (typeof paramRaw !== 'object' || paramRaw === null) continue
       const param = paramRaw as Record<string, unknown>
+      if (typeof param['$ref'] === 'string' && typeof param['name'] !== 'string') {
+        lines.push(`  $ref ${displaySafeText(param['$ref'])}`)
+        continue
+      }
       const name = typeof param['name'] === 'string' ? param['name'] : '(unnamed)'
       const location = typeof param['in'] === 'string' ? param['in'] : '?'
       const required = param['required'] === true ? ' required' : ''

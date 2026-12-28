@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { withSettingsRead } from './config.js'
+import { loadConfig, withSettingsRead } from './config.js'
 import * as fs from 'fs'
 import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
@@ -22,14 +22,15 @@ import {
   formatOperationDetail,
   formatOpenApiOutline,
   listOperations,
-  openOperation,
+  openOperationToFit,
   operationLabel,
   parseOpenApiSpec,
+  type OpenApiOperation,
   type OpenApiOperationRow,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { capListField, fenceResultCell, guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
-import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
+import { didYouMeanLines, isDotPathSafeKey, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
@@ -46,6 +47,7 @@ import {
   type XmlOutlineSummary,
 } from './xml_query.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
+import { estimateTokens } from './overflow_guard.js'
 import { couldNotReadError } from './could_not_read.js'
 
 /** {@link fenceFieldIfMatched} under the HTML tag, for one string of an html-query or html-outline `--json` envelope. */
@@ -1228,12 +1230,48 @@ export interface OpenApiOpCliOptions {
   json?: boolean
 }
 
+/** The dot path a local reference `#/a/b` has in the document, or the deepest prefix of it whose keys the dot grammar can spell (no dot, bracket or leading digit in a key) and whether that prefix is the whole of it. */
+function refDotPath(ref: string): { path: string; whole: boolean } {
+  const keys = ref
+    .slice(2)
+    .split('/')
+    .map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'))
+  const safe: string[] = []
+  for (const key of keys) {
+    if (!isDotPathSafeKey(key) || /^\d/.test(key)) break
+    safe.push(key)
+  }
+  return { path: safe.join('.'), whole: safe.length === keys.length }
+}
+
+/** The note an `openapi-op` answer carries when some references stayed as names: how many, and the command that opens the first one. The file and the path are fenced as printed text and quoted as command arguments. */
+function unexpandedNote(unexpanded: readonly string[], file: string): string | undefined {
+  const first = unexpanded[0]
+  if (first === undefined) return undefined
+  const { path: dotPath, whole } = refDotPath(first)
+  const tool = /\.json$/i.test(file) ? 'json-query' : 'yaml-query'
+  const count = `${unexpanded.length} reference${unexpanded.length === 1 ? ' is' : 's are'} shown by name and not expanded, to fit the output cap`
+  const where = whole ? '' : ' (the deepest part of it the path grammar can spell)'
+  return displaySafeText(`note: ${count}; first: ${first}. Open it${where} with: token-goat ${tool} ${quotedArg(file)} ${quotedArg(dotPath)}`)
+}
+
+/** The `--json` form of an operation, with the references left unexpanded and a note naming the command that opens the first, when there are any. */
+function withUnexpanded(op: OpenApiOperation, unexpanded: readonly string[], file: string): OpenApiOperation & { unexpanded?: string[]; note?: string } {
+  if (unexpanded.length === 0) return op
+  return { ...op, unexpanded: [...unexpanded], note: unexpandedNote(unexpanded, file) as string }
+}
+
 export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
   const loaded = loadOpenApiOperations(opts.file)
   if (loaded === null) return 1
   const operations = loaded.rows
   const row = findOperation(operations, opts.operation)
-  const match = row === undefined ? undefined : openOperation(loaded.spec, row)
+  const cfg = loadConfig()
+  const capTokens = cfg.overflow_guard.enabled ? cfg.overflow_guard.max_tokens : Number.POSITIVE_INFINITY
+  const renderFor = (op: OpenApiOperation, unexpanded: string[]): string =>
+    opts.json === true ? redactReadJson(withUnexpanded(op, unexpanded, opts.file), 0) : formatOperationDetail(op, unexpandedNote(unexpanded, opts.file))
+  const opened = row === undefined ? undefined : openOperationToFit(loaded.spec, row, (op, unexpanded) => estimateTokens(renderFor(op, unexpanded)) <= capTokens)
+  const match = opened?.op
 
   if (match === undefined) {
     const messages = [`Operation ${echoedValue(opts.operation)} not found in ${echoedValue(opts.file)}`]
@@ -1246,11 +1284,11 @@ export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
 
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = redactReadJson(match, 0)
+    const jsonText = renderFor(match, opened?.unexpanded ?? [])
     emit(jsonText)
     recordReadStat('openapi_op', fullSourceBytes, jsonText, opts.operation)
   } else {
-    const text = formatOperationDetail(match)
+    const text = renderFor(match, opened?.unexpanded ?? [])
     emitGuarded(text, 'openapi-op')
     recordReadStat('openapi_op', fullSourceBytes, text, opts.operation)
   }
