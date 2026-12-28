@@ -215,18 +215,25 @@ function shapedUpdatedToolOutput(
   updatedOutput: string,
   harness: HarnessName,
   event?: HookEvent,
-): string | Record<string, unknown> {
+): string | Record<string, unknown> | null {
   // Claude Code alone imposes the schema check. Every other harness token-goat bridges to takes a plain string result here -- opencode and the pi extension read it straight into a text block, Copilot maps it to `modifiedResult` -- so shaping it into an object would break them exactly the way the bare string breaks Claude Code.
   if (harness !== 'claudecode') return updatedOutput
-  const resp = event?.raw['tool_response']
-  if (resp === null || resp === undefined || typeof resp !== 'object') return updatedOutput
+  const resp = event?.raw['tool_response'] as Record<string, unknown> | undefined
+  if (!resp || typeof resp !== 'object' || Array.isArray(resp)) return updatedOutput
+  const tool = event?.toolName ?? ''
   // A Glob result is its `filenames` array with no string field, so the generic replacement below finds nothing to replace and the harness would reject the bare string.
-  const globShaped = shapeGlobToolOutput(event?.toolName, resp as Record<string, unknown>)
+  const globShaped = shapeGlobToolOutput(tool, resp)
   if (globShaped !== null) return globShaped
-  const keys = BODY_FIRST_REWRITE_TOOLS.has(event?.toolName ?? '')
+  // WebSearch holds its answer in a `results` array whose entries are plain strings or {content,tool_use_id} objects, so the whole text goes in as the one string entry and every other field stays; a bare string here is refused and the model reads the raw, unfenced results. An Agent result holds its report as an array of {type:'text',text} blocks; the rewritten report replaces them with one block.
+  const arrayKey = tool === 'WebSearch' ? 'results' : tool === 'Agent' || tool === 'Task' ? 'content' : ''
+  if (Array.isArray(resp[arrayKey])) {
+    return { ...resp, [arrayKey]: [arrayKey === 'results' ? updatedOutput : { type: 'text', text: updatedOutput }] }
+  }
+  const keys = BODY_FIRST_REWRITE_TOOLS.has(tool)
     ? BODY_FIRST_TOOL_RESPONSE_KEYS
     : OUTPUT_FIRST_TOOL_RESPONSE_KEYS
-  return replaceToolResponseField(resp as Record<string, unknown>, keys, updatedOutput) ?? updatedOutput
+  // No known shape: the host would refuse the bare string. Text that carries an untrusted-content fence travels as added context instead, which the host always takes, so the warning is not lost; null says so.
+  return replaceToolResponseField(resp, keys, updatedOutput) ?? (updatedOutput.includes('<untrusted-') ? null : updatedOutput)
 }
 
 export function serializeOutput(
@@ -269,19 +276,22 @@ export function serializeOutput(
           updatedInput: output.updatedInput,
         },
       })
-    case 'rewriteOutput':
+    case 'rewriteOutput': {
+      // A block array is emitted only when the handler built one, and only for Claude Code: every other harness token-goat bridges to reads this field as a plain string into a text block of its own, so handing it an array there is the same mistake in the other direction. See HookOutput's `updatedBlocks` for the capture that proves Claude Code takes the array.
+      const shaped = harness === 'codex'
+        ? undefined
+        : (harness === 'claudecode' && output.updatedBlocks) || shapedUpdatedToolOutput(output.updatedOutput, harness, event)
+      // A result of no known shape that carries an untrusted-content fence goes out as added context, ahead of the handler's own context.
+      const context = shaped === null ? [output.updatedOutput, output.context].filter(Boolean).join('\n\n') : output.context
       // Codex refuses a reply with an unknown key, so it gets the context alone and never the replaced result.
       return JSON.stringify({
         hookSpecificOutput: {
           hookEventName: 'PostToolUse',
-          // A block array is emitted only when the handler built one, and only for Claude Code: every other harness token-goat bridges to reads this field as a plain string into a text block of its own, so handing it an array there is the same mistake in the other direction. See HookOutput's `updatedBlocks` for the capture that proves Claude Code takes the array.
-          ...(harness === 'codex' ? {} : { updatedToolOutput:
-            output.updatedBlocks !== undefined && harness === 'claudecode'
-              ? output.updatedBlocks
-              : shapedUpdatedToolOutput(output.updatedOutput, harness, event) }),
-          ...(output.context !== undefined ? { additionalContext: output.context } : {}),
+          ...(shaped == null ? {} : { updatedToolOutput: shaped }),
+          ...(context !== undefined ? { additionalContext: context } : {}),
         },
       })
+    }
     case 'pass':
       return JSON.stringify(noticeField(output.notice, harness))
   }
