@@ -464,3 +464,14 @@ function absentPaths(targets: readonly string[]): Set<string> {
   }
   return absent
 }
+
+/** Where the created-configs ledger lives, for a purge that must put a record back. */
+export function createdLedgerPath(): string {
+  return ledgerPath()
+}
+
+/** The ledger entry recording that token-goat turned `key` in `filePath` off, as stored, or undefined when there is none. */
+export function turnedOffSettingEntry(filePath: string, key: string): string | undefined {
+  const wanted = foldKey(keyOf(turnedOffMarker(filePath, key)))
+  return readLedger().find((entry) => foldKey(entry) === wanted)
+}
