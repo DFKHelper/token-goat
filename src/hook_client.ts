@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as net from 'node:net'
 import * as os from 'node:os'
 
-import { dataDir } from './constants.js'
+import { buildMustAvoidDefaultFolder, dataDir } from './constants.js'
 import { envBool, envInt } from './env.js'
 import { installIdArgs, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
 import {
@@ -153,6 +153,8 @@ function startServer(slot: number): void {
   // A server that found itself turned off leaves a marker naming the config it read; editing the config, or waiting out the marker, lets the next call try again.
   const disabled = markerAgeMs('disabled') < DISABLED_MARKER_TTL_MS && readMarker('disabled') === configStamp()
   if (disabled || markerAgeMs(`spawn-${slot}`) < SPAWN_RETRY_MS || !fs.existsSync(launcher)) return
+  // A build that may not raise the default index (a worktree, a bundle copied out of its package) leaves the default folder to the installed release: no server of its own is started there.
+  if (buildMustAvoidDefaultFolder(dataDir())) return
   touchMarker(`spawn-${slot}`)
   // The server is started in the temp directory, where it moves itself anyway (runHookServer), never in the calling hook's directory: on Windows a working directory is an open handle, and until the server's own chdir runs it would hold a throwaway project directory undeletable.
   try {

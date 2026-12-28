@@ -169,9 +169,15 @@ export function mayRaiseDefaultIndex(root: string | null): boolean {
 }
 
 /** Whether this running build must leave the default data folder `dir` alone: `dir` is a default folder and the build may not raise the default index. A hook server or worker started from such a build would run the wrong code on the user's real data. */
-export function buildMustAvoidDefaultFolder(dir: string): boolean {
-  return isInDefaultDataFolder(dir) && !mayRaiseDefaultIndex(runningPackageRoot())
+export function buildMustAvoidDefaultFolder(dir: string, root?: string | null): boolean {
+  if (!isInDefaultDataFolder(dir)) return false
+  if (root !== undefined) return !mayRaiseDefaultIndex(root)
+  // The running build cannot change while the process lives, so the package.json walk and the `.git` stat are paid once, not on every hook call.
+  runningBuildMayRaise ??= mayRaiseDefaultIndex(runningPackageRoot())
+  return !runningBuildMayRaise
 }
+
+let runningBuildMayRaise: boolean | undefined
 
 // Computed once at module load: the data directory never changes within a process lifetime, so caching avoids repeated env reads on the hot hook path.
 let DATA_DIR: string = defaultDataDir()

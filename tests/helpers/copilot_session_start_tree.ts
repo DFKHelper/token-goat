@@ -102,7 +102,8 @@ export function treeFixture(parent: string = tmpdir()): { root: string; project:
   installStartupOwner(root)
   return {
     root, project, shim,
-    env: { ...process.env, TOKEN_GOAT_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    // TOKEN_GOAT_DATA_DIR names a folder that differs from the one LOCALAPPDATA or XDG_DATA_HOME gives: a folder equal to a default counts as default, where a worktree build starts no resident.
+    env: { ...process.env, TOKEN_GOAT_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home, TOKEN_GOAT_DATA_DIR: join(home, 'tg-data'),
       HOME: scratch['user'], USERPROFILE: scratch['user'], APPDATA: scratch['appdata'], XDG_CONFIG_HOME: scratch['xdgconfig'],
       CLAUDE_CONFIG_DIR: scratch['claude'], COPILOT_HOME: scratch['copilot'], CODEX_HOME: scratch['codex'], TEMP: scratch['tmp'], TMP: scratch['tmp'],
       TOKEN_GOAT_HOOK_SERVER: '0', TOKEN_GOAT_NATIVE_HOOKS: '0', TOKEN_GOAT_EMBED: '0', [SESSION_START_TEST_BUDGET_ENV]: String(HUNG_START_BUDGET_MS) },

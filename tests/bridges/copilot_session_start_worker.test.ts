@@ -11,7 +11,7 @@ import { alive, aliveAs, assertOwedDeliveredOnce, BUNDLE, cleanupTrees, DEFERRED
 afterEach(() => {
   const workers: number[] = []
   for (const root of ownedRoots) {
-    const path = join(root, 'home', 'dfk-helper', 'token-goat', 'worker.pid')
+    const path = join(root, 'home', 'tg-data', 'worker.pid')
     if (!existsSync(path)) continue
     const pid = Number(readFileSync(path, 'utf8'))
     if (Number.isSafeInteger(pid) && pid > 0) {
@@ -74,7 +74,7 @@ it.runIf(process.platform === 'win32').for([
   async ({ surface, listing }, ctx) => {
     // OS-temp projects are intentionally never queued. This tree is under the run root in the repo's .tmp/, outside that exclusion, with its own Git root and data directory.
     const fixture = treeFixture(startupWorkerFixtureParent())
-    const dir = join(fixture.root, 'home', 'dfk-helper', 'token-goat')
+    const dir = join(fixture.root, 'home', 'tg-data')
     const pidPath = join(dir, 'worker.pid')
     fixture.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = '1'
     indexTreeFixture(fixture)

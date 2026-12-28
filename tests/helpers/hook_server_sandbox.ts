@@ -45,8 +45,10 @@ export function sandbox(opts: { bundle?: string; serverEnv?: 'on' | 'unset' } = 
   const bundle = opts.bundle ?? BUNDLE
   // realpath expands a Windows 8.3 short temp path, so the data directory the server derives from LOCALAPPDATA is spelled exactly as this test spells it.
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hs-')))
-  const dataDir = dataDirForHome(base)
-  const envRoot = process.platform === 'win32' ? path.dirname(path.dirname(dataDir)) : path.dirname(dataDir)
+  // The folder TOKEN_GOAT_DATA_DIR names differs from the default one LOCALAPPDATA or XDG_DATA_HOME gives: a folder equal to a default counts as default, where a worktree build starts no server.
+  const dataDir = path.join(base, 'tg-data')
+  const defaultDir = dataDirForHome(base)
+  const envRoot = process.platform === 'win32' ? path.dirname(path.dirname(defaultDir)) : path.dirname(defaultDir)
   const home = path.join(base, 'tg-home')
   const proj = path.join(base, 'proj')
   fs.mkdirSync(proj, { recursive: true })
@@ -61,6 +63,7 @@ export function sandbox(opts: { bundle?: string; serverEnv?: 'on' | 'unset' } = 
     APPDATA: base,
     XDG_CONFIG_HOME: base,
     TOKEN_GOAT_HOME: home,
+    TOKEN_GOAT_DATA_DIR: dataDir,
     TOKEN_GOAT_HOOK_SERVER: '1',
   }
   if (opts.serverEnv === 'unset') delete env['TOKEN_GOAT_HOOK_SERVER']
@@ -334,9 +337,10 @@ export function rawRequest(endpoint: string, key: Buffer, request: ServerRequest
 
 /** Evaluates `fn` with this process's data directory pointed at the sandbox's, so real exports that read it (configStamp) answer for the sandbox. */
 export function inDataDir<T>(sb: Sandbox, fn: () => T): T {
-  const saved = { LOCALAPPDATA: process.env['LOCALAPPDATA'], XDG_DATA_HOME: process.env['XDG_DATA_HOME'] }
+  const saved = { LOCALAPPDATA: process.env['LOCALAPPDATA'], XDG_DATA_HOME: process.env['XDG_DATA_HOME'], TOKEN_GOAT_DATA_DIR: process.env['TOKEN_GOAT_DATA_DIR'] }
   process.env['LOCALAPPDATA'] = sb.env['LOCALAPPDATA']
   process.env['XDG_DATA_HOME'] = sb.env['XDG_DATA_HOME']
+  process.env['TOKEN_GOAT_DATA_DIR'] = sb.env['TOKEN_GOAT_DATA_DIR']
   _resetDataDirCacheForTesting()
   try {
     return fn()
