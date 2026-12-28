@@ -295,16 +295,26 @@ function leafName(field: string): string {
   return parts[parts.length - 1] ?? ''
 }
 
+/** The first secret name on a field path, else the leaf name: `password.child` reads under `password`, since everything below a secret name is hidden. */
+function secretNameOnPath(field: string): string {
+  for (const part of field.replace(/\[\d+\]/g, '').split('.')) {
+    const secret = secretKeyOrEmpty(part)
+    if (secret !== '') return secret
+  }
+  return leafName(field)
+}
+
 /** A projected scalar as the key it is read from marks it: a secret under `password` is hidden whatever name the projection gives it or whatever position it sits at. A container under a secret key is hidden leaf by leaf; any other is left for the print path, which redacts each leaf under its own document key. */
 function projectedValue(field: string, val: unknown): unknown {
   if (val === undefined) return null
-  if (typeof val === 'string') return redactKeyedValue(leafName(field), val)
+  const name = secretNameOnPath(field)
+  if (typeof val === 'string') return redactKeyedValue(name, val)
   if (val instanceof LargeInteger) {
-    const hidden = redactKeyedValue(leafName(field), val.digits)
+    const hidden = redactKeyedValue(name, val.digits)
     return hidden === val.digits ? val : hidden
   }
   // A list or object under a secret key is hidden leaf by leaf under that key, so the name the projection gives it cannot show it.
-  const secretKey = isContainer(val) ? secretKeyOrEmpty(leafName(field)) : ''
+  const secretKey = isContainer(val) ? secretKeyOrEmpty(name) : ''
   return secretKey === '' ? val : redactReadTree(val, secretKey)
 }
 

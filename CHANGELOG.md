@@ -369,6 +369,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `json-query`, `yaml-query` and `xml-query` now hide a value reached through a secret name anywhere on the path (`users[1].password.child` is hidden, as `users[1].password` already was), including in a projection; a path through plain names prints as before, and a secret name only in a filter's bracketed text hides nothing.
 - Two parallel Reads of one file that two hook processes booked at once each keep their own booking in the saved session, so when the older one fails its count now comes off (before, the second save dropped it and the failed Read stayed counted as read), and a clear of the folded or cut mark of a whole Read now survives a save that holds the same read time (before, the saved `true` won and the mark never cleared); a mark nobody cleared stays set.
 - An MCP write is now marked before it runs, so a repeated list call is no longer refused after a write of the same server that timed out or failed and never reached the post hook; a read-only call is still refused when no write was marked since its result was stored.
 - A Bash read that Claude Code moved to the background (the answer carries `backgroundTaskId`) now takes back the line range the pre hook booked for it, so a later Read of those lines is no longer refused as already read; a host that sends no such field (Copilot CLI) is handled as before, and a finished read keeps its range.

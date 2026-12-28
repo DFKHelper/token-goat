@@ -61,6 +61,9 @@ describe.each([
     'users[0].password',
     'users[1].password',
     'users[*].password',
+    'users[1].password.child',
+    'users[*].password.child',
+    'users[1].{v: password.child}',
   ]
   it.each(hidden)('prints no secret for %s, text and --json', (p) => {
     for (const json of [false, true]) {
@@ -76,6 +79,13 @@ describe.each([
     expect(a).toContain(PLAIN2)
     const b = printed(() => run('users[1].note', true))
     expect(b).toContain(PLAIN2)
+  })
+
+  it('a value reached through a plain name below a plain name prints, and one reached through a secret name is hidden', () => {
+    for (const json of [false, true]) {
+      expect(printed(() => run('users[1].note.child', json)), `note.child json=${json}`).toContain(PLAIN2)
+      expect(printed(() => run('users[1].password.child', json)), `password.child json=${json}`).not.toContain(S2)
+    }
   })
 
   it('a renamed list keeps its shape with each leaf hidden', () => {
@@ -104,6 +114,16 @@ describe('xml query of an element tree under a secret element', () => {
         expect(out, `${p} json=${json}`).not.toContain(S1)
         expect(out, `${p} json=${json}`).not.toContain(S2)
       }
+    }
+  })
+
+  it('hides an element reached through a secret element name and prints one reached through a plain name', () => {
+    const file = write('d.xml', `<users><user><password><a>${S1}</a></password><note><a>${PLAIN1}</a></note></user></users>`)
+    for (const json of [false, true]) {
+      const hiddenOut = printed(() => runXmlQuery({ file, path: 'users.user.password.a', ...(json ? { json: true } : {}) }))
+      expect(hiddenOut, `password.a json=${json}`).not.toContain(S1)
+      const plainOut = printed(() => runXmlQuery({ file, path: 'users.user.note.a', ...(json ? { json: true } : {}) }))
+      expect(plainOut, `note.a json=${json}`).toContain(PLAIN1)
     }
   })
 })

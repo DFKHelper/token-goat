@@ -221,13 +221,20 @@ function readQueryInput(file: string): string | null {
   return readFileText(file)
 }
 
-/** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing. The key-anchored redaction patterns need it, since the value alone carries no name. */
+/** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing; a secret name earlier on the path is returned in its place, since everything below it is hidden (`users[1].password.child` names `password`). The key-anchored redaction patterns need it, since the value alone carries no name. */
 function queriedKey(spec: string): string {
   let ops: ReturnType<typeof parseJsonPath>
   try {
     ops = parseJsonPath(spec)
   } catch {
     return ''
+  }
+  // A secret name anywhere on the path hides what is below it, so the first one wins over the last name.
+  for (const op of ops) {
+    if (op.kind === 'key' || op.kind === 'recursive_key') {
+      const secret = secretKeyOrEmpty(op.name)
+      if (secret !== '') return secret
+    }
   }
   for (let i = ops.length - 1; i >= 0; i--) {
     const op = ops[i]
@@ -556,6 +563,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
 
   try {
     const result = queryXml(text, queryPath, { ...(opts.xpath !== undefined ? { xpath: opts.xpath } : {}) })
+    const pathSecret = xmlPathSecretName(queryPath)
     const fullSourceBytes = opts.file === '-' ? Buffer.byteLength(text) : sumFileSizes([opts.file])
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
@@ -587,7 +595,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
           const decoded = tryDecodeEmbeddedXml(val)
           if (decoded.decoded) val = decoded.text
         }
-        val = redactKeyedValue(limitedNodes?.[0]?.attrName ?? '', val)
+        val = redactKeyedValueUnder(limitedNodes?.[0]?.attrName ?? '', pathSecret, val)
         let outText = ''
         if (opts.json === true) {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
@@ -611,7 +619,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
       }
 
       if (opts.json === true) {
-        let itemsToSerialize: unknown[] = limited.map((val, i) => redactKeyedValue(limitedNodes?.[i]?.attrName ?? '', val))
+        let itemsToSerialize: unknown[] = limited.map((val, i) => redactKeyedValueUnder(limitedNodes?.[i]?.attrName ?? '', pathSecret, val))
         if (opts.withLines && limitedNodes) {
           itemsToSerialize = limitedNodes.map((an) => {
             let val = an.value
@@ -619,7 +627,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
               const decoded = tryDecodeEmbeddedXml(val)
               if (decoded.decoded) val = decoded.text
             }
-            val = redactKeyedValue(an.attrName, val)
+            val = redactKeyedValueUnder(an.attrName, pathSecret, val)
             return {
               value: val,
               lineStart: an.node.line,
@@ -629,7 +637,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         } else if (opts.decodeEmbeddedXml) {
           itemsToSerialize = limited.map((val, i) => {
             const decoded = tryDecodeEmbeddedXml(val)
-            return redactKeyedValue(limitedNodes?.[i]?.attrName ?? '', decoded.decoded ? decoded.text : val)
+            return redactKeyedValueUnder(limitedNodes?.[i]?.attrName ?? '', pathSecret, decoded.decoded ? decoded.text : val)
           })
         }
         const capped = guardJsonRows(itemsToSerialize)
@@ -648,7 +656,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
             if (decoded.decoded) val = decoded.text
           }
           const nodeInfo = limitedNodes ? limitedNodes[i] : undefined
-          val = redactKeyedValue(nodeInfo?.attrName ?? '', val)
+          val = redactKeyedValueUnder(nodeInfo?.attrName ?? '', pathSecret, val)
           if (opts.withLines && nodeInfo) {
             lines.push(`# Line: L${nodeInfo.node.line}\n${val}`)
           } else {
@@ -679,7 +687,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     if (!result.fanned && result.items.length === 1) {
-      const node = redactXmlNodeSecrets(result.items[0]!)
+      const node = redactXmlNodeSecrets(result.items[0]!, pathSecret)
       if (opts.json === true) {
         const jsonVal = xmlNodeToJson(node, {
           ...(opts.withLines ? { withLines: true } : {}),
@@ -704,7 +712,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     const totalCount = result.items.length
-    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((n) => redactXmlNodeSecrets(n))
+    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((n) => redactXmlNodeSecrets(n, pathSecret))
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
@@ -745,6 +753,15 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     emitErr(formatCommandError(e))
     return 1
   }
+}
+
+/** The first secret element name a query path goes through, or empty: the elements it returns sit below it in the file, and the nodes carry no parent to say so. Bracketed predicates are dropped first, so a value in a filter names nothing; a path with a dotted tag may split it, which only hides more. */
+function xmlPathSecretName(queryPath: string): string {
+  for (const name of queryPath.replace(/\[[^\]]*\]/g, '').split(/[./@\s()|*=,'"]+/)) {
+    const secret = secretKeyOrEmpty(name)
+    if (secret !== '') return secret
+  }
+  return ''
 }
 
 /** An XML node with every value redacted under the name it sits at: its text under its tag, each attribute under its own name, so a `<password>` element or a `password` attribute prints as the shared key-anchored rule redacts that key. Plain and `--json` output both print from this copy. */
