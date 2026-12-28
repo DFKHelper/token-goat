@@ -389,6 +389,16 @@ function lookupYaml(text: string, key: string): string | null | undefined {
   return typeof asWritten === 'string' ? asWritten : String(found)
 }
 
+/** The text of each document of a YAML stream, split at the lines that are only `---`; empty when the text has no such line. */
+function yamlDocumentTexts(text: string): string[] {
+  const documents: string[][] = [[]]
+  for (const line of sourceLines(text)) {
+    if (/^---[ \t]*(?:#.*)?$/.test(line)) documents.push([])
+    else documents[documents.length - 1]?.push(line)
+  }
+  return documents.length > 1 ? documents.map((lines) => lines.join('\n')).filter((doc) => doc.trim() !== '') : []
+}
+
 function extractFrontmatter(lines: readonly string[]): string[] | null {
   if (lines[0]?.trim() !== '---') return null
   let j = 1
@@ -413,7 +423,9 @@ export function runConfigGet(opts: ConfigGetOptions): number {
   // The value alone carries no name, and the key-anchored redaction patterns read a name and then a value.
   const leafKey = opts.key.split('.').at(-1) ?? opts.key
 
-  const frontmatterLines = extractFrontmatter(sourceLines(text))
+  const ext = path.extname(opts.file).toLowerCase()
+  // A YAML file's `---` opens a document of its own, so only a file of another kind has frontmatter.
+  const frontmatterLines = ext === '.yaml' || ext === '.yml' ? null : extractFrontmatter(sourceLines(text))
   if (frontmatterLines !== null) {
     const value = lookupYaml(frontmatterLines.join('\n'), opts.key)
     if (value === undefined) {
@@ -427,8 +439,6 @@ export function runConfigGet(opts: ConfigGetOptions): number {
     emit(redactKeyedValue(leafKey, value))
     return 0
   }
-
-  const ext = path.extname(opts.file).toLowerCase()
 
   if (ext === '.json' || ext === '.jsonc') {
     try {
@@ -448,7 +458,17 @@ export function runConfigGet(opts: ConfigGetOptions): number {
   }
 
   if (ext === '.yaml' || ext === '.yml') {
-    const value = lookupYaml(text, opts.key)
+    let value = lookupYaml(text, opts.key)
+    // A stream is an array of documents to the key lookup, so a key that is missing is looked for in each document in turn.
+    if (value === null) {
+      for (const document of yamlDocumentTexts(text)) {
+        const found = lookupYaml(document, opts.key)
+        if (typeof found === 'string') {
+          value = found
+          break
+        }
+      }
+    }
     if (value === undefined) {
       emitErr(formatCommandError(`Failed to parse YAML: ${echoedValue(opts.file)}`))
       return 1
@@ -586,7 +606,8 @@ function lookupFlatKey(lines: readonly string[], section: string, leaf: string, 
   const separator = flavour === 'properties' ? '(?:[ \\t]*[=:][ \\t]*|[ \\t]+)' : '\\s*=\\s*'
   const lineRe = new RegExp(`^${prefix}${escapeRegExp(leaf)}${separator}(.*)$`)
   let currentSection = ''
-  for (const line of lines) {
+  let last: string | null = null
+  for (const line of flavour === 'properties' ? joinPropertiesContinuations(lines) : lines) {
     const trimmed = line.trim()
     const headerMatch = flavour === 'properties' ? null : /^\[([^\]\r\n]+)\]\s*(?:[;#].*)?$/.exec(trimmed)
     if (headerMatch) {
@@ -597,9 +618,31 @@ function lookupFlatKey(lines: readonly string[], section: string, leaf: string, 
     const m = lineRe.exec(trimmed)
     if (m === null) continue
     const raw = m[1] ?? ''
-    return stripPairedQuotes((flavour === 'properties' ? raw : stripInlineComment(raw, flavour !== 'gitconfig')).trim())
+    const value = stripPairedQuotes((flavour === 'properties' ? raw : stripInlineComment(raw, flavour !== 'gitconfig')).trim())
+    // java.util.Properties keeps the last value of a repeated key; the other flavours keep the first.
+    if (flavour !== 'properties') return value
+    last = value
   }
-  return null
+  return last
+}
+
+// A line whose last character is an odd run of backslashes continues on the next, whose leading whitespace is dropped; a comment line is never continued.
+function joinPropertiesContinuations(lines: readonly string[]): string[] {
+  const joined: string[] = []
+  let pending: string | null = null
+  for (const line of lines) {
+    const text: string = pending === null ? line : line.trimStart()
+    const comment = pending === null && /^[ \t]*[#!]/.test(text)
+    const slashes = /\\*$/.exec(text)?.[0].length ?? 0
+    if (!comment && slashes % 2 === 1) {
+      pending = (pending ?? '') + text.slice(0, -1)
+      continue
+    }
+    joined.push((pending ?? '') + text)
+    pending = null
+  }
+  if (pending !== null) joined.push(pending)
+  return joined
 }
 
 export interface ImportsExportsOptions {
