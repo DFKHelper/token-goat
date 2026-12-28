@@ -40,15 +40,20 @@ function processEnv(): Env {
   return env
 }
 
+/** The data folder a test names with TOKEN_GOAT_DATA_DIR under `base`, and the variables that put the default folder somewhere else there. A folder equal to a default one counts as default, where a worktree build starts no server, so the named one is never the default. */
+export function scratchDataEnv(base: string): { dataDir: string; vars: Env } {
+  const dataDir = path.join(base, 'tg-data')
+  const defaultDir = dataDirForHome(base)
+  const envRoot = process.platform === 'win32' ? path.dirname(path.dirname(defaultDir)) : path.dirname(defaultDir)
+  return { dataDir, vars: { LOCALAPPDATA: envRoot, XDG_DATA_HOME: envRoot, TOKEN_GOAT_DATA_DIR: dataDir } }
+}
+
 /** A private data directory, token-goat home and project directory, and the environment that points a spawned token-goat at them with the server turned on. `bundle` is the launcher to run: the real dist/token-goat.mjs unless a test needs a copy it may modify. `serverEnv: 'unset'` leaves TOKEN_GOAT_HOOK_SERVER out entirely, for tests of the config switch: src/config.ts lets that variable override `hooks.server` either way, so setting it to 1 would hide the config. */
 export function sandbox(opts: { bundle?: string; serverEnv?: 'on' | 'unset' } = {}): Sandbox {
   const bundle = opts.bundle ?? BUNDLE
   // realpath expands a Windows 8.3 short temp path, so the data directory the server derives from LOCALAPPDATA is spelled exactly as this test spells it.
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hs-')))
-  // The folder TOKEN_GOAT_DATA_DIR names differs from the default one LOCALAPPDATA or XDG_DATA_HOME gives: a folder equal to a default counts as default, where a worktree build starts no server.
-  const dataDir = path.join(base, 'tg-data')
-  const defaultDir = dataDirForHome(base)
-  const envRoot = process.platform === 'win32' ? path.dirname(path.dirname(defaultDir)) : path.dirname(defaultDir)
+  const { dataDir, vars } = scratchDataEnv(base)
   const home = path.join(base, 'tg-home')
   const proj = path.join(base, 'proj')
   fs.mkdirSync(proj, { recursive: true })
@@ -58,12 +63,10 @@ export function sandbox(opts: { bundle?: string; serverEnv?: 'on' | 'unset' } = 
     ...processEnv(),
     HOME: base,
     USERPROFILE: base,
-    LOCALAPPDATA: envRoot,
-    XDG_DATA_HOME: envRoot,
+    ...vars,
     APPDATA: base,
     XDG_CONFIG_HOME: base,
     TOKEN_GOAT_HOME: home,
-    TOKEN_GOAT_DATA_DIR: dataDir,
     TOKEN_GOAT_HOOK_SERVER: '1',
   }
   if (opts.serverEnv === 'unset') delete env['TOKEN_GOAT_HOOK_SERVER']

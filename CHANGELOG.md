@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The native hook client now uses the data folder `TOKEN_GOAT_DATA_DIR` names, as the Node client does (the value is trimmed, a relative one is resolved against the working directory, a blank one is ignored), and on Linux it follows the `/dev/shm` working-directory rule as Node does; with the variable unset the folder is chosen as before, and a folder that equals a default folder still counts as the default.
 - `read`, `refs` and `brief` now prefer the exact spelling of a type in a qualified name, so `KeyManager.GetKey` and `keyManager.GetKey` each resolve to their own method instead of both reporting an ambiguity, and a name typed in the wrong case still matches when no spelling is exact (and stays ambiguous when several types match that way);
 - `exports` now prints the kind and line span of the row that is the export, so a method `start` no longer stands in for `export function start()` (with overloads, the first exported one is shown); a name found only in the file's text, such as one in `export { start }`, still takes the first row of that name.
 - `exports` on a `.tsx` or `.jsx` file now reads `<` straight after a letter, digit, `_` or `$` (`Array<string>`) as a type argument list, so the comment after it is a comment again: an export named in it is no longer listed and a lone backtick in it no longer hides the exports after it; a tag after an operator, a parenthesis or a space is still JSX, and a closing tag is one wherever it sits.
