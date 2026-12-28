@@ -892,9 +892,9 @@ mod tests {
             .spawn()
             .unwrap();
         let mut other = EndChild(other);
-        // The recorded child is this test process, a different one: the pid below was reused by `other`.
-        let own = crate::sys::process_identity(std::process::id()).unwrap();
-        std::fs::write(identity_file(&pidfile), own).unwrap();
+        // The recorded child is an earlier holder of the pid below. Its identity is made from the live one plus a digit, because a real second process can share the start time: Linux counts it in ticks of 10 ms.
+        let earlier = format!("{}0", crate::sys::process_identity(other.0.id()).unwrap());
+        std::fs::write(identity_file(&pidfile), earlier).unwrap();
         std::fs::write(&pidfile, other.0.id().to_string()).unwrap();
         drop(ReapRecordedChild(pidfile.clone()));
         let still_running = other.0.try_wait().unwrap().is_none();
