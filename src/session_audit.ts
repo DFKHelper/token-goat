@@ -11,6 +11,7 @@ import * as readline from 'node:readline'
 
 import { COLD_WRITE_MULTIPLIER_1H, type ColdGapAccumulator, type ColdGapCensus, type ColdGapFile, coldGapToolLabel, emptyColdGapCensus, newColdGapAccumulator } from './cold_gap.js'
 import { estimateTokensFromLength } from './overflow_guard.js'
+import { SURGICAL_COMMAND_RE, isShellToolName } from './harness_channels.js'
 import type { ToolErrorAccumulator, ToolErrorCensus } from './tool_error_census.js'
 
 // ---- result shapes -----------------------------------------------------------
@@ -465,8 +466,7 @@ function parseWithheldBytes(kind: string, text: string): number | null {
   return Math.round(n * mult)
 }
 
-/** A Bash command invoking one of token-goat's own surgical-read commands, per TASK 2's definition. Matches at the start of the command OR after a shell separator (`;`, `&`, `|`, `(`, or whitespace) so `cd x && token-goat section ...`, an env-prefixed invocation, and `node dist/token-goat.mjs read ...` are all recognized -- not just a bare leading `token-goat`/`tg`. */
-const SURGICAL_COMMAND_RE = /(?:^|[\s;&|(])(?:token-goat|tg|node\s+\S*token-goat\.mjs)\s+(read|section|symbol|skeleton|outline|bash-output|config-get|skill-section|skill-body)\b/
+// A shell command invoking one of token-goat's own surgical-read commands is SURGICAL_COMMAND_RE (harness_channels.ts), shared with the hint follow-through check; it matches after a shell separator too, so `cd x && token-goat section ...` and `node dist/token-goat.mjs read ...` are recognized.
 
 /** Reader binaries counted as a manual "shell read" substitute for a denied token-goat Read: the agent routed around the deny with a plain shell command instead of a surgical one. `node`/`python` are included because they read files directly (`node -e`, a one-off script) as often as they invoke tooling -- a `node .../token-goat.mjs` invocation is caught by SURGICAL_COMMAND_RE first, so it never reaches this check (see the outcome classification order). */
 const SHELL_READER_TOKEN_RE = /\b(?:sed|grep|cat|head|tail|awk|rg|less|nl|python3?|node)\b/
@@ -842,7 +842,7 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
               if (typeof message.id === 'string') coldFile.toolUse(coldLane, message.id, coldGapToolLabel(name, name === 'Bash' && typeof input['command'] === 'string' ? input['command'] : undefined, commandHead))
               let readNorm: string | undefined
               let editNorm: string | undefined
-              if (name === 'Bash' && typeof input['command'] === 'string') {
+              if (isShellToolName(name) && typeof input['command'] === 'string') {
                 bashHeadById.set(block['id'], commandHead(input['command']))
                 s.shellCommands.calls += 1
                 s.shellCommands.commands += splitShellSegments(input['command']).length
@@ -863,7 +863,7 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
               // Deny-outcome census: this tool_use is "one tool call" (TASK 2's definition) for every open deny still watching its 3-/10-call window. A Bash command matching SURGICAL_COMMAND_RE against the denied path's basename is 'substituted'; a Bash command reading the denied path via a shell reader binary (sed/grep/cat/...) is 'shell_read'; a Read of the exact same normalized path is 'retried'; an Edit of the exact same normalized path records its tool_use id so the finalization pass can look up whether it errored, once every Edit in this file has resolved. All checks run regardless of which open deny they belong to -- a call can resolve several open denies from earlier in the file.
               if (openDenies.length > 0) {
                 // Folded, because the only thing this is compared against is o.basename, which comes from readPathById and so has already been through normalizeReadPath's toLowerCase. Matching a lower-cased basename against a raw command line booked every capitalised filename as abandoned -- CLAUDE.md, README.md, MEMORY.md -- which is most of the corpus for the markdown deny kinds. SURGICAL_COMMAND_RE and SHELL_READER_TOKEN_RE hold only lower-case literals, so folding cannot weaken either. Used for matching only; nothing downstream displays it.
-                const bashCommand = name === 'Bash' && typeof input['command'] === 'string' ? input['command'].toLowerCase() : undefined
+                const bashCommand = isShellToolName(name) && typeof input['command'] === 'string' ? input['command'].toLowerCase() : undefined
                 for (const o of openDenies) {
                   if (o.toolCalls.length >= 10) continue
                   const isReadSamePath = readNorm !== undefined && o.path !== '' && readNorm === o.path
@@ -983,7 +983,7 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
                 s.readInterception.fullServesFirstRead += 1
               }
             }
-          } else if (name === 'Bash') {
+          } else if (isShellToolName(name)) {
             const b = s.bashInterception
             b.bashResults += 1
             if (BASH_FILTER_MARKER_RE.test(text)) {

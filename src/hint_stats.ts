@@ -3,6 +3,7 @@
 import { getDb, SCHEMA_VERSION } from './db.js'
 import { globalDbPath } from './constants.js'
 import { getHarnessName } from './bridges/registry.js'
+import { isShellToolName } from './harness_channels.js'
 import { loadConfig } from './config.js'
 import type { HintStatsConfig } from './config_types.js'
 import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
@@ -295,7 +296,7 @@ const EVENT_PATH_KEYS = ['file_path', 'filePath', 'notebook_path', 'path'] as co
 
 /** The text of this event that a correlator can be looked for in: the Bash command, or the file path a Read/Edit-shaped tool was pointed at. A suppression hint is defied by a plain `Read` just as much as by a `cat`, so both shapes have to be visible here. */
 function eventTargetText(event: HookEvent): string {
-  if (event.toolName === 'Bash') {
+  if (isShellToolName(event.toolName)) {
     const c = event.toolInput['command']
     return typeof c === 'string' ? c : ''
   }
@@ -323,8 +324,9 @@ function toolUseIdOf(event: HookEvent): string | null {
 
 /** True when this event re-reads the very path a suppression hint just said was already in hand, by a route that costs the full file. Only a Read or a Bash command counts: an Edit or Write of that path is not a re-read. Both sides go through normalizePathForwardSlash, so `C:\x` from the host and `c:/x` stored by the hint match. A token-goat invocation is excluded: taking the surgical route is following the hint, not defying it. */
 function isDefiance(event: HookEvent, correlator: string): boolean {
-  if (event.toolName !== 'Read' && event.toolName !== 'Bash') return false
-  const target = event.toolName === 'Bash' ? foldPathTokens(eventTargetText(event)) : normalizePathForwardSlash(eventTargetText(event))
+  const shell = isShellToolName(event.toolName)
+  if (event.toolName !== 'Read' && !shell) return false
+  const target = shell ? foldPathTokens(eventTargetText(event)) : normalizePathForwardSlash(eventTargetText(event))
   if (target === '') return false
   if (TOKEN_GOAT_INVOCATION_RE.test(target)) return false
   return splitCorrelators(correlator).some((c) => commandMentionsCorrelator(target, normalizePathForwardSlash(c)))
@@ -342,7 +344,7 @@ function isActedOn(category: HintCategory, correlator: string, command: string):
 export function resolvePendingHintsForEvent(event: HookEvent): void {
   try {
     const db = getDb(globalDbPath())
-    const command = event.toolName === 'Bash' && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
+    const command = isShellToolName(event.toolName) && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
     const toolUseId = toolUseIdOf(event)
     const pending = db
       .prepare(`SELECT id, category, correlator, calls_remaining, tool_call_id, agent_key FROM hint_emissions WHERE session_id = ? AND resolved = 0`)

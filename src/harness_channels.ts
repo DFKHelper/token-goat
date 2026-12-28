@@ -36,3 +36,28 @@ export const SESSION_START_MAY_BE_DEFERRED = new Set<string>(['copilot_cli', 'vs
 export function sessionStartMayBeDeferred(host: string): boolean {
   return SESSION_START_MAY_BE_DEFERRED.has(host)
 }
+
+/** The token-goat commands that read a slice of a file, a document or a cached output: running one after a refusal that named it is following the refusal. One list for the session audit and the hint follow-through check, so a command a refusal starts to name is credited in both. tests/audit_surgical_commands_shared.test.ts fails for a command that a hook or hint names and neither list holds. */
+export const SURGICAL_COMMANDS: readonly string[] = [
+  'read', 'section', 'symbol', 'skeleton', 'outline', 'brief', 'bash-output', 'web-output', 'mcp-output', 'config-get', 'skill-section', 'skill-body',
+  'skill-compact', 'grep', 'semantic', 'answer', 'refs', 'map', 'image-text', 'image-meta', 'json-query', 'json-outline', 'yaml-query', 'yaml-outline',
+  'xml-query', 'xml-outline', 'csv-query', 'csv-profile', 'html-query', 'html-outline', 'zip-list', 'zip-read', 'compact-doc',
+  'pdf-meta', 'pdf-outline', 'pdf-extract', 'xlsx-sheets', 'xlsx-head', 'xlsx-query', 'pptx-outline', 'pptx-slide', 'docx-outline', 'docx-tables', 'docx-text',
+  'transcript-outline', 'transcript', 'sqlite-tables', 'sqlite-schema', 'sqlite-query', 'changed',
+]
+
+/** Commands a hook or hint names that do not read a file slice, so running one is not a substitute for a refused read. */
+export const NON_SURGICAL_COMMANDS: readonly string[] = [
+  'hint-stats', 'compress', 'hook', 'stats', 'replace', 'write-file', 'install', 'uninstall', 'index', 'bridges', 'hooks', 'doctor', 'config',
+  'update', 'recall', 'web-history', 'logfold', 'scope', 'failures', 'resume',
+]
+
+/** An invocation of one of {@link SURGICAL_COMMANDS} through `token-goat`, `tg` or a `node ...token-goat.mjs` launcher, after a line start or a shell separator. Matches lower-case text only. */
+export const SURGICAL_COMMAND_RE = new RegExp(`(?:^|[\\s;&|(])(?:token-goat|tg|node\\s+\\S*token-goat\\.mjs)\\s+(?:${SURGICAL_COMMANDS.join('|')})\\b`)
+
+/** Tool names, lower-cased, that run a shell command across the transcripts and hosts we read: Claude Code's Bash and PowerShell, and the names the other hosts send for their shell tool. Most hosts' names are renamed to Bash on the way in (normalizePayload); PowerShell and a transcript's own spelling are not. */
+const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(['bash', 'powershell', 'shell', 'run_shell_command', 'run_terminal_command', 'shell_command', 'local_shell', 'exec_command'])
+
+export function isShellToolName(name: string | undefined): boolean {
+  return name !== undefined && SHELL_TOOL_NAMES.has(name.toLowerCase())
+}

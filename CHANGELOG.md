@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The session audit and `hint-stats` now count a `json-query`, `yaml-query`, `xml-query`, `csv-query`, `grep` or other read command that a refusal named as followed, and now look at PowerShell commands as well as Bash ones; a plain shell read of the denied file still counts as not followed.
 - `stats` now credits a file as avoided once per session: a later `read`, `section`, `outline` or other call on the same file in the same session books its event and no bytes (it booked the whole file again each time, about 4.6 times too much on one measured day); the session is the one `CLAUDE_CODE_SESSION_ID` or `COPILOT_AGENT_SESSION_ID` names, a subagent shares its session's credit, a call with no session named still books its own, rows stored earlier are not rewritten, and `stats --methodology` says so.
 - A recall hint before a command that still runs (a monitoring command, `curl`, `gh api`, a scoped `git status`, a repeated build) now books its event and no bytes, where it booked the full cached size as saved.
 
