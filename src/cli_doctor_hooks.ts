@@ -140,7 +140,6 @@ function foreignProjectFileNotice(file: string): string {
   return `Left ${displaySafeText(file)} as it is: token-goat did not create it on this machine and the hooks in it name no launcher of this machine. If they are yours, run \`token-goat install --project\` to rewrite them.`
 }
 
-/** Auto-repairs stale hook shims, missing hook events, or outdated hook invocations across all coding agent harnesses currently installed on this machine or in this project. */
 /** One warn row naming the harness hosts `repairHarnessHooks` would rewrite (Gemini, Qwen, Antigravity, opencode, OpenClaw, pi), by the same rewrite-due tests. Reads only; null when none is due. */
 export function checkHarnessRewriteDue(): DoctorResult | null {
   const hosts: [string, () => boolean][] = [
@@ -167,6 +166,7 @@ export function checkHarnessRewriteDue(): DoctorResult | null {
   }
 }
 
+/** Auto-repairs stale hook shims, missing hook events, or outdated hook invocations across all coding agent harnesses currently installed on this machine or in this project. */
 export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?: boolean } = {}): HarnessRepairResult {
   const repairs: string[] = []
   const errors: string[] = []
@@ -265,7 +265,9 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     if (codexInstalled) {
       const isStaleShim = fs.existsSync(codexShim) && shimIsStale(codexShim, CODEX_HOOK_SCRIPT)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
-      if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
+      // Codex trusts a hook by its position, so a group moved ahead of ours leaves ours untrusted while its command is still current.
+      const hasUntrustedEntries = wired.some((e) => e.trusted === false)
+      if (isStaleShim || hasOutdatedEntries || hasUntrustedEntries || wiringPointsAtMissingFile(wired)) {
         assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
         installCodex()
         repairs.push('Repaired Codex CLI hooks and shim')

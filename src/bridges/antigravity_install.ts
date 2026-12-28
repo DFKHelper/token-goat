@@ -227,12 +227,6 @@ export function isAntigravityInstalled(): boolean {
   return readShim()?.includes(SHIM_MARKER) === true
 }
 
-/** Does a non-Windows hook command run a Node binary that is no longer on disk? The command leads with the quoted node path. Pure apart from the existence check. */
-export function isAntigravityNodeMissing(command: string): boolean {
-  const quoted = /^"((?:[^"\\]|\\.)*)"/.exec(command)
-  return quoted !== null && !fs.existsSync((quoted[1] ?? '').replace(/\\(.)/g, '$1'))
-}
-
 function hookCommands(groups: unknown): string[] {
   if (!Array.isArray(groups)) return []
   return groups

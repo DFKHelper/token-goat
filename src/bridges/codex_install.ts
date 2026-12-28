@@ -625,16 +625,29 @@ export function wiredCodexHookWords(): WiredHookEntry[] {
   const hooks = readCodexConfig(codexConfigPath()).hooks ?? {}
   const scriptPath = codexHookScriptPath()
   const expected = new Set([...Object.values(CODEX_EVENT_ARG), ...Object.values(CODEX_GLOBAL_EVENT_ARG)].map((arg) => codexHookCommandFor(scriptPath, arg, { sync: false })))
+  const hooksState = (hooks['state'] as Record<string, { trusted_hash?: string }> | undefined) ?? {}
+  const configPath = codexConfigPath()
   const out: WiredHookEntry[] = []
   for (const [event, groups] of Object.entries(hooks)) {
     if (event === 'state' || !Array.isArray(groups)) continue
-    for (const g of groups) {
-      for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
-        if (isCodexTokenGoatCommand(h?.command)) {
+    const eventArg = (CODEX_EVENT_ARG as Record<string, string>)[event] ?? (CODEX_GLOBAL_EVENT_ARG as Record<string, string>)[event]
+    const isGlobal = (CODEX_GLOBAL_EVENT_ARG as Record<string, string>)[event] !== undefined
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const g = groups[groupIndex]
+      const hookList = Array.isArray(g?.hooks) ? g.hooks : []
+      for (let hookIndex = 0; hookIndex < hookList.length; hookIndex++) {
+        const h = hookList[hookIndex]
+        if (h !== undefined && isCodexTokenGoatCommand(h.command)) {
+          const command: string = h.command
+          const matcher: unknown = g?.matcher
+          // Only a position install trusts by hash is judged: an event or matcher this build never writes is left unjudged.
+          const judged = eventArg !== undefined && (isGlobal || (typeof matcher === 'string' && (CODEX_MATCHERS as readonly string[]).includes(matcher)))
+          const trusted = judged ? hooksState[`${configPath}:${eventArg}:${groupIndex}:${hookIndex}`]?.trusted_hash === computeCodexHookHash(eventArg, command, isGlobal ? undefined : (matcher as string)) : undefined
           out.push({
-            words: splitHookCommand(h.command, process.platform === 'win32' ? 'powershell' : 'sh'),
-            current: expected.has(h.command),
-            guarded: guardVersionOf(h.command) !== undefined,
+            words: splitHookCommand(command, process.platform === 'win32' ? 'powershell' : 'sh'),
+            current: expected.has(command),
+            guarded: guardVersionOf(command) !== undefined,
+            ...(trusted === undefined ? {} : { trusted }),
           })
         }
       }
