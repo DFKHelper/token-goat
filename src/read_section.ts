@@ -221,6 +221,10 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
   const text = guardText(
     `# ${result.heading} — ${filePath}:${result.lineStart}-${lineEnd}${redirectNote}${content.length > 0 ? `\n${content}` : ''}${truncatedNotice}${grepNote}`,
     'heading',
+    // With --grep the kept lines are scattered through the section, so no window of the file follows from where the cut fell.
+    opts.grep === undefined
+      ? { headerLines: 1, firstLine: result.lineStart, lastLine: lineEnd, command: (start, end) => `token-goat read ${quotedArg(`${filePath}@${start}-${end}`)}` }
+      : undefined,
   )
   if (opts.suppressStat !== true) recordReadStat(kind, fullSourceBytes, text, heading)
   if (

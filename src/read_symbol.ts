@@ -352,7 +352,8 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
       : undefined
 
   if (opts.json === true) {
-    const capped = guardJsonRows(results)
+    // With --sig the rows print their signature, not the body, so the cap measures the rows as printed.
+    const capped = guardJsonRows(opts.sig === true ? results.map((s) => ({ ...s, body: extractSignature(resolveBody(s), s.kind, s.filePath) })) : results)
     let trueTotal: number
     let truncatedFlag: boolean
     if (anyClientFilter) {
@@ -368,7 +369,6 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
     const namedFileStale = opts.file !== undefined && indexFreshness(resolveSpecPath(opts.file, opts.projectRoot ?? process.cwd())) === 'stale'
     const items = capped.items.map((s) => ({
       ...s,
-      ...(opts.sig === true ? { body: extractSignature(resolveBody(s), s.kind, s.filePath) } : {}),
       filePath: toDisplayPath(symbolDisplayRoot, s.filePath),
       // Only present when true, so a result set of live files stays byte-identical to what this command has always emitted and only the genuinely-gone rows grow a field.
       ...(fileIsGone(s.filePath) ? { deleted: true } : {}),

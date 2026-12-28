@@ -32,7 +32,7 @@ import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
 import { redactSecrets } from './secret_redact.js'
 import { fenceIfScanMatched } from './untrusted_fence.js'
 import { guardThenFence, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
-import { trimToBudget, capJsonRows, type JsonRowCapResult } from './overflow_guard.js'
+import { trimToBudget, capJsonRows, type JsonRowCapResult, type TrimResume } from './overflow_guard.js'
 import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
 import { expandGlobs } from './cli_diagnostics.js'
@@ -530,10 +530,10 @@ export function emitGuarded(text: string, command: string): void {
 }
 
 /** Text a read command prints, redacted and then capped: the secret pass runs first so the cap cannot cut a credential short of the length its pattern needs. Every text-mode read command prints through here, from the stored index body or a live disk slice alike. */
-export function guardText(text: string, command: string): string {
+export function guardText(text: string, command: string, resume?: TrimResume): string {
   const cfg = loadConfig()
   const redacted = redactReadText(text)
-  return cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command) : redacted
+  return cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command, resume !== undefined ? { resume } : {}) : redacted
 }
 
 /** Cap `text` and fence it under {@link UNTRUSTED_GITHUB_TAG}. A PR's title, description, review comments, and diff are all authorable by anyone who opened the PR or left the comment, so the fence follows that provenance and not the scan result. The scan still runs, purely to name matched pattern(s) in the notice and record the stat. Used by every printed `pr-slice` emit site, each of which has already redacted its text. The `--json` sites use {@link fenceGithubFieldIfMatched} instead -- see the note there. */

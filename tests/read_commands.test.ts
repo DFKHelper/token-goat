@@ -2751,7 +2751,8 @@ describe('read_commands', () => {
       mockReadSection.mockReturnValue({ content: 'x'.repeat(2000), heading: 'Install', lineStart: 1, lineEnd: 400 } as any)
       const { text: stdout } = runSection({ spec: 'README.md::Install' })
       expect(stdout).toContain('output capped at ~50 tokens')
-      expect(stdout).toContain("Request a narrower sub-heading, e.g. 'doc.md::Section#2'.")
+      expect(stdout).not.toContain('Section#2')
+      expect(stdout).toMatch(/Next lines: token-goat read "README\.md@\d+-\d+"|Narrow it with --grep PATTERN or --max-lines N\./)
       expect(stdout).not.toContain('x'.repeat(2000))
     })
 
@@ -7196,7 +7197,7 @@ describe('read_commands', () => {
       routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn' })
       expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD:./a.ts'], expect.anything())
-      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=20'], expect.anything())
+      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=21'], expect.anything())
     })
 
     it('appends an explicit ref as the starting point and respects a custom --max-count', () => {
@@ -7207,7 +7208,7 @@ describe('read_commands', () => {
       routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn', ref: 'HEAD~3', maxCount: 5 })
       expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD~3:./a.ts'], expect.anything())
-      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=5', 'HEAD~3'], expect.anything())
+      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=6', 'HEAD~3'], expect.anything())
     })
 
     it('reports a clean "no history" message (non-error) when git log has no output', () => {

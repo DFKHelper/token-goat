@@ -63,8 +63,21 @@ export function isCappedOutput(text: string): boolean {
   return text.includes(CAP_MARKER_PREFIX) || JSON_CUT_FLAG.test(text)
 }
 
+/** Where a cut text came from, so the cut note can name the lines it left out: the text is `headerLines` of header followed by source lines `firstLine` to `lastLine` one for one, and `command` builds the runnable read of a window. */
+export interface TrimResume {
+  headerLines: number
+  firstLine: number
+  lastLine: number
+  command: (start: number, end: number) => string
+}
+
+export interface TrimOptions {
+  reserveTokens?: number
+  resume?: TrimResume
+}
+
 /** Trim text to fit within a token budget, keeping leading lines. Preserves as many leading whole lines as fit within the budget, appending a marker line that explains the cap and suggests remediation. @param text The text to trim. @param budgetTokens The maximum allowed tokens. @param command Optional command label for tailored hint text. @param opts.reserveTokens Tokens of the budget a caller will spend around the result (a fence's tags and notice), kept out of both the entry check and the body; the marker still names `budgetTokens`. @returns Trimmed text with marker, or original text if within budget. */
-export function trimToBudget(text: string, budgetTokens: number, command?: string, opts: { reserveTokens?: number } = {}): string {
+export function trimToBudget(text: string, budgetTokens: number, command?: string, opts: TrimOptions = {}): string {
   const markerMarginTokens = 64
   const reserve = Math.max(0, opts.reserveTokens ?? 0)
 
@@ -105,7 +118,7 @@ export function trimToBudget(text: string, budgetTokens: number, command?: strin
   }
 
   const shown = kept.length
-  const hint = getHintFor(command)
+  const hint = getHintFor(command, opts.resume, shown)
   const marker = `${CAP_MARKER_PREFIX}${budgetTokens} tokens to protect context — showing ${shown} of ${totalLines} lines. ${hint}]`
 
   return kept.join('\n') + '\n' + forClient(marker)
@@ -134,13 +147,16 @@ export function capJsonRows<T>(items: readonly T[], budgetTokens: number): JsonR
 }
 
 /** Get a tailored remediation hint based on the originating command. */
-function getHintFor(command?: string): string {
+function getHintFor(command?: string, resume?: TrimResume, shown = 0): string {
   const cmd = (command || '').toLowerCase().trim()
+  if (cmd === 'heading' || cmd === 'section') {
+    // The window is as long as what was shown, so following the hint stays inside the same budget.
+    const start = resume !== undefined ? resume.firstLine + Math.max(0, shown - resume.headerLines) : 0
+    if (resume !== undefined && start <= resume.lastLine) return `Next lines: ${resume.command(start, Math.min(resume.lastLine, start + Math.max(1, shown - resume.headerLines) - 1))}`
+    return 'Narrow it with --grep PATTERN or --max-lines N.'
+  }
   if (cmd === 'symbol') {
     return "Request a specific method (file.py::Class.method) or use --json for structured access."
-  }
-  if (cmd === 'heading' || cmd === 'section') {
-    return "Request a narrower sub-heading, e.g. 'doc.md::Section#2'."
   }
   if (cmd === 'lines') {
     return "Request a smaller line range, e.g. 'file.py@100-150'."

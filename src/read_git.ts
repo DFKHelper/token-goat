@@ -31,6 +31,7 @@ import { walkProject } from './baseline.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { formatCommandError, formatGitFailure } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { forClient } from './mcp_client_text.js'
 import { couldNotReadError } from './could_not_read.js'
 
 export interface ConflictsCliOptions {
@@ -835,6 +836,21 @@ interface LogEntry {
 
 const DEFAULT_LOG_MAX_COUNT = 20
 
+/** A commit header line of `git log --pretty=medium --no-abbrev-commit`: at column 0 only for a header, since message lines are indented and diff lines start with a space, `+` or `-`. */
+const LOG_COMMIT_HEADER_RE = /^commit [0-9a-f]{40}/
+
+/** Drops the one extra commit `runLog` asked git for, so a history exactly `max` long is told apart from a longer one. */
+function dropExtraLogCommit(stdout: string, max: number): { stdout: string; more: boolean } {
+  const lines = stdout.split('\n')
+  let seen = 0
+  for (let i = 0; i < lines.length; i++) {
+    if (!LOG_COMMIT_HEADER_RE.test(lines[i]!)) continue
+    seen++
+    if (seen > max) return { stdout: lines.slice(0, i).join('\n'), more: true }
+  }
+  return { stdout, more: false }
+}
+
 function parseLogDashLOutput(stdout: string): LogEntry[] {
   const lines = stdout.split(/\r?\n/)
   const commitHeaderRe = /^commit ([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9a-f])/
@@ -924,6 +940,8 @@ export function runLog(opts: LogOptions): number {
   if (match === null) return 1
   const cwd = opts.projectRoot ?? process.cwd()
   const maxCount = opts.maxCount ?? DEFAULT_LOG_MAX_COUNT
+  // One more than the limit, so a longer history shows as longer; 0 stays 0 (git prints nothing then).
+  const askCount = maxCount > 0 ? maxCount + 1 : maxCount
 
   const fileScoped = isVirtualIndexedPath(match.filePath)
   let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
@@ -938,12 +956,12 @@ export function runLog(opts: LogOptions): number {
   // The commit list is parsed, so format.pretty, log.abbrevCommit and color.ui from the user's git config are overridden.
   const parsedForm = ['--pretty=medium', '--no-abbrev-commit', '--no-color']
   const logArgs = fileScoped
-    ? ['log', ...parsedForm, `--max-count=${maxCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
+    ? ['log', ...parsedForm, `--max-count=${askCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
     : [
         'log',
         ...parsedForm,
         `-L${span.lineStart},${span.lineEnd}:${match.filePath}`,
-        `--max-count=${maxCount}`,
+        `--max-count=${askCount}`,
         ...(opts.ref !== undefined ? [opts.ref] : []),
       ]
   let logResult
@@ -956,6 +974,9 @@ export function runLog(opts: LogOptions): number {
     emitErr(formatGitFailure('log', logResult.stderr))
     return 1
   }
+
+  const trimmed = maxCount > 0 ? dropExtraLogCommit(logResult.stdout, maxCount) : { stdout: logResult.stdout, more: false }
+  logResult = { ...logResult, stdout: trimmed.stdout }
 
   if (logResult.stdout.trim() === '') {
     if (opts.json === true) {
@@ -978,7 +999,7 @@ export function runLog(opts: LogOptions): number {
           lineStart: span.lineStart,
           lineEnd: span.lineEnd,
           commits: capped.items,
-          truncated: capped.truncated,
+          truncated: capped.truncated || trimmed.more,
           totalCount: capped.totalCount,
         }),
     )
@@ -987,6 +1008,8 @@ export function runLog(opts: LogOptions): number {
 
   const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), span.lineStart, span.lineEnd)}`
   const logNote = fileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'this history covers the whole file rather than this symbol alone')] : []
-  emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff'))
+  // After the guard, so the cap cannot trim off the line that says the list stops at the limit.
+  const moreNote = trimmed.more ? `\n\ntoken-goat: ${forClient(`showing the newest ${maxCount} commits; older history exists, rerun with --max-count ${maxCount * 2} or more to see it`)}` : ''
+  emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff') + moreNote)
   return 0
 }
