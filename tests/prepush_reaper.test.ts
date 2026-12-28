@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HARD_STOP_DEFAULT_S } from '../scripts/prepush-budget.mjs'
 import { queryProcessCommandLine } from '../src/resident_process.js'
-import { killAllIfCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
-import { pause, processesCarrying } from './helpers/process_listing.js'
+import { endRowProcesses, killAllIfCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { pause, processLinesCarrying, processesCarrying } from './helpers/process_listing.js'
 import { ownedListingCount, spawnSyncOwned } from './helpers/spawn_owned.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
 
@@ -99,8 +99,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
         // A tracked pid that has already exited needs no command-line query: on Windows each query starts PowerShell, and killing an exited pid is a no-op.
         for (const t of tracked) if (t.pid > 1 && alive(t.pid)) killIfCommandLine(t.pid, (c) => t.ours.test(c), { tree: true })
       } finally {
-        // A row that started a process ends every process carrying its tag, so an owner that died before it recorded a pid is still ended.
-        if (spawned) killAllIfCommandLine(processesCarrying(`300.${tag}`), (c) => c.includes(`300.${tag}`), { tree: true })
+        // A row that started a process ends the shells carrying its directory and then every process carrying its tag, reading both again until nothing is left, so an owner that died before it recorded a pid, or a shell that starts its tagged child late, is still ended.
+        if (spawned) endRowProcesses({ tagNeedle: `300.${tag}`, dirNeedle: path.basename(dir) })
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -1322,13 +1322,18 @@ afterAll(() => {
   } finally {
     if (canaryPid > 1) killIfCommandLine(canaryPid, (c) => c.includes(RUN_TAG), { tree: true })
   }
-  let left: number[] = []
+  let left: string[] = []
   for (let n = 0; n < 40; n++) {
-    left = processesCarrying(RUN_TAG)
+    left = processLinesCarrying(RUN_TAG)
     if (left.length === 0) break
     pause(250)
   }
-  expect(left, `processes started by this run are still running: ${left.join(', ')}`).toEqual([])
+  // The last three digits of the tag after the run tag are the row's number; each line is "pid command line", so the leftover is named with its row.
+  const named = left.map((line) => {
+    const row = new RegExp(`${RUN_TAG}(\\d{3})`).exec(line)
+    return `${row === null ? 'row unknown' : `row ${Number(row[1])}`}: ${line}`
+  })
+  expect(named, `processes started by this run are still running:\n${named.join('\n')}`).toEqual([])
 }, ROW_TIMEOUT_MS)
 
 // Ruling 47: with neither /proc nor ps no process identity can be proven, so the reaper refuses to start rather than signal an unidentified pid.

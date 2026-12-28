@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 
+import { processesCarrying } from './process_listing.js'
 import { type CommandLineQuery, commandLineOf, queryProcessCommandLine, terminateOwnedTree, terminateProcessTree } from '../../src/resident_process.js'
 
 /** The command line of a token-goat worker daemon: `node <launcher> --worker-daemon`, the flag as its own argument. Looser than isResidentOfInstall on purpose, so a daemon whose launcher is spelled another way (realpath, 8.3 name) is still found; no vitest worker or test child carries the flag. */
@@ -72,6 +73,44 @@ export function killAllIfCommandLine(pids: Iterable<number>, isOurs: (commandLin
     }
   }
   if (failure !== undefined) throw failure
+  return signalled
+}
+
+/** What endRowProcesses looks for: `tagNeedle` is the tag every process the row meant to leave carries in its command line, `dirNeedle` the name of the row's own temporary directory, which the shells that start those processes carry in their arguments. `afterRead` runs after each read of the tagged list, before it is signalled, and exists so a test can start a process at the moment a sweep is between its read and its signal. */
+export interface RowSweep {
+  tagNeedle: string
+  dirNeedle: string
+  maxPasses?: number
+  afterRead?: (pass: number) => void
+}
+
+/** Ends what one test row left running; returns how many processes it signalled. A shell the row started can still be alive here and start its tagged child after a single list was read (a bash fork that has not exec'd yet shows its parent's command line, and carries no tag either), so each pass ends the shells that carry the row directory first, then the tagged processes, and the next pass reads both lists again; it stops at the first pass that finds nothing, or after `maxPasses` (5 by default), and then throws if anything it was to end is still listed. A pid is signalled only while its command line, read right now, still carries the needle, so another row's or another run's process is never touched. */
+export function endRowProcesses(sweep: RowSweep): number {
+  const passes = sweep.maxPasses ?? 5
+  let signalled = 0
+  let failure: unknown
+  for (let pass = 0; pass < passes; pass++) {
+    const shells = processesCarrying(sweep.dirNeedle)
+    try {
+      signalled += killAllIfCommandLine(shells, (c) => c.includes(sweep.dirNeedle), { tree: true })
+    } catch (err) {
+      failure ??= err
+    }
+    const tagged = processesCarrying(sweep.tagNeedle)
+    sweep.afterRead?.(pass)
+    try {
+      signalled += killAllIfCommandLine(tagged, (c) => c.includes(sweep.tagNeedle), { tree: true })
+    } catch (err) {
+      failure ??= err
+    }
+    if (shells.length === 0 && tagged.length === 0) {
+      if (failure !== undefined) throw failure
+      return signalled
+    }
+  }
+  const left = [...processesCarrying(sweep.dirNeedle), ...processesCarrying(sweep.tagNeedle)]
+  if (failure !== undefined) throw failure
+  if (left.length > 0) throw new Error(`the row sweep left processes running after ${passes} passes: ${left.join(', ')}`)
   return signalled
 }
 
