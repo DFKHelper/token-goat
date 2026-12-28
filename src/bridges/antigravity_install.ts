@@ -240,12 +240,27 @@ function hookCommands(groups: unknown): string[] {
     .filter((command): command is string => typeof command === 'string')
 }
 
-/** Is an installed Antigravity integration incomplete (hook event or manifest missing), or does it name a Node binary or, on Windows, a shim that is gone? Read-only. */
+/** The Node and bundle paths a hook command or the Windows shim runs: the first two quoted words, unescaped the way each writer escaped them. Empty for the bare `token-goat` fallback and for a relative shim call. */
+function wiredRunPaths(text: string, fromShim: boolean): string[] {
+  const match = fromShim ? /^@"([^"]*)" "([^"]*)" hook /m.exec(text) : /^"((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)" hook /.exec(text)
+  if (match === null) return []
+  return [match[1] ?? '', match[2] ?? ''].map((word) => (fromShim ? word.replace(/%%/g, '%') : word.replace(/\\(.)/g, '$1')))
+}
+
+/** Does the integration run a Node binary or token-goat bundle that is no longer on disk? On Windows both are read out of the shim, since hooks.json names only the shim. */
+function wiredPathsGone(wired: Partial<Record<AntigravityHookEvent, unknown>> | undefined, shim: string | undefined): boolean {
+  const texts = process.platform === 'win32'
+    ? [wiredRunPaths(shim ?? '', true)]
+    : ANTIGRAVITY_HOOK_EVENTS.flatMap((event) => hookCommands(wired?.[event]).map((command) => wiredRunPaths(command, false)))
+  return texts.some((paths) => paths.some((file) => !fs.existsSync(file)))
+}
+
+/** Is an installed Antigravity integration incomplete (hook event or manifest missing), or does it name a Node binary, a bundle or, on Windows, a shim that is gone? Read-only. */
 export function isAntigravityRewriteDue(): boolean {
   if (!isAntigravityInstalled()) return false
   const wired = readJsonObject(antigravityHooksPath(), 'plugin hooks file')?.[HOOK_NAME] as Partial<Record<AntigravityHookEvent, unknown>> | undefined
   const complete = ANTIGRAVITY_HOOK_EVENTS.every((event) => Array.isArray(wired?.[event]))
-  const nodeGone = ANTIGRAVITY_HOOK_EVENTS.some((event) => hookCommands(wired?.[event]).some(isAntigravityNodeMissing))
-  const shimGone = process.platform === 'win32' && readShim() === undefined
-  return !complete || nodeGone || shimGone || readJsonObject(pluginManifestPath(), 'plugin manifest') === undefined
+  const shim = readShim()
+  const shimGone = process.platform === 'win32' && shim === undefined
+  return !complete || wiredPathsGone(wired, shim) || shimGone || readJsonObject(pluginManifestPath(), 'plugin manifest') === undefined
 }
