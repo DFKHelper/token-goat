@@ -26,6 +26,17 @@ describe('per-family truncation keeps the part that carries the answer', () => {
     expect([...keptWeb]).toEqual([...keptWeb].sort())
   })
 
+  it('returns the table whole, with no note, when every row is kept for a not-ready status', () => {
+    // HAND-DERIVED: 15 not-ready rows against a budget of 10 are all kept (the unhealthy floor is higher than the budget), so no row is left out and a note counting "0 more rows" would be false.
+    const header = 'NAME                        READY   STATUS      RESTARTS   AGE'
+    const rows = Array.from({ length: 15 }, (_, i) => `job-${String(i).padStart(2, '0')}-abcde        0/1     CrashLoopBackOff   9          6m`)
+    const table = [header, ...rows].join('\n')
+    const out = truncateTableRows(table, 10, 'use -l to select')
+    expect(out).toBe(table)
+    expect(out).not.toContain('more row')
+    expect(out).not.toContain('token-goat')
+  })
+
   it('says nothing about anomalies when every row is healthy, so the note does not cry wolf', () => {
     const header = 'NAME   READY   STATUS    RESTARTS   AGE'
     const rows = Array.from({ length: 40 }, (_, i) => `web-${i}   1/1     Running   0          4d`)

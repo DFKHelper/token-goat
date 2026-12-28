@@ -427,10 +427,12 @@ describe('GrepFilter over-long line clipping', () => {
     expect(out).toBe(`${raw.slice(0, 1000)}  … [${raw.length - 1000} chars elided]`)
   })
 
-  it('leaves the line whole when the match cannot be located (case-folded search)', () => {
-    // -i means the literal pattern need not appear verbatim on the line, so there is no position to centre on.
+  it('centres the clip on the hit of a case-folded search, found by ignoring case', () => {
+    // Changed with the fix that keeps the hit of a long row in view: this once pinned the row whole, because -i left no position to centre on; the hit is now found case-insensitively.
     const out = compress(f, GREP_LONG_CAPTURE, ['grep', '-rni', LATE_PATTERN.toUpperCase(), 'src/tool_filters/'])
-    expect(out).toBe(GREP_LONG_CAPTURE.trimEnd())
+    expect(out).toContain(LATE_PATTERN)
+    expect(out).toContain('chars elided')
+    expect(out.length).toBeLessThan(GREP_LONG_CAPTURE.length)
   })
 
   it('leaves the line whole for a regex pattern it cannot cheaply re-evaluate', () => {
@@ -534,6 +536,75 @@ describe('GrepFilter names only files a search really hit', () => {
     const out = compress(f, bare(40), ['grep', '-n', '-m', '50', 'alpha', 'notes.txt'])
     expect(out).toContain('  notes.txt: 40 matches')
     expect(out).not.toContain('  alpha: ')
+  })
+})
+
+// The tests above call compress; this one goes through apply, which is what ships and which cuts every line to its first 1000 chars after compress returns. PROVENANCE: HAND-DERIVED rows (a `path:lineno:` prefix, filler, one hit at a column the test sets); the row shape is the one the CAPTURE rows above show.
+describe('GrepFilter keeps the hit of a long row in view through apply', () => {
+  const f = new GrepFilter()
+  const pre = 'src/a.ts:12:'
+  const rowAt = (col: number, hit: string, total: number): string =>
+    pre + 'x'.repeat(col - pre.length) + hit + 'y'.repeat(total - col - hit.length)
+  const run = (row: string, argv: string[]): string => f.apply(row, '', 0, argv).text
+
+  it('two alternatives, hit at column 1500', () => {
+    const out = run(rowAt(1500, 'needle_two', 3000), ['grep', '-nE', 'needle_one|needle_two', 'src/a.ts'])
+    expect(out).toContain('needle_two')
+    expect(out).toContain(pre)
+    expect(out).toContain('chars elided')
+  })
+
+  it('a basic-regex alternation written with a backslash bar finds either side', () => {
+    const out = run(rowAt(1500, 'needle_one', 3000), ['grep', '-n', 'needle_one\\|needle_two', 'src/a.ts'])
+    expect(out).toContain('needle_one')
+  })
+
+  it('-i finds the hit in another case', () => {
+    const out = run(rowAt(1500, 'needle_two', 3000), ['grep', '-ni', 'NEEDLE_TWO', 'src/a.ts'])
+    expect(out).toContain('needle_two')
+  })
+
+  it('each -e pattern is a hit', () => {
+    const out = run(rowAt(1500, 'needle_two', 3000), ['rg', '-n', '-e', 'needle_one', '-e', 'needle_two', 'src/a.ts'])
+    expect(out).toContain('needle_two')
+  })
+
+  it('smart case ignores case for an all-lowercase pattern', () => {
+    const out = run(rowAt(1500, 'Needle_Two', 3000), ['rg', '-S', 'needle_two', 'src/a.ts'])
+    expect(out).toContain('Needle_Two')
+    expect(out).toContain('chars elided')
+  })
+
+  it('smart case with a capital in the pattern is an exact search', () => {
+    const out = run(rowAt(1500, 'Needle_Two', 3000), ['rg', '-S', 'Needle_Two', 'src/a.ts'])
+    expect(out).toContain('Needle_Two')
+    expect(out).toContain('chars elided')
+  })
+
+  it('a hit that cannot be located keeps the 4000-char limit, not the general 1000', () => {
+    const row = rowAt(1500, 'needle_two', 3000)
+    const out = run(row, ['grep', '-n', 'nee+dle_two', 'src/a.ts'])
+    expect(out).toContain('needle_two')
+    expect(out).toBe(row)
+  })
+
+  it('a row of 5000 characters whose hit stands at column 20 stays short', () => {
+    const out = run(rowAt(20, 'needle_one', 5000), ['grep', '-n', 'needle_one', 'src/a.ts'])
+    expect(out).toContain('needle_one')
+    expect(out.length).toBeLessThan(1100)
+  })
+
+  it('a row of 5000 characters with an alternation hit at column 20 is as short as a literal one', () => {
+    const out = run(rowAt(20, 'needle_two', 5000), ['grep', '-nE', 'needle_one|needle_two', 'src/a.ts'])
+    expect(out).toContain('needle_two')
+    expect(out.length).toBeLessThan(1100)
+  })
+
+  it('the first hits of a long search keep the hit in view too', () => {
+    const rows = Array.from({ length: 40 }, (_, i) => `src/f${i}.ts:3:${'x'.repeat(1500)}needle_two${'y'.repeat(1500)}`).join('\n')
+    const out = run(rows, ['grep', '-rnE', 'needle_one|needle_two', 'src/'])
+    expect(out).toContain('grep: 40 matches across 40 files')
+    expect(out).toContain('needle_two')
   })
 })
 

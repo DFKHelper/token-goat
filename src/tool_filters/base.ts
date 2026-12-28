@@ -183,6 +183,11 @@ export abstract class ToolFilter {
     return squeezeBlankLines(kept.join('\n'))
   }
 
+  /** Longest line step 7.5 lets through before it cuts the middle out. A filter whose lines are search rows overrides this, because a cut that does not know where the hit is can remove it. */
+  protected longLineCap(_argv: string[]): number {
+    return LONG_LINE_MAX_CHARS
+  }
+
   /** True when this invocation's stdout is a JSON document the filter parses whole. Default false; only a filter whose tool can print that document on one line over the clip width (compact JSON on a non-TTY pipe) opts in, because the clip stays on for every other filter. */
   protected consumesWholeJson(_argv: string[]): boolean {
     return false
@@ -300,7 +305,7 @@ export abstract class ToolFilter {
     }
 
     // Step 7.5: per-line cap. Step 8 below counts lines and step 9 measures the whole body, so a single enormous line passed both and shipped at full length: the grep filter grew its own centred clip for exactly that reason, and every other filter still had nothing. Applied here, once, for all of them rather than per filter. Idempotent, so grep's already-clipped lines are left as they are.
-    body = capLongLines(body.split('\n'), LONG_LINE_MAX_CHARS).join('\n')
+    body = capLongLines(body.split('\n'), this.longLineCap(argv)).join('\n')
     // Step 8: line cap (error-preserving).
     const lines = body.split('\n')
     if (lines.length > maxLines) body = truncateMiddleSmart(lines, maxLines).join('\n')

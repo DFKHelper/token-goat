@@ -4,7 +4,7 @@
 //
 // Ported faithfully from the Python `bash_compress.py` foundation so the per-tool filters that depend on these primitives compress identically.
 
-import { countNoun } from '../util.js'
+import { countNoun, escapeRegExp } from '../util.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -643,6 +643,7 @@ function cutTableBlock(text: string, maxRows: number, hint: string): string {
   for (let i = 0; i < rows.length && wanted.size < maxRows; i++) wanted.add(i)
   const kept = [...wanted].sort((a, b) => a - b)
   const elided = rows.length - kept.length
+  if (elided === 0) return text
   const unhealthyNote = totalAnomalies > anomalies
     ? `${countNoun(totalAnomalies, 'row')} not ready, ${anomalies} of them kept for a not-ready status`
     : `${countNoun(anomalies, 'row')} kept for a not-ready status`
@@ -1169,6 +1170,93 @@ export function splitGrepArgs(rest: string[], isRg: boolean): { operands: string
   return { operands, paths, patternByFlag }
 }
 
+const _GREP_HIT_BAIL_SHORT = new Set(['f', 'v', 'z', 'U'])
+const _GREP_HIT_BAIL_LONG = new Set(['--file', '--invert-match', '--null-data', '--multiline'])
+const _GREP_EXTENDED_STEMS = new Set(['rg', 'ag', 'ack', 'ug', 'egrep'])
+
+/** Build a matcher for the places a search can hit, for the argv shapes {@link grepLiteralPattern} gives up on: several alternatives (`a|b` in extended mode, `a\|b` in basic mode, repeated `-e`), and a case-folded search (`-i`, `-y`, or `-S` with an all-lowercase pattern). Each alternative must itself be a plain string of 3 or more chars; any regex syntax inside one, or a flag that changes what a hit is (`-f`, `-v`, `-z`, `-U`), gives null, so a caller leaves the line alone rather than centre a cut on a guess. */
+export function grepHitMatcher(argv: string[]): RegExp | null {
+  if (!argv.length) return null
+  const stem = pathStem(argv[0] ?? '').toLowerCase()
+  let rest = argv.slice(1)
+  let isRg = stem === 'rg'
+  let extended = _GREP_EXTENDED_STEMS.has(stem)
+  if (stem === 'git') {
+    const gi = rest.indexOf('grep')
+    if (gi < 0) return null
+    rest = rest.slice(gi + 1)
+    isRg = false
+  }
+  let fixed = false
+  let ignoreCase = false
+  let smartCase = false
+  let endOfFlags = false
+  const patterns: string[] = []
+  let operand: string | null = null
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!
+    if (!endOfFlags && tok === '--') {
+      endOfFlags = true
+      continue
+    }
+    if (!endOfFlags && tok.startsWith('--')) {
+      const eq = tok.indexOf('=')
+      const name = eq >= 0 ? tok.slice(0, eq) : tok
+      if (_GREP_HIT_BAIL_LONG.has(name)) return null
+      if (name === '--regexp') {
+        const v = eq >= 0 ? tok.slice(eq + 1) : rest[++i]
+        if (v === undefined) return null
+        patterns.push(v)
+      } else if (name === '--fixed-strings') fixed = true
+      else if (name === '--ignore-case') ignoreCase = true
+      else if (name === '--smart-case') smartCase = true
+      else if (name === '--extended-regexp' || name === '--perl-regexp') extended = true
+      else if (eq < 0 && _GREP_VALUE_LONG.has(name)) i++
+      continue
+    }
+    if (!endOfFlags && tok.length > 1 && tok.startsWith('-')) {
+      const letters = tok.slice(1)
+      for (let k = 0; k < letters.length; k++) {
+        const ch = letters[k]!
+        if (_GREP_HIT_BAIL_SHORT.has(ch)) return null
+        if (ch === 'e') {
+          const v = k < letters.length - 1 ? letters.slice(k + 1) : rest[++i]
+          if (v === undefined) return null
+          patterns.push(v)
+          break
+        }
+        if (ch === 'F') fixed = true
+        else if (ch === 'i' || ch === 'y') ignoreCase = true
+        else if (ch === 'S') smartCase = true
+        else if ((ch === 'E' && !isRg) || ch === 'P') extended = true
+        if (_GREP_VALUE_SHORT.has(ch) || (isRg && _GREP_RG_VALUE_SHORT.has(ch))) {
+          if (k === letters.length - 1) i++
+          break
+        }
+      }
+      continue
+    }
+    operand = tok
+    break
+  }
+  if (!patterns.length) {
+    if (operand === null) return null
+    patterns.push(operand)
+  }
+  const words: string[] = []
+  for (const p of patterns) {
+    if (p.includes('\n')) return null
+    const parts = fixed ? [p] : p.split(extended ? '|' : '\\|')
+    for (const part of parts) {
+      if (part.length < 3) return null
+      if (!fixed && _GREP_REGEX_META_RE.test(part)) return null
+      words.push(part)
+    }
+  }
+  const fold = ignoreCase || (smartCase && !words.some((w) => w !== w.toLowerCase()))
+  return new RegExp(words.map(escapeRegExp).join('|'), fold ? 'gi' : 'g')
+}
+
 // Back off one UTF-16 code unit when `idx` would split a surrogate pair, so a cut never leaves a lone surrogate that serialises as U+FFFD.
 function _safeCut(line: string, idx: number): number {
   if (idx <= 0 || idx >= line.length) return idx
@@ -1185,23 +1273,31 @@ export function clipPlainLine(line: string, maxChars = GREP_MAX_LINE_CHARS): str
 }
 
 /** Clip one over-long grep result line to a window centred on `pattern`, keeping the `path:lineno:` prefix and marking every elided run with its char count. Returns the line untouched when the match cannot be located, when the window would be too small to be useful, or when the markers would cost more than they remove. */
-export function clipLongMatchLine(line: string, pattern: string, maxChars = GREP_MAX_LINE_CHARS): string {
+export function clipLongMatchLine(line: string, pattern: string | RegExp, maxChars = GREP_MAX_LINE_CHARS): string {
   if (line.length <= maxChars) return line
   const pm = _GREP_LINE_PREFIX_RE.exec(line)
   const prefixEnd = pm && pm[0].length <= _GREP_PREFIX_BUDGET ? pm[0].length : 0
-  let idx = line.indexOf(pattern, prefixEnd)
-  if (idx < 0) idx = line.indexOf(pattern)
+  const find = (from: number): { idx: number; len: number } => {
+    if (typeof pattern === 'string') return { idx: line.indexOf(pattern, from), len: pattern.length }
+    pattern.lastIndex = from
+    const m = pattern.exec(line)
+    return m ? { idx: m.index, len: m[0].length } : { idx: -1, len: 0 }
+  }
+  let hit = find(prefixEnd)
+  if (hit.idx < 0) hit = find(0)
+  const idx = hit.idx
+  const hitLen = hit.len
   // Match not locatable on this line: leave it whole rather than trim blind. A clip that drops the answer spends the bytes and destroys the result.
   if (idx < 0) return line
-  const matchEnd = idx + pattern.length
+  const matchEnd = idx + hitLen
   let clipped: string
   if (matchEnd <= maxChars) {
     const cut = _safeCut(line, maxChars)
     clipped = `${line.slice(0, cut)}  … [${line.length - cut} chars elided]`
   } else {
     const budget = maxChars - prefixEnd
-    if (budget < pattern.length + 40) return line
-    let start = Math.max(prefixEnd, idx - Math.floor((budget - pattern.length) / 2))
+    if (budget < hitLen + 40) return line
+    let start = Math.max(prefixEnd, idx - Math.floor((budget - hitLen) / 2))
     let stop = start + budget
     if (stop > line.length) {
       stop = line.length
@@ -1226,7 +1322,7 @@ export function clipLongMatchLine(line: string, pattern: string, maxChars = GREP
 /** Apply {@link clipLongMatchLine} to every line of grep/rg output, using the literal pattern recovered from `argv`. Returns `text` by identity when nothing was clipped. */
 export function clipGrepLines(text: string, argv: string[], maxChars = GREP_MAX_LINE_CHARS): string {
   if (text.length <= maxChars) return text
-  const pattern = grepLiteralPattern(argv)
+  const pattern = grepLiteralPattern(argv) ?? grepHitMatcher(argv)
   if (pattern === null) return text
   let changed = false
   const out = text.split('\n').map((line) => {

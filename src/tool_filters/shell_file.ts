@@ -18,6 +18,7 @@ import {
   clipGrepLines,
   clipPlainLine,
   capLongLines,
+  INPUT_MAX_LINE_CHARS,
 } from './helpers.js'
 import { stripAnsiEscapes } from '../render/ansi.js'
 
@@ -134,6 +135,11 @@ export class GrepFilter extends ToolFilter {
   readonly name = 'grep'
   override readonly binaries = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'ack-grep', 'ug', 'ugrep', 'ast-grep'])
 
+  // A search row whose hit could not be found keeps the input width (4000), because a blind cut at the general 1000 can remove the hit; a row whose hit is found was already clipped around it.
+  protected override longLineCap(_argv: string[]): number {
+    return INPUT_MAX_LINE_CHARS
+  }
+
   override matches(argv: string[]): boolean {
     if (!argv.length) return false
     const stem = pathStem(argv[0] ?? '').toLowerCase()
@@ -248,6 +254,11 @@ const _RG_GROUP_THRESHOLD = 10
 export class RgFilter extends ToolFilter {
   readonly name = 'rg'
   override readonly binaries = new Set(['rg', 'grep', 'ug', 'ugrep'])
+
+  // Same reason as GrepFilter: a row whose hit was not found keeps up to 4000 chars rather than being cut blind at 1000.
+  protected override longLineCap(_argv: string[]): number {
+    return INPUT_MAX_LINE_CHARS
+  }
 
   private static readonly _SEP = '--'
   // The path prefix is optional because ripgrep only prints one when the search covers more than one file: `rg -n -C2 pat one.ts` emits `12-text` and `14:text`, not `one.ts-12-text` and `one.ts:14:text`. Requiring the prefix meant neither regex matched anything on a single-file search -- the ordinary shape of the command -- so no context line was ever suppressed there, and the only thing removed was the cosmetic `--` separator, under a note announcing a compression that had not happened.
