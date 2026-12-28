@@ -551,6 +551,39 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     }
   })
 
+  // Provenance: CAPTURE, the full-suite run S/suiteB2.txt lines 12456 to 12521, where the reap shell itself was ended by SIGHUP on its step owned-scan and gave up with the owned process alive; the sender was not found, so this row sends the signal from inside the reap, the one place that needs no sender: a hangup at the named step, then a hangup at the kill, and a SIGKILL that no ignore can refuse and that must still be named.
+  it.skipIf(process.platform === 'darwin').each([
+    ['a hangup during owned-scan', 'tg_at owned-scan', 'tg_at owned-scan; kill -HUP "$TG_REAP_PID"'],
+    ['a hangup at the kill', '[ -z "$tg_all" ] || { kill -KILL', '[ -z "$tg_all" ] || { kill -HUP "$TG_REAP_PID"; kill -KILL'],
+  ])('ends an owned process and reports no failure when the reap shell gets %s', async (_name, from, to) => {
+    expect(REAP_SCRIPT.includes(from), 'the reap script no longer has the line this row hooks').toBe(true)
+    const hupScript = `TG_REAP_PID=$$\n${REAP_SCRIPT.replace(from, () => to)}`
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const owned = spawn(sh, ['-c', 'echo $$; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, [OWNER_VAR]: token } })
+    try {
+      const pid = await new Promise<string>((resolve, reject) => {
+        owned.once('error', reject)
+        owned.stdout.once('data', (chunk: Buffer) => { resolve(chunk.toString().trim()) })
+      })
+      expect(pid, 'the owned child printed no pid').toMatch(/^[1-9]\d*$/)
+      const failure = reapOwned(sh, token, hupScript)
+      expect(failure, 'the reap gave up because its shell was sent SIGHUP').toBeNull()
+      expect(probeAlive(sh, `${SH_LIVE}; tg_live ${pid}`), 'the owned child is still running after the reap that returned clean').toBe(false)
+    } finally {
+      if (owned.exitCode === null && owned.signalCode === null) owned.kill()
+      reapOwned(sh, token)
+    }
+  })
+
+  // Provenance: HAND-DERIVED, the reap's step file and the signal name are what reapOwned reports for a shell ended from outside; SIGKILL cannot be ignored, so this row stays true after the reap ignores SIGHUP.
+  it('still names the signal and the step when the reap shell is ended by SIGKILL', () => {
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const hupScript = `TG_REAP_PID=$$\n${REAP_SCRIPT.replace('tg_at owned-scan', () => 'tg_at owned-scan; kill -KILL "$TG_REAP_PID"')}`
+    const failure = reapOwned(sh, token, hupScript)
+    expect(failure, 'a reap ended by SIGKILL was read as clean').toMatch(/SIGKILL/)
+    expect(failure, 'the step the reap was on was not named').toContain('owned-scan')
+  })
+
   // Provenance: CAPTURE, the w143 unit-2 run in S/w143_unit2.out, where a reap whose shell was ended by SIGHUP reported `exit status 256`: MSYS reports a signal N to a native parent as N*256 and never as a signal name, so the failure text named no signal. This row makes the reap shell signal itself with SIGHUP and asserts the failure names it.
   it('names SIGHUP when the reap shell is ended by it, instead of reporting a status of 256', () => {
     const token = `${process.pid}-${randomBytes(8).toString('hex')}`
