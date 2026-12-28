@@ -3,8 +3,9 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { invalidateConfigCache } from '../src/config.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
@@ -87,6 +88,19 @@ const copilotEditFailure = (sid: string, file: string, error: string): HookEvent
 
 /** A project whose file was shown to the model only by commands: sed lines 1-40, then a cat, and five other files after it so the file is outside the recent-read protection window. */
 async function bookedByCommands(file: string, root: string, body: string, sid: string, withRange: boolean): Promise<void> {
+  // Compression is off so the cat arrives whole: a large Markdown cat is otherwise folded to its heading tree and no longer books the file as read (c2a84ecac), which is a different case from the one pinned here.
+  if (!file.endsWith('.md')) return bookCommands(file, root, body, sid, withRange)
+  vi.stubEnv('TOKEN_GOAT_BASH_COMPRESS', '0')
+  invalidateConfigCache()
+  try {
+    await bookCommands(file, root, body, sid, withRange)
+  } finally {
+    vi.unstubAllEnvs()
+    invalidateConfigCache()
+  }
+}
+
+async function bookCommands(file: string, root: string, body: string, sid: string, withRange: boolean): Promise<void> {
   if (withRange) await runBash(sid, root, `sed -n '1,40p' ${file}`, body.split('\n').slice(0, 40).join('\n'))
   else await runBash(sid, root, `cat ${file}`, body)
   for (let i = 0; i < 5; i++) {
@@ -167,7 +181,14 @@ describe('Claude Code: what a refused Edit does not forget', () => {
     fs.writeFileSync(second, MD)
     const sid = newSession()
     await bookedByCommands(first, root, MD, sid, false)
-    await runBash(sid, root, `cat ${second}`, MD)
+    vi.stubEnv('TOKEN_GOAT_BASH_COMPRESS', '0')
+    invalidateConfigCache()
+    try {
+      await runBash(sid, root, `cat ${second}`, MD)
+    } finally {
+      vi.unstubAllEnvs()
+      invalidateConfigCache()
+    }
     await asHook(sid, () => postToolUseFailureWithExtras(claudeEditFailure(sid, first, NEVER_READ)))
     expect((await asHook(sid, () => preReadHandler(claudeRead(sid, second, [1, 40])))).hookType).toBe('deny')
   })

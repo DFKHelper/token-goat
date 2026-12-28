@@ -182,8 +182,8 @@ describe('Copilot CLI hooks folder holds no hook config but token-goat.json', ()
     const env = { ...pointerOnlyEnv(), TOKEN_GOAT_PROTECT_RECENT_READS: '0' }
     const first = await runNodeAsync({ args: [copilotCliScriptPath(), 'preToolUse'], cwd, stdin, env })
     expect(first.status, first.stderr).toBe(0)
-    // A refusal rests on a read the host confirmed with its post event.
-    const postStdin = JSON.stringify({ sessionId: 's-copilot-pointer-bundle', cwd, toolName: 'view', toolArgs: { path: file } })
+    // A refusal rests on a read the host confirmed with its post event. FORMAT-DERIVED: Copilot CLI's post event carries toolResult {resultType, textResultForLlm}, as src/bridges/copilot_cli.ts reads it; a post with no text delivered nothing, so it books nothing (35406e593).
+    const postStdin = JSON.stringify({ sessionId: 's-copilot-pointer-bundle', cwd, toolName: 'view', toolArgs: { path: file }, toolResult: { resultType: 'success', textResultForLlm: fs.readFileSync(file, 'utf8') } })
     const delivered = await runNodeAsync({ args: [copilotCliScriptPath(), 'postToolUse'], cwd, stdin: postStdin, env })
     expect(delivered.status, delivered.stderr).toBe(0)
     // The first read is recorded; the second answer is the bundle's deny, never fail-open's {}.
