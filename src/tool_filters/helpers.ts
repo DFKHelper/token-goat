@@ -587,22 +587,54 @@ export function headTailCompress(lines: string[], head: number, tail: number, no
 
 /** Truncate a `--output table`/`kubectl get`-shaped result (header + N rows) to its first `maxRows` non-empty lines, appending an elision marker whose `hint` names the tool-specific flag(s) that actually narrow the row count. Shared by cloud_providers.ts's AWS table truncation and containers.ts's kubectl table truncation, which each used to carry their own copy of this exact loop -- one of those copies once carried a hint borrowed verbatim from the other tool (kubectl's `--selector`/`-l` shown to AWS CLI users, who have no such flag), with nothing structural preventing a hint from drifting onto the wrong tool's copy again. One shared implementation with a required, per-call-site `hint` argument makes that mismatch impossible to reintroduce silently. */
 export function truncateTableRows(text: string, maxRows: number, hint: string): string {
+  // A listing of several resource kinds (`kubectl get pods,deployments`) is several tables split by blank lines, each with its own header; cutting them as one table would count the second header as a row and miss its READY column.
+  const blocks: string[][] = []
+  let current: string[] = []
+  for (const line of text.split('\n')) {
+    if (line.trim()) current.push(line)
+    else if (current.length) { blocks.push(current); current = [] }
+  }
+  if (current.length) blocks.push(current)
+  if (blocks.length <= 1) return cutTableBlock(text, maxRows, hint)
+  const cut = blocks.map((b) => cutTableBlock(b.join('\n'), maxRows, hint))
+  return cut.some((c, i) => c !== blocks[i]!.join('\n')) ? cut.join('\n\n') : text
+}
+
+/** Never fewer than this many unhealthy rows are shown, whatever the row budget, so a broken rollout is listed whole. */
+const MIN_UNHEALTHY_ROWS_SHOWN = 30
+
+/** True when the row's READY cell reads `a/b` with a < b and the row does not say Completed. Only the column the header names READY is read, so a `0/1` under COMPLETIONS or any other header stays a plain row. */
+function notReadyByReadyColumn(row: string, readyIdx: number): boolean {
+  if (readyIdx < 0) return false
+  const m = /^(\d+)\/(\d+)$/.exec(row.trim().split(/\s+/)[readyIdx] ?? '')
+  if (!m || Number(m[1]) >= Number(m[2])) return false
+  return !/\bCompleted\b/.test(row)
+}
+
+function cutTableBlock(text: string, maxRows: number, hint: string): string {
   const lines = text.split('\n')
   const nonEmpty = lines.filter((l) => l.trim())
   if (nonEmpty.length <= maxRows + 1) return text
   const header = nonEmpty[0] as string
   const rows = nonEmpty.slice(1)
+  const readyIdx = header.trim().split(/\s+/).indexOf('READY')
+  const isAnomaly = (row: string): boolean => TABLE_ROW_ANOMALY_RE.test(row) || notReadyByReadyColumn(row, readyIdx)
+  const totalAnomalies = rows.filter(isAnomaly).length
+  const anomalyCap = Math.max(maxRows, MIN_UNHEALTHY_ROWS_SHOWN)
   // Position is not what makes a row worth keeping. Nobody runs `kubectl get pods` or `aws ... --output table` to read the first ten rows: they run it to find the one that is not healthy, and which line that is depends on the order the API happened to return, not on anything the reader chose. Keeping the head alone therefore dropped the answer whenever the unhealthy resource sorted past the budget. Rows carrying a not-healthy signal are taken first, the remainder is filled from the top, and the survivors are re-emitted in their original order so the table still reads as a table.
   const wanted = new Set<number>()
-  for (let i = 0; i < rows.length && wanted.size < maxRows; i++) {
-    if (TABLE_ROW_ANOMALY_RE.test(rows[i] as string)) wanted.add(i)
+  for (let i = 0; i < rows.length && wanted.size < anomalyCap; i++) {
+    if (isAnomaly(rows[i] as string)) wanted.add(i)
   }
   const anomalies = wanted.size
   for (let i = 0; i < rows.length && wanted.size < maxRows; i++) wanted.add(i)
   const kept = [...wanted].sort((a, b) => a - b)
   const elided = rows.length - kept.length
+  const unhealthyNote = totalAnomalies > anomalies
+    ? `${countNoun(totalAnomalies, 'row')} not ready, ${anomalies} of them kept for a not-ready status`
+    : `${countNoun(anomalies, 'row')} kept for a not-ready status`
   const note = anomalies
-    ? `[token-goat: ${countNoun(elided, 'more row')}; ${countNoun(anomalies, 'row')} kept for a not-ready status, the rest from the top; ${hint}]`
+    ? `[token-goat: ${countNoun(elided, 'more row')}; ${unhealthyNote}, the rest from the top; ${hint}]`
     : `[token-goat: ${countNoun(elided, 'more row')}; ${hint}]`
   return `${[header, ...kept.map((i) => rows[i] as string)].join('\n')}\n${note}`
 }

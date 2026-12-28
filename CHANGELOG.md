@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A `kubectl get` listing now keeps a row whose READY column shows fewer ready containers than wanted (for example `0/1` while the status reads Running), unless the row says Completed, and cuts each table of a multi-table listing with its own header; the note counts every not-ready row, at least 30 of them are shown, and a ratio in any other column (such as COMPLETIONS) is still not read as unhealthy.
 - `install` and the hook repair commands now read their own bundle through the same link-following lookup as every installer, so the check that refuses a git checkout as the hook entry names the real file when token-goat is started through a linked folder; a checkout run in place is still refused unless `--dev` is given, and a new guard test fails when any other source file reads `process.argv[1]` outside a short list with a reason each.
 
 - A background agent's report (a prompt that opens with `<task-notification>`) now brings the parked warning about that agent on that prompt, where it waited for the next typed prompt.
