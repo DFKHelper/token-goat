@@ -698,12 +698,13 @@ export function extractTsJsSymbols(root: TsNode, filePath: string, lines: readon
     const isAnonymousFn = node.type === 'function_expression' || node.type === 'arrow_function'
     const isTransparentWrapper = !insideFunction && isAnonymousFn && (isIifeCallee(node) || isModuleWrapperCallback(node))
     const childInside = insideFunction || (TSJS_FN_SCOPE_TYPES.has(node.type) && !isTransparentWrapper)
-    for (const child of node.namedChildren) {
-      visit(child, childInside)
-    }
+    const children = node.namedChildren
+    for (let i = children.length - 1; i >= 0; i--) pending.push({ node: children[i]!, insideFunction: childInside })
   }
 
-  visit(root, false)
+  // An explicit list of nodes, not recursion: a deep expression (thousands of joined strings) would overflow the call stack. Children go on in reverse so they come off in source order, the same pre-order the recursive walk had.
+  const pending: Array<{ node: TsNode; insideFunction: boolean }> = [{ node: root, insideFunction: false }]
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) visit(item.node, item.insideFunction)
   return out
 }
 
