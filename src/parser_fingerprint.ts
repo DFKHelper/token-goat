@@ -10,7 +10,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['apache', '07e67160a87844f1'],
   ['apex', 'accd220dd594d059'],
   ['asm', 'bfe1bdba122baf01'],
-  ['bash', '923bb0effea5433f'],
+  ['bash', 'b29676d501ab449d'],
   ['batch', 'f647c2162f2bb681'],
   ['caddy', '74ef0458e684af9f'],
   ['clojure', 'fa7acf4dade2ff57'],
