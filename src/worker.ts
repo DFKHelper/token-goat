@@ -369,6 +369,9 @@ function isIndexLockFailure(result: unknown): result is IndexLockFailure {
 /** Chains concurrent {@link indexFileEmbeddings} calls for the same file so they resolve in submission order rather than completion order. makeIndexer's default callback fires embedding off without awaiting it (see its doc comment -- the drain loop must return instantly), so two drains of a rapidly re-edited file can spawn two concurrent `indexFileEmbeddings` promises for the same path. Without serialization, if the OLDER call (started first, with now-stale content) happens to finish AFTER the newer one, its stale chunks/vectors silently overwrite the fresher ones -- a last-writer-wins bug that nothing self-corrects until the next edit touches the file again. Keyed by the case-folded path (matching {@link foldPath}'s convention used everywhere else in this file for path identity) so same-file concurrency is serialized while different files still embed in parallel. Cleared once a chain settles and nothing newer has been chained onto it, so this map does not grow unbounded over a long-lived daemon's lifetime. */
 const inFlightEmbeddings = new Map<string, Promise<unknown>>()
 
+/** The newest request on each {@link inFlightEmbeddings} chain, with the content sha and database it was made for, so a request that repeats it returns its promise instead of chaining a second model run of the same bytes. Removed with the chain's tail, on success and on failure alike. */
+const inFlightEmbedTails = new Map<string, { sha: string; dbPath: string; promise: Promise<unknown> }>()
+
 /** Resolve once every embedding call currently tracked in {@link inFlightEmbeddings} has settled -- including one still waiting on the global concurrency slot (see {@link embedFileSerialized}), since a slot's entry is added to the map at dispatch time regardless of whether it started immediately or was queued behind the cap. makeIndexer fires embedding fire-and-forget by design (the drain loop must return instantly -- see its doc comment), so a caller that needs embeddings to have actually completed before proceeding (e.g. a test asserting on embed_sha, or one that closes the index DB right after draining and would otherwise race a queued embed call that hasn't even opened its DB connection yet) can await this instead of guessing at timing. */
 export function pendingEmbeddings(): Promise<unknown> {
   return Promise.allSettled([...inFlightEmbeddings.values()])
@@ -419,6 +422,7 @@ registerReset(() => {
   embedSlotWaiters.length = 0
   // inFlightEmbeddings has to go with them. A call that arrived while the cap was full returns a promise whose only way to settle is the closure sitting in embedSlotWaiters, so dropping that array orphans the promise for good: its `.finally` never runs, its map entry never clears, and pendingEmbeddings() -- which waits on exactly those values -- never resolves. Clearing the map is what makes the "clean slate" above true rather than only true for the counter.
   inFlightEmbeddings.clear()
+  inFlightEmbedTails.clear()
   lastLoggedDownloadFailure.clear()
 })
 
@@ -428,6 +432,9 @@ const lastLoggedDownloadFailure = new Map<string, number>()
 /** Run {@link indexFileEmbeddings} for `absPath`, serialized against any other in-flight embed call for the same path (see {@link inFlightEmbeddings}) AND capped globally across all files by {@link acquireEmbedSlot}/{@link makeReleaseEmbedSlot}. Errors are swallowed (mirrors the `.catch(() => undefined)` the direct call used before this wrapper existed) so one failed embed never breaks the chain for the next caller. `configRoot` is the file's own project ({@link embedPolicyResolver}), applied at dispatch rather than here because a queued call dispatches after this function has returned. */
 function embedFileSerialized(absPath: string, dbPath: string, sha: string, configRoot: string): Promise<unknown> {
   const key = foldPath(absPath)
+  // The same bytes of the same file are already waiting or running: one model run serves both requests. A different sha is an edit and still chains behind it, so it is never lost.
+  const waiting = inFlightEmbedTails.get(key)
+  if (waiting !== undefined && waiting.sha === sha && waiting.dbPath === dbPath) return waiting.promise
   const prior = inFlightEmbeddings.get(key)
   const dir = path.dirname(dbPath)
   // Unlike a parse failure (logged via logIndexFailure/INDEX_FAILED above), indexFileEmbeddings swallows its own errors internally with no log path at all -- and the background daemon runs with stdio: 'ignore' (see startDetachedWorker), so a thrown embedding error previously produced zero observable trace anywhere. Route it through the same worker-errors.log appendWorkerErrorLog uses for indexing failures so it is at least discoverable after the fact, instead of vanishing silently.
@@ -486,9 +493,11 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
     return undefined
   })
   inFlightEmbeddings.set(key, chained)
+  inFlightEmbedTails.set(key, { sha, dbPath, promise: chained })
   void chained.finally(() => {
     // Only clear the slot if nothing newer has been chained onto it since -- otherwise this `finally` (from an OLDER call resolving after a NEWER one already replaced the map entry) would delete the newer call's still-in-flight tracking.
     if (inFlightEmbeddings.get(key) === chained) inFlightEmbeddings.delete(key)
+    if (inFlightEmbedTails.get(key)?.promise === chained) inFlightEmbedTails.delete(key)
   })
   return chained
 }
