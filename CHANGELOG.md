@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `doctor --repair` without `--fast` now checks every page of `global.db` at any size, after one line saying that this can take minutes on a large file, so a damaged page the light check skips is found and the file is moved aside; `--fast`, plain `doctor` and the repair an upgrade runs keep the light check for a large file.
+- A command that fails on a damaged database now ends its error with `run: token-goat doctor --repair`; a lock error or a missing table does not get that line.
 - An index database written by a newer token-goat build is no longer called stale, and the error no longer tells you to delete it: it says to update this install or run the newer build, and that moving the file aside loses the notes and stats of every project.
 - The line `doctor --repair` prints after moving a damaged database aside now says that notes, stats and the indexes of other projects stay in the moved file.
 - The worker now embeds a file once while an embed of the same bytes is already waiting or running, so repeated sweeps no longer stack up model runs for it; an edit (a different content hash) is still embedded after the first run, and a failed embed is forgotten so the next request retries it.
