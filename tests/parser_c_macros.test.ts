@@ -287,6 +287,22 @@ describe('C and C++ files past a construct the grammar cannot read', () => {
     expect(fns).toEqual(expect.arrayContaining(['f', 'operator==', '~W', 'operator!=']))
   })
 
+  it('names a function by its last word when a macro sits between the return type and the name', async () => {
+    // HAND-DERIVED: PASCAL_CALL and FAST_PATH are not export or calling-convention words, so the blanking leaves them and the reader folds them into the name.
+    const source = lines(
+      'int PASCAL_CALL WinMain(int a) { return a; }', // 1
+      'static void FAST_PATH helper(int a) { }', // 2
+      'int plain(int a) { return a; }', // 3
+    )
+    for (const name of ['mac.c', 'mac.cpp']) {
+      const names = (await parse(name, source)).filter((s) => s.kind === 'function').map((s) => s.name)
+      expect(names, name).toEqual(['WinMain', 'helper', 'plain'])
+    }
+    const members = (await parse('proto.cpp', lines('class K {', '  bool operator<(const K& o) const { return true; }', '};', 'int MY_CALL K::run(int a) { return a; }'))).map((s) => s.name)
+    expect(members).toEqual(expect.arrayContaining(['operator<', 'run']))
+    expect(members.filter((n) => n.includes(' '))).toEqual([])
+  })
+
   it('parses a file without an error once and a broken one at most twice, a header at most three times', async () => {
     await parse('clean.c', 'int a(int x);\nint b(int x) { return x; }\n')
     expect(parseCalls).toBe(1)

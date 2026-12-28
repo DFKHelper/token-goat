@@ -1355,7 +1355,7 @@ function cFunctionPrototypeName(node: TsNode): string | null {
       const inner = cur.childForFieldName('declarator')
       if (inner === null) return null
       if (inner.type === 'identifier' || inner.type === 'field_identifier' || inner.type === 'destructor_name' || inner.type === 'operator_name') return inner.text
-      if (inner.type === 'qualified_identifier') return lastSegment(inner.text)
+      if (inner.type === 'qualified_identifier') return cNameFromText(inner.text)
       return null // e.g. parenthesized_declarator -- a function-pointer *variable*, not a prototype
     }
     if (cur.type === 'pointer_declarator' || cur.type === 'reference_declarator') {
@@ -1390,28 +1390,44 @@ function cDeclaratorAliasName(start: TsNode): string | null {
   return null
 }
 
-/** Last `::`- or `.`-separated segment of a path expression text. */
-function lastSegment(text: string): string {
-  const parts = text.split(/::|\./)
-  return parts[parts.length - 1] ?? text
-}
 
 /** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
-// The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference.
+// The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference. The name a C/C++ qualified_identifier stands for, from its text in one forward pass: the last top-level `::` or `.` piece, template arguments dropped, and the last word of it, because a macro between the return type and the name parses into the same node ("PASCAL_CALL WinMain"). An operator keeps its full spelling ("operator bool", "operator<").
+export function cNameFromText(text: string): string {
+  let depth = 0
+  let segStart = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    if (depth === 0 && ch === 111 && text.startsWith('operator', i) && (i === 0 || !isWordChar(text.charCodeAt(i - 1))) && !isWordChar(text.charCodeAt(i + 8))) return text.slice(i).trim()
+    if (ch === 60) depth++
+    else if (ch === 62) {
+      if (depth > 0) depth--
+    } else if (depth === 0 && ch === 58 && text.charCodeAt(i + 1) === 58) {
+      segStart = i + 2
+      i++
+    } else if (depth === 0 && ch === 46) segStart = i + 1
+  }
+  let seg = text.slice(segStart)
+  const lt = seg.indexOf('<')
+  if (lt >= 0) seg = seg.slice(0, lt)
+  const words = seg.trim().split(/\s+/)
+  return words[words.length - 1] || text
+}
+
 function innerDeclarator(node: TsNode): TsNode | null {
   const named = node.childForFieldName('declarator')
   if (named !== null) return named
   return node.type === 'reference_declarator' ? (node.namedChildren[0] ?? null) : null
 }
 
-function cFunctionName(node: TsNode): string | null {
+export function cFunctionName(node: TsNode): string | null {
   let cur: TsNode | null = node.childForFieldName('declarator')
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
     if (cur.type === 'identifier' || cur.type === 'field_identifier') return cur.text
     // `~Widget` and `operator==` are their own node types, spelled the way the ref extractor spells a call to them.
     if (cur.type === 'destructor_name' || cur.type === 'operator_name') return cur.text
-    if (cur.type === 'qualified_identifier') return lastSegment(cur.text)
+    if (cur.type === 'qualified_identifier') return cNameFromText(cur.text)
     cur = innerDeclarator(cur)
   }
   return null

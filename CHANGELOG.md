@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A C or C++ function whose name follows a macro the reader does not know, such as `int PASCAL_CALL WinMain(...)`, is now stored under its own name `WinMain` and no longer under `PASCAL_CALL WinMain`, in the symbol rows and in the call-reference scopes alike, which now share one name function; template arguments are dropped, and an operator or destructor keeps its full name (`operator<`, `operator bool`, `~W`).
+
 - A C or C++ file that still has a parse error is read once more with its macros and conditional lines blanked (same length, same line breaks), and the tree with fewer errors is kept, so a method head written twice under `#if`, a struct with a field macro on a line of its own, and a class with an export word (`_EXTERN`, `_EXPORT`, `_API`, `WINAPI`, `CALLBACK`) now index every real function and class under their own names; names, line numbers and bodies still come from the original text, a function that only a dropped `#else` branch held is kept when the first parse read it without error, a file with no error is parsed once, a header at most three times and any other file at most twice, and other all-caps lines and unknown macros are still left as the reader finds them.
 
 - A C/C++ declaration inside a function or lambda body, such as `std::lock_guard<std::mutex> lock(mutex_);`, is no longer stored as a function; prototypes at file level, in a namespace, in an `extern "C"` block and inside conditional lines are still stored, and so are prototypes inside a block the C reader takes for a definition without a parameter list (a C header's `namespace x {`). A prototype written inside a class body is still not stored, as before.
