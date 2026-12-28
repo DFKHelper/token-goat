@@ -17,6 +17,7 @@ import { store as snapshotStore } from './snapshots.js'
 import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/index.js'
 import { hasPreciseSecret } from './secret_redact.js'
 import {
+  CUT_SHOWN_END_KEY,
   countTextLines,
   harnessNumbersReadContent,
   hookReadDenied,
@@ -46,6 +47,9 @@ function extractReadOutput(raw: Record<string, unknown>): string {
   return extractToolResponseField(raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)
 }
 
+/** True when the Read asked for the whole file rather than an offset/limit window. */
+const wholeRead = (event: HookEvent): boolean => !readRequestedSliceWindow(event).isExplicitSlice
+
 /** The layout every rewrite of this Read has to use. `aligned` wherever the harness numbers the result by position (Claude Code's Read envelope): there a withheld run must keep its lines and nothing may lead the body, or every line after the change is shown under the wrong number -- measured on a 176-line file with six folded bodies, real line 150 came back displayed as 57, and six independent review runs cited the displayed number. */
 function readLayout(event: HookEvent): FoldLayout {
   return harnessNumbersReadContent(event) ? 'aligned' : 'compact'
@@ -64,14 +68,15 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   // A denied path stores no snapshot and is told nothing: the host's own permission layer answers.
   if (hookReadDenied(filePath, getCwd(event))) return passOutput()
   const shown = displaySafePath(normalized)
+  const deliveredWhole = wholeRead(event)
   if (isTruncatedReadDelivery(event, respText)) {
-    markFileTruncated(normalized, !readRequestedSliceWindow(event).isExplicitSlice)
+    markFileTruncated(normalized, deliveredWhole)
     // A cut-short whole Read delivered the file's first lines: book them as line ranges, so a ranged read inside them is refused and the rest stays unseen.
     const lastRow = parseReadDelivery(event, respText)?.rows.at(-1)
     // Plain text (Claude Code) parses its empty text after a final newline as a row: that is no line of the file, so it is not served.
-    const lastServed = lastRow === undefined ? undefined : lastRow.text === '' && respText.endsWith('\n') && harnessNumbersReadContent(event) ? lastRow.no - 1 : lastRow.no
-    if (!readRequestedSliceWindow(event).isExplicitSlice && lastServed !== undefined && lastServed >= 1) recordFileLineRange(normalized, 1, lastServed)
-  } else if (!readRequestedSliceWindow(event).isExplicitSlice) {
+    const lastServed = (event.raw[CUT_SHOWN_END_KEY] as number | undefined) ?? (lastRow === undefined ? 0 : lastRow.text === '' && respText.endsWith('\n') && harnessNumbersReadContent(event) ? lastRow.no - 1 : lastRow.no)
+    if (deliveredWhole && lastServed >= 1) recordFileLineRange(normalized, 1, lastServed)
+  } else if (deliveredWhole) {
     clearFileTruncated(normalized)
     clearWholeReadFolded(normalized)
   }
@@ -87,9 +92,7 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   const currentFileSize = (): number | null => {
     if (cachedFileSize !== undefined) return cachedFileSize
     const fileSize = statSize(diskPath())
-    if (fileSize !== null) {
-      cachedFileSize = fileSize
-    }
+    if (fileSize !== null) cachedFileSize = fileSize
     return fileSize
   }
   let preimage: Buffer | undefined
@@ -101,7 +104,6 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   // Snapshot doc file content so the next re-read can inject a diff instead of the full file.
   const postBasename = path.basename(normalized)
   const diffSourcesEnabled = config.hints.serve_diff_on_reread
-  const deliveredWhole = !readRequestedSliceWindow(event).isExplicitSlice
   // Only a whole read replaces the snapshot: a ranged read holds just its lines, so it keeps the old one.
   if (deliveredWhole && (/\.(md|mdx|markdown|rst|txt)$/i.test(postBasename) || isSessionArtifactFile(normalized) || (diffSourcesEnabled && isDiffableSource(postBasename)))) {
     try {
@@ -130,22 +132,11 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   if (config.hints.cross_session_read_dedup) {
     try {
       const cwd = getCwd(event) ?? process.cwd()
-      let project = findProject(cwd)
-      if (!project) {
-        project = makeProjectAt(cwd)
-      }
-
-      const sessionState = exportSessionState()
-      const mappedFiles: Array<{rel_path: string; hit_count: number}> = []
-
-      for (const fileEntry of sessionState.files) {
+      const project = findProject(cwd) ?? makeProjectAt(cwd)
+      const mappedFiles: Array<{ rel_path: string; hit_count: number }> = []
+      for (const fileEntry of exportSessionState().files) {
         const relPath = relPathWithinRoot(project.root, fileEntry.path)
-        if (relPath !== null) {
-          mappedFiles.push({
-            rel_path: relPath,
-            hit_count: fileEntry.readCount,
-          })
-        }
+        if (relPath !== null) mappedFiles.push({ rel_path: relPath, hit_count: fileEntry.readCount })
       }
 
       // Name the manifest after the ledger it is a copy of. The blob being written is exportSessionState(), which relay.ts persists under sessionStateKey(event), so any other key here files one agent's reads under another's name. getSessionId() was two keys wrong at once: it is memoized per process, and the bridges in src/bridges/ serve more than one session from one cached process, so a second session's reads overwrote the first session's manifest and the first session's reads stopped being discoverable; and it ignores agentId, so every subagent under one parent overwrote the same file with only its own reads. sanitizeIdForFilename in writeSessionManifest makes the `:` separators path-safe.
@@ -174,7 +165,7 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
             recordStat('session_hint', 0, 0)
             markHintShown(repeatKey)
             // A ranged read was not a full read, so there is nothing to "re-read"; it is paging that the structural commands replace.
-            const instead = readRequestedSliceWindow(event).isExplicitSlice ? 'instead of paging through it' : 'instead of a future full re-read'
+            const instead = deliveredWhole ? 'instead of a future full re-read' : 'instead of paging through it'
             return quietContextOutput(
               'This file is ' + lineCount + ' lines. Use `token-goat skeleton ' + quotedArg(shown) + '` or `token-goat outline ' + quotedArg(shown) + '` for structural navigation ' + instead + '.',
             )
@@ -321,7 +312,7 @@ function elideAlreadyServedLines(event: HookEvent, respText: string): HookOutput
 function structuralFoldInputs(event: HookEvent, respText: string): { rows: readonly NumberedRow[]; header: string[]; trailer: string[]; normalized: string; shown: string; originalBytes: number; respText: string; layout: FoldLayout; startLine: number } | null {
   const filePath = getFilePath(event)
   if (filePath === undefined) return null
-  if (readRequestedSliceWindow(event).isExplicitSlice) return null
+  if (!wholeRead(event)) return null
   if (isTruncatedReadDelivery(event, respText)) return null
   if (hasPreciseSecret(respText)) return null
   const parsed = parseReadDelivery(event, respText)
@@ -452,7 +443,7 @@ export function postReadHandler(event: HookEvent): HookOutput {
   const deliveredRaw = outlined?.deliveredRaw ?? skeletoned?.deliveredRaw ?? folded?.deliveredRaw ?? null
   if (deliveredRaw !== null) forgetFoldedWindow(event)
   // A whole Read that came back folded withheld lines, so it is not a full read: the withheld lines stay readable.
-  if (deliveredRaw !== null && deliveredPath !== undefined && !readRequestedSliceWindow(event).isExplicitSlice) markWholeReadFolded(deliveredPath)
+  if (deliveredRaw !== null && deliveredPath !== undefined && wholeRead(event)) markWholeReadFolded(deliveredPath)
   recordReadAsServedOutput(event, deliveredRaw)
   recordLastReadShape(event, respText, outlined !== null ? 'outline' : skeletoned !== null ? 'skeleton' : folded !== null ? 'fold' : null)
   if (event.raw['_tg_harness'] === 'hermes') return hermesReadOutput(event, rewrite, out)
@@ -480,9 +471,7 @@ function hermesReadOutput(event: HookEvent, rewrite: HookOutput | null, out: Hoo
 
 /** The context a HookOutput carries, or '' when it carries none; a pass or a deny carries none. */
 function contextOf(output: HookOutput | null): string {
-  if (output === null) return ''
-  if (output.hookType === 'context' || output.hookType === 'rewriteOutput') return output.context ?? ''
-  return ''
+  return output !== null && (output.hookType === 'context' || output.hookType === 'rewriteOutput') ? (output.context ?? '') : ''
 }
 
 /** Keep how much of the file this Read handed over, for postEditHandler to book an Edit that follows a partial one (read_shape.ts). A rewrite names itself; otherwise a harness truncation, then a window that stops short of the file, the latter decided from the response's own placement of the window (`startLine`, `numLines`, `totalLines`) when it carries one, since a window asked for past the end still delivers the whole file, and from the request alone when it does not. Elided lines are not a shortfall: they were withheld because the model already holds them. */
@@ -514,9 +503,14 @@ function windowCoversFile(event: HookEvent): boolean | undefined {
 
 /** Take back the line range a ranged Read put on record before a fold withheld part of it. preReadHandler records the requested window as served before the Read runs, so it cannot know a fold will withhold some of it, and the range re-read deny then refuses the very `Read offset/limit` a comment-fold notice names as "Lines A..B ... was already read this session" for lines the model was never shown. The whole file's ranges go, not just this window's, for the reason hooks_bash_post.ts's forgetPersistedLineRangeReads gives: session_store.ts merges ranges as a union and only a file-level removal survives the merge. A whole-file Read records no range, so it has none of its own to take back. */
 function forgetFoldedWindow(event: HookEvent): void {
-  if (!readRequestedSliceWindow(event).isExplicitSlice) return
+  if (wholeRead(event)) return
   const filePath = getFilePath(event)
   if (filePath !== undefined) resetFileLineRanges(normalizePath(filePath))
 }
 
-registerHook('post_tool_use', postReadHandler, { toolName: 'Read' })
+/** The registered handler: an answer that may carry a host's own cut notice loads the notice module, which no other read pays for. */
+export async function postReadCut(event: HookEvent): Promise<HookOutput> {
+  return (/large to|at line|ontinue\./.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? postReadHandler(event)
+}
+
+registerHook('post_tool_use', postReadCut, { toolName: 'Read' })

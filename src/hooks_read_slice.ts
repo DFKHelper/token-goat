@@ -191,8 +191,12 @@ function rawReadCutShort(event: HookEvent, split: { body: string; shown: RawRead
   return LINE_CUT_MARKER_RE.test(split.body)
 }
 
+/** The key under which the cut-notice module leaves the last line a host's own notice says it showed, for the post handler that runs next. */
+export const CUT_SHOWN_END_KEY = '_tg_cut_shown_end'
+
 /** True when the harness handed back only part of the read, so folding it would withhold lines the model never received. */
 export function isTruncatedReadDelivery(event: HookEvent, respText: string): boolean {
+  if (event.raw[CUT_SHOWN_END_KEY] !== undefined) return true
   const harness = rawTextReadHarness(event)
   if (harness === 'gemini' || harness === 'qwen') {
     const split = splitRawReadHeader(respText)
