@@ -51,8 +51,10 @@ function commandsFor(settings: QwenSettingsShape, event: string): string[] {
   return (settings.hooks?.[event] ?? []).flatMap((g) => (g.hooks ?? []).map((h) => h.command))
 }
 
-const QWEN_EVENTS = ['PreToolUse', 'PostToolUse', 'PreCompact', 'UserPromptSubmit', 'SubagentStop']
+// FORMAT-DERIVED: Qwen Code's SessionStart hook output carries hookSpecificOutput.additionalContext to the model (https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md, as cited in the 401-P57 report).
+const QWEN_EVENTS = ['PreToolUse', 'PostToolUse', 'PreCompact', 'UserPromptSubmit', 'SubagentStop', 'SessionStart']
 const QWEN_EVENT_ARG: Record<string, string> = {
+  SessionStart: 'session_start',
   PreToolUse: 'pre_tool_use',
   PostToolUse: 'post_tool_use',
   PreCompact: 'pre_compact',
@@ -76,7 +78,7 @@ afterEach(() => {
 })
 
 describe('installQwen', () => {
-  it('writes settings.json with token-goat hook entries under all five Qwen events on a fresh install, each with a catch-all matcher', () => {
+  it('writes settings.json with token-goat hook entries under every Qwen event on a fresh install, each with a catch-all matcher', () => {
     const result = installQwen()
     expect(result.alreadyInstalled).toBe(false)
     expect(fs.existsSync(result.settingsPath)).toBe(true)
@@ -294,6 +296,22 @@ describe('isQwenInstalled / uninstallQwen', () => {
 
     installQwen()
     expect(isQwenInstalled()).toBe(true)
+  })
+
+  it('an install made before SessionStart was wired reads as not installed, is repaired by a reinstall, and uninstall removes the event', () => {
+    installQwen()
+    const p = qwenSettingsPath()
+    const old = readSettings()
+    delete old.hooks?.['SessionStart']
+    fs.writeFileSync(p, JSON.stringify(old, null, 2))
+    expect(isQwenInstalled()).toBe(false)
+
+    expect(installQwen().alreadyInstalled).toBe(false)
+    expect(isQwenInstalled()).toBe(true)
+    expect(commandsFor(readSettings(), 'SessionStart')).toHaveLength(1)
+
+    uninstallQwen()
+    expect(fs.existsSync(p) ? readSettings().hooks?.['SessionStart'] : undefined).toBeUndefined()
   })
 
   it('uninstallQwen removes the hook entries and returns true', () => {

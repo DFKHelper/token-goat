@@ -158,13 +158,13 @@ export const BRIDGE_CAPABILITY_MATRIX: readonly BridgeCapabilityRow[] = [
     verification: 'sourced',
     verificationNote:
       "Verified against Gemini CLI's published hooks reference (src/bridges/gemini_install.ts); no run against a Gemini binary is recorded here.",
-    implemented: new Set(['pre_tool_use', 'post_tool_use', 'pre_compact']),
+    implemented: new Set(['pre_tool_use', 'post_tool_use', 'pre_compact', 'session_start']),
     reasons: [
       { events: ['post_tool_use_failure'], reason: NO_SEPARATE_FAILURE_EVENT_REASON },
       { events: ['post_compact'], reason: NO_POST_COMPACT_EVENT_REASON },
       {
-        events: ['notification', 'stop', 'user_prompt_submit', 'subagent_stop', 'subagent_start', 'session_start'],
-        reason: "Gemini CLI's hooks integration only wires BeforeTool/AfterTool/PreCompress (README \"Gemini CLI users\")",
+        events: ['notification', 'stop', 'user_prompt_submit', 'subagent_stop', 'subagent_start'],
+        reason: "Gemini CLI's hooks integration only wires BeforeTool/AfterTool/PreCompress/SessionStart (README \"Gemini CLI users\")",
       },
     ],
   },
@@ -175,7 +175,7 @@ export const BRIDGE_CAPABILITY_MATRIX: readonly BridgeCapabilityRow[] = [
     verification: 'documented',
     verificationNote:
       "Wired from QwenLM/qwen-code's hooks.md, which src/bridges/qwen_install.ts states was not live-tested against a running install.",
-    implemented: new Set(['pre_tool_use', 'post_tool_use', 'pre_compact', 'user_prompt_submit', 'subagent_stop']),
+    implemented: new Set(['pre_tool_use', 'post_tool_use', 'pre_compact', 'user_prompt_submit', 'subagent_stop', 'session_start']),
     reasons: [
       { events: ['post_tool_use_failure'], reason: NO_SEPARATE_FAILURE_EVENT_REASON },
       { events: ['post_compact'], reason: NO_POST_COMPACT_EVENT_REASON },
@@ -186,10 +186,6 @@ export const BRIDGE_CAPABILITY_MATRIX: readonly BridgeCapabilityRow[] = [
       },
       { events: ['stop'], reason: NO_STOP_WIRING_REASON },
       { events: ['subagent_start'], reason: NO_SUBAGENT_START_REASON },
-      {
-        events: ['session_start'],
-        reason: 'QWEN_EVENT_ARG has no session-start mapping wired yet -- left unimplemented rather than guessed at',
-      },
     ],
   },
   {
