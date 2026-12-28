@@ -524,8 +524,13 @@ mod tests {
             return;
         }
         let _ = std::io::stderr().write_all(b"x");
-        let route: &str = "process.stderr.write(Buffer.alloc(262144, 120)); process.stdout.write('{}')";
-        let argv: Vec<OsString> = vec!["node".into(), "-e".into(), route.into()];
+        // On Unix the route is `sh`, which every host has; `node` is not on a bare Linux PATH, and a spawn that fails there made the child print `served=false`.
+        let argv: Vec<OsString> = if cfg!(windows) {
+            let route = "process.stderr.write(Buffer.alloc(262144, 120)); process.stdout.write('{}')";
+            vec!["node".into(), "-e".into(), route.into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "head -c 262144 /dev/zero >&2; printf '{}'".into()]
+        };
         let deadline = Duration::from_secs(5);
         let mut trace = Trace::default();
         let got = exec_traced(&argv, Stdin::Null, "test", deadline, "claudecode", "pre_tool_use", &mut trace);
