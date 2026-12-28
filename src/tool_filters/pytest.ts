@@ -43,13 +43,28 @@ const COLLECT_RE = /^collected \d+ items?/
 const COV_SEP_RE = /^[-=]+\s*$/
 const COV_ROW_RE = /^\S.*\s+\d+\s+\d+\s+\d+%?\s*$/
 
-const MAX_SLOW_KEPT = 5
+const DEFAULT_SLOW_KEPT = 5
+const MAX_SLOW_KEPT = 25
+
+// The row count the command asked for (`--durations=N` or `--durations N`), at most MAX_SLOW_KEPT; 0 means all rows; no number keeps DEFAULT_SLOW_KEPT.
+function slowRowCap(argv: string[]): number {
+  for (let i = 0; i < argv.length; i++) {
+    const m = /^--durations(?:=(\d+))?$/.exec(argv[i] ?? '')
+    if (!m) continue
+    const next = argv[i + 1] ?? ''
+    const raw = m[1] ?? (/^\d+$/.test(next) ? next : undefined)
+    if (raw === undefined) return DEFAULT_SLOW_KEPT
+    const n = Number(raw)
+    return n === 0 ? MAX_SLOW_KEPT : Math.min(n, MAX_SLOW_KEPT)
+  }
+  return DEFAULT_SLOW_KEPT
+}
 
 export class PytestFilter extends ToolFilter {
   readonly name = 'pytest'
   override readonly binaries: ReadonlySet<string> = new Set(['pytest', 'py.test'])
 
-  override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
+  override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     const text = this.combineOutput(stdout, stderr)
     const lines = text.split('\n')
     let kept: string[] = []
@@ -61,6 +76,7 @@ export class PytestFilter extends ToolFilter {
     let inSlowSection = false
     let inWarningsSection = false
     let slowKept = 0
+    const slowCap = slowRowCap(argv)
     let slowDropped = 0
     let inCovTable = false
     let covTableRowsDropped = 0
@@ -70,9 +86,7 @@ export class PytestFilter extends ToolFilter {
     let pendingWarnHeader: string | null = null
 
     for (let line of lines) {
-      // Classify terminal-colored pytest output by its visible text. Keeping the
-      // emitted text plain also prevents escape sequences from defeating the
-      // pass/fail patterns and inflating otherwise routine runs.
+      // Classify terminal-colored pytest output by its visible text. Keeping the emitted text plain also prevents escape sequences from defeating the pass/fail patterns and inflating otherwise routine runs.
       line = stripAnsiEscapes(line)
       // Strip the pytest-xdist worker prefix so downstream logic sees clean lines.
       if (XDIST_PREFIX_RE.test(line)) line = line.replace(XDIST_PREFIX_RE, '')
@@ -188,7 +202,7 @@ export class PytestFilter extends ToolFilter {
       // --- slowest durations section ---
       if (inSlowSection) {
         if (SLOW_DURATION_RE.test(line)) {
-          if (slowKept < MAX_SLOW_KEPT) {
+          if (slowKept < slowCap) {
             kept.push(line)
             slowKept += 1
           } else {

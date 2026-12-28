@@ -14,7 +14,7 @@ import {
   pathName,
   pathStem,
   positionalArgs,
-  compressTestOutput,
+  truncateMiddle,
   clipGrepLines,
   clipPlainLine,
   capLongLines,
@@ -1166,8 +1166,8 @@ export class DiffFilter extends ToolFilter {
 
     const hasUnified = lines.slice(0, 20).some(l => _DIFF_HUNK_RE.test(l))
     if (hasUnified) return this._compressUnified(lines, ctx.maxLines)
-    // truncateMiddle (called inside compressTestOutput) returns maxLines + 1 lines (head + marker + tail), so passing the raw shipping cap here would still overrun it by one and get re-truncated by base.ts step 8, silently dropping this branch's own elision marker along with the count it discloses. Pass cap minus one.
-    return compressTestOutput(lines, ctx.maxLines === undefined ? 300 : Math.min(300, ctx.maxLines) - 1)
+    // truncateMiddle returns maxLines + 1 lines (head + marker + tail), so passing the raw shipping cap here would still overrun it by one and get re-truncated by base.ts step 8, silently dropping this branch's own elision marker along with the count it discloses. Pass cap minus one.
+    return truncateMiddle(lines, ctx.maxLines === undefined ? 300 : Math.min(300, ctx.maxLines) - 1).join('\n')
   }
 
   private _compressUnified(lines: string[], maxLines?: number): string {
@@ -1397,7 +1397,7 @@ export class FfmpegFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- BinaryInspectFilter — xxd/hexdump/od/hd output ---------------------------------------------------------------------------
 
-const _BIN_INSPECT_PASSTHROUGH = 4
+const _BIN_INSPECT_PASSTHROUGH = 64
 
 const _MAGIC_MAP: Array<[string, string]> = [
   ['89504e47', 'PNG image'],
