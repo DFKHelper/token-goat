@@ -732,6 +732,52 @@ function rubyIdentifierRole(node: TsNode): 'declare' | 'skip' | 'use' {
   return 'use'
 }
 
+// Node types that open a function scope in the languages whose value uses are recorded.
+const FUNCTION_SCOPE_TYPES: ReadonlySet<string> = new Set(['function_declaration', 'function_expression', 'function', 'generator_function', 'generator_function_declaration', 'arrow_function', 'method_definition', 'function_definition', 'lambda'])
+// Nested declarations whose name is bound in the function around them.
+const NAMED_DECLARATION_TYPES: ReadonlySet<string> = new Set(['function_declaration', 'generator_function_declaration', 'function_definition'])
+// Pattern nodes that only hold other patterns.
+const PATTERN_CONTAINER_TYPES: ReadonlySet<string> = new Set(['object_pattern', 'array_pattern', 'rest_pattern', 'list_splat_pattern', 'dictionary_splat_pattern', 'tuple_pattern', 'list_pattern', 'pattern_list', 'as_pattern_target', 'formal_parameters', 'parameters', 'lambda_parameters'])
+// Pattern nodes whose bound name sits in one field, the rest being a type or a default value.
+const PATTERN_NAME_FIELD: ReadonlyMap<string, string> = new Map([['required_parameter', 'pattern'], ['optional_parameter', 'pattern'], ['assignment_pattern', 'left'], ['default_parameter', 'name'], ['typed_default_parameter', 'name'], ['pair_pattern', 'value']])
+// Nodes that bind the name or pattern in one field for the function around them, outside a parameter list.
+const BINDING_FIELD: ReadonlyMap<string, string> = new Map([['variable_declarator', 'name'], ['catch_clause', 'parameter'], ['assignment', 'left'], ['for_statement', 'left'], ['for_in_statement', 'left'], ['for_in_clause', 'left'], ['named_expression', 'name'], ['as_pattern', 'alias']])
+
+/** Pushes the names a binding pattern introduces onto `into`: an identifier, a destructuring or a parameter with a type or default. */
+function patternNames(start: TsNode | null, into: string[]): void {
+  const todo: TsNode[] = start === null ? [] : [start]
+  for (let node = todo.pop(); node !== undefined; node = todo.pop()) {
+    const field = PATTERN_NAME_FIELD.get(node.type)
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') into.push(node.text)
+    else if (field !== undefined) {
+      const inner = node.childForFieldName(field)
+      if (inner !== null) todo.push(inner)
+    } else if (node.type === 'typed_parameter') {
+      const first = node.namedChildren[0]
+      if (first !== undefined) todo.push(first)
+    } else if (PATTERN_CONTAINER_TYPES.has(node.type)) for (const child of node.namedChildren) todo.push(child)
+  }
+}
+
+/** The names a function binds for itself: its parameters and what its body declares, nested functions excluded, so each node is visited by one function only and the whole file stays linear. A nested function's own name is bound here. */
+function functionBoundNames(fn: TsNode): string[] {
+  const names: string[] = []
+  patternNames(fn.childForFieldName('parameters'), names)
+  patternNames(fn.childForFieldName('parameter'), names)
+  const todo: TsNode[] = [...fn.namedChildren]
+  for (let node = todo.pop(); node !== undefined; node = todo.pop()) {
+    if (FUNCTION_SCOPE_TYPES.has(node.type)) {
+      if (NAMED_DECLARATION_TYPES.has(node.type)) names.push(node.childForFieldName('name')?.text ?? '')
+      continue
+    }
+    if (node.type === 'class_declaration' || node.type === 'class_definition') names.push(node.childForFieldName('name')?.text ?? '')
+    const field = BINDING_FIELD.get(node.type)
+    if (field !== undefined) patternNames(node.childForFieldName(field), names)
+    for (const child of node.namedChildren) todo.push(child)
+  }
+  return names
+}
+
 /** Python scopes whose imports are local to them, so the file-level alias map never descends into a function or class body. */
 const PYTHON_IMPORT_BARRIERS = new Set(['function_definition', 'class_definition', 'decorated_definition', 'lambda'])
 
@@ -834,8 +880,11 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   const lateAliases: Array<[string, string]> = []
 
   // An explicit list of nodes, not recursion, so a deep expression cannot overflow the call stack; a node's exit entry comes off after its last descendant, so scope pops keep the recursive order.
-  type Pending = { node: TsNode; enclosing: string | null; rubyScoped: boolean } | { exit: true; enclosing: string | null; rubyScoped: boolean }
+  type Pending = { node: TsNode; enclosing: string | null; rubyScoped: boolean } | { exit: true; enclosing: string | null; rubyScoped: boolean; bound: string[] }
   const pending: Pending[] = []
+  // The names the functions around the node being visited bind, with how many of them bind each, so a use is judged in one lookup however deep the nesting.
+  const boundNames = new Map<string, number>()
+  const isLocalScoped = language === 'typescript' || language === 'javascript' || language === 'python'
 
   const visit = (node: TsNode): void => {
     const enclosing = scopeName(node, language)
@@ -861,15 +910,18 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
       if (callee !== null) record(callee, node, isMemberCall(node, language))
     }
 
+    // A value use of a name the function around it binds is that local, not a use of a project function of the same name; a call of it is still recorded above.
+    const bound = isLocalScoped && FUNCTION_SCOPE_TYPES.has(node.type) ? functionBoundNames(node) : []
+    for (const name of bound) boundNames.set(name, (boundNames.get(name) ?? 0) + 1)
     for (const idNode of valueRefIdentifiers(node, language)) {
-      record(idNode.text, idNode)
+      if (!boundNames.has(idNode.text)) record(idNode.text, idNode)
     }
 
     if (language === 'rust') {
       for (const idNode of rustMacroCalls(node)) record(idNode.text, idNode)
     }
 
-    pending.push({ exit: true, enclosing, rubyScoped })
+    pending.push({ exit: true, enclosing, rubyScoped, bound })
     const children = node.namedChildren
     for (let i = children.length - 1; i >= 0; i--) pending.push({ node: children[i]!, enclosing: null, rubyScoped: false })
   }
@@ -893,6 +945,11 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
     if ('exit' in item) {
       if (item.rubyScoped) rubyScopes.pop()
+      for (const name of item.bound) {
+        const left = (boundNames.get(name) ?? 1) - 1
+        if (left > 0) boundNames.set(name, left)
+        else boundNames.delete(name)
+      }
       if (item.enclosing !== null && item.enclosing !== '') stack.pop()
     } else visit(item.node)
   }
