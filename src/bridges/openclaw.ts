@@ -47,6 +47,13 @@ function workspaceFor(api, ctx) {
   return process.cwd();
 }
 
+// The folder a call runs in: a shell call's own workdir (absolute, or relative to the workspace), else the workspace.
+function callCwd(toolName, params, base) {
+  const workdir = TOOL_TO_TG[toolName] === "Bash" && params && typeof params.workdir === "string" ? params.workdir.trim() : "";
+  if (!workdir) return base;
+  return workdir.charAt(0) === "/" || /^[A-Za-z]:/.test(workdir) ? workdir : path.resolve(base, workdir);
+}
+
 // Turn a tool's raw path argument into the absolute path OpenClaw will open, applying OpenClaw's own rewrites in its order: a leading "@" (a file reference) is dropped unless a file or folder literally named that way exists, a file:// URL becomes a path, and "~", "~/" and, on Windows, "~" plus a backslash expand to the home folder. Without this, a relative path was resolved against whatever directory token-goat happened to run in, so a re-read was never recognised and an edit was never queued for reindexing.
 function resolveToolPathArg(raw, base) {
   let p = raw.trim();
@@ -151,7 +158,7 @@ export default definePluginEntry({
         session_id: sid,
         tool_name: tg,
         tool_input: toToolInput(event.toolName, event.params, base),
-        cwd: base,
+        cwd: callCwd(event.toolName, event.params, base),
       });
       if (!resp) return {};
 
@@ -202,7 +209,7 @@ export default definePluginEntry({
       const failed = Boolean(event.error) || (reported !== undefined && reported !== 0);
       if (tg === "Bash") {
         const exitCode = reported !== undefined ? reported : event.error ? 1 : undefined;
-        await callHook("post_tool_use", { session_id: sid, tool_name: tg, tool_input: toolInput, cwd: base, tool_response: exitCode === undefined ? toolResponse : { ...toolResponse, exit_code: exitCode } });
+        await callHook("post_tool_use", { session_id: sid, tool_name: tg, tool_input: toolInput, cwd: callCwd(event.toolName, event.params, base), tool_response: exitCode === undefined ? toolResponse : { ...toolResponse, exit_code: exitCode } });
         return;
       }
       if (failed) {

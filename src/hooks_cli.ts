@@ -1,4 +1,6 @@
 /** Harness payload normalization: translate harness-specific tool payloads to token-goat's canonical internal shape before dispatch. Ports the payload-normalization slice of Python's hooks_cli.py. Response denormalization and hook dispatch now live in relay.ts / hook_registry.ts. */
+import * as path from 'node:path'
+
 import { hermesCanonicalPayload } from './bridges/hermes_hooks.js'
 import { canonicalizeCopilotMcpToolName } from './copilot_mcp_names.js'
 import { COPILOT_CLI_TOOL_NAME_MAP } from './copilot_tool_names.js'
@@ -418,6 +420,18 @@ function remapToolName(
   return result
 }
 
+// The folder a shell call runs in, named by the host in `tool_input[field]`: an absolute one is the event folder, a relative one is resolved against the session folder, and an absent, empty or non-string one leaves the session folder.
+function withShellCallFolder(result: Record<string, unknown>, field: string): Record<string, unknown> {
+  if (result['tool_name'] !== 'Bash') return result
+  const input = result['tool_input']
+  const named = typeof input === 'object' && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>)[field] : undefined
+  if (typeof named !== 'string' || named.trim() === '') return result
+  const session = result['cwd']
+  const absolute = named.charAt(0) === '/' || /^[A-Za-z]:/.test(named)
+  result['cwd'] = absolute ? named : path.resolve(typeof session === 'string' && session !== '' ? session : process.cwd(), named)
+  return result
+}
+
 function grokToCanonicalWire(obj: Record<string, unknown>): Record<string, unknown> {
   const wire = { ...obj }
   if (typeof wire['toolName'] === 'string' && wire['tool_name'] === undefined) {
@@ -554,13 +568,13 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     const canonical = hermesCanonicalPayload(obj)
     // Hermes's patch tool in mode "patch" sends the patch text and no `path`.
     if (canonical['tool_name'] === 'Edit') canonical['tool_input'] = withPatchPaths(canonical['tool_input'], PATCH_TEXT_KEYS)
-    return canonical
+    return withShellCallFolder(canonical, 'workdir')
   }
 
   if (harness === 'kimi') {
     const result = remapToolName(obj, toolName, KIMI_TOOL_NAME_MAP, KIMI_INPUT_KEY_MAP)
     result['_tg_harness'] = harness
-    return result
+    return withShellCallFolder(result, 'cwd')
   }
 
   if (harness === 'qwen') {
@@ -568,7 +582,7 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     // Qwen's PostToolUse tool_response is `{llmContent, returnDisplay}` (coreToolScheduler.ts builds it, toolHookTriggers.ts serializes it verbatim), a shape it inherits from its Gemini CLI ancestor -- see aliasLlmContentToOutput above for the full citation and for why `output` is added alongside rather than renamed.
     aliasLlmContentToOutput(result)
     result['_tg_harness'] = harness
-    return result
+    return withShellCallFolder(result, 'directory')
   }
 
   if (harness === 'gemini') {
@@ -580,7 +594,7 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     // Gemini's own AfterTool payload puts the result under tool_response.llmContent, which is in neither shared key list -- the same gap loop 53 fixed on Qwen, and Qwen inherited it from here. See aliasLlmContentToOutput above for the docs citation.
     aliasLlmContentToOutput(result)
     result['_tg_harness'] = harness
-    return result
+    return withShellCallFolder(result, 'dir_path')
   }
 
   const result = { ...obj }
