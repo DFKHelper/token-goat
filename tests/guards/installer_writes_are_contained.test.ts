@@ -6,9 +6,10 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { CAN_JUNCTION, CAN_SYMLINK } from '../helpers/can-symlink.js'
+import { tokenGoatOnPath } from '../helpers/token_goat_on_path.js'
 import { pinnedPopulation } from './population.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -94,6 +95,7 @@ const SPECS: readonly Spec[] = [
 
 let BASE: string | null = null
 let PRIVATE = ''
+let removeStandIn: (() => void) | null = null
 let ENV: NodeJS.ProcessEnv = {}
 let filesScanned = 0
 
@@ -107,6 +109,8 @@ function ensureBase(): string {
   }
   PRIVATE = path.join(outside, 'private.json')
   fs.writeFileSync(PRIVATE, `{"${CANARY}": true}\n`)
+  // The doctor rows need a zero exit, and doctor fails its Installation row on a machine whose PATH has no working token-goat.
+  removeStandIn = tokenGoatOnPath('9.8.7')
   ENV = {
     ...process.env,
     HOME: fakeHome,
@@ -124,6 +128,8 @@ function ensureBase(): string {
 
 afterAll(() => {
   // No early return: this hook builds nothing the tests depend on, but a bare `return` here is indistinguishable to a reader (and to tests/guards/test_bodies_assert_before_returning) from a setup hook that bailed and left its file running on state nobody built.
+  vi.unstubAllEnvs()
+  removeStandIn?.()
   if (BASE !== null) {
     try {
       fs.rmSync(BASE, { recursive: true, force: true })

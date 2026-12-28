@@ -14,6 +14,8 @@ import { matchGroovySlashy } from './languages/common.js'
 import { sourceLines } from './source_lines.js'
 import { loadConfig, loadConfigOrDefaults, type Config } from './config.js'
 import { redactSecrets } from './secret_redact.js'
+import { resolveProjectRoot } from './project.js'
+import { isInsideRoot } from './path_containment.js'
 
 
 export interface PackFile {
@@ -882,11 +884,30 @@ export function collectFromStdin(
   } = {},
 ): PackResult {
   const input = fs.readFileSync(0, 'utf8')
-  const paths = input
+  const names = input
     .split('\n')
     .map((ln) => ln.trim())
     .filter((ln) => ln.length > 0)
-  return collectFiles(projectRoot, paths, opts)
+    .map((ln) => (ln.length > 1 && ln.startsWith('"') && ln.endsWith('"') ? unquoteGitPath(ln.slice(1, -1)) : ln))
+  // `git diff --name-only` names files from the repository root, which is not the current folder when run from a subfolder; the folder wins when it has the file.
+  let gitRoot: string | undefined
+  const resolved: string[] = []
+  const dropped: string[] = []
+  for (const name of names) {
+    if (path.isAbsolute(name) || fs.existsSync(path.join(projectRoot, name))) {
+      resolved.push(name)
+      continue
+    }
+    gitRoot ??= resolveProjectRoot({ project: projectRoot })
+    const atRoot = path.join(gitRoot, name)
+    if (fs.existsSync(atRoot)) resolved.push(atRoot)
+    else dropped.push(name)
+  }
+  // A file found only at the repository root lies outside the current folder, which collectFiles refuses, so the root is the base then.
+  const base = gitRoot !== undefined && resolved.some((p) => path.isAbsolute(p) && !isInsideRoot(p, projectRoot)) ? gitRoot : projectRoot
+  const result = collectFiles(base, resolved.map((p) => (path.isAbsolute(p) ? p : path.join(projectRoot, p))), opts)
+  for (const name of dropped) result.skipped.push(`${name} (not found under the current folder or the repository root)`)
+  return result
 }
 
 function addLineNumbers(content: string): string {
@@ -1125,4 +1146,31 @@ export function formatBudgetText(result: BudgetResult, contextK?: number): strin
   }
 
   return lines.join('\n')
+}
+
+const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
+
+// Decodes the C-style quoting git puts around a path with a quote, backslash, control character or (under core.quotePath) non-ASCII byte: `\"`, `\\`, `\t`, `\n` and so on, plus `\ooo` octal bytes that together form UTF-8. Lives in pack.ts, which `read_git.ts` imports, so the cli import cycle stays closed and the hook-loaded paths.ts stays small.
+export function unquoteGitPath(quoted: string): string {
+  const bytes: number[] = []
+  for (let i = 0; i < quoted.length; i++) {
+    const cp = quoted.codePointAt(i) as number
+    if (cp !== 92) {
+      bytes.push(...Buffer.from(String.fromCodePoint(cp), 'utf8'))
+      if (cp > 0xffff) i += 1
+      continue
+    }
+    const next = quoted.charAt(i + 1)
+    const octal = /^[0-7]{3}/.exec(quoted.slice(i + 1, i + 4))
+    if (octal !== null) {
+      bytes.push(parseInt(octal[0], 8))
+      i += 3
+    } else if (C_ESCAPES[next] !== undefined) {
+      bytes.push(C_ESCAPES[next])
+      i += 1
+    } else {
+      bytes.push(92)
+    }
+  }
+  return Buffer.from(bytes).toString('utf8')
 }

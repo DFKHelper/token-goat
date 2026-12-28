@@ -278,11 +278,16 @@ export function mergeListingJson(files: string[], blocks: string[], anyOk: boole
   const errors: { file: string; message: string }[] = []
   let truncated = false
   let totalCount = 0
+  // Per-file flags a single-file answer carries, kept under the file's name so a merged answer still says which file they are about.
+  const deleted: string[] = []
+  const stale: string[] = []
+  const leftOut: { file: string; count: number; command: string }[] = []
+  type Listing = { items?: unknown[]; truncated?: boolean; totalCount?: number; deleted?: boolean; stale?: boolean; leftOut?: { count: number; command: string } }
   for (const [i, block] of blocks.entries()) {
     const file = files[i] ?? ''
-    let parsed: { items?: unknown[]; truncated?: boolean; totalCount?: number } | undefined
+    let parsed: Listing | undefined
     try {
-      parsed = JSON.parse(block) as { items?: unknown[]; truncated?: boolean; totalCount?: number }
+      parsed = JSON.parse(block) as Listing
     } catch {
       parsed = undefined
     }
@@ -293,8 +298,19 @@ export function mergeListingJson(files: string[], blocks: string[], anyOk: boole
     items.push(...parsed.items)
     if (parsed.truncated === true) truncated = true
     totalCount += parsed.totalCount ?? parsed.items.length
+    if (parsed.deleted === true) deleted.push(file)
+    if (parsed.stale === true) stale.push(file)
+    if (parsed.leftOut !== undefined) leftOut.push({ file, count: parsed.leftOut.count, command: parsed.leftOut.command })
   }
-  const payload = { items, truncated, totalCount, ...(errors.length > 0 ? { errors } : {}) }
+  const payload = {
+    items,
+    truncated,
+    totalCount,
+    ...(deleted.length > 0 ? { deleted } : {}),
+    ...(stale.length > 0 ? { stale } : {}),
+    ...(leftOut.length > 0 ? { leftOut } : {}),
+    ...(errors.length > 0 ? { errors } : {}),
+  }
   return { text: redactReadJson(payload), code: anyOk ? 0 : 1 }
 }
 

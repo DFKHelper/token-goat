@@ -41,8 +41,10 @@ export interface EditSpan {
 
 /** Where an Edit's `old_string` sits in the file, or null when it is empty or does not occur exactly once (the Edit tool refuses both, so there is no span to name). A trailing newline in `oldString` ends the span on the line before it. */
 export function locateEdit(opts: { fileText: string; oldString: string }): EditSpan | null {
-  const { fileText, oldString } = opts
-  if (oldString === '') return null
+  if (opts.oldString === '') return null
+  // Line endings are folded on both sides: a CRLF file's lines are the same lines whichever ending the old text was typed with, and the line numbers do not move.
+  const fileText = opts.fileText.replace(/\r\n/g, '\n')
+  const oldString = opts.oldString.replace(/\r\n/g, '\n')
   const at = fileText.indexOf(oldString)
   if (at < 0 || fileText.indexOf(oldString, at + 1) >= 0) return null
   return spanAt({ fileText, oldString, at })

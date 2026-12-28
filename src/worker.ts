@@ -14,8 +14,8 @@ import { parserStampCurrent } from './stamp_authority.js'
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
 
-import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
-import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
+import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
+import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
@@ -37,7 +37,7 @@ import { type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from '.
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { servePendingProjectMapRequests } from './project_map_refresh.js'
 import { registerReset } from './reset.js'
-import { restoreCallerNodeOptions } from './resident_process.js'
+import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { skipScopeRootFor } from './skip_scope.js'
 import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
@@ -46,7 +46,7 @@ import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readIdleVacuumMs, writeIdleVacuumMs, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -100,6 +100,8 @@ function assertNever(value: never): never {
 /** The retirement check of the daemon loop running in this process, installed by {@link runWorkerLoop} for as long as the loop runs. Null outside a daemon loop, where nothing retires. Process state rather than a parameter: one daemon runs one loop, and a drain reaches the check through the call chain it already has. */
 let retireCheckForDrain: (() => boolean) | null = null
 let memoryRetirementLatched = false
+// Set when an index failure was the newer-schema refusal: the loop then leaves the index to the newer install.
+let newerSchemaSeen = false
 let memoryRetireCheckForDrain: ((force?: boolean) => boolean) | null = null
 let handBackPersistenceFailed = false
 let activeLockStorm: {
@@ -109,6 +111,8 @@ let activeLockStorm: {
 } | null = null
 // Set when drainOnce requeues a path for a transient retry; only a later poll drains it.
 let retryPendingAfterDrain = false
+// Data directories whose worker log already names the current unread spell of config.toml.
+const configUnreadLogged = new Set<string>()
 // limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
@@ -592,6 +596,9 @@ export function embedPolicyResolver(): (absPath: string) => { configRoot: string
   }
 }
 
+// Projects whose unknown read-rule verdict this process already named in the worker error log.
+const unknownVerdictNoted = new Set<string>()
+
 /** Build the index callback the drain loop uses by default: parse each changed file and write its symbol/ref rows into the index DB at `dbPath`. A parse or read failure on one file is swallowed so a single bad file never aborts the batch or crashes the drain loop; non-lock failures are logged and signalled via {@link INDEX_FAILED}, while SQLite lock failures return a structured status for {@link LockStormBreaker}. The file's `files.sha` row is left exactly as it was before this attempt, so if the file is ever touched again the sha-gate below will not match its (still un-indexed) content and a reindex will be retried automatically. */
 export function makeIndexer(dbPath: string): (absPath: string, sha: string, stamp?: PreHashStamp, preReadBytes?: Buffer) => unknown {
   const dir = path.dirname(dbPath)
@@ -614,13 +621,21 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       // Ruling 78: a host-denied file is never indexed and its rows are purged.
       const deniedRoot = embedPolicy(absPath).configRoot
       const honor = loadedCfg.reads?.honor_host_deny !== false
-      const verdict = indexVerdict(absPath, { cwd: deniedRoot, projectDir: deniedRoot, enabled: honor })
+      const why: { reason?: string } = {}
+      const verdict = indexVerdict(absPath, { cwd: deniedRoot, projectDir: deniedRoot, enabled: honor }, why)
       if (verdict === 'denied') {
         removeFileFromIndex(getDb(dbPath), absPath)
         return true
       }
-      // A check that could not run says nothing about the file: keep its rows and retry through the requeue.
-      if (verdict === 'unknown') return INDEX_FAILED
+      // A check that could not run says nothing about the file: keep its rows and retry through the requeue. The reason is logged once per project, so a stuck check is named rather than read as a transient failure.
+      if (verdict === 'unknown') {
+        const noteKey = `${dir}|${deniedRoot}`
+        if (!unknownVerdictNoted.has(noteKey)) {
+          unknownVerdictNoted.add(noteKey)
+          appendWorkerErrorLog(dir, `${new Date().toISOString()} the read-rule check could not run for ${absPath} (project ${deniedRoot}): ${why.reason ?? 'no reason given'} -- its files are retried, not indexed\n`)
+        }
+        return INDEX_FAILED
+      }
       // Same reason as the identical call in cli.ts's cmdIndex: files.embed_sha encodes the content but not the embedding stack that produced the vectors, so the gate below reads a file embedded by a previous model or inference runtime as fresh and returns "nothing to do". ensureEmbeddingProvenance owns that input and is the only thing that can re-open the decision. It has to run before getFileEntry below, not beside the gate that consults the result: the reset clears each affected file's embed_sha, and once `entry` holds a row that clearing can no longer be seen. Memoized per database per process, so this costs one Set lookup per drained file after the first. embeddingsEnabled/depsAvailable are hoisted here from beside the gate for the same ordering reason; see their comments there. The file's own project decides whether it is embedded, by the rule `token-goat index` uses too (see embedPolicyResolver), never the daemon's working directory, which is the temp directory (see runDetachedWorkerDaemon). The other indexing keys this function reads through loadConfig() with no root, `max_chunks_per_file` just below among them, are right from any root only because each is in PROJECT_LOCKED_KEYS, so no project file can set one; a key a project may set has to be read from `configRoot`.
       const { configRoot, embeddingsEnabled } = embedPolicy(absPath)
       const depsAvailable = embeddingsEnabled && embeddingsDepsAvailable(getDb(dbPath))
@@ -636,10 +651,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
         entry?.sha === sha &&
         parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable) &&
         !spellingStale
-      const indexAndRestamp = () => {
-        if (!parseUnchanged) {
-          indexFileSync(absPath, dbPath, preReadBytes === undefined ? undefined : { bytes: preReadBytes, stamp, sha })
-        }
+      const restamp = () => {
         const embedEntry = parseUnchanged ? entry : getFileEntry(absPath, dbPath)
         if (stamp !== undefined && embedEntry !== null) {
           if (!restampVerifiedUnchanged(dbPath, [{ indexedPath: embedEntry.filePath, sha, stamp }])) {
@@ -648,11 +660,14 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
         }
         return embedEntry
       }
-      // Embedding freshness is gated INDEPENDENTLY of parse freshness (files.embed_sha, set only after indexFileEmbeddings actually commits -- see its doc comment in parser.ts). If a prior embedding attempt crashed or threw before stamping embed_sha, the parse-sha gate above would otherwise mask that forever: identical content would keep skipping the reparse AND skip re-embedding, leaving chunks permanently stale/missing. Re-check embed_sha against the current sha every time, even when the parse gate above skipped. While embeddings are currently disabled, indexFileEmbeddings stamps embed_sha with disabledEmbedSha(sha) instead of the bare sha (see its doc comment) so this gate can still hold and avoid re-entering indexFileEmbeddings on every drain of an unchanged file -- but a bare-sha match must never satisfy the gate while disabled, or a file that was only ever marker-stamped (never actually embedded) would look "unchanged" the instant embeddings are re-enabled, permanently skipping its real first embed. Optional chaining/fallback here is a defensive test-mock safety net, not a real production path: loadConfig() always returns a fully-populated, schema-validated config object in production. Several existing tests in this file mock loadConfig() with only a partial `{ worker: {...} }` shape (they exercise unrelated gates), so a bare `.indexing.embeddings_enabled` here would throw for those. Default to enabled (true), matching config.ts's own default, so this new gate check is a no-op for tests that never cared about embeddings. embeddingsEnabled and depsAvailable are computed above, before getFileEntry. depsAvailable lets isEmbedFresh distinguish a file that was skipped only because the optional embedding deps were absent (stamped an `unavailable:` marker) from one that was really embedded: the marker stays "fresh" while deps are still missing, but forces a re-embed the moment the model + sqlite-vec become usable. That independence covers files.parser_sha too: it answers which extractor wrote the symbol rows, never whether the stored vectors match this content, so a stale parser stamp must not drag this gate to false (it did, which re-embedded the whole index on every parser bump and made writeParseResult's embedShaToCarry dead for the waste it exists to prevent). spellingStale is the one parse-side condition that does belong here: a case-only rename leaves the content byte-identical, so isEmbedFresh would say fresh, but `chunks` rows are keyed by file_path and would keep the old spelling forever. Read the stamp the reparse above just wrote, not the one `entry` captured before it: writeParseResult clears the carried embed_sha when the reparse moved this file's embedding boundaries (see embeddingBoundariesMoved in parser.ts), and consulting the pre-parse row would defer that re-embed to some later drain -- which for a file nobody edits again is never. Keep the parsed rows and their pre-hash stamp atomic; IMMEDIATE is needed because the parser's nested write transaction becomes a savepoint.
-      const embedEntry =
-        stamp === undefined
-          ? indexAndRestamp()
-          : getDb(dbPath).transaction(indexAndRestamp).immediate()
+      // Embedding freshness is gated INDEPENDENTLY of parse freshness (files.embed_sha, set only after indexFileEmbeddings actually commits -- see its doc comment in parser.ts). If a prior embedding attempt crashed or threw before stamping embed_sha, the parse-sha gate above would otherwise mask that forever: identical content would keep skipping the reparse AND skip re-embedding, leaving chunks permanently stale/missing. Re-check embed_sha against the current sha every time, even when the parse gate above skipped. While embeddings are currently disabled, indexFileEmbeddings stamps embed_sha with disabledEmbedSha(sha) instead of the bare sha (see its doc comment) so this gate can still hold and avoid re-entering indexFileEmbeddings on every drain of an unchanged file -- but a bare-sha match must never satisfy the gate while disabled, or a file that was only ever marker-stamped (never actually embedded) would look "unchanged" the instant embeddings are re-enabled, permanently skipping its real first embed. Optional chaining/fallback here is a defensive test-mock safety net, not a real production path: loadConfig() always returns a fully-populated, schema-validated config object in production. Several existing tests in this file mock loadConfig() with only a partial `{ worker: {...} }` shape (they exercise unrelated gates), so a bare `.indexing.embeddings_enabled` here would throw for those. Default to enabled (true), matching config.ts's own default, so this new gate check is a no-op for tests that never cared about embeddings. embeddingsEnabled and depsAvailable are computed above, before getFileEntry. depsAvailable lets isEmbedFresh distinguish a file that was skipped only because the optional embedding deps were absent (stamped an `unavailable:` marker) from one that was really embedded: the marker stays "fresh" while deps are still missing, but forces a re-embed the moment the model + sqlite-vec become usable. That independence covers files.parser_sha too: it answers which extractor wrote the symbol rows, never whether the stored vectors match this content, so a stale parser stamp must not drag this gate to false (it did, which re-embedded the whole index on every parser bump and made writeParseResult's embedShaToCarry dead for the waste it exists to prevent). spellingStale is the one parse-side condition that does belong here: a case-only rename leaves the content byte-identical, so isEmbedFresh would say fresh, but `chunks` rows are keyed by file_path and would keep the old spelling forever. Read the stamp the reparse above just wrote, not the one `entry` captured before it: writeParseResult clears the carried embed_sha when the reparse moved this file's embedding boundaries (see embeddingBoundariesMoved in parser.ts), and consulting the pre-parse row would defer that re-embed to some later drain -- which for a file nobody edits again is never. Keep the parsed rows and their pre-hash stamp atomic; IMMEDIATE is needed because the parser's nested write transaction becomes a savepoint. The parse runs before the write lock is taken (indexFileSync hands the row write to the transaction below once it has parsed): a parse of a large file under the lock held every other writer off the database for as long as the parse ran.
+      let embedEntry: ReturnType<typeof getFileEntry> | undefined
+      if (!parseUnchanged) {
+        indexFileSync(absPath, dbPath, preReadBytes === undefined ? undefined : { bytes: preReadBytes, stamp, sha }, (write) => {
+          embedEntry = stamp === undefined ? (write(), restamp()) : getDb(dbPath).transaction(() => (write(), restamp())).immediate()
+        })
+      }
+      if (embedEntry === undefined) embedEntry = stamp === undefined ? restamp() : getDb(dbPath).transaction(restamp).immediate()
       const embedUnchanged =
         !spellingStale &&
         isEmbedFresh(
@@ -675,6 +690,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.
       if (isSqliteLockError(err)) return { kind: INDEX_LOCK_FAILURE, error: err }
+      if (err instanceof NewerSchemaError) newerSchemaSeen = true
       logIndexFailure(dir, absPath, err)
       return INDEX_FAILED
     }
@@ -891,6 +907,16 @@ export function drainOnce(
   cpuGuard?: CpuSaturationGuard,
   onCpuSample?: (sample: CpuSaturationSample) => void,
 ): number {
+  // A config.toml that exists but cannot be read must not switch off the user's exclusions: leave the queue as it is and try again next cycle.
+  try { loadConfig() } catch { /* a throwing loader is handled where the config is used */ }
+  if (isConfigUnread()) {
+    if (!configUnreadLogged.has(dir)) {
+      configUnreadLogged.add(dir)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} config.toml cannot be read (${getLastConfigParseError() ?? 'unknown error'}); the dirty queue is left alone until it can be\n`)
+    }
+    return 0
+  }
+  configUnreadLogged.delete(dir)
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
   const dbPath = path.join(dir, 'global.db')
@@ -1098,7 +1124,7 @@ const IDLE_VACUUM_COOLDOWN_MS = 5 * 60 * 1000
 const IDLE_VACUUM_MIN_FREE_SHARE = 0.1
 
 /** One idle reclaim pass over the database at `dbPath`: vacuum it when at least {@link IDLE_VACUUM_MIN_FREE_SHARE} of the file is free pages, otherwise only fold and truncate its -wal (a checkpoint writes the live frames once and rewrites nothing else). True when the pass is settled for this interval (vacuumed, or nothing worth reclaiming); false when there is no database yet, the vacuum could not get its lock, or a reader refused the truncating checkpoint (after a vacuum or alone), so the next cycle tries again. That retry is a checkpoint that does not wait for the reader and, while the reader still holds the log, copies no frames (those written after the reader's snapshot stay in the log until it leaves); the vacuumed file has no free pages left, so it is never a second rewrite. */
-export function idleReclaim(dbPath: string): boolean {
+export function idleReclaim(dbPath: string, outcome?: { failed: boolean }): boolean {
   if (!fs.existsSync(dbPath)) return false
   const db = getDb(dbPath)
   const free = Number(db.pragma('freelist_count', { simple: true }))
@@ -1108,7 +1134,15 @@ export function idleReclaim(dbPath: string): boolean {
     return !walCheckpointBusyNoWait(db)
   }
   // Neither of the pass's own checkpoints waits for a reader either: while one stays, a wait would hold the whole worker for the connection's busy_timeout on every poll.
-  const reclaimed = reclaimIndex(dbPath, { rebuild: false, waitForReaders: false })
+  let reclaimed: ReturnType<typeof reclaimIndex>
+  try {
+    reclaimed = reclaimIndex(dbPath, { rebuild: false, waitForReaders: false })
+  } catch (err) {
+    // The database opened, so this is a VACUUM that started and failed: the caller waits the interval instead of repeating it.
+    if (outcome !== undefined) outcome.failed = true
+    throw err
+  }
+  if (outcome !== undefined && reclaimed.vacuumShortOfRoom !== undefined) outcome.failed = true
   // A vacuum rewrites every page through the log, so a refused truncation after it leaves a log as large as the database. The retry cannot vacuum again (no free pages remain) and is the non-waiting checkpoint above.
   return !reclaimed.vacuumDeferred && !reclaimed.checkpointBusy
 }
@@ -1373,12 +1407,17 @@ export async function runWorkerLoop(
   let lastSnapshotCleanupMs = 0
   // The last sweep's time comes from disk: daemons end after 30 idle minutes, and a clock that starts at zero in each one ran the 24-hour pass many times a day.
   let lastKnownRootsSweepMs = readKnownRootsSweepMs(dir)
-  let lastIdleVacuumMs = 0
+  let lastIdleVacuumMs = readIdleVacuumMs(dir)
+  const markIdleVacuum = (ms: number): void => {
+    lastIdleVacuumMs = ms
+    writeIdleVacuumMs(dir, ms)
+  }
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
   let embedBacklogCursor: string | null = ''
   let memoryRetirement: { hasRemainingWork: boolean } | undefined
   memoryRetirementLatched = false
+  newerSchemaSeen = false
   handBackPersistenceFailed = false
   const lockStormBreaker = new LockStormBreaker(retire?.lockStormBreakerOptions)
   activeLockStorm = { breaker: lockStormBreaker }
@@ -1582,7 +1621,8 @@ export async function runWorkerLoop(
         cpuSampledDuringDrain = sample
       })
     } catch (err) {
-      // A bad batch must not kill the daemon; log it, then skip and retry next cycle.
+      // A bad batch must not kill the daemon; log it, then skip and retry next cycle. The newer-schema refusal is the one that never clears here: the loop ends below.
+      if (err instanceof NewerSchemaError) newerSchemaSeen = true
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
     }
@@ -1720,11 +1760,13 @@ export async function runWorkerLoop(
       const reclaimTarget = path.join(dir, 'global.db')
       // No database yet is nothing to reclaim, not a refusal: it neither counts nor logs, and the mark stays put so the next cycle looks again. idleReclaim keeps its own false for a missing file, which tests/wal_size_bounded.test.ts pins.
       if (fs.existsSync(reclaimTarget)) {
+        const outcome = { failed: false }
         try {
-          const settled = idleReclaim(reclaimTarget)
-          if (settled) lastIdleVacuumMs = now
+          const settled = idleReclaim(reclaimTarget, outcome)
+          if (settled || outcome.failed) markIdleVacuum(now)
           logIdleReclaimPoll(dir, reclaimTarget, idleReclaimRefusals, { settled })
         } catch (err) {
+          if (outcome.failed) markIdleVacuum(now)
           // Best-effort non-blocking maintenance; a pass that threw counts as refused so the log still says the reclaim is not getting done.
           logIdleReclaimPoll(dir, reclaimTarget, idleReclaimRefusals, { settled: false, error: err })
         }
@@ -1740,6 +1782,15 @@ export async function runWorkerLoop(
       }
     }
     if (shouldStop()) { endingReason = 'stop requested'; break }
+    if (newerSchemaSeen) {
+      try {
+        removeOwnWorkerPidFile(dir)
+      } catch (err) {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} newer-schema exit could not remove the pid file: ${extractErrorMessage(err)}\n`)
+      }
+      endingReason = 'the index was written by a newer token-goat build, which owns it now'
+      break
+    }
     memoryRetireCheckForDrain?.(true)
     if (memoryRetirementLatched) {
       memoryRetirement = { hasRemainingWork: hasRemainingWorkerWork() }
@@ -1823,6 +1874,7 @@ export function sigtermDrainDeadline(timeoutMs: number = SIGTERM_DRAIN_TIMEOUT_M
 
 export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void {
   restoreCallerNodeOptions()
+  clearInheritedHookDeadline()
   // Claim and drain the same effective directory: explicit TG_WORKER_DATA_DIR overrides the default global.db location.
   const dir = path.resolve(process.env['TG_WORKER_DATA_DIR'] ?? dataDir())
   // First act: leave the inherited working directory, which startDetachedWorker already avoids but an older client or a hand-run `--worker-daemon` does not. On Windows a working directory is an open handle, and this process lives for hours, so staying put would keep the caller's directory undeletable for all of them. The daemon finds no project through its working directory: every queued path is absolute. The one reader it reaches is loadConfig()'s per-project `.token-goat.toml` lookup, and from an inherited directory that lookup applied whichever project happened to start the daemon to every project it indexed. The temp directory first, as startDetachedWorker chooses it and for its reason; the data directory when TEMP names a directory that is gone.

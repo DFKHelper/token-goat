@@ -150,7 +150,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   if (opts.file === undefined && queryOpts.rootDir === undefined && confinedRoot !== null) queryOpts.rootDir = confinedRoot
 
   // One pass over the scope that keeps only the rows this call can print, alongside the exact counts the notices below quote. Both shapes run through it so the filter, the counts and the heal retry stay in one place: a client-filtered call walks every row, a plain lookup takes the single SQL-limited page it always did.
-  interface SymbolSweep { kept: SymbolEntry[]; keptCount: number; scanned: number; hiddenByExcludeTests: number; files: Set<string>; mineCount: number; mineKept: number }
+  interface SymbolSweep { kept: SymbolEntry[]; keptCount: number; scanned: number; hiddenByExcludeTests: number; mineCount: number; mineKept: number }
   // An unconfined lookup lists the current project's rows ahead of every other project's: the machine-wide index is ordered by file path, so a project whose path sorts earlier buried the local definition under pages of someone else's.
   const symbolDisplayRoot = getDisplayRoot(opts.projectRoot)
   // A row is a test or vendored by its own project root: under a tests/ or dist/ ancestor the cwd's root hides src/.
@@ -182,11 +182,10 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   const rowKept = (s: { filePath: string; name: string }): boolean =>
     fileAllowed(s.filePath) && (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(rowDisplayPath(s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, vendoredRoot(s.filePath)))
   const runSweep = (): SymbolSweep => {
-    const found: SymbolSweep = { kept: [], keptCount: 0, scanned: 0, hiddenByExcludeTests: 0, files: new Set(), mineCount: 0, mineKept: 0 }
+    const found: SymbolSweep = { kept: [], keptCount: 0, scanned: 0, hiddenByExcludeTests: 0, mineCount: 0, mineKept: 0 }
     const admit = (s: { filePath: string; name: string }): boolean => {
       if (!fileAllowed(s.filePath)) return false
       found.scanned++
-      found.files.add(s.filePath)
       const nameKept = matchesGrep === undefined || matchesGrep(s.name)
       if (rowKept(s)) {
         found.keptCount++
@@ -243,7 +242,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   let stillStale: ReadonlySet<string> = EMPTY_PATH_SET
   if (opts.file === undefined) {
     // Only the files of the rows that print: the scan also visits rows a filter drops, and those would spend the check cap ahead of the shown ones.
-    const heal = healStaleResultFiles(anyClientFilter ? sweep.kept.map((r) => r.filePath) : [...sweep.files])
+    const heal = healStaleResultFiles([...new Set(sweep.kept.map((r) => r.filePath))])
     stillStale = heal.stillStale
     if (heal.healed) sweep = runSweep()
   }
@@ -352,7 +351,8 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
       : undefined
 
   if (opts.json === true) {
-    const capped = guardJsonRows(results)
+    // With --sig the rows print their signature, not the body, so the cap measures the rows as printed.
+    const capped = guardJsonRows(opts.sig === true ? results.map((s) => ({ ...s, body: extractSignature(resolveBody(s), s.kind, s.filePath) })) : results)
     let trueTotal: number
     let truncatedFlag: boolean
     if (anyClientFilter) {
@@ -368,7 +368,6 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
     const namedFileStale = opts.file !== undefined && indexFreshness(resolveSpecPath(opts.file, opts.projectRoot ?? process.cwd())) === 'stale'
     const items = capped.items.map((s) => ({
       ...s,
-      ...(opts.sig === true ? { body: extractSignature(resolveBody(s), s.kind, s.filePath) } : {}),
       filePath: toDisplayPath(symbolDisplayRoot, s.filePath),
       // Only present when true, so a result set of live files stays byte-identical to what this command has always emitted and only the genuinely-gone rows grow a field.
       ...(fileIsGone(s.filePath) ? { deleted: true } : {}),

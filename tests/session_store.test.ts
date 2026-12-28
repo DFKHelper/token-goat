@@ -974,6 +974,18 @@ describe('recordFileEdit clearing survives the merge-on-save', () => {
   })
 })
 
+describe('pair merge order', () => {
+  // HAND-DERIVED: disk holds a, b, c; this process re-ran a (a new id), so a is the newest pair and belongs last after the merge.
+  it('moves a changed bash-output key to the end of the merged list', () => {
+    importSessionState({ ...empty(), bashOutputs: [['a', 'id-a1'], ['b', 'id-b'], ['c', 'id-c']] })
+    saveSessionState('sid-pair-order')
+    importSessionState({ ...empty(), bashOutputs: [['b', 'id-b'], ['c', 'id-c'], ['a', 'id-a2']] })
+    saveSessionState('sid-pair-order')
+    const disk = JSON.parse(fs.readFileSync(sessionFile('sid-pair-order'), 'utf8')) as SerializedSession
+    expect(disk.bashOutputs).toEqual([['b', 'id-b'], ['c', 'id-c'], ['a', 'id-a2']])
+  })
+})
+
 describe('file cap', () => {
   it('keeps only the most-recently-read entries past the cap', () => {
     const many: FileEntry[] = []
@@ -997,6 +1009,43 @@ describe('file cap', () => {
     const disk = JSON.parse(fs.readFileSync(sessionFile('sid-edit-cap'), 'utf8')) as SerializedSession
     expect(disk.files).toHaveLength(500)
     expect(disk.files.map((f) => f.path)).toContain('/edited-never-read.ts')
+  })
+
+  // HAND-DERIVED: counts follow the brief's rule (100 places held for reads that are not edits, 500 in all), not a capped session read back.
+  it('still records a file read after 500 edited files, across a save and a load', () => {
+    const edited: FileEntry[] = []
+    for (let i = 0; i < 500; i++) edited.push({ ...file(`/e${i}.ts`, i), wasEdited: true, lastEditedAt: i })
+    importSessionState({ ...empty(), files: edited })
+    recordFileRead('/late-read.ts')
+    saveSessionState('sid-cap-read')
+    importSessionState(empty())
+    loadSessionState('sid-cap-read')
+    const paths = exportSessionState().files.map((f) => f.path)
+    expect(paths).toContain('/late-read.ts')
+    expect(paths).toHaveLength(500)
+  })
+
+  it('drops nothing with 40 read and 460 edited files, and keeps the newest edited before older ones', () => {
+    const files: FileEntry[] = []
+    for (let i = 0; i < 40; i++) files.push(file(`/r${i}.ts`, i))
+    for (let i = 0; i < 460; i++) files.push({ ...file(`/e${i}.ts`, i), wasEdited: true, lastEditedAt: i })
+    importSessionState({ ...empty(), files })
+    saveSessionState('sid-cap-fit')
+    const disk = JSON.parse(fs.readFileSync(sessionFile('sid-cap-fit'), 'utf8')) as SerializedSession
+    expect(disk.files).toHaveLength(500)
+
+    const over: FileEntry[] = []
+    for (let i = 0; i < 40; i++) over.push(file(`/r${i}.ts`, i))
+    for (let i = 0; i < 600; i++) over.push({ ...file(`/e${i}.ts`, i), wasEdited: true, lastEditedAt: i })
+    importSessionState({ ...empty(), files: over })
+    saveSessionState('sid-cap-over')
+    const kept = (JSON.parse(fs.readFileSync(sessionFile('sid-cap-over'), 'utf8')) as SerializedSession).files
+    expect(kept).toHaveLength(500)
+    expect(kept.filter((f) => !f.wasEdited)).toHaveLength(40)
+    const editedKept = kept.filter((f) => f.wasEdited).map((f) => f.path)
+    expect(editedKept).toContain('/e599.ts')
+    expect(editedKept).not.toContain('/e139.ts')
+    expect(editedKept).toContain('/e140.ts')
   })
 })
 

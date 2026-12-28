@@ -273,7 +273,7 @@ function priorOutputRecallHint(normalized: string): string {
   const ids = getFileServedOutputs(normalized)
   if (ids.length === 0) return ''
   const latestId = ids[ids.length - 1]
-  return ' Recall earlier content with `token-goat bash-output ' + latestId + '`.'
+  return ' Recall earlier content with `token-goat bash-output ' + latestId + ' --full`.'
 }
 
 /** Source/style/data files eligible for diff-on-reread when serve_diff_on_reread is enabled: the `diffable` column of src/language_specs.ts. */
@@ -940,7 +940,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         if (relPathWithinRoot(project.root, normalized) === null) return null
         // A link inside the project can point out of it, so resolve links before any bytes are opened.
         if (!isInsideRoot(normalized, project.root)) return null
-        const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized))
+        const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized), sessionStateKey(event))
         if (evidence === null) return null
         const slice = hintTarget(normalized, sliceForPath(normalized))
         const narrowCommand = slice.real ? sliceCommand(shown, slice) : 'token-goat outline ' + quotedArg(shown)
@@ -1065,11 +1065,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
 
   // Notebook output stripping: .ipynb reads get code-cell `outputs` and `execution_count` fields stripped before the content reaches the model (cell source and metadata are preserved). Restores the original Python-era behavior, which was never config-gated, unlike the doc-compact block above, which always applies for eligible files. Falls through unchanged for malformed/non-notebook JSON, binary files, or when stripping wouldn't save enough to be worth denying the original Read over.
   const isNotebook = /\.ipynb$/i.test(basename)
-  // Grep needs to search the notebook's actual content, not the output-stripped sidecar this intercept would serve instead — exempt it from this intercept (same rationale as the doc-compact exemption above).
-  const insideStripFolder = isNotebook && (() => { // already the stripped copy: stripping it again could only refuse the one way to see the lines a deny withheld
-    const rel = path.relative(path.join(dataDir(), 'nb_strip'), onDisk)
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
-  })()
+  // Grep needs to search the notebook's actual content, not the output-stripped sidecar this intercept would serve instead — exempt it from this intercept (same rationale as the doc-compact exemption above). already the stripped copy: stripping it again could only refuse the one way to see the lines a deny withheld; isInsideRoot resolves links and short Windows names on both sides, so a data folder reached by another spelling still matches
+  const insideStripFolder = isNotebook && onDisk !== path.join(dataDir(), 'nb_strip') && isInsideRoot(onDisk, path.join(dataDir(), 'nb_strip'))
   if (event.toolName !== 'Grep' && isNotebook && !insideStripFolder) {
     try {
       const rawBytes = readPreimageBytes()
@@ -1516,7 +1513,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition is already satisfied -- a plain Edit works fine without token-goat replace/write-file.
         const alreadyServedMessage =
           'Every line of this file this read would return was already served in this session, byte for byte. ' +
-          'Recall it with `token-goat bash-output ' + alreadyServed.id + '`, or pull just the part you need with ' +
+          'Recall it with `token-goat bash-output ' + alreadyServed.id + ' --full`, or pull just the part you need with ' +
           realSymbolReadHint(normalized, shown) + '.' +
           ' Do not attempt to re-read this file with shifted or different line ranges.'
         // A ranged read locked its range above, and that lock stays a deny on Hermes; only a whole-file re-read is a read-dedup refusal.

@@ -75,7 +75,7 @@ export function rewritePoll(tool: PollTool, sessionId: string, pollId: string, r
 
   if (output === prior.output) {
     // Unchanged since the last poll: the caller gains nothing from seeing the same accumulated text again, so it becomes a short no-new-output marker instead -- see the module docstring for why replacing (not just annotating) is safe here.
-    const unchangedNotice = `[token-goat: ${tool.idArg} ${pollId} unchanged since last poll -- no new output; recall: token-goat bash-output ${id}]`
+    const unchangedNotice = `[token-goat: ${tool.idArg} ${pollId} unchanged since last poll -- no new output; recall: token-goat bash-output ${id} --full]`
     // Net-benefit gate (tool_filters/base.ts::isRewriteWorthwhile, shared with bash_runner's filter pipeline): cache_min_bytes above only answers "is the input big enough to bother" -- this separately confirms the marker itself doesn't eat the whole saving before shipping the rewrite.
     if (!isRewriteWorthwhile({ originalBytes: outputBytes, rewrittenBytes: 0, noticeBytes: Buffer.byteLength(unchangedNotice, 'utf-8'), minNetSavingsBytes: resolveMinNetSavingsBytes() })) return passOutput()
     // Each kind is spelled out whole at its emit site, which is where the stat-kind guards read it.

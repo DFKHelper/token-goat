@@ -11,7 +11,11 @@ import { installNodePath } from '../process_util.js';
 import { stripBom } from '../jsonc_text.js';
 import { echoedValue } from '../hint_suggestion_guard.js'
 
-export const JETBRAINS_GUIDANCE_BEGIN = '<!-- TOKEN_GOAT_JETBRAINS_BEGIN -->';
+/** What install and `doctor --probe` say for JetBrains: no JetBrains product reads the files this module once wrote, so nothing is wired. */
+export const JETBRAINS_NOT_WIRED_MESSAGE =
+  'Nothing is wired for JetBrains: token-goat has no hooks, MCP server or terminal filter for it today, so install wrote no file. See the JetBrains paragraph of the README.'
+
+export const JETBRAINS_GUIDANCE_BEGIN ='<!-- TOKEN_GOAT_JETBRAINS_BEGIN -->';
 export const JETBRAINS_GUIDANCE_END = '<!-- TOKEN_GOAT_JETBRAINS_END -->';
 
 export interface JetbrainsScopeOptions {
@@ -198,6 +202,7 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
   };
 }
 
+// No longer called by `install`: it lays down the files an older release wrote, which the uninstall tests need as fixtures.
 export function installJetbrains(options: JetbrainsScopeOptions = {}): JetbrainsInstallResult {
   const scope = resolveScope(options);
   if (scope === 'project') {

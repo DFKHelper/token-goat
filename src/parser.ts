@@ -717,18 +717,19 @@ export function readParseStamp(filePath: string): PreHashStamp {
 
 /** Synchronous index: consume a supplied byte snapshot or read, parse, and persist one file's rows. An ENOENT on the direct-read path is skipped; other read failures propagate to the caller. */
 // Confinement-pinned read_commands callers pass bytes only after checking file identity, with the stamp they took before that read; the worker passes the same bytes, the stamp it took before hashing and the SHA from its freshness gate, so parsing and persistence neither reopen nor rehash that snapshot and the row records the mtime of the bytes indexed. Other callers omit the snapshot and this function stamps, reads and hashes the file itself.
-export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), preRead?: PreReadBytes): void {
+function prepareIndexFile(rawPath: string, dbPath: string = globalDbPath(), preRead?: PreReadBytes): (() => void) | undefined {
   // Every symbols/refs/files row this call writes derives from this one spelling, so the whole parse side of the index agrees on a single name for the file. See canonicalizeIndexPath.
   const filePath = canonicalizeIndexPath(rawPath)
-  if (shouldSkipDevShmIndexPath(filePath, dbPath)) return
+  if (shouldSkipDevShmIndexPath(filePath, dbPath)) return undefined
 
   const ixCfg = loadConfig().indexing
   if (ixCfg !== undefined && isParseSkipEligible(filePath, ixCfg, skipScopeRootFor(filePath, dbPath))) {
     // Purge stale rows AND the files row (sha) so the file settles into a stable not-indexed state instead of being re-selected as "changed" on every drain; also drop any embedding rows it held before becoming skip-eligible (indexFileSync is called directly from read_commands' --force-refresh path).
-    const db = getDb(dbPath)
-    deleteFileRows(db, filePath)
-    deleteFileEmbeddings(db, filePath)
-    return
+    return () => {
+      const db = getDb(dbPath)
+      deleteFileRows(db, filePath)
+      deleteFileEmbeddings(db, filePath)
+    }
   }
   const pathLanguage = detectLanguage(filePath)
   // Stamped before the bytes are read, so the row's mtime is the one those bytes carry; a rewrite after the read must not be recorded under them.
@@ -740,14 +741,22 @@ export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), 
     try {
       raw = fs.readFileSync(filePath)
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw err
     }
   }
   const content = decodeSource(raw)
   const language = refineLanguageByContent(filePath, pathLanguage, content)
   const { symbols, refs } = parseContent(content, filePath, language)
-  writeParseResult(filePath, raw, { symbols, refs, language, duration: 0 }, dbPath, stamp, preRead?.sha)
+  return () => writeParseResult(filePath, raw, { symbols, refs, language, duration: 0 }, dbPath, stamp, preRead?.sha)
+}
+
+/** Read and parse one file, then write its rows. `around`, when given, receives the row write after the parse and runs it (a worker opens its write transaction there, so the parse never holds the lock); it is not called when the file needs no write (unreadable, or a dev-shm path). */
+export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), preRead?: PreReadBytes, around?: (write: () => void) => void): void {
+  const write = prepareIndexFile(rawPath, dbPath, preRead)
+  if (write === undefined) return
+  if (around === undefined) write()
+  else around(write)
 }
 
 // buildEmbeddingBoundaries moved to embedding_boundaries.ts so EMBED_FINGERPRINT can hash exactly the sources that decide chunk boundaries without pulling in the rest of this file, and without PARSER_FINGERPRINT hashing embedding-only code. Re-exported here so every existing caller and test importing it from parser.ts keeps working.
@@ -982,6 +991,8 @@ export async function indexFileEmbeddings(
       }
     }
     const hashBefore = await hashOnDisk()
+    // The file changed since it was queued under this sha: its own pass stamps the new text, not this one.
+    if (hashBefore !== null && sha !== undefined && hashBefore !== sha) return
     try {
       extracted = await extractEmbeddableDocumentText(filePath)
     } catch (err) {

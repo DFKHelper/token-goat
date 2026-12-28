@@ -8,12 +8,13 @@ use sha2::{Digest, Sha256};
 use crate::jsstr::{js_trim, os_to_js};
 use crate::nodepath::{self, Flavor};
 
-/// The `process.platform` whose rules apply. Only win32 changes path syntax; darwin and every other POSIX system differ only in the home-relative default.
+/// The `process.platform` whose rules apply. Only win32 changes path syntax; darwin and every other POSIX system differ only in the home-relative default, and linux alone adds the /dev/shm working-directory rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "each build constructs only its own platform through HOST")]
 pub enum Platform {
     Win32,
     Darwin,
+    Linux,
     Other,
 }
 
@@ -22,7 +23,9 @@ impl Platform {
     pub const HOST: Platform = Platform::Win32;
     #[cfg(target_os = "macos")]
     pub const HOST: Platform = Platform::Darwin;
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    pub const HOST: Platform = Platform::Linux;
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     pub const HOST: Platform = Platform::Other;
 
     pub fn flavor(self) -> Flavor {
@@ -75,7 +78,7 @@ pub fn data_dir_for_home(home: &str, platform: Platform) -> String {
     match platform {
         Platform::Win32 => nodepath::join(flavor, &[home, "AppData", "Local", "dfk-helper", "token-goat"]),
         Platform::Darwin => nodepath::join(flavor, &[home, "Library", "Application Support", "token-goat"]),
-        Platform::Other => nodepath::join(flavor, &[home, ".local", "share", "token-goat"]),
+        Platform::Linux | Platform::Other => nodepath::join(flavor, &[home, ".local", "share", "token-goat"]),
     }
 }
 
@@ -89,9 +92,84 @@ pub fn node_homedir(env: &dyn Env, platform: Platform) -> Option<String> {
     std::env::home_dir().map(|p| os_to_js(p.as_os_str()))
 }
 
-/// `defaultDataDir` for `platform` under `env`, with `home` consulted only when no override applies. The Vitest-only guard in `homeFallbackOrGuard` has no counterpart: it exists to stop a test from touching a developer's real data, and this binary is never a Vitest worker.
-pub fn resolve_data_dir(env: &dyn Env, platform: Platform, home: impl FnOnce() -> Option<String>) -> Option<String> {
+/// What `defaultDataDir` reads besides the environment, so the rules can run over a test case's facts as well as the process's.
+pub trait Place {
+    /// `os.homedir()`, asked only when no override applies.
+    fn home(&self) -> Option<String>;
+    /// `process.cwd()`.
+    fn cwd(&self) -> Option<String>;
+    /// `devShmCwdDataDir`'s filesystem half: the usable ephemeral folder when the working directory's real path is under /dev/shm.
+    fn dev_shm_dir(&self) -> Option<String>;
+}
+
+/// The running process's own home, working directory and /dev/shm.
+pub struct RealPlace<'a>(pub &'a dyn Env, pub Platform);
+
+impl Place for RealPlace<'_> {
+    fn home(&self) -> Option<String> {
+        node_homedir(self.0, self.1)
+    }
+
+    fn cwd(&self) -> Option<String> {
+        std::env::current_dir().ok().map(|p| os_to_js(p.as_os_str()))
+    }
+
+    fn dev_shm_dir(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            // A working directory is already a real path, so one outside /dev/shm needs no further call.
+            let cwd = self.cwd().filter(|c| c.starts_with("/dev/shm"))?;
+            let real = os_to_js(std::fs::canonicalize(cwd).ok()?.as_os_str());
+            dev_shm_dir_for(&real, &ids().0.to_string(), dev_shm_dir_usable)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+fn is_under_dev_shm(resolved: &str) -> bool {
+    resolved == "/dev/shm" || resolved.starts_with("/dev/shm/")
+}
+
+/// `devShmCwdDataDir` once the working directory's real path is known: `token-goat-ephemeral-<uid>` under /dev/shm, when that path is under it and `usable` accepts the folder.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only the linux place reads the real /dev/shm; the rule is tested on every host"))]
+pub fn dev_shm_dir_for(real_cwd: &str, uid: &str, usable: impl FnOnce(&str) -> bool) -> Option<String> {
+    if !is_under_dev_shm(real_cwd) {
+        return None;
+    }
+    let dir = nodepath::join(Flavor::Posix, &["/dev/shm", &format!("token-goat-ephemeral-{uid}")]);
+    usable(&dir).then_some(dir)
+}
+
+/// `devShmDirUsable`: absent counts as usable (it is created later, owner-only); present means a real directory this user owns that nobody else can write.
+#[cfg(target_os = "linux")]
+fn dev_shm_dir_usable(dir: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(dir) {
+        Ok(st) => st.is_dir() && st.uid() == ids().0 && st.mode() & 0o022 == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// `defaultDataDir` for `platform` under `env`: the /dev/shm rule (linux), then `TOKEN_GOAT_DATA_DIR`, then the platform variable, then the home-based default, consulting `place` only as far as needed. The Vitest-only guard in `homeFallbackOrGuard` has no counterpart: it exists to stop a test from touching a developer's real data, and this binary is never a Vitest worker.
+pub fn resolve_data_dir(env: &dyn Env, platform: Platform, place: &dyn Place) -> Option<String> {
     let flavor = platform.flavor();
+    let explicit = env.var("TOKEN_GOAT_DATA_DIR").unwrap_or_default();
+    let explicit = js_trim(&explicit);
+    let resolved = |value: &str, cwd: &str| nodepath::resolve(flavor, value, cwd, &|drive| env.var(&format!("={drive}")));
+    if platform == Platform::Linux {
+        let under_shm = |value: &str| place.cwd().is_some_and(|cwd| is_under_dev_shm(&resolved(value, &cwd)));
+        let xdg = env.var("XDG_DATA_HOME").and_then(|v| safe_env_dir(&v, platform));
+        let vetoed = (!explicit.is_empty() && under_shm(explicit)) || xdg.as_deref().is_some_and(under_shm);
+        if !vetoed && let Some(dir) = place.dev_shm_dir() {
+            return Some(dir);
+        }
+    }
+    if !explicit.is_empty() {
+        return Some(resolved(explicit, &place.cwd()?));
+    }
     let (var, suffix): (&str, &[&str]) = if platform == Platform::Win32 { ("LOCALAPPDATA", &["dfk-helper", "token-goat"]) } else { ("XDG_DATA_HOME", &["token-goat"]) };
     let raw = env.var(var).unwrap_or_default();
     let base = if raw.is_empty() { None } else { safe_env_dir(&raw, platform) };
@@ -100,12 +178,12 @@ pub fn resolve_data_dir(env: &dyn Env, platform: Platform, home: impl FnOnce() -
         parts.extend_from_slice(suffix);
         return Some(nodepath::join(flavor, &parts));
     }
-    home().map(|h| data_dir_for_home(&h, platform))
+    place.home().map(|h| data_dir_for_home(&h, platform))
 }
 
 /// The data directory this process would use, resolved from its own environment.
 pub fn data_dir() -> Option<String> {
-    resolve_data_dir(&RealEnv, Platform::HOST, || node_homedir(&RealEnv, Platform::HOST))
+    resolve_data_dir(&RealEnv, Platform::HOST, &RealPlace(&RealEnv, Platform::HOST))
 }
 
 /// `fs.realpathSync.native(dir)`. On Windows that is libuv's `GetFinalPathNameByHandleW` with the `\\?\` prefix removed (`\\?\UNC\` becomes `\\`); a result with neither prefix is an error there, so it is one here. `std::fs::canonicalize` makes the same call but keeps the prefix, which would hash differently.
@@ -267,16 +345,84 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    /// HAND-DERIVED facts for the rules: a home, a working directory and the /dev/shm folder the filesystem half would answer.
+    struct Fake {
+        home: Option<&'static str>,
+        cwd: Option<&'static str>,
+        shm: Option<&'static str>,
+    }
+
+    const NOWHERE: Fake = Fake { home: None, cwd: Some("/cwd"), shm: None };
+
+    impl Place for Fake {
+        fn home(&self) -> Option<String> {
+            self.home.map(str::to_string)
+        }
+        fn cwd(&self) -> Option<String> {
+            self.cwd.map(str::to_string)
+        }
+        fn dev_shm_dir(&self) -> Option<String> {
+            self.shm.map(str::to_string)
+        }
+    }
+
     #[test]
     fn win32_override_is_trimmed_and_joined() {
         let e = env(&[("LOCALAPPDATA", "  C:/Users/u/AppData/Local/ ")]);
-        assert_eq!(resolve_data_dir(&e, Platform::Win32, || None).as_deref(), Some(r"C:\Users\u\AppData\Local\dfk-helper\token-goat"));
+        assert_eq!(resolve_data_dir(&e, Platform::Win32, &NOWHERE).as_deref(), Some(r"C:\Users\u\AppData\Local\dfk-helper\token-goat"));
     }
 
     #[test]
     fn drive_less_root_falls_back_to_home() {
         let e = env(&[("LOCALAPPDATA", r"\tmp\tg")]);
-        assert_eq!(resolve_data_dir(&e, Platform::Win32, || Some(r"C:\Users\u".into())).as_deref(), Some(r"C:\Users\u\AppData\Local\dfk-helper\token-goat"));
+        let place = Fake { home: Some(r"C:\Users\u"), ..NOWHERE };
+        assert_eq!(resolve_data_dir(&e, Platform::Win32, &place).as_deref(), Some(r"C:\Users\u\AppData\Local\dfk-helper\token-goat"));
+    }
+
+    #[test]
+    fn the_data_dir_variable_beats_the_platform_variable_and_the_home_on_every_platform() {
+        let place = Fake { home: Some("/home/u"), cwd: Some("/cwd"), shm: None };
+        for platform in [Platform::Darwin, Platform::Linux, Platform::Other] {
+            let e = env(&[("TOKEN_GOAT_DATA_DIR", "  /srv/tg/ "), ("XDG_DATA_HOME", "/xdg")]);
+            assert_eq!(resolve_data_dir(&e, platform, &place).as_deref(), Some("/srv/tg"), "{platform:?}");
+            let e = env(&[("TOKEN_GOAT_DATA_DIR", "tg/../data"), ("XDG_DATA_HOME", "/xdg")]);
+            assert_eq!(resolve_data_dir(&e, platform, &place).as_deref(), Some("/cwd/data"), "{platform:?} relative");
+            let e = env(&[("TOKEN_GOAT_DATA_DIR", " \t "), ("XDG_DATA_HOME", "/xdg")]);
+            assert_eq!(resolve_data_dir(&e, platform, &place).as_deref(), Some("/xdg/token-goat"), "{platform:?} blank");
+        }
+        let win = Fake { home: Some(r"C:\Users\u"), cwd: Some(r"C:\cwd"), shm: None };
+        let e = env(&[("TOKEN_GOAT_DATA_DIR", r" D:\tg-data\ "), ("LOCALAPPDATA", r"E:\lad")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Win32, &win).as_deref(), Some(r"D:\tg-data"));
+        let e = env(&[("TOKEN_GOAT_DATA_DIR", r"\tg-data")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Win32, &win).as_deref(), Some(r"C:\tg-data"));
+        let e = env(&[("TOKEN_GOAT_DATA_DIR", "")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Win32, &win).as_deref(), Some(r"C:\Users\u\AppData\Local\dfk-helper\token-goat"));
+    }
+
+    #[test]
+    fn a_working_directory_under_dev_shm_wins_on_linux_unless_an_override_is_there_too() {
+        let place = Fake { home: Some("/home/u"), cwd: Some("/dev/shm/work"), shm: Some("/dev/shm/token-goat-ephemeral-7") };
+        assert_eq!(resolve_data_dir(&env(&[]), Platform::Linux, &place).as_deref(), Some("/dev/shm/token-goat-ephemeral-7"));
+        let e = env(&[("TOKEN_GOAT_DATA_DIR", "/srv/tg")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Linux, &place).as_deref(), Some("/dev/shm/token-goat-ephemeral-7"));
+        let e = env(&[("TOKEN_GOAT_DATA_DIR", "/dev/shm/mine")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Linux, &place).as_deref(), Some("/dev/shm/mine"));
+        let e = env(&[("TOKEN_GOAT_DATA_DIR", "mine")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Linux, &place).as_deref(), Some("/dev/shm/work/mine"));
+        let e = env(&[("XDG_DATA_HOME", "/dev/shm/xdg")]);
+        assert_eq!(resolve_data_dir(&e, Platform::Linux, &place).as_deref(), Some("/dev/shm/xdg/token-goat"));
+        assert_eq!(resolve_data_dir(&env(&[]), Platform::Other, &place).as_deref(), Some("/home/u/.local/share/token-goat"));
+        let away = Fake { shm: None, ..place };
+        assert_eq!(resolve_data_dir(&env(&[]), Platform::Linux, &away).as_deref(), Some("/home/u/.local/share/token-goat"));
+    }
+
+    #[test]
+    fn the_dev_shm_folder_is_named_for_the_user_and_needs_the_folder_to_be_usable() {
+        assert_eq!(dev_shm_dir_for("/dev/shm", "1000", |_| true).as_deref(), Some("/dev/shm/token-goat-ephemeral-1000"));
+        assert_eq!(dev_shm_dir_for("/dev/shm/a/b", "1000", |d| d == "/dev/shm/token-goat-ephemeral-1000").as_deref(), Some("/dev/shm/token-goat-ephemeral-1000"));
+        assert_eq!(dev_shm_dir_for("/dev/shm/a", "1000", |_| false), None);
+        assert_eq!(dev_shm_dir_for("/dev/shmx/a", "1000", |_| true), None);
+        assert_eq!(dev_shm_dir_for("/tmp/dev/shm", "1000", |_| true), None);
     }
 
     #[test]

@@ -28,7 +28,7 @@ import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, u
 import { aiderUserConventionsPath, buildAiderGuidanceBlock, installAider, uninstallAider } from '../src/bridges/aider_install.js'
 import { buildGuidanceBody, skillDescriptionLine } from '../src/bridges/guidance_block.js'
 import { installKimi, kimiConfigPath, kimiSkillDir, kimiSkillPath, uninstallKimi } from '../src/bridges/kimi_install.js'
-import { installNeovim, neovimProjectConfigPath, neovimUserConfigPath, uninstallNeovim } from '../src/bridges/neovim_install.js'
+import { installNeovim, neovimUserConfigPath, uninstallNeovim } from '../src/bridges/neovim_install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
 
 // HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
@@ -215,7 +215,7 @@ describe('every guidance text the installers write fits Windows-1252', () => {
 
 describe.each([
   ['user', () => neovimUserConfigPath(), () => installNeovim({ projectRoot: CWD }), () => uninstallNeovim({ projectRoot: CWD })],
-  ['project', () => neovimProjectConfigPath(CWD), () => installNeovim(projectScope()), () => uninstallNeovim(projectScope())],
+  // The project row is gone: install no longer writes a project file (tests/neovim_install_scope.test.ts covers the older file's removal).
 ] as const)('neovim %s lua file without the token-goat marker is left alone', (_scope, pathOf, install, uninstall) => {
   // HAND-DERIVED: a user's own Lua plugin file with no token-goat marker line.
   const userLua = Buffer.from('-- my own plugin\nprint("hello")\n')

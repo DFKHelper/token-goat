@@ -764,16 +764,20 @@ export async function createMcpServer(): Promise<McpServer> {
     async (args) => {
       const { query, limit, grep, excludeTests, preflight, warm, json, projectRoot } = args
       const root = resolveToolRoot(projectRoot)
-      return toCallToolResult(
-        await runSemantic(query, {
-          ...(limit !== undefined ? { limit } : {}),
-          ...(grep !== undefined ? { grep } : {}),
-          ...(excludeTests === true ? { excludeTests: true } : {}),
-          ...(preflight === true ? { preflight: true } : {}),
-          ...(warm === true ? { warm: true } : {}),
-          ...(json === true ? { json: true } : {}),
-          projectRoot: root,
-        }),
+      return noteOmittedProjectRoot(
+        toCallToolResult(
+          await runSemantic(query, {
+            ...(limit !== undefined ? { limit } : {}),
+            ...(grep !== undefined ? { grep } : {}),
+            ...(excludeTests === true ? { excludeTests: true } : {}),
+            ...(preflight === true ? { preflight: true } : {}),
+            ...(warm === true ? { warm: true } : {}),
+            ...(json === true ? { json: true } : {}),
+            projectRoot: root,
+          }),
+        ),
+        root,
+        projectRoot === undefined,
       )
     },
   )

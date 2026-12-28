@@ -360,6 +360,59 @@ describe('cmdCleanCache', () => {
   })
 })
 
+// HAND-DERIVED: counts follow from the files this test writes (205 fresh blobs against the old per-folder cap of 200, the worker's bash and web limit of 4096 and the sessions rule of age only), not from the implementation.
+describe('cache cleaning keeps live sessions', () => {
+  function fill(sub: string, n: number): void {
+    for (let i = 0; i < n; i++) {
+      storeBlob(sub, `s${String(i).padStart(3, '0')}`, { i }, { maxCount: 100_000 })
+      const t = new Date(Date.now() - (n - i) * 1000)
+      fs.utimesSync(path.join(tmpHome, sub, `s${String(i).padStart(3, '0')}.json`), t, t)
+    }
+  }
+  const count = (sub: string): number => fs.readdirSync(path.join(tmpHome, sub)).filter((f) => f.endsWith('.json')).length
+
+  it('clean-cache never cuts sessions by count', () => {
+    fill(SESSIONS_SUBDIR, 205)
+    cmdCleanCache({ json: true })
+    const parsed = JSON.parse(capturedOutput()) as { removed: Record<string, number> }
+    expect(parsed.removed[SESSIONS_SUBDIR]).toBe(0)
+    expect(count(SESSIONS_SUBDIR)).toBe(205)
+  })
+
+  it('clean-cache keeps recallable output up to the worker limit instead of 200 files', () => {
+    fill(BASH_OUTPUT_SUBDIR, 205)
+    fill(WEB_OUTPUT_SUBDIR, 205)
+    cmdCleanCache({ json: true })
+    expect(count(BASH_OUTPUT_SUBDIR)).toBe(205)
+    expect(count(WEB_OUTPUT_SUBDIR)).toBe(205)
+  })
+
+  it('prune-cache with a count cuts the output folders but never the sessions, and says so', () => {
+    fill(SESSIONS_SUBDIR, 5)
+    fill(BASH_OUTPUT_SUBDIR, 5)
+    cmdPruneCache({ maxCount: '2' })
+    expect(count(BASH_OUTPUT_SUBDIR)).toBe(2)
+    expect(count(SESSIONS_SUBDIR)).toBe(5)
+    expect(capturedOutput()).toContain('sessions: removed 0 (kept: sessions are never cut by count, only by age)')
+  })
+
+  it('prune-cache without a count follows the worker limits too', () => {
+    fill(SESSIONS_SUBDIR, 205)
+    fill(BASH_OUTPUT_SUBDIR, 205)
+    cmdPruneCache({})
+    expect(count(SESSIONS_SUBDIR)).toBe(205)
+    expect(count(BASH_OUTPUT_SUBDIR)).toBe(205)
+  })
+
+  it('an age limit still removes old sessions', () => {
+    fill(SESSIONS_SUBDIR, 3)
+    const old = new Date(Date.now() - 48 * 3600 * 1000)
+    fs.utimesSync(path.join(tmpHome, SESSIONS_SUBDIR, 's000.json'), old, old)
+    cmdPruneCache({ maxAgeHours: '24' })
+    expect(count(SESSIONS_SUBDIR)).toBe(2)
+  })
+})
+
 // ── prune-cache ───────────────────────────────────────────────────────────────
 
 describe('cmdPruneCache', () => {
@@ -728,6 +781,34 @@ describe('cmdCompactHint', () => {
     expect(parsed.tier).not.toBe('cool')
     expect(parsed.fillFraction).toBeGreaterThan(0.5)
     expect(parsed.eventCount).toBe(500)
+  })
+
+  // HAND-DERIVED: the default window is 660000 tokens and an explicit multiplier of 3 makes the limit 1980000; the room left is the limit minus the tokens the fill fraction measures, so it must be computed against that same limit.
+  it('--trigger auto prints the limit the fill is measured against and the room left under it', () => {
+    const webFetches: Array<[string, string]> = Array.from({ length: 200 }, (_, i) => [`https://example.com/${i}`, `w${i}`])
+    const bashOutputs: Array<[string, string]> = Array.from({ length: 300 }, (_, i) => [`hash${i}`, `out${i}`])
+    storeBlob(SESSIONS_SUBDIR, 'compact-hint-auto-room', { files: [], hintsShown: [], webFetches, bashOutputs, curlDownloads: [] })
+    const cfg = structuredClone(loadConfig())
+    const originalMultiplier = cfg.compact_assist.auto_trigger_multiplier
+    cfg.compact_assist.auto_trigger_multiplier = 3
+    saveConfig(cfg)
+    invalidateConfigCache()
+    try {
+      cmdCompactHint({ sessionId: 'compact-hint-auto-room', json: true })
+      const fill = (JSON.parse(capturedOutput()) as { fillFraction: number }).fillFraction
+      cmdCompactHint({ sessionId: 'compact-hint-auto-room', trigger: 'auto' })
+      const m = /Auto-compact at ([\d,]+) tokens; ~([\d,]+) remaining/.exec(capturedOutput())
+      expect(m).not.toBeNull()
+      const limit = Number(m![1]!.replaceAll(',', ''))
+      const remaining = Number(m![2]!.replaceAll(',', ''))
+      expect(limit).toBe(1_980_000)
+      expect(Math.abs(remaining - Math.max(0, limit - fill * limit))).toBeLessThanOrEqual(1)
+    } finally {
+      const restoreCfg = structuredClone(loadConfig())
+      restoreCfg.compact_assist.auto_trigger_multiplier = originalMultiplier
+      saveConfig(restoreCfg)
+      invalidateConfigCache()
+    }
   })
 })
 

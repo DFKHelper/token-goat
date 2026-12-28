@@ -47,7 +47,7 @@ describe.each(ENDINGS)('grep on a file whose lines end with %s', (_name, nl) => 
     const out = captureStdout(() => {
       expect(runGrep({ pattern: 'NEEDLE', path: file })).toBe(0)
     })
-    expect(out.trim().endsWith(':3: third NEEDLE line')).toBe(true)
+    expect(out.trim().split('\n').at(-1)).toBe('3: third NEEDLE line')
     expect(out).not.toContain('first line')
     expect(out).not.toContain('second line')
   })

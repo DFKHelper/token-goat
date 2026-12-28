@@ -16,7 +16,7 @@ import { HOOK_BROKEN_FILE, hookPointerPath, readHookBroken, readHookPointer } fr
 import { settingsPath, wiredClaudeHookEntries } from './install.js'
 import { nativeCopyCurrent, nativeCopyPath, nativeHookBinary, nativeSelftest, packagedNativeBinary, parseNativeInvocation, type NativeSelftest, type WiredHookEntry } from './native_hook.js'
 import { displaySafeText } from './paths.js'
-import { resolveOnPath } from './process_util.js'
+import { installEntryPath, resolveOnPath } from './process_util.js'
 import { codexConfigPath, grokConfigPath, kimiConfigPath } from './purge.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn, toLocalDateKey } from './stats.js'
@@ -58,7 +58,7 @@ export interface NativeAvailability {
 }
 
 /** What this build would wire right now, for the running bundle. */
-export function nativeAvailability(entry: string | undefined = process.argv[1]): NativeAvailability {
+export function nativeAvailability(entry: string | undefined = installEntryPath()): NativeAvailability {
   const enabled = nativeHooksEnabled()
   const target = `${process.platform}-${process.arch}`
   const packaged = packagedNativeBinary(entry)

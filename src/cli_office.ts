@@ -2,7 +2,8 @@ import * as fs from 'node:fs'
 
 import { CliError, out, requireNonNegativeInt, requirePositiveInt } from './cli.js'
 import { _applyFiltersAndPrint } from './cli_cached_output.js'
-import { formatCsvTable, parseWhereSpecs } from './csv_query.js'
+import { formatCsvTable, parseWhereSpecs, quoteCsvCell } from './csv_query.js'
+import { parse as parseCsv } from 'csv-parse/sync'
 import { docxOutline, docxTables, docxText, formatDocxTables } from './docx_extract.js'
 import { emitErr } from './emit.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -16,7 +17,7 @@ import {
   runPdfMeta,
   runPdfOutline,
 } from './read_commands.js'
-import { guardAndFenceFileText, redactReadText, redactResultByColumn } from './fence_cap.js'
+import { guardAndFenceFileText, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { parseShareUrl, resolveLocalPath } from './sharepoint_resolve.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -225,13 +226,36 @@ export async function cmdXlsxSheets(file: string, opts: { json?: boolean } = {})
   recordXlsxStat('xlsx_sheets', file, text)
 }
 
+/** CSV text whose cells are each judged with their column name; text that is not a header plus rows, or that no cell changes, comes back as written. */
+function maskCsvTextByColumn(text: string): string {
+  const elision = /\n(\.\.\.\([^\n]* elided; use --rows[^\n]*)$/.exec(text)
+  const body = elision === null ? text : text.slice(0, elision.index)
+  let parsed: string[][]
+  try {
+    parsed = parseCsv(body, { relax_column_count: true, skip_empty_lines: false }) as string[][]
+  } catch {
+    // The head text is written by quoteCsvCell, so a parse failure means it is a note and not a table; the value-shaped masking after this call still covers it.
+    return text
+  }
+  const header = parsed[0]
+  if (header === undefined) return text
+  let changed = false
+  const masked = parsed.map((row, r) => (r === 0 ? row : row.map((cell, i) => {
+    const hidden = redactKeyedValue(header[i] ?? '', cell)
+    if (hidden !== cell) changed = true
+    return hidden
+  })))
+  if (!changed) return text
+  return masked.map((row) => row.map(quoteCsvCell).join(',')).join('\n') + (elision === null ? '' : `\n${elision[1]}`)
+}
+
 export async function cmdXlsxHead(file: string, opts: { sheet?: string; rows?: string; columns?: string }): Promise<void> {
   assertReadAllowed(file)
   const rows = opts.rows !== undefined ? requireNonNegativeInt('--rows', opts.rows) : 20
   const columns = opts.columns
     ? opts.columns.split(',').map((c) => c.trim()).filter(Boolean)
     : undefined
-  const text = guardAndFenceFileText(await xlsxHeadSheet(file, opts.sheet, rows, columns), 'xlsx-head')
+  const text = guardAndFenceFileText(maskCsvTextByColumn(await xlsxHeadSheet(file, opts.sheet, rows, columns)), 'xlsx-head')
   out(text)
   recordXlsxStat('xlsx_head', file, text)
 }
@@ -239,7 +263,9 @@ export async function cmdXlsxHead(file: string, opts: { sheet?: string; rows?: s
 export async function cmdXlsxColumns(file: string, opts: { sheet?: string; head?: string; json?: boolean } = {}): Promise<void> {
   assertReadAllowed(file)
   const maxRows = opts.head !== undefined ? requireNonNegativeInt('--head', opts.head) : 100
-  const result = await xlsxColumns(file, opts.sheet, maxRows)
+  const sampled = await xlsxColumns(file, opts.sheet, maxRows)
+  // Each sample is judged with its column name, as xlsx-query judges a cell.
+  const result = { ...sampled, columns: sampled.columns.map((c) => ({ ...c, sampleValues: c.sampleValues.map((v) => redactKeyedValue(c.name, v)) })) }
   if (opts.json === true) {
     const text = displaySafeJson({
       ...result,
@@ -257,7 +283,11 @@ export async function cmdXlsxColumns(file: string, opts: { sheet?: string; head?
 
 export async function cmdXlsxRange(file: string, opts: { sheet?: string; range: string; formulas?: boolean }): Promise<void> {
   assertReadAllowed(file)
-  const result = await xlsxRangeSheet(file, opts.sheet, opts.range, opts.formulas === true)
+  const read = await xlsxRangeSheet(file, opts.sheet, opts.range, opts.formulas === true)
+  // The names are the sheet's own first row: the range's first row when it starts there, else that row read over the same columns.
+  const ends = /^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?\d+)?$/.exec(opts.range.trim())
+  const names = ends === null ? [] : ends[2] === '1' ? (read.rows[0] ?? []) : (await xlsxRangeSheet(file, opts.sheet, `${ends[1]}1:${ends[3] ?? ends[1]}1`, false)).rows[0] ?? []
+  const result = { ...read, rows: read.rows.map((row, r) => row.map((cell, i) => (r === 0 && ends?.[2] === '1' ? cell : redactKeyedValue(names[i] ?? '', cell)))) }
   const text = guardAndFenceFileText(formatXlsxRange(result), 'xlsx-range')
   out(text)
   recordXlsxStat('xlsx_range', file, text)
@@ -369,7 +399,8 @@ export async function cmdDocxOutline(file: string, opts: { json?: boolean }): Pr
 export async function cmdDocxTables(file: string, opts: { table?: string; json?: boolean }): Promise<void> {
   assertReadAllowed(file)
   const tableIdx = opts.table !== undefined ? requirePositiveInt('--table', opts.table) : undefined
-  const tables = await docxTables(file)
+  // The first row of a table is its header; every cell below it is judged with the header above it.
+  const tables = (await docxTables(file)).map((t) => ({ ...t, rows: t.rows.map((row, r) => (r === 0 ? row : row.map((cell, i) => redactKeyedValue(t.rows[0]?.[i] ?? '', cell)))) }))
   if (tables.length === 0) {
     if (opts.json === true) {
       out(displaySafeJson([]))

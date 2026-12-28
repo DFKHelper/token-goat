@@ -14,6 +14,7 @@ import {
   resolveSymlinkChain,
   tracingWrites,
   withFileLock,
+  withRetryOnLock,
 } from '../util.js'
 
 function ledgerPath(): string {
@@ -89,11 +90,35 @@ function withLedgerLock<T>(work: () => T): T {
   return ran ? (result as T) : work()
 }
 
+/** The entries to add to, or null when the ledger exists but could not be read (after the lock retry): a failed read is unknown, and writing back an empty list would erase every earlier entry. A missing file is an empty ledger and a malformed one starts fresh, as before. */
+function readLedgerForUpdate(): string[] | null {
+  let text = ''
+  try {
+    withRetryOnLock(() => {
+      text = fs.readFileSync(ledgerPath(), 'utf8')
+    })
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 /** Remember that token-goat created `filePath`. */
 export function recordCreatedConfig(filePath: string): void {
   const key = keyOf(filePath)
   withLedgerLock(() => {
-    const entries = readLedger()
+    const entries = readLedgerForUpdate()
+    if (entries === null) {
+      process.stderr.write(`token-goat: could not read ${ledgerPath()}; the record of created files was left as it is\n`)
+      return
+    }
     if (entries.some((entry) => foldKey(entry) === foldKey(key))) return
     writeLedger([...entries, key])
   })
@@ -186,6 +211,38 @@ export function createdBackupsFor(configPath: string): string[] {
 /** Delete the backups token-goat created for `configPath`, and nothing else. Returns how many went. The candidate set is the ledger, not the directory: a user's own `settings.json.bak.keep` was never recorded, so it is never even considered. A missing or unreadable ledger therefore removes nothing, which leaves litter rather than deleting a file nobody can get back -- the direction every other failure in this module is read in. */
 export function removeCreatedBackups(configPath: string): number {
   return withLedgerLock(() => removeCreatedBackupsLocked(configPath))
+}
+
+/** The trimmed lines of `text` that start with one of `markers`, minus token-goat's own marker lines. */
+function commentLines(text: string, markers: readonly string[]): Set<string> {
+  const lines = new Set<string>()
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (markers.some((m) => line.startsWith(m)) && !line.includes('token-goat')) lines.add(line)
+  }
+  return lines
+}
+
+/** Removes the backups token-goat made for `configPath` like {@link removeCreatedBackups}, unless the oldest one holds a comment line (one starting with a `markers` entry) that the config no longer has, or `force` says this run lost comments: that backup is then the only copy of them, so every backup stays and stderr names each path. An unreadable oldest backup counts as holding comments. Returns how many went. */
+export function removeCreatedBackupsKeepingComments(configPath: string, markers: readonly string[], force = false): number {
+  const backups = createdBackupsFor(configPath)
+  let keep = force && backups.length > 0
+  if (!keep && backups.length > 0) {
+    try {
+      const now = commentLines(fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '', markers)
+      for (const line of commentLines(fs.readFileSync(backups[0]!, 'utf8'), markers)) {
+        if (!now.has(line)) {
+          keep = true
+          break
+        }
+      }
+    } catch {
+      keep = true
+    }
+  }
+  if (!keep) return removeCreatedBackups(configPath)
+  process.stderr.write(`token-goat: kept the backups of ${displaySafeText(configPath)} because they hold comments the file no longer has: ${backups.map((b) => displaySafeText(b)).join(', ')}\n`)
+  return 0
 }
 
 function removeCreatedBackupsLocked(configPath: string): number {
@@ -438,4 +495,15 @@ function absentPaths(targets: readonly string[]): Set<string> {
     for (let p = target; !lexists(p) && !absent.has(p); p = path.dirname(p)) absent.add(p)
   }
   return absent
+}
+
+/** Where the created-configs ledger lives, for a purge that must put a record back. */
+export function createdLedgerPath(): string {
+  return ledgerPath()
+}
+
+/** The ledger entry recording that token-goat turned `key` in `filePath` off, as stored, or undefined when there is none. */
+export function turnedOffSettingEntry(filePath: string, key: string): string | undefined {
+  const wanted = foldKey(keyOf(turnedOffMarker(filePath, key)))
+  return readLedger().find((entry) => foldKey(entry) === wanted)
 }

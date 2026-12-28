@@ -1,6 +1,7 @@
 /** Index-space reclamation (`token-goat reclaim-index`). Recovery path for an index DB that has grown far past a healthy size. Size is not only a disk concern: every write transaction against `global.db` scales with it, and once a write outlasts db.ts's 15s `busy_timeout` the failure surfaces to the user as an unexplained "database is locked" and as multi-second stalls during `token-goat index`. Historically that happened because {@link extractJsonSymbols} stored each minified-JSON key's whole source line — i.e. the whole file — as its `symbols.body`, growing the index quadratically in file size (see MAX_SYMBOL_BODY_CHARS in parser.ts). Two levels, because they address different halves of the problem: - Default: checkpoint the WAL and `VACUUM`. Reclaims pages already freed by deletes. Cheap, non-destructive, but recovers nothing from rows that are still present and still oversized. - `--rebuild`: additionally drop every parsed row (files/symbols/refs/chunks and their vector + FTS mirrors) before vacuuming, so the next index run re-derives them under current parser rules. This is what actually shrinks an index bloated by a since-fixed extractor bug, since the offending rows are re-parsed rather than merely compacted. It is non-destructive in the sense that matters: everything dropped is derived data, recomputable from the source tree. User-authored state (notes, stats, hint history, recall cache) is deliberately left untouched. */
 
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { displaySafeText, displaySafeJson } from './paths.js'
 import { getDb, writeMarkDirFor } from './db.js'
@@ -31,6 +32,8 @@ export interface ReclaimResult {
   checkpointBusy: boolean
   /** True when VACUUM could not acquire its exclusive lock and was skipped. Reported rather than thrown, because by the time VACUUM runs the `--rebuild` deletes have already committed: throwing here would abandon a half-finished recovery behind a stack trace, when in fact the expensive and irreversible part succeeded and only the (freely repeatable) space-reclaim step is outstanding. Re-running `reclaim-index` later completes it. */
   vacuumDeferred: boolean
+  /** Set when the VACUUM was deferred for want of disk space rather than a lock: the bytes it needed and the bytes free. */
+  vacuumShortOfRoom?: { neededBytes: number; freeBytes: number }
 }
 
 /** Derived-row tables cleared by a `--rebuild`, in an order that respects reads between them. */
@@ -133,7 +136,8 @@ export function reclaimIndex(dbPath: string, opts: { rebuild?: boolean; embeddin
   // Fold the WAL back into the main DB first. VACUUM rewrites the main file only, so an unchecked WAL (88 MB, in the case that motivated this command) would otherwise survive the vacuum and understate the reclaim. wal_checkpoint returns a busy indicator instead of throwing when a reader blocks truncation, so read it rather than assuming success.
   const checkpointBusy = checkpoint(db)
   // VACUUM cannot run inside a transaction, hence its position outside the block above.
-  const vacuumDeferred = !vacuumOrDefer(db, { noWait })
+  const vacuum = vacuumOrDefer(db, { noWait })
+  const vacuumDeferred = vacuum !== 'done'
   const finalCheckpointBusy = checkpoint(db)
   const checkpointBusyAny = checkpointBusy || finalCheckpointBusy
   if (rebuild && !checkpointBusyAny && !vacuumDeferred) optimizeDbPlanner(db, dbPath)
@@ -149,27 +153,69 @@ export function reclaimIndex(dbPath: string, opts: { rebuild?: boolean; embeddin
     embeddingsOnly,
     checkpointBusy: checkpointBusyAny,
     vacuumDeferred,
+    ...(typeof vacuum === 'object' ? { vacuumShortOfRoom: vacuum } : {}),
   }
 }
 
 /** Run VACUUM, returning whether it succeeded rather than throwing on lock contention. Deliberately a single attempt. SQLite's own `busy_timeout` (set on the shared connection) already retries internally for its full window, so an extra retry loop here would not add patience -- it would multiply an already-long wait by the attempt count while the user stares at a hung command. What is actually missing is the honest outcome: VACUUM runs *after* the `--rebuild` deletes have committed, so throwing would abandon a successful, irreversible recovery behind a stack trace over its freely-repeatable final step. Only lock contention is absorbed; any other SQLite error is a real fault and rethrows. With `noWait` the VACUUM runs at busy_timeout 0 and is deferred at once on contention, for a caller that asks again on a later cycle. */
-function vacuumOrDefer(db: ReturnType<typeof getDb>, opts: { noWait: boolean }): boolean {
+function vacuumOrDefer(db: ReturnType<typeof getDb>, opts: { noWait: boolean }): 'done' | 'busy' | { neededBytes: number; freeBytes: number } {
+  const short = vacuumRoomShortfall(db)
+  if (short !== null) return short
   try {
     const vacuum = (): void => {
-      if (opts.noWait) withoutBusyWait(db, () => db.exec('VACUUM'))
-      else db.exec('VACUUM')
+      // The connection keeps temporary storage in memory for speed, which would hold the whole rewritten copy in RAM; the copy goes to a file for this statement and the earlier setting returns after it.
+      const prior = Number(db.pragma('temp_store', { simple: true }))
+      db.pragma('temp_store = FILE')
+      try {
+        if (opts.noWait) withoutBusyWait(db, () => db.exec('VACUUM'))
+        else db.exec('VACUUM')
+      } finally {
+        db.pragma(`temp_store = ${prior}`)
+      }
     }
     // VACUUM is an autocommit statement, so no transaction marks the exclusive lock it holds for as long as it rewrites the file; a database other than global.db is never marked.
     const markDir = writeMarkDirFor(db.name)
     if (markDir === null) vacuum()
     else withDbWriteMark(markDir, 'reclaim', vacuum)
-    return true
+    return 'done'
   } catch (err) {
     const code = (err as { code?: string }).code ?? ''
     // Match both families by prefix. Matching SQLITE_BUSY loosely but SQLITE_LOCKED exactly would swallow SQLITE_BUSY_SNAPSHOT while rethrowing SQLITE_LOCKED_SHAREDCACHE -- an accidental asymmetry, since both extended codes mean the same thing here: someone else holds the lock.
     if (!code.startsWith('SQLITE_BUSY') && !code.startsWith('SQLITE_LOCKED')) throw err
-    return false
+    return 'busy'
   }
+}
+
+/** Free bytes for a non-superuser on the volume holding `dir`, or null when the platform cannot say. The doctor's disk row and the VACUUM room check read it through this one place. */
+export function availableDiskBytes(dir: string): number | null {
+  try {
+    const stats = fs.statfsSync(dir)
+    return stats.bavail * stats.bsize
+  } catch {
+    return null
+  }
+}
+
+function volumeOf(dir: string): number | null {
+  try {
+    return fs.statSync(dir).dev
+  } catch {
+    return null
+  }
+}
+
+/** What a VACUUM needs and the disk lacks, or null when there is room or the free space cannot be read: the copy lands in SQLite's temp folder and the rewrite passes through the -wal beside the database, each up to the used pages, and both come out of one volume when the folders share it. */
+function vacuumRoomShortfall(db: ReturnType<typeof getDb>): { neededBytes: number; freeBytes: number } | null {
+  const used = (Number(db.pragma('page_count', { simple: true })) - Number(db.pragma('freelist_count', { simple: true }))) * Number(db.pragma('page_size', { simple: true }))
+  const dbDir = path.dirname(db.name)
+  const tmpDir = os.tmpdir()
+  const dev = volumeOf(dbDir)
+  const checks: Array<[string, number]> = dev !== null && dev === volumeOf(tmpDir) ? [[dbDir, used * 2]] : [[dbDir, used], [tmpDir, used]]
+  for (const [dir, neededBytes] of checks) {
+    const freeBytes = availableDiskBytes(dir)
+    if (freeBytes !== null && freeBytes < neededBytes) return { neededBytes, freeBytes }
+  }
+  return null
 }
 
 /** Run a truncating WAL checkpoint, reporting whether SQLite declined it. `pragma wal_checkpoint(TRUNCATE)` yields `busy = 1` (not an exception) when a concurrent reader prevents truncation. Swallowing that would let the command report a reclaim that silently left the WAL in place. */
@@ -247,7 +293,9 @@ export function reclaimNotes(result: ReclaimResult, dbName: string): string[] {
   if (result.vectorsKept === true) {
     notes.push('the vector table could not be opened (sqlite-vec is not loadable), so chunk_vectors and chunks were left as they are and no vector was dropped; fix the sqlite-vec install and re-run to clear them')
   }
-  if (result.vacuumDeferred) {
+  if (result.vacuumShortOfRoom !== undefined) {
+    notes.push(`VACUUM was skipped: not enough free disk space (needs ${mb(result.vacuumShortOfRoom.neededBytes)}, ${mb(result.vacuumShortOfRoom.freeBytes)} free). Free some space and re-run \`token-goat reclaim-index\``)
+  } else if (result.vacuumDeferred) {
     // Not a failure of the run: the deletes committed, only the page-reclaim is outstanding. Naming the follow-up command matters, because the on-disk size will not have moved and that otherwise reads as "the command did nothing".
     notes.push(
       `VACUUM could not get an exclusive lock and was skipped, so on-disk size may be ` +

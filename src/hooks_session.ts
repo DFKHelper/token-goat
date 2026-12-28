@@ -4,6 +4,7 @@ import type { HookOutput } from './types.js';
 import crypto from 'node:crypto';
 import { passOutput, contextOutput, getCwd } from './hooks_common.js';
 import { readBranchWithoutSpawn } from './git_hint.js';
+import { branchNeedsTelling } from './session_store.js';
 import { runGit } from './util.js';
 import { loadConfig } from './config.js';
 import { checkSkillVersionDrift } from './skill_version_drift.js';
@@ -67,6 +68,18 @@ const EMBEDDED_SKILL_CONTEXT_RE = /^\s*<skill-context\b/i;
 const CONTINUATION_PROMPT_RE = /^(?:continue|resume|next|go on)$/i;
 const SCHEDULED_PROMPT_RE = /^\[Scheduled prompt #(\d+)\]/i;
 const SCHEDULED_PROMPT_PRESSURE_THRESHOLDS = new Set([25, 100, 250]);
+
+const TASK_NOTIFICATION_ID_RE = /^<task-notification>[\s\S]{0,2000}?<task-id>([A-Za-z0-9_-]{6,64})<\/task-id>/;
+
+/** The warning parked for the background agent a task-notification prompt reports, taken once, or null. */
+async function takeBackgroundAgentWarning(sessionId: string, prompt: string): Promise<string | null> {
+  if (!prompt.startsWith('<task-notification>')) return null;
+  const id = TASK_NOTIFICATION_ID_RE.exec(prompt)?.[1];
+  if (id === undefined) return null;
+  const warning = (await import('./agent_receipt.js')).takeAgentReceipt(sessionId, '', id);
+  if (warning !== null) recordStat('agent_receipt', 0, 0, undefined, 'agent');
+  return warning;
+}
 
 function promptFingerprint(prompt: string): string {
   return crypto.createHash('sha256').update(prompt).digest('hex').slice(0, 16);
@@ -157,7 +170,8 @@ async function userPromptSubmitHandler(event: HookEvent): Promise<HookOutput> {
             const result = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeoutMs: loadConfig().hints.git_hint_max_ms });
             branch = result.exitCode === 0 ? result.stdout.trim() : '';
           }
-          if (branch) {
+          // Named when it differs from the one last told or a compaction came since: the model holds it otherwise, and a line on every prompt is context spent for nothing.
+          if (branch && branchNeedsTelling(sessionStateKey(event), branch)) {
             parts.push(`branch: ${branch}`);
           }
         } catch {
@@ -175,13 +189,19 @@ async function userPromptSubmitHandler(event: HookEvent): Promise<HookOutput> {
     // The manifest queued when the harness compacted, on a harness whose preCompact answer reaches nothing but whose prompt answer does (see resumesCompactionOnPrompt). Peeked, not taken: relay.ts clears the queue once the serialized output carries it, which is what makes this one-shot. First, because it says what happened before anything below it applies.
     const resumed = resumesCompactionOnPrompt() ? peekPendingContext(sessionStateKey(event)) : null;
 
-    if (parts.length === 0 && !driftNudge && residentHints.length === 0 && resumed === null) {
+    // A background agent's report arrives as a prompt that opens with a task-notification tag, long after the Agent call that parked its warning returned; only that opening counts, so a typed prompt that quotes the tag takes nothing. Hosts that send no such prompt skip this.
+    const agentWarning = await takeBackgroundAgentWarning(event.sessionId, prompt);
+
+    if (parts.length === 0 && !driftNudge && residentHints.length === 0 && resumed === null && agentWarning === null) {
       return passOutput();
     }
 
     const lines: string[] = [];
     if (resumed !== null) {
       lines.push(resumed);
+    }
+    if (agentWarning !== null) {
+      lines.push(agentWarning);
     }
     if (parts.length > 0) {
       lines.push('[' + parts.join(' | ') + ']');

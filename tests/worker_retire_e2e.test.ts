@@ -23,10 +23,13 @@ function runBundle(args: string[], env: NodeJS.ProcessEnv, cwd: string): RunResu
   return sharedRunBundle(args, { cwd, env, timeout: 30000 })
 }
 
-/** Mirrors constants.ts's defaultDataDir() platform join; see worker_daemon_e2e.test.ts for why it cannot be imported. */
+/** The data folder every process of a row uses: named by TOKEN_GOAT_DATA_DIR and equal to no default folder, because a build may not start a worker on a default one (buildMustAvoidDefaultFolder, ruling 405-C). */
 function effectiveDataDir(base: string): string {
-  if (process.platform === 'win32') return path.join(base, 'dfk-helper', 'token-goat')
-  return path.join(base, 'token-goat')
+  return path.join(base, 'tg-data')
+}
+
+function ownFolderEnv(base: string, extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return tgIsolatedEnv(base, { TOKEN_GOAT_DATA_DIR: effectiveDataDir(base), ...extra })
 }
 
 function alive(pid: number): boolean {
@@ -110,7 +113,7 @@ describe('the built daemon retires on its own', () => {
     async (ctx) => {
       const dataBase = mkIsolated('tg-retire-e2e-pidfile-')
       const repo = mkIsolated('tg-retire-e2e-repo-')
-      const env = tgIsolatedEnv(dataBase, { TG_WORKER_POLL_MS: '200' })
+      const env = ownFolderEnv(dataBase, { TG_WORKER_POLL_MS: '200' })
       const dir = effectiveDataDir(dataBase)
       const pid = startWorker(env, repo)
       await waitFor('the daemon to write its drain heartbeat', ctx.signal, () => heartbeatNames(dataBase, pid), exitedNote(pid))
@@ -131,7 +134,7 @@ describe('the built daemon retires on its own', () => {
     async (ctx) => {
       const dataBase = mkIsolated('tg-retire-e2e-middrain-')
       const repo = mkIsolated('tg-retire-e2e-middrain-repo-')
-      const env = tgIsolatedEnv(dataBase, { TG_WORKER_POLL_MS: '200' })
+      const env = ownFolderEnv(dataBase, { TG_WORKER_POLL_MS: '200' })
       const dir = effectiveDataDir(dataBase)
       const pid = startWorker(env, repo)
       await waitFor('the daemon to write its drain heartbeat', ctx.signal, () => heartbeatNames(dataBase, pid), exitedNote(pid))
@@ -183,7 +186,7 @@ describe('the built daemon retires on its own', () => {
       const dataBase = mkIsolated('tg-retire-e2e-idle-')
       const repo = indexableDir()
       // Real spawn is the point: the suite pins TOKEN_GOAT_NO_WORKER_SPAWN=1 in this process and it would ride along into the CLI and turn ensureWorkerAlive into a no-op.
-      const env = tgIsolatedEnv(dataBase, { TG_WORKER_POLL_MS: '200', TG_WORKER_IDLE_EXIT_MS: '1500' })
+      const env = ownFolderEnv(dataBase, { TG_WORKER_POLL_MS: '200', TG_WORKER_IDLE_EXIT_MS: '1500' })
       delete env['TOKEN_GOAT_NO_WORKER_SPAWN']
       const dir = effectiveDataDir(dataBase)
       const pid = startWorker(env, repo)
@@ -233,7 +236,7 @@ describe('the built daemon retires on its own', () => {
       fs.mkdirSync(dir, { recursive: true })
       const child = spawn(process.execPath, [BUNDLE, '--worker-daemon', ...installIdArgs(dir)], {
         cwd: os.tmpdir(),
-        env: { ...tgIsolatedEnv(dataBase, { TG_WORKER_POLL_MS: '200' }), TG_WORKER_DATA_DIR: dir },
+        env: { ...ownFolderEnv(dataBase, { TG_WORKER_POLL_MS: '200' }), TG_WORKER_DATA_DIR: dir },
         stdio: 'ignore',
         windowsHide: true,
       })

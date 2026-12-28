@@ -1,5 +1,6 @@
+import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
-import { FAILSAFE_SCHEMA, loadAll as loadAllYaml, type LoadOptions } from 'js-yaml'
+import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
 import { formatCsvProfile, formatCsvTable, parseWhereSpecs, profileCsv, queryCsv } from './csv_query.js'
 import { displaySafeJson, displaySafeText } from './paths.js'
@@ -137,7 +138,7 @@ export function runCsvProfile(opts: CsvProfileCliOptions): number {
       return 0
     }
     const fullSourceBytes = sumFileSizes([opts.file])
-    const profileText = guardAndFenceFileText(formatCsvProfile(profiles), 'csv-profile')
+    const profileText = guardAndFenceFileText(formatCsvProfile(profiles, redactKeyedValue), 'csv-profile')
     emit(profileText)
     recordReadStat('csv_profile', fullSourceBytes, profileText, opts.file)
     return 0
@@ -154,6 +155,64 @@ export interface JsonOutlineCliOptions {
   filter?: string
 }
 
+const JSON_PLACE_SEARCH_CAP = 1 << 20
+
+function lineAndColumnAt(text: string, index: number): string {
+  let line = 1
+  let lineStart = 0
+  for (let i = text.indexOf('\n'); i !== -1 && i < index; i = text.indexOf('\n', i + 1)) {
+    line++
+    lineStart = i + 1
+  }
+  return `line ${line}, column ${index - lineStart + 1}`
+}
+
+/** Index of the first character that makes the text invalid JSON, found by bisecting prefixes. */
+function firstBadJsonIndex(text: string): number | null {
+  if (text.length > JSON_PLACE_SEARCH_CAP) return null
+  const isTokenError = (n: number): boolean => {
+    try {
+      JSON.parse(text.slice(0, n))
+      return false
+    } catch (e) {
+      return e instanceof SyntaxError && e.message.startsWith('Unexpected token')
+    }
+  }
+  if (!isTokenError(text.length)) return null
+  let lo = 0
+  let hi = text.length
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1
+    if (isTokenError(mid)) hi = mid
+    else lo = mid
+  }
+  return hi - 1
+}
+
+/** The reason and place of a parse failure, never the source lines that the parser's own message quotes. */
+function parseFailureDetail(e: unknown, text: string): string {
+  const yamlMark = (e as { mark?: { line?: unknown; column?: unknown }; reason?: unknown } | null)
+  if (yamlMark !== null && typeof yamlMark === 'object' && typeof yamlMark.reason === 'string') {
+    const m = yamlMark.mark
+    const place = m !== undefined && typeof m.line === 'number' && typeof m.column === 'number' ? ` (line ${m.line + 1}, column ${m.column + 1})` : ''
+    return `: ${displaySafeText(yamlMark.reason)}${place}`
+  }
+  if (!(e instanceof SyntaxError)) return ''
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const message = e.message
+  const positioned = /^(.*?) (in|after) JSON at position (\d+)/.exec(message)
+  if (positioned !== null && (positioned[1] ?? '').length <= 80) {
+    const reason = `${positioned[1]}${positioned[2] === 'after' ? ' after JSON' : ''}`
+    return `: ${reason} (${lineAndColumnAt(body, Number(positioned[3]))})`
+  }
+  if (message === 'Unexpected end of JSON input') return `: ${message} (${lineAndColumnAt(body, body.length)})`
+  if (message.startsWith('Unexpected token')) {
+    const at = firstBadJsonIndex(body)
+    return at === null ? ': unexpected token' : `: unexpected token (${lineAndColumnAt(body, at)})`
+  }
+  return ': not valid JSON'
+}
+
 function runOutlineCommand(opts: JsonOutlineCliOptions, parse: (text: string) => unknown, formatLabel: string, kind: string): number {
   const text = readFileText(opts.file)
   if (text === null) {
@@ -164,8 +223,8 @@ function runOutlineCommand(opts: JsonOutlineCliOptions, parse: (text: string) =>
   let data: unknown
   try {
     data = parse(text)
-  } catch {
-    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file}`))
+  } catch (e) {
+    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file}${parseFailureDetail(e, text)}`))
     return 1
   }
 
@@ -221,7 +280,7 @@ function readQueryInput(file: string): string | null {
   return readFileText(file)
 }
 
-/** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing. The key-anchored redaction patterns need it, since the value alone carries no name. */
+/** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing; a secret name earlier on the path is returned in its place, since everything below it is hidden (`users[1].password.child` names `password`). The key-anchored redaction patterns need it, since the value alone carries no name. */
 function queriedKey(spec: string): string {
   let ops: ReturnType<typeof parseJsonPath>
   try {
@@ -229,12 +288,60 @@ function queriedKey(spec: string): string {
   } catch {
     return ''
   }
+  // A secret name anywhere on the path hides what is below it, so the first one wins over the last name.
+  for (const op of ops) {
+    if (op.kind === 'key' || op.kind === 'recursive_key') {
+      const secret = secretKeyOrEmpty(op.name)
+      if (secret !== '') return secret
+    }
+  }
   for (let i = ops.length - 1; i >= 0; i--) {
     const op = ops[i]
     if (op?.kind === 'key' || op?.kind === 'recursive_key') return op.name
     if (op?.kind === 'project_list' || op?.kind === 'project_object') return ''
   }
   return ''
+}
+
+/** `node` with each number kept as written (1.10, 0.50, 0644) swapped for a string of its digits and a tag, or `node` itself when it holds none; `tag` is `#<nonce>:` and `kept` collects the numbers by the position the tag names. */
+function tagWrittenNumbers(node: unknown, tag: string, kept: LargeInteger[]): unknown {
+  if (node instanceof LargeInteger) {
+    if (largeIntegerFor(node.digits) !== null) return node
+    kept.push(node)
+    return `${node.digits} ${tag}${kept.length - 1}`
+  }
+  if (Array.isArray(node)) {
+    const mapped = node.map((item) => tagWrittenNumbers(item, tag, kept))
+    return mapped.some((item, i) => item !== node[i]) ? mapped : node
+  }
+  if (node !== null && typeof node === 'object') {
+    const entries = Object.entries(node)
+    const mapped = entries.map(([k, v]) => [k, tagWrittenNumbers(v, tag, kept)] as const)
+    return mapped.some(([, v], i) => v !== entries[i]![1]) ? Object.fromEntries(mapped) : node
+  }
+  return node
+}
+
+/** The tree from {@link tagWrittenNumbers} with each tagged string that redaction left as it was put back as its number; a tagged string redaction changed stays the hidden text. */
+function untagWrittenNumbers(node: unknown, tag: string, kept: readonly LargeInteger[]): unknown {
+  if (typeof node === 'string') {
+    const at = node.lastIndexOf(` ${tag}`)
+    if (at === -1) return node
+    const number = kept[Number(node.slice(at + tag.length + 1))]
+    return number !== undefined && node.slice(0, at) === number.digits ? number : node
+  }
+  if (Array.isArray(node)) return node.map((item) => untagWrittenNumbers(item, tag, kept))
+  if (node !== null && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, untagWrittenNumbers(v, tag, kept)]))
+  return node
+}
+
+/** {@link redactReadTree} for a queried value that may hold numbers kept as written: its round trip through JSON text gives such a number back as a plain one (`1.10` as `1.1`), so each is carried through the redaction as a tagged string of its digits, which hides under a secret key like any string, and is restored when nothing was hidden. */
+function redactQueriedTree(value: unknown, key: string): unknown {
+  const tag = `#${randomBytes(6).toString('hex')}:`
+  const kept: LargeInteger[] = []
+  const tagged = tagWrittenNumbers(value, tag, kept)
+  if (kept.length === 0) return redactReadTree(value, key)
+  return untagWrittenNumbers(redactReadTree(tagged, key), tag, kept)
 }
 
 const PRINT_LIMIT_BYTES = 16 * 1024
@@ -294,8 +401,8 @@ function runQueryCommand(
   let data: unknown
   try {
     data = parse(text)
-  } catch {
-    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file === '-' ? '<stdin>' : opts.file}`))
+  } catch (e) {
+    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file === '-' ? '<stdin>' : opts.file}${parseFailureDetail(e, text)}`))
     return 1
   }
 
@@ -321,7 +428,7 @@ function runQueryCommand(
       const isRoot = opts.path === '$' || opts.path === '.'
       const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
       if (!bounded && headCut !== undefined) {
-        const limited = headCut.items.map((item) => redactReadTree(item, key))
+        const limited = headCut.items.map((item) => redactQueriedTree(item, key))
         if (opts.json === true) {
           const capped = guardJsonRows(limited)
           const jsonText = displaySafeJson(
@@ -344,16 +451,34 @@ function runQueryCommand(
       const value = bounded ? node : redactReadTree(node, key)
       let valueText = bounded ? '' : writtenText ?? (opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value))
       let cut = bounded
-      if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
+      // Text under a key is capped by emitGuarded below; JSON cannot be cut mid-value, so it gets the outline the root gets.
+      if (!bounded && (isRoot || opts.json === true) && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
       if (cut) {
-        const outline = outlineJson(value)
-        valueText = opts.json === true ? displaySafeJson(outline, 0) : formatJsonOutline(outline)
+        let outline = outlineJson(value)
+        const render = (o: typeof outline): string => (opts.json === true ? displaySafeJson(o, 0) : formatJsonOutline(o))
+        valueText = render(outline)
+        // An object with thousands of keys has an outline as large as the value, so keep the first keys that fit the print limit.
+        if (outline.kind === 'object' && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) {
+          const all = outline.fields
+          let n = all.length
+          while (n > 1 && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) {
+            n = Math.floor(n / 2)
+            outline = { ...outline, fields: all.slice(0, n) }
+            valueText = render(outline)
+          }
+          if (opts.json !== true) valueText = `${valueText}\n(first ${n} of ${all.length} keys)`
+        }
         const shown = displaySafeText(opts.path)
-        const notice = `token-goat: ${shown} is over the ${PRINT_LIMIT_BYTES}-byte print limit, so it prints as an outline; query one key with ${guardTag} ${detail} ${quotedArg(`${shown}.<key>`)}`
+        // `..<key>` would search every level, so the root asks for one level and a nested value extends its own path.
+        const base = isRoot ? '' : shown
+        const keyPath = Array.isArray(node) ? `${base}[<index>]` : `${base}.<key>`
+        const target = opts.file === '-' ? '-' : quotedArg(detail)
+        const notice = `token-goat: ${shown} is over the ${PRINT_LIMIT_BYTES}-byte print limit, so it prints as an outline; query one key with token-goat ${guardTag} ${target} ${quotedArg(keyPath)}`
         if (opts.json === true) emitErr(notice)
         else valueText = `${valueText}\n${notice}`
       }
-      emit(valueText)
+      if (opts.json !== true && !cut) emitGuarded(valueText, guardTag)
+      else emit(valueText)
       recordReadStat(kind, fullSourceBytes, valueText, detail)
       return 0
     }
@@ -369,7 +494,7 @@ function runQueryCommand(
       emitErr(formatCommandError(noMatchMessage(opts.path, result)))
       return 1
     }
-    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((item) => redactReadTree(item, key))
+    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((item) => redactQueriedTree(item, key))
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
@@ -447,8 +572,21 @@ export function parseYamlDocumentAsWritten(text: string): unknown {
   }
 }
 
+// A local tag (`!Ref`, `!Sub`, `!reference`, `!secret`) names a type this reader does not know: the tag is dropped and the value under it kept, for a scalar, a sequence and a mapping. A `!!` tag is another prefix and keeps its meaning.
+const LOCAL_TAGS = [
+  defineScalarTag('!', { matchByTagPrefix: true, resolve: (source) => source, identify: () => false }),
+  { ...seqTag, tagName: '!', matchByTagPrefix: true, identify: () => false },
+  { ...mapTag, tagName: '!', matchByTagPrefix: true, identify: () => false },
+]
+const CORE_LOCAL_SCHEMA = new Schema([...CORE_SCHEMA.tags, ...LOCAL_TAGS])
+const FAILSAFE_LOCAL_SCHEMA = new Schema([...FAILSAFE_SCHEMA.tags, ...LOCAL_TAGS])
+
+function withLocalTags(options?: LoadOptions): LoadOptions {
+  return { ...options, schema: options?.schema === FAILSAFE_SCHEMA ? FAILSAFE_LOCAL_SCHEMA : CORE_LOCAL_SCHEMA }
+}
+
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
-  return selectYamlDocuments(loadAllYaml(text, options).map((doc) => resolveYamlMergeKeys(doc)))
+  return selectYamlDocuments(loadAllYaml(text, withLocalTags(options)).map((doc) => resolveYamlMergeKeys(doc)))
 }
 
 function selectYamlDocuments(docs: unknown[]): unknown {
@@ -460,10 +598,10 @@ function selectYamlDocuments(docs: unknown[]): unknown {
 
 /** Like `parseYamlDocument`, but an integer too large for a JS number keeps the digits the file wrote. */
 export function parseYamlDocumentKeepingIntegers(text: string): unknown {
-  const plain = loadAllYaml(text).map((doc) => resolveYamlMergeKeys(doc))
+  const plain = loadAllYaml(text, withLocalTags()).map((doc) => resolveYamlMergeKeys(doc))
   let written: unknown[] = []
   try {
-    written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+    written = loadAllYaml(text, withLocalTags({ schema: FAILSAFE_SCHEMA })).map((doc) => resolveYamlMergeKeys(doc))
   } catch {
     // The as-written load rejects a type tag, so the first load's values stand and no large integer keeps its digits.
   }
@@ -569,6 +707,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
 
   try {
     const result = queryXml(text, queryPath, { ...(opts.xpath !== undefined ? { xpath: opts.xpath } : {}) })
+    const pathSecret = xmlPathSecretName(queryPath)
     const fullSourceBytes = opts.file === '-' ? Buffer.byteLength(text) : sumFileSizes([opts.file])
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
@@ -600,7 +739,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
           const decoded = tryDecodeEmbeddedXml(val)
           if (decoded.decoded) val = decoded.text
         }
-        val = redactKeyedValue(limitedNodes?.[0]?.attrName ?? '', val)
+        val = redactKeyedValueUnder(limitedNodes?.[0]?.attrName ?? '', pathSecret, val)
         let outText = ''
         if (opts.json === true) {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
@@ -624,7 +763,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
       }
 
       if (opts.json === true) {
-        let itemsToSerialize: unknown[] = limited.map((val, i) => redactKeyedValue(limitedNodes?.[i]?.attrName ?? '', val))
+        let itemsToSerialize: unknown[] = limited.map((val, i) => redactKeyedValueUnder(limitedNodes?.[i]?.attrName ?? '', pathSecret, val))
         if (opts.withLines && limitedNodes) {
           itemsToSerialize = limitedNodes.map((an) => {
             let val = an.value
@@ -632,7 +771,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
               const decoded = tryDecodeEmbeddedXml(val)
               if (decoded.decoded) val = decoded.text
             }
-            val = redactKeyedValue(an.attrName, val)
+            val = redactKeyedValueUnder(an.attrName, pathSecret, val)
             return {
               value: val,
               lineStart: an.node.line,
@@ -642,7 +781,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         } else if (opts.decodeEmbeddedXml) {
           itemsToSerialize = limited.map((val, i) => {
             const decoded = tryDecodeEmbeddedXml(val)
-            return redactKeyedValue(limitedNodes?.[i]?.attrName ?? '', decoded.decoded ? decoded.text : val)
+            return redactKeyedValueUnder(limitedNodes?.[i]?.attrName ?? '', pathSecret, decoded.decoded ? decoded.text : val)
           })
         }
         const capped = guardJsonRows(itemsToSerialize)
@@ -661,7 +800,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
             if (decoded.decoded) val = decoded.text
           }
           const nodeInfo = limitedNodes ? limitedNodes[i] : undefined
-          val = redactKeyedValue(nodeInfo?.attrName ?? '', val)
+          val = redactKeyedValueUnder(nodeInfo?.attrName ?? '', pathSecret, val)
           if (opts.withLines && nodeInfo) {
             lines.push(`# Line: L${nodeInfo.node.line}\n${val}`)
           } else {
@@ -692,7 +831,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     if (!result.fanned && result.items.length === 1) {
-      const node = redactXmlNodeSecrets(result.items[0]!)
+      const node = redactXmlNodeSecrets(result.items[0]!, pathSecret)
       if (opts.json === true) {
         const jsonVal = xmlNodeToJson(node, {
           ...(opts.withLines ? { withLines: true } : {}),
@@ -717,7 +856,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     const totalCount = result.items.length
-    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((n) => redactXmlNodeSecrets(n))
+    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((n) => redactXmlNodeSecrets(n, pathSecret))
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
@@ -758,6 +897,15 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     emitErr(formatCommandError(e))
     return 1
   }
+}
+
+/** The first secret element name a query path goes through, or empty: the elements it returns sit below it in the file, and the nodes carry no parent to say so. Bracketed predicates are dropped first, so a value in a filter names nothing; a path with a dotted tag may split it, which only hides more. */
+function xmlPathSecretName(queryPath: string): string {
+  for (const name of queryPath.replace(/\[[^\]]*\]/g, '').split(/[./@\s()|*=,'"]+/)) {
+    const secret = secretKeyOrEmpty(name)
+    if (secret !== '') return secret
+  }
+  return ''
 }
 
 /** An XML node with every value redacted under the name it sits at: its text under its tag, each attribute under its own name, so a `<password>` element or a `password` attribute prints as the shared key-anchored rule redacts that key. Plain and `--json` output both print from this copy. */
@@ -811,6 +959,16 @@ export interface HtmlQueryCliOptions {
   content?: boolean
 }
 
+/** The attribute an html-query asks for: `--attr`, or the `@name` that ends the selector, lower-cased as the parser keys it. */
+function htmlQueriedAttribute(opts: HtmlQueryCliOptions): string {
+  return (opts.attr ?? /@([a-zA-Z0-9_:-]+)$/.exec(opts.selector.trim())?.[1] ?? '').toLowerCase()
+}
+
+/** Each attribute value redacted under its own name, as xml-query does, so a credential held in an attribute never prints. */
+function redactHtmlAttributes(attributes: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(attributes).map(([k, v]) => [k, redactKeyedValue(k, v)]))
+}
+
 export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
   const text = readFileText(opts.file)
   if (text === null) {
@@ -852,13 +1010,13 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
           recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
         } else {
           emitErr(formatCommandError(`No attributes matched selector: ${echoedValue(opts.selector)}`))
-          return 1
         }
-        return 0
+        return 1
       }
 
       const totalCount = result.attributeValues.length
-      const limited = head !== undefined ? result.attributeValues.slice(0, head) : result.attributeValues
+      const attrName = htmlQueriedAttribute(opts)
+      const limited = (head !== undefined ? result.attributeValues.slice(0, head) : result.attributeValues).map((v) => redactKeyedValue(attrName, v))
       const headTruncated = limited.length < totalCount
 
       if (opts.json === true) {
@@ -885,9 +1043,8 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
         recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
       } else {
         emitErr(formatCommandError(`No elements matched selector: ${echoedValue(opts.selector)}`))
-        return 1
       }
-      return 0
+      return 1
     }
 
     const totalCount = result.elements.length
@@ -900,14 +1057,14 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
           opts.content === true
             ? {
                 tag: n.tag,
-                attributes: n.attributes,
+                attributes: redactHtmlAttributes(n.attributes),
                 content: redactKeyedValue(n.tag, n.text),
                 line: n.line,
                 endLine: n.endLine,
               }
             : {
                 tag: n.tag,
-                attributes: n.attributes,
+                attributes: redactHtmlAttributes(n.attributes),
                 text: redactKeyedValue(n.tag, extractNodeText(n, text)),
                 line: n.line,
                 endLine: n.endLine,
@@ -1015,8 +1172,8 @@ function loadOpenApiOperations(file: string): ReturnType<typeof extractOperation
   let spec: unknown
   try {
     spec = parseOpenApiSpec(text, file)
-  } catch {
-    emitErr(formatCommandError(`Failed to parse OpenAPI spec (not valid JSON or YAML): ${file}`))
+  } catch (e) {
+    emitErr(formatCommandError(`Failed to parse OpenAPI spec (not valid JSON or YAML): ${file}${parseFailureDetail(e, text)}`))
     return null
   }
 

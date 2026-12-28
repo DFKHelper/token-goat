@@ -8,7 +8,8 @@ import { displaySafeJson, displaySafePath, displaySafeText } from './paths.js'
 import { runScreenshot } from './read_commands.js'
 import { runCoverageReportGaps } from './read_inspect.js'
 import { runConflicts } from './read_git.js'
-import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText } from './pack.js'
+import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText, type BudgetResult } from './pack.js'
+import { countNoun } from './util.js'
 import { loadConfig } from './config.js'
 import {
   extractFailures,
@@ -27,8 +28,8 @@ import { DEFAULT_FAILURES_STATE_KEY, loadFailureSnapshot, saveFailureSnapshot } 
 import { DEFAULT_TIMEOUT_SECONDS, run } from './bash_runner.js'
 import { redactReadText } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
+import { decodeSource } from './encoding.js'
 import { quoteCmdWord, quotePosixShellWord } from './process_util.js'
-import { countNoun } from './util.js'
 import { wrappedShell } from './shell.js'
 import { assertReadAllowed } from './read_deny.js'
 
@@ -90,7 +91,7 @@ export function readIgnoreFile(root: string): string[] | undefined {
   const ignorePath = path.join(root, '.tokengoatignore')
   let raw: string
   try {
-    raw = fs.readFileSync(ignorePath, 'utf8')
+    raw = decodeSource(fs.readFileSync(ignorePath))
   } catch {
     return undefined
   }
@@ -179,12 +180,55 @@ export function cmdPack(
   }
 }
 
+/** Measures `files` for `tokens` and `budget`: a file under `root` is measured as before, a readable regular file elsewhere is measured with its own folder as the root (named by its full path), and every path that cannot be measured is listed in `skipped` with the reason, here and on stderr. Read rules, the size ceiling and the symlink check still apply per file. `pack` does not use this: it stays confined to the project. */
+function measureFiles(root: string, files: string[]): BudgetResult {
+  const merged: BudgetResult = { entries: [], skipped: [], total_lines: 0, total_tokens: 0 }
+  const rootResolved = path.resolve(root)
+  const inside = new Set<string>()
+  const outside = new Set<string>()
+  for (const file of files) {
+    const p = path.resolve(file)
+    let isFile = false
+    try {
+      isFile = fs.statSync(p).isFile()
+    } catch {
+      // absent or unreadable: named in skipped below
+    }
+    const rel = path.relative(rootResolved, p)
+    if (!isFile) merged.skipped.push(`${p.replace(/\\/g, '/')} (not found or not a regular file)`)
+    else if (rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) inside.add(p)
+    else outside.add(p)
+  }
+  const parts: BudgetResult[] = []
+  if (inside.size > 0 || outside.size === 0) parts.push(estimateBudget(root, [...inside]))
+  for (const p of outside) {
+    const display = p.replace(/\\/g, '/')
+    const base = path.basename(p)
+    const one = estimateBudget(path.dirname(p), [p])
+    // The file's own folder is the root, so its rows name it by basename; the full path says where it is.
+    parts.push({
+      ...one,
+      entries: one.entries.map((e) => ({ ...e, rel_path: display })),
+      skipped: one.skipped.map((s) => (s.startsWith(base) ? display + s.slice(base.length) : s)),
+    })
+  }
+  for (const part of parts) {
+    for (const e of part.entries) merged.entries.push(e)
+    for (const s of part.skipped) merged.skipped.push(s)
+    merged.total_lines += part.total_lines
+    merged.total_tokens += part.total_tokens
+  }
+  merged.entries.sort((a, b) => b.tokens - a.tokens)
+  if (merged.skipped.length > 0) err(`[tg] ${countNoun(merged.skipped.length, 'file')} skipped: ${displaySafeText(merged.skipped.join('; '))}`)
+  return merged
+}
+
 export function cmdTokens(
   patterns: string[] | undefined,
   opts: { tree?: boolean; top?: string; asc?: boolean; json?: boolean },
 ): void {
   const root = process.cwd()
-  const result = estimateBudget(root, expandGlobs(root, patterns ?? []))
+  const result = measureFiles(root, expandGlobs(root, patterns ?? []))
   let entries = [...result.entries]
   if (opts.asc === true) entries.reverse()
   const eligibleCount = entries.length
@@ -193,7 +237,7 @@ export function cmdTokens(
   const truncated = entries.length < eligibleCount
   if (opts.json === true) {
     // `total_tokens`/`total_lines` have always described the whole matched set, not the rows in `entries`. That is fine on a complete result and actively misleading on a capped one: three entries printed beside a total spanning hundreds of files reads as three files that sum to it. The added fields say which of the two the reader is looking at.
-    out(displaySafeJson({ entries, truncated, totalCount: eligibleCount, total_tokens: result.total_tokens, total_lines: result.total_lines }))
+    out(displaySafeJson({ entries, ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}), truncated, totalCount: eligibleCount, total_tokens: result.total_tokens, total_lines: result.total_lines }))
     return
   }
   if (opts.tree === true) {
@@ -246,7 +290,7 @@ export function cmdBudget(
   opts: { context?: string; json?: boolean },
 ): void {
   const root = process.cwd()
-  const result = estimateBudget(root, expandGlobs(root, patterns))
+  const result = measureFiles(root, expandGlobs(root, patterns))
   if (opts.json === true) {
     out(displaySafeJson(result))
   } else {
@@ -259,10 +303,14 @@ export function cmdBudget(
 }
 
 // A passing run still counts: a pass count, a runner's own summary or a bare PASS/ok line is a result; anything else is not.
-const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|^(?:ok|PASS)\b/im
+const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|\b\d+ examples?, 0 failures\b|\bTests run: \d+, Failures: 0, Errors: 0\b|\b\d+ runs?, \d+ assertions?, 0 failures, 0 errors\b|\bExecuted \d+ tests?, with 0 failures\b|^(?:ok|PASS)\b/im
+
+// A failing summary line of any runner: a run holding one is never a pass, whatever passing lines sit beside it.
+const FAIL_RESULT = /\bFailures: [1-9]\d*\b|\bErrors: [1-9]\d*\b|\b[1-9]\d* (?:failures?|errors?|failed)\b|\btest result: FAILED\b|\bBUILD FAILURE\b|\bFAILED \((?:failures|errors)=|\boccurred outside of examples\b|^FAIL\b/im
 
 function holdsTestResult(text: string, result: FailureResult): boolean {
-  return getFailureCount(result) > 0 || result.statsLine !== '' || PASS_RESULT.test(text)
+  if (getFailureCount(result) > 0 || result.statsLine !== '') return true
+  return PASS_RESULT.test(text) && !FAIL_RESULT.test(text)
 }
 
 export function cmdFailures(
@@ -270,7 +318,7 @@ export function cmdFailures(
   opts: { runner?: string; json?: boolean; delta?: boolean; key?: string },
 ): void {
   if (src !== undefined) assertReadAllowed(src)
-  const text = src !== undefined ? fs.readFileSync(src, 'utf8') : fs.readFileSync(0, 'utf8')
+  const text = decodeSource(src !== undefined ? fs.readFileSync(src) : fs.readFileSync(0))
   const result = extractFailures(text, opts.runner !== undefined ? { runner: opts.runner } : {})
 
   if (opts.delta !== true) {

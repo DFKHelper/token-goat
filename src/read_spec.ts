@@ -445,11 +445,11 @@ export function stripHtmlIdSpelling(name: string, filePath: string): string {
 
 const CONTAINER_KINDS = new Set(['class', 'struct', 'interface', 'type', 'namespace', 'module', 'trait', 'enum', 'impl', 'object', 'package', 'exception', 'module_type', 'package_body'])
 
-// Whether the last qualifier.length names of an ancestor chain are exactly the (lowercased) qualifier
-function endsWithChain(chain: string[], qualifier: string[]): boolean {
+// Whether the last qualifier.length names of an ancestor chain are the qualifier, spelled exactly or ignoring case
+function endsWithChain(chain: string[], qualifier: string[], exact: boolean): boolean {
   if (qualifier.length === 0 || chain.length < qualifier.length) return false
   const offset = chain.length - qualifier.length
-  return qualifier.every((q, i) => chain[offset + i]!.toLowerCase() === q)
+  return qualifier.every((q, i) => (exact ? chain[offset + i]! === q : chain[offset + i]!.toLowerCase() === q.toLowerCase()))
 }
 
 // The outermost-first names enclosing an entry: the rows whose span holds it, or the recorded parent or parent-in-docstring for languages whose methods sit outside their type
@@ -510,26 +510,31 @@ export function findSymbolCandidates(
   // Basename fallback only for a path with no indexed rows that is also absent on disk, and only inside the given project or the current directory's; an indexed or present file lacking the symbol is a miss.
   const borrowRoot = borrow === 'allow' && candidates.length === 0 && !fileExists(resolved) ? (projectRoot ?? findProject(process.cwd())?.root) : undefined
   if (borrowRoot !== undefined && query({ filePath: resolved, limit: 1 }).length === 0) {
-    const foldedFile = foldPath(file)
-    const baseName = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)
-    candidates = query({
-      name: lookupName,
-      limit: 50,
-      ...(baseName !== '' ? { fileBaseName: baseName } : {}),
-      rootDir: borrowRoot,
-    }).filter((s) => {
-      const foldedFilePath = foldPath(s.filePath)
-      return (
-        foldedFilePath === foldedFile ||
-        endsWithPathBoundary(foldedFilePath, foldedFile) ||
-        endsWithPathBoundary(foldedFile, foldedFilePath)
-      )
-    })
+    // The spelling as typed is tried first, since a Linux file name may hold a real backslash; the forward-slash spelling follows.
+    const spellings = file.includes('\\') ? [file, file.replace(/\\/g, '/')] : [file]
+    for (const spelled of spellings) {
+      const foldedFile = foldPath(spelled)
+      const baseName = spelled.slice(spelled.lastIndexOf('/') + 1)
+      candidates = query({
+        name: lookupName,
+        limit: 50,
+        ...(baseName !== '' ? { fileBaseName: baseName } : {}),
+        rootDir: borrowRoot,
+      }).filter((s) => {
+        const foldedFilePath = foldPath(s.filePath)
+        return (
+          foldedFilePath === foldedFile ||
+          endsWithPathBoundary(foldedFilePath, foldedFile) ||
+          endsWithPathBoundary(foldedFile, foldedFilePath)
+        )
+      })
+      if (candidates.length > 0) break
+    }
   }
 
   // A qualifier always narrows, even for a single candidate, and a qualifier that names no enclosing chain is a miss rather than a fallback to the unscoped rows
   if (methodName !== undefined) {
-    const qualifier = dotParts.slice(0, -1).map((p) => p.toLowerCase())
+    const qualifier = dotParts.slice(0, -1)
     const fileRows = new Map<string, SymbolEntry[]>()
     const rowsOf = (filePath: string): SymbolEntry[] => {
       let rows = fileRows.get(filePath)
@@ -539,7 +544,10 @@ export function findSymbolCandidates(
       }
       return rows
     }
-    candidates = candidates.filter((c) => chainsOf(c, rowsOf(c.filePath)).some((chain) => endsWithChain(chain, qualifier)))
+    const matching = (exact: boolean): SymbolEntry[] => candidates.filter((c) => chainsOf(c, rowsOf(c.filePath)).some((chain) => endsWithChain(chain, qualifier, exact)))
+    // An exact spelling wins over a namesake in another case, so the retry an ambiguity offers resolves
+    const exactMatches = matching(true)
+    candidates = exactMatches.length > 0 ? exactMatches : matching(false)
   }
 
   return { candidates, displaySymbol: lookupName }

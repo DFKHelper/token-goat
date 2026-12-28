@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFileConflicts } from './conflict_query.js'
 import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
+import { unquoteGitPath } from './pack.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
@@ -30,6 +31,7 @@ import { walkProject } from './baseline.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { formatCommandError, formatGitFailure } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { forClient } from './mcp_client_text.js'
 import { couldNotReadError } from './could_not_read.js'
 
 export interface ConflictsCliOptions {
@@ -123,31 +125,7 @@ function hunkHeaderRange(m: RegExpExecArray): { start: number; end: number } {
     : { start: newStart, end: newStart + newLines - 1 }
 }
 
-const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
-
-// Decodes the C-style quoting git puts around a path with a quote, backslash, control character or (under core.quotePath) non-ASCII byte: `\"`, `\\`, `\t`, `\n` and so on, plus `\ooo` octal bytes that together form UTF-8.
-export function unquoteGitPath(quoted: string): string {
-  const bytes: number[] = []
-  for (let i = 0; i < quoted.length; i++) {
-    const ch = quoted.charAt(i)
-    if (ch !== '\\') {
-      bytes.push(...Buffer.from(ch, 'utf8'))
-      continue
-    }
-    const next = quoted.charAt(i + 1)
-    const octal = /^[0-7]{3}/.exec(quoted.slice(i + 1, i + 4))
-    if (octal !== null) {
-      bytes.push(parseInt(octal[0], 8))
-      i += 3
-    } else if (C_ESCAPES[next] !== undefined) {
-      bytes.push(C_ESCAPES[next])
-      i += 1
-    } else {
-      bytes.push(92)
-    }
-  }
-  return Buffer.from(bytes).toString('utf8')
-}
+export { unquoteGitPath }
 
 // The new-side path of a `+++ ` header line, or null for a header that is not a b/ path. Git appends a trailing TAB after an unquoted path containing a space, and wraps a path with special characters in double quotes.
 function newSidePath(line: string): string | null {
@@ -858,6 +836,21 @@ interface LogEntry {
 
 const DEFAULT_LOG_MAX_COUNT = 20
 
+/** A commit header line of `git log --pretty=medium --no-abbrev-commit`: at column 0 only for a header, since message lines are indented and diff lines start with a space, `+` or `-`. */
+const LOG_COMMIT_HEADER_RE = /^commit [0-9a-f]{40}/
+
+/** Drops the one extra commit `runLog` asked git for, so a history exactly `max` long is told apart from a longer one. */
+function dropExtraLogCommit(stdout: string, max: number): { stdout: string; more: boolean } {
+  const lines = stdout.split('\n')
+  let seen = 0
+  for (let i = 0; i < lines.length; i++) {
+    if (!LOG_COMMIT_HEADER_RE.test(lines[i]!)) continue
+    seen++
+    if (seen > max) return { stdout: lines.slice(0, i).join('\n'), more: true }
+  }
+  return { stdout, more: false }
+}
+
 function parseLogDashLOutput(stdout: string): LogEntry[] {
   const lines = stdout.split(/\r?\n/)
   const commitHeaderRe = /^commit ([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9a-f])/
@@ -947,6 +940,8 @@ export function runLog(opts: LogOptions): number {
   if (match === null) return 1
   const cwd = opts.projectRoot ?? process.cwd()
   const maxCount = opts.maxCount ?? DEFAULT_LOG_MAX_COUNT
+  // One more than the limit, so a longer history shows as longer; 0 stays 0 (git prints nothing then).
+  const askCount = maxCount > 0 ? maxCount + 1 : maxCount
 
   const fileScoped = isVirtualIndexedPath(match.filePath)
   let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
@@ -961,12 +956,12 @@ export function runLog(opts: LogOptions): number {
   // The commit list is parsed, so format.pretty, log.abbrevCommit and color.ui from the user's git config are overridden.
   const parsedForm = ['--pretty=medium', '--no-abbrev-commit', '--no-color']
   const logArgs = fileScoped
-    ? ['log', ...parsedForm, `--max-count=${maxCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
+    ? ['log', ...parsedForm, `--max-count=${askCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
     : [
         'log',
         ...parsedForm,
         `-L${span.lineStart},${span.lineEnd}:${match.filePath}`,
-        `--max-count=${maxCount}`,
+        `--max-count=${askCount}`,
         ...(opts.ref !== undefined ? [opts.ref] : []),
       ]
   let logResult
@@ -979,6 +974,9 @@ export function runLog(opts: LogOptions): number {
     emitErr(formatGitFailure('log', logResult.stderr))
     return 1
   }
+
+  const trimmed = maxCount > 0 ? dropExtraLogCommit(logResult.stdout, maxCount) : { stdout: logResult.stdout, more: false }
+  logResult = { ...logResult, stdout: trimmed.stdout }
 
   if (logResult.stdout.trim() === '') {
     if (opts.json === true) {
@@ -1001,7 +999,7 @@ export function runLog(opts: LogOptions): number {
           lineStart: span.lineStart,
           lineEnd: span.lineEnd,
           commits: capped.items,
-          truncated: capped.truncated,
+          truncated: capped.truncated || trimmed.more,
           totalCount: capped.totalCount,
         }),
     )
@@ -1010,6 +1008,8 @@ export function runLog(opts: LogOptions): number {
 
   const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), span.lineStart, span.lineEnd)}`
   const logNote = fileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'this history covers the whole file rather than this symbol alone')] : []
-  emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff'))
+  // After the guard, so the cap cannot trim off the line that says the list stops at the limit.
+  const moreNote = trimmed.more ? `\n\ntoken-goat: ${forClient(`showing the newest ${maxCount} commits; older history exists, rerun with --max-count ${maxCount * 2} or more to see it`)}` : ''
+  emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff') + moreNote)
   return 0
 }

@@ -28,15 +28,28 @@ function runGitDiffCancellable(repoPath: string, signal?: AbortSignal): Promise<
   return signal ? runGitDiff(repoPath, { signal }) : runGitDiff(repoPath)
 }
 
+const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
+/** The name the temporary file gets: the source file's base name made safe, so the CLI's rules that mask by file name (dotenv values among them) apply; `payload<extension>` when there is no source name. Path parts, characters Windows refuses, trailing dots and spaces and reserved device names are removed, so the file stays in its private folder on every platform. */
+export function temporaryFileName(sourceName: string | undefined, extension: string): string {
+  const base = (sourceName ?? '').split(/[\\/]/).pop() ?? ''
+  let name = Array.from(base, (c) => (c.charCodeAt(0) < 32 || '<>:"|?*'.includes(c) ? '_' : c)).join('').replace(/[. ]+$/, '')
+  if (name === '') return `payload${extension}`
+  if (RESERVED_WINDOWS_NAME.test(name)) name = `_${name}`
+  if (name.length > 100) name = name.slice(0, 80) + path.extname(name).slice(0, 20)
+  return name
+}
+
 async function withTemporaryText<T>(
   text: string,
   extension: string,
   action: (file: string) => Promise<T>,
   signal?: AbortSignal,
+  sourceName?: string,
 ): Promise<T> {
   throwIfCancelled(signal)
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'token-goat-vscode-'))
-  const file = path.join(directory, `payload${extension}`)
+  const file = path.join(directory, temporaryFileName(sourceName, extension))
   try {
     throwIfCancelled(signal)
     if (signal) await fs.writeFile(file, text, { encoding: 'utf8', signal })
@@ -49,11 +62,63 @@ async function withTemporaryText<T>(
 }
 
 // Tickets and logs carry emails, phone numbers, ID numbers, and card numbers. Strip them before compression so they never reach the chat input.
-const PII_PATTERNS: Array<[RegExp, string]> = [
+type PiiRewrite = (match: string, mark: string) => { text: string; count: number }
+
+/** The Luhn sum of a string of digits, the check every card number carries. */
+function luhnValid(digits: string): boolean {
+  let sum = 0
+  for (let i = 0; i < digits.length; i++) {
+    let n = digits.charCodeAt(digits.length - 1 - i) - 48
+    if (i % 2 === 1) {
+      n *= 2
+      if (n > 9) n -= 9
+    }
+    sum += n
+  }
+  return sum % 10 === 0
+}
+
+/** A card number: 13 to 19 digits, a first digit of 3 to 6 (Amex, Diners, JCB, Visa, Mastercard, Discover, UnionPay, Maestro) or a first four digits of 2200 to 2204 (Mir) or 2221 to 2720 (Mastercard 2-series), and a valid Luhn sum. */
+function isCardNumber(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19) return false
+  const first = digits.charCodeAt(0) - 48
+  const prefix4 = Number(digits.slice(0, 4))
+  const prefixed = (first >= 3 && first <= 6) || (prefix4 >= 2200 && prefix4 <= 2204) || (prefix4 >= 2221 && prefix4 <= 2720)
+  return prefixed && luhnValid(digits)
+}
+
+/** Replace each card number inside a run of digit groups joined by single spaces or dashes, and leave the rest of the run (a date beside the card, a time in milliseconds) as written. Tried from each group on, longest first, so a card that follows a date is still found. */
+const removeCardNumbers: PiiRewrite = (run, mark) => {
+  const groups = [...run.matchAll(/\d+/g)]
+  let out = ''
+  let cursor = 0
+  let count = 0
+  for (let i = 0; i < groups.length;) {
+    let digits = ''
+    let last = -1
+    for (let j = i; j < groups.length; j++) {
+      digits += groups[j][0]
+      if (digits.length > 19) break
+      if (isCardNumber(digits)) last = j
+    }
+    if (last < 0) {
+      i++
+      continue
+    }
+    out += run.slice(cursor, groups[i].index) + mark
+    cursor = groups[last].index + groups[last][0].length
+    count++
+    i = last + 1
+  }
+  return { text: out + run.slice(cursor), count }
+}
+
+const PII_PATTERNS: Array<[RegExp, string, PiiRewrite?]> = [
   // Every part bounded, and the dot separator kept out of the label class it sits between. The unbounded form -- `[A-Za-z0-9.-]+\.` -- lets the label run and the separator match the same character, so a long dash or dot run that never completes an address is re-tried from every position: measured quadratic, 32,000 characters of `a-` costing 1.35 s against 8 ms here, on an extension host that has nothing else to do while it waits. The label and TLD lengths are the addressing limits themselves (63-character labels), so nothing real is lost. Both ends are guarded so a run longer than a bound cannot match a piece of itself. Without the leading guard, a local part past its limit matched only its last 64 characters and the rest shipped intact, immediately left of the marker saying the address had been removed -- worse than no match at all, because it reads as done. The local part is then allowed well past the 64 characters addressing permits, so that an over-long one is redacted rather than skipped: what is bounded here is the scan, and a run that long is not an address whichever way it goes.
   [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,255}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24}(?![A-Za-z])/g, 'email'],
   [/\b\d{3}-\d{2}-\d{4}\b/g, 'id-number'],
-  [/\b(?:\d[ -]?){13,16}\b/g, 'card-number'],
+  // Runs of digit groups; removeCardNumbers decides which of them is a card number.
+  [/\d+(?:[ -]\d+)*/g, 'card-number', removeCardNumbers],
   [/(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)/g, 'phone'],
   // A bracketed area code with no separator after it, and an international number written as a plus and 10 to 15 digits.
   [/(?<!\d)\(\d{3}\)[ .-]?\d{3}[ .-]?\d{4}(?!\d)/g, 'phone'],
@@ -70,10 +135,16 @@ export function scrubPii(text: string): ScrubResult {
   if (!vscode.workspace.getConfiguration('token-goat').get<boolean>('scrubPii', true)) return { text, redactions: 0 }
   let redactions = 0
   let out = text
-  for (const [pattern, label] of PII_PATTERNS) {
-    out = out.replace(pattern, () => {
+  for (const [pattern, label, rewrite] of PII_PATTERNS) {
+    const mark = `[${label} removed]`
+    out = out.replace(pattern, (match) => {
+      if (rewrite) {
+        const rewritten = rewrite(match, mark)
+        redactions += rewritten.count
+        return rewritten.text
+      }
       redactions++
-      return `[${label} removed]`
+      return mark
     })
   }
   return { text: out, redactions }
@@ -90,27 +161,74 @@ export function fencePayload(payload: string): string {
   return `${fence}\n${payload}\n${fence}`
 }
 
-// Single compression path for all text payloads: scrub, compress, report.
-export async function compressText(text: string, extension: string, signal?: AbortSignal): Promise<string> {
+/** The most text one compression takes, in bytes: `compress-text --file` refuses a larger file, and the whole command fails with it. */
+export const MAX_SEND_BYTES = 524288
+
+/** The most text that goes into the message as text when packing would not pay: about 8,000 tokens, past which the id form (`token-goat retrieve <id>`) is kept. */
+export const MAX_INLINE_TEXT_BYTES = 32768
+
+/** The first part of `text` that fits `limit` bytes of UTF-8, cut before a character, never inside one, and how many bytes were left out. */
+export function fitToSendLimit(text: string, limit = MAX_SEND_BYTES): { text: string; keptBytes: number; leftOutBytes: number } {
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.length <= limit) return { text, keptBytes: bytes.length, leftOutBytes: 0 }
+  let end = limit
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
+  return { text: bytes.subarray(0, end).toString('utf8'), keptBytes: end, leftOutBytes: bytes.length - end }
+}
+
+// Single compression path for all text payloads: scrub, fit the size limit, compress, report. `sourceName` is the file the text came from, so the temporary file carries its name.
+export async function compressText(text: string, extension: string, signal?: AbortSignal, sourceName?: string): Promise<string> {
   throwIfCancelled(signal)
   const scrubbed = scrubPii(text)
   const { redactions } = scrubbed
+  const fitted = fitToSendLimit(scrubbed.text)
+  const notice = fitted.leftOutBytes > 0
+    ? `\nOnly the first ${fitted.keptBytes} of ${fitted.keptBytes + fitted.leftOutBytes} bytes were sent; the last ${fitted.leftOutBytes} bytes were left out, because at most ${MAX_SEND_BYTES} bytes are compressed at once.`
+    : ''
   // Fenced on both branches. Without the decoder there is no compressed payload to wrap, but the text still lands in a chat message between two sentences the composer wrote -- unfenced it runs into both, and the model is left to guess where the quoted material starts and stops. The redaction notice is owed on this branch too: the user is told what was removed on the strength of it happening, not of the compressor having been available to do it.
-  if (!await ensureDecoderSetup(signal)) {
+  const decoder = await ensureDecoderSetup(signal)
+  throwIfCancelled(signal)
+  if (!decoder) {
+    // The masking of secrets by value and by file name happens only inside the tool, so the text sent here is the text the tool stored, never the scrubbed text before masking; with no tool, nothing goes out.
+    let masked: string
+    try {
+      const reply = await packWithTool(fitted.text, extension, signal, sourceName)
+      const id = packedId(reply)
+      if (!id) throw new Error('its reply named no stored text.')
+      masked = await runTokenGoatCancellable(['retrieve', id], undefined, signal)
+    } catch (error) {
+      throwIfCancelled(signal)
+      throw new Error(`token-goat could not mask the text, so nothing was sent: ${error instanceof Error ? error.message : String(error)} Install or update it with \`npm install -g token-goat\`, then try again.`, { cause: error })
+    }
     throwIfCancelled(signal)
     reportRedactions(redactions)
-    return fencePayload(scrubbed.text)
+    return fencePayload(masked) + notice
   }
-  const payload = await withTemporaryText(
-    scrubbed.text,
-    extension,
-    (file) => runTokenGoatCancellable(['compress-text', '--file', file], undefined, signal),
-    signal,
-  )
+  const payload = await packWithTool(fitted.text, extension, signal, sourceName)
   throwIfCancelled(signal)
   showStats(payload)
   reportRedactions(redactions)
-  return fencePayload(payload)
+  // Packing that would not pay prints only its header lines, which would cost the model a turn on `retrieve_text`; a short text goes into the message as the tool stored it (masked), and any failure keeps the id form.
+  const id = /^payload:/m.test(payload) || Buffer.byteLength(fitted.text) > MAX_INLINE_TEXT_BYTES ? undefined : packedId(payload)
+  if (id) {
+    try {
+      const stored = await runTokenGoatCancellable(['retrieve', id], undefined, signal)
+      throwIfCancelled(signal)
+      if (stored.length > 0) return fencePayload(stored) + notice
+    } catch {
+      throwIfCancelled(signal)
+    }
+  }
+  return fencePayload(payload) + notice
+}
+
+function packWithTool(text: string, extension: string, signal?: AbortSignal, sourceName?: string): Promise<string> {
+  return withTemporaryText(text, extension, (file) => runTokenGoatCancellable(['compress-text', '--file', file], undefined, signal), signal, sourceName)
+}
+
+/** The id a `compress-text` reply names, in the form `retrieve` takes. */
+function packedId(reply: string): string | undefined {
+  return /^id: ([A-Za-z0-9_-]+)\r?$/m.exec(reply)?.[1]
 }
 
 /** Tell the user what scrubPii took out: once with the explanation, and after that in the status bar. */
@@ -136,7 +254,8 @@ async function openChat(query: string): Promise<void> {
   const hint = await ensureDecoderSetup()
     ? '\n\n(This message contains token-goat-compressed text. Decode it with the recovery command in the payload.)'
     : ''
-  await vscode.commands.executeCommand('workbench.action.chat.open', { query: query + hint })
+  // isPartialQuery puts the text in the box and sends nothing; without it VS Code submits at once. Agent mode is the only one that can call the decoder tool; a VS Code that does not know the field ignores it.
+  await vscode.commands.executeCommand('workbench.action.chat.open', { query: query + hint, isPartialQuery: true, mode: 'agent' })
 }
 
 // The payload is only readable by the chat model when the workspace has token-goat's MCP decoder (token-goat install --vscode). Check once per session and offer to set it up instead of leaving the user staring at a base64 blob.
@@ -243,6 +362,13 @@ export const SAVINGS_REFRESH_INTERVAL_MS = 30 * 1000
 let savingsRefreshTimer: ReturnType<typeof setInterval> | undefined
 let refreshDebounceTimer: ReturnType<typeof setTimeout> | undefined
 let isRefreshing = false
+let windowFocused = true
+
+// An unfocused window runs no stats command; regaining focus refreshes once (the 30-second throttle still applies).
+export function onWindowFocusChanged(focused: boolean): void {
+  windowFocused = focused
+  if (focused) void refreshSavingsBar()
+}
 
 export function setSavingsBarForTests(bar?: vscode.StatusBarItem): void {
   savingsBar = bar
@@ -253,6 +379,7 @@ export function resetSavingsRefreshStateForTests(): void {
   lastParsedStats = null
   previousTokensSaved = null
   isRefreshing = false
+  windowFocused = true
   if (refreshDebounceTimer) {
     clearTimeout(refreshDebounceTimer)
     refreshDebounceTimer = undefined
@@ -313,7 +440,7 @@ function triggerSavingsBumpAnimation(delta: number, stats: StatsJson): void {
 
 // Throttled: strictly limited to at most once per 30 seconds to prevent background process churn and extension host freezing.
 export async function refreshSavingsBar(): Promise<void> {
-  if (!savingsBar || isRefreshing) return
+  if (!savingsBar || isRefreshing || !windowFocused) return
   const now = Date.now()
   if (now - lastSavingsRefresh < SAVINGS_REFRESH_MIN_INTERVAL_MS) return
   isRefreshing = true
@@ -390,7 +517,12 @@ async function compressSelectionPayload(signal?: AbortSignal): Promise<string> {
   if (!editor) throw new Error('No active editor is open.')
   const text = editor.document.getText(editor.selection)
   if (!text) throw new Error('Select text before sending a compressed payload.')
-  return compressText(text, '.txt', signal)
+  return compressText(text, '.txt', signal, sourceNameOf(editor.document))
+}
+
+/** The file name a document's text came from, for the temporary file's name; nothing for an untitled document. */
+function sourceNameOf(document: vscode.TextDocument): string | undefined {
+  return document.isUntitled ? undefined : document.uri.fsPath
 }
 
 /** The document and selection a command acts on, taken once at its start so a later switch of the active editor cannot change what is sent. */
@@ -409,7 +541,7 @@ async function compressSurgicalPayload(signal?: AbortSignal, view?: EditorView):
   const end = Math.min(editor.document.lineCount, line + radius + 1)
   const sourceName = editor.document.isUntitled ? 'untitled document' : path.basename(editor.document.uri.fsPath)
   const excerpt = editor.document.getText(new vscode.Range(start, 0, end, 0))
-  const payload = await compressText(excerpt, '.txt', signal)
+  const payload = await compressText(excerpt, '.txt', signal, sourceNameOf(editor.document))
   throwIfCancelled(signal)
   return `Surgical ${start + 1}-${end} line excerpt from ${sourceName}:\n${payload}`
 }
@@ -444,15 +576,13 @@ export async function compressSymbolPayload(signal?: AbortSignal): Promise<strin
   const spec = startLine ? `${relative}::${name}@${startLine}` : `${relative}::${name}`
   const body = await runTokenGoatCancellable(['read', spec], workspace.uri.fsPath, signal)
   throwIfCancelled(signal)
-  const payload = await compressText(body, '.txt', signal)
+  const payload = await compressText(body, '.txt', signal, relative)
   throwIfCancelled(signal)
   return `Symbol ${name} (${kind}) from ${path.basename(relative)}:\n${payload}`
 }
 
 // The most text one command reads from a file on disk: a larger file is left out and named to the user, never read whole into memory.
 const MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
-// The most the folder command reads across all its files together.
-const MAX_FOLDER_BYTES = 16 * 1024 * 1024
 
 class FileTooLargeError extends Error {
   constructor(file: string, readonly size: number, limit: number) {
@@ -514,13 +644,13 @@ export async function compressFilePayload(target?: vscode.Uri, signal?: AbortSig
     : editor?.document
   if (open) {
     const sourceName = open.isUntitled ? 'untitled document' : path.basename(open.uri.fsPath)
-    const payload = await compressText(open.getText(), path.extname(sourceName) || '.txt', signal)
+    const payload = await compressText(open.getText(), path.extname(sourceName) || '.txt', signal, sourceNameOf(open))
     return `Whole file ${sourceName}:\n${payload}`
   }
   const file = target?.fsPath
   if (!file) throw new Error('No file is open or selected.')
   const text = await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
-  const payload = await compressText(text, path.extname(file) || '.txt', signal)
+  const payload = await compressText(text, path.extname(file) || '.txt', signal, file)
   return `Whole file ${path.basename(file)}:\n${payload}`
 }
 
@@ -558,18 +688,16 @@ function extractLogSignal(text: string): string {
 export async function compressErrorsPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   const active = vscode.window.activeTextEditor?.document
-  const file = target?.fsPath ?? active?.uri.fsPath
-  if (!file) throw new Error('Open a log file, or right-click one in the Explorer.')
-  // A log open with unsaved edits is sent as it stands on screen, as Send File does.
+  // The document on screen is sent as it stands, as Send File does: an untitled tab and a comparison view have no file on disk that matches them. A named file is sent from its open editor only when that holds unsaved edits.
   const open = target
     ? [active, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && d.isDirty && sameUri(d.uri, target))
-    : active?.isDirty && !active.isUntitled
-      ? active
-      : undefined
-  const text = open ? open.getText() : await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
+    : active
+  const file = target?.fsPath ?? (open && !open.isUntitled ? open.uri.fsPath : undefined)
+  if (!file && !open) throw new Error('Open a log file, or right-click one in the Explorer.')
+  const text = open ? open.getText() : await readBoundedText(file as string, MAX_TEXT_FILE_BYTES, signal)
   const extracted = extractLogSignal(text)
-  const payload = await compressText(extracted, '.log', signal)
-  return `Errors and warnings from ${path.basename(file)} (${text.length} → ${extracted.length} characters before compression):\n${payload}`
+  const payload = await compressText(extracted, '.log', signal, file)
+  return `Errors and warnings from ${file ? path.basename(file) : 'untitled document'} (${text.length} → ${extracted.length} characters before compression):\n${payload}`
 }
 
 export async function zipListPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
@@ -601,24 +729,30 @@ const BATCH_LIMIT = 20
 
 export async function analyzeFolderPayload(target?: vscode.Uri): Promise<string> {
   if (!target) throw new Error('Right-click a folder in the Explorer first.')
-  const names = (await fs.readdir(target.fsPath, { withFileTypes: true }))
+  const batchable = (await fs.readdir(target.fsPath, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && BATCHABLE.test(entry.name))
-    .slice(0, BATCH_LIMIT)
+  const names = batchable.slice(0, BATCH_LIMIT)
+  const pastLimit = batchable.length - names.length
   if (names.length === 0) throw new Error('That folder has no readable text files (.txt, .log, .csv, .md, …).')
   const parts: string[] = []
   const leftOut: string[] = []
-  let remaining = MAX_FOLDER_BYTES
+  // What is sent is bounded by what the compressor takes at once, so a file that no longer fits is named and left out whole, and the smaller ones after it still go.
+  let remaining = MAX_SEND_BYTES
   for (const entry of names) {
+    const header = `=== ${entry.name} ===\n`
+    const room = remaining - Buffer.byteLength(header) - 2
     try {
-      const text = await readBoundedText(path.join(target.fsPath, entry.name), Math.min(MAX_TEXT_FILE_BYTES, remaining))
-      remaining -= Buffer.byteLength(text)
-      parts.push(`=== ${entry.name} ===\n${text}`)
+      if (room < 0) throw new FileTooLargeError(path.join(target.fsPath, entry.name), (await fs.stat(path.join(target.fsPath, entry.name))).size, 0)
+      const text = await readBoundedText(path.join(target.fsPath, entry.name), Math.min(MAX_TEXT_FILE_BYTES, room))
+      remaining -= Buffer.byteLength(header) + Buffer.byteLength(text) + 2
+      parts.push(`${header}${text}`)
     } catch (error) {
       if (!(error instanceof FileTooLargeError)) throw error
-      leftOut.push(`${entry.name} (${error.size} bytes; at most ${MAX_TEXT_FILE_BYTES} per file and ${MAX_FOLDER_BYTES} in all)`)
+      leftOut.push(`${entry.name} (${error.size} bytes; at most ${MAX_SEND_BYTES} bytes are sent in all)`)
     }
   }
-  const notice = leftOut.length > 0 ? `\nLeft out because of their size: ${leftOut.join(', ')}.` : ''
+  const batchNotice = pastLimit > 0 ? `\n${pastLimit} more text ${pastLimit === 1 ? 'file was' : 'files were'} not sent, because at most ${BATCH_LIMIT} files are sent at once.` : ''
+  const notice = (leftOut.length > 0 ? `\nLeft out because of their size: ${leftOut.join(', ')}.` : '') + batchNotice
   if (leftOut.length > 0) void vscode.window.showWarningMessage(`token-goat left out ${leftOut.length} file(s) that are too large to send: ${leftOut.join(', ')}.`)
   if (parts.length === 0) throw new Error(`Every text file in that folder is too large to send.${notice}`)
   const payload = await compressText(parts.join('\n\n'), '.txt')
@@ -639,24 +773,28 @@ const CANNED_PROMPTS: Record<string, string> = {
   formal: `Rewrite my text below in a formal, professional tone. Keep it clear — formal does not mean long sentences or big words.`,
 }
 
-async function cannedPromptPayload(kind: keyof typeof CANNED_PROMPTS, signal?: AbortSignal): Promise<string> {
+export async function cannedPromptPayload(kind: keyof typeof CANNED_PROMPTS, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   const editor = vscode.window.activeTextEditor
   const selection = editor && !editor.selection.isEmpty ? editor.document.getText(editor.selection) : ''
-  const clipboard = selection ? '' : await vscode.env.clipboard.readText()
+  const clipboardText = selection ? '' : await vscode.env.clipboard.readText()
+  // Blank clipboard text counts as none, so the open file is used.
+  const clipboard = clipboardText.trim() ? clipboardText : ''
   throwIfCancelled(signal)
   const fileText = selection || clipboard ? '' : editor && !editor.document.isUntitled ? editor.document.getText() : ''
   const text = selection || clipboard || fileText
   if (!text.trim()) throw new Error('Select some text, copy it to the clipboard, or open a file first.')
   const source = selection ? 'the selected text' : clipboard ? 'the clipboard' : 'the open file'
-  const payload = await compressText(text, '.txt', signal)
+  const payload = await compressText(text, '.txt', signal, !clipboard && editor ? sourceNameOf(editor.document) : undefined)
   return `${CANNED_PROMPTS[kind]}\nCompressed source (${source}):\n${payload}`
 }
 
-async function compressDiffPayload(signal?: AbortSignal): Promise<string> {
+export async function compressDiffPayload(signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   requireTrustedWorkspace('Sending a git diff')
-  const workspace = vscode.workspace.workspaceFolders?.[0]
+  // The folder of the file on screen, so a second root folder is diffed when its file is open; the first folder when no editor is open or its file is in none.
+  const editorUri = vscode.window.activeTextEditor?.document.uri
+  const workspace = (editorUri ? vscode.workspace.getWorkspaceFolder(editorUri) : undefined) ?? vscode.workspace.workspaceFolders?.[0]
   if (!workspace) throw new Error('Open a workspace folder to send its git diff.')
   const diff = await runGitDiffCancellable(workspace.uri.fsPath, signal)
   throwIfCancelled(signal)
@@ -722,7 +860,10 @@ export function activate(context: vscode.ExtensionContext): void {
   savingsBar.tooltip = formatSavingsBar(null).tooltip
   savingsBar.command = 'token-goat.showStats'
   savingsBar.show()
+  windowFocused = vscode.window.state?.focused !== false
   void refreshSavingsBar()
+  const focusWatch = vscode.window.onDidChangeWindowState?.((state) => onWindowFocusChanged(state.focused))
+  if (focusWatch) context.subscriptions.push(focusWatch)
   savingsRefreshTimer = setInterval(() => void refreshSavingsBar(), SAVINGS_REFRESH_INTERVAL_MS)
 
   context.subscriptions.push(
@@ -763,25 +904,28 @@ export function activate(context: vscode.ExtensionContext): void {
         if (token.isCancellationRequested || signal.aborted) return
         stream.markdown(content)
       }
-      const reply = (content: string): void => {
-        markdown(`${content}\n\n*Compressed with token-goat. Send this to Copilot in Agent mode to decode.*`)
+      // The message goes in the chat box with what was typed after the command, unsent. It starts with the payload and never names this participant, so pressing Enter cannot reach this handler again.
+      const reply = async (content: string): Promise<void> => {
+        throwIfCancelled(signal)
+        await openChat(request.prompt ? `${content}\n\n${request.prompt}` : content)
+        markdown('The compressed message is in the chat box. Press Enter to send it.')
       }
       if (request.command === 'selection') {
-        reply(`Use this local token-goat compressed selection when useful:\n${await compressSelectionPayload(signal)}`)
+        await reply(`Use this local token-goat compressed selection when useful:\n${await compressSelectionPayload(signal)}`)
       } else if (request.command === 'context') {
-        reply(await compressSurgicalPayload(signal))
+        await reply(await compressSurgicalPayload(signal))
       } else if (request.command === 'symbol') {
-        reply(await compressSymbolPayload(signal))
+        await reply(await compressSymbolPayload(signal))
       } else if (request.command === 'file') {
-        reply(await compressFilePayload(undefined, signal))
+        await reply(await compressFilePayload(undefined, signal))
       } else if (request.command === 'diff') {
-        reply(await compressDiffPayload(signal))
+        await reply(await compressDiffPayload(signal))
       } else if (request.command === 'paste') {
-        reply(await compressClipboardPayload(signal))
+        await reply(await compressClipboardPayload(signal))
       } else if (request.command === 'errors') {
-        reply(await compressErrorsPayload(undefined, signal))
+        await reply(await compressErrorsPayload(undefined, signal))
       } else if (request.command && request.command in CANNED_PROMPTS) {
-        reply(await cannedPromptPayload(request.command, signal))
+        await reply(await cannedPromptPayload(request.command, signal))
       } else {
         markdown(
           'Ask me to shrink something before it goes into chat. Subcommands: ' +

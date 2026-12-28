@@ -6,12 +6,11 @@ import { dirname, relative } from 'node:path'
 
 import { callStreakAfterFailure } from './call_streak.js'
 import { loadConfig } from './config.js'
-import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
+import { sessionStateKey, type HookEvent } from './hook_registry.js'
 import type * as EditNearMiss from './edit_near_miss.js'
 import { buildLineIndex, offsetToLine } from './languages/common.js'
 import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, shellOfEvent, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
 import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
-import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { contextOutput, getCwd, getFilePath, getReadTarget, getToolInput, getToolName, isReadEvent, passOutput, resolveEventPath } from './hooks_common.js'
 import { displaySafeText, hostPathOfIndexKey, normalizePath } from './paths.js'
@@ -19,7 +18,7 @@ import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, isWithinQuietHours } from './util.js'
 import { sessionSidecarPath } from './session_store.js'
-import { takeBashStartCwd, toolUseIdOf, unrecordFailedRead } from './session.js'
+import { forgetFileReads, takeBashStartCwd, toolUseIdOf, unrecordFailedRead } from './session.js'
 import { diagnoseSqlFailure } from './session_store_schema.js'
 import { recordStat } from './stats.js'
 import { classifyToolError } from './tool_error_class.js'
@@ -408,6 +407,13 @@ function unbookFailedBashRange(event: HookEvent): void {
   forgetPersistedLineRangeReads(rawCmd, cmd, cwd)
 }
 
+/** The host refused an edit because its own Read tool never showed the file, so lines other surfaces booked do not count: forget them, or the Read the advice names is refused as already read. */
+function forgetBookedReads(event: HookEvent): void {
+  const fallbackPath = ['path', 'TargetFile'].map((key) => event.toolInput[key]).find((value): value is string => typeof value === 'string' && value !== '')
+  const filePath = getFilePath(event) ?? (fallbackPath === undefined ? undefined : resolveEventPath(event, fallbackPath))
+  if (filePath) forgetFileReads(filePath)
+}
+
 function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookOutput {
   try {
     unbookFailedRead(event)
@@ -421,6 +427,7 @@ function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookO
     const command = typeof executed === 'string' ? (unwrapCompressCommand(executed) ?? executed) : executed
     const verdict = classifyToolError(toolName, errorText, { isInterrupt: event.raw['is_interrupt'] === true, ...(typeof command === 'string' ? { command } : {}) })
     recordStat('tool_failure', 0, 0, undefined, `tool=${(toolName ?? 'unknown').replace(/\s+/g, '_')} class=${verdict.kind} reason=${verdict.reason}`)
+    if (verdict.reason === 'file_not_read_yet') forgetBookedReads(event)
     // Only a `search_no_match` can produce a line here, and that reason is exempt below, so the brake never competes with the repeat notice.
     const streakLine = callStreakAfterFailure(event, verdict.reason, now)
     if (toolName === 'Bash' && typeof command === 'string' && event.raw['is_interrupt'] !== true && !REPEAT_NOTICE_EXEMPT.has(verdict.reason) && !RECOVERY_SKIPPED.has(verdict.reason)) {
@@ -512,9 +519,3 @@ export async function shellWriteAfterFailureHandler(event: HookEvent): Promise<H
   }
   return passOutput()
 }
-
-// Registered ahead of the other failure handlers: one that answers with advice ends the run before a later handler is reached.
-registerHook('post_tool_use_failure', shellWriteAfterFailureHandler, { toolName: 'Bash', advisory: true })
-registerHook('post_tool_use_failure', shellWriteAfterFailureHandler, { toolName: 'PowerShell', advisory: true })
-registerHook('post_tool_use_failure', noteFailedVerificationHandler, { advisory: true })
-registerHook('post_tool_use_failure', postToolUseFailureWithExtras)

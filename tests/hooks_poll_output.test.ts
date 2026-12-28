@@ -164,7 +164,7 @@ describe.each(POLL_TOOLS)('$toolName poll-delta hook (real runHook dispatch)', (
     const second = await runHook(buildEvent('post_tool_use', postPayload(bigChunk)))
     expect(second.hookType).toBe('rewriteOutput')
     if (second.hookType === 'rewriteOutput') {
-      expect(second.updatedOutput).toMatch(/recall: token-goat bash-output (?:bgpoll|taskpoll)_\w+\]/)
+      expect(second.updatedOutput).toMatch(/recall: token-goat bash-output (?:bgpoll|taskpoll)_\w+ --full\]/)
     }
   })
 

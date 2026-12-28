@@ -264,12 +264,74 @@ describe('a descendant that keeps the output pipes after the shell exits', () =>
     expect(settled, 'the held pipe keeps the run pending once the shell has exited').toBe(false)
     const calls = passes.length
     vi.advanceTimersByTime(PIPE_DRAIN_GRACE_MS)
-    expect(passes.length, 'the grace makes a synchronous process call that ends the held tree').toBeGreaterThan(calls)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(passes.length, 'the grace makes a process call, one loop turn after it runs, that ends the held tree').toBeGreaterThan(calls)
     await pollUntil(() => settled)
     expect(await started, 'the shell exited 0, and that status is the result').toBe(0)
     expect(output.join(''), 'the output says a background process was ended').toContain('kept the output pipes open after the shell exited')
     await pollUntil(() => !alive(holderPid))
     pending = undefined
+  })
+})
+
+// Waits for the go file, writes one line into the pipe it inherited, and records an ack once the line is in the pipe; with a third argument it then keeps writing for as long as it lives.
+const LATE_WRITER_SCRIPT = `
+const fs = require('node:fs')
+const path = require('node:path')
+const dir = process.argv[2]
+fs.writeFileSync(path.join(dir, 'gc.tmp'), String(process.pid))
+fs.renameSync(path.join(dir, 'gc.tmp'), path.join(dir, 'gc.pid'))
+const poll = setInterval(() => {
+  if (!fs.existsSync(path.join(dir, 'go'))) return
+  clearInterval(poll)
+  process.stdout.write('late output line\\n', () => {
+    fs.writeFileSync(path.join(dir, 'ack'), '')
+    if (process.argv[3] === 'forever') setInterval(() => process.stdout.write('more\\n'), 1)
+  })
+}, 10)
+setInterval(() => { if (!fs.existsSync(dir)) process.exit(0) }, 200)
+`
+
+describe('output already in the pipe when the drain grace runs', () => {
+  // Blocks this thread, the way a stalled event loop does, until the writer has put its line in the pipe: the line is waiting unread when the grace timer then runs.
+  async function runWithStalledLoop(writerArg: string): Promise<{ output: string; settled: Promise<number> }> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-runner-tree-'))
+    const holder = path.join(dir, 'grandchild.cjs')
+    fs.writeFileSync(holder, LATE_WRITER_SCRIPT)
+    spawned.length = 0
+    const output: string[] = []
+    const started = run(`${quoted(process.execPath)} ${quoted(holder)} ${quoted(dir)} ${writerArg} & echo held`, {
+      filterName: 'generic',
+      timeout: RUNNER_TIMEOUT_SECONDS,
+      writeStdout: (s: string) => { output.push(s) },
+      writeStderr: (s: string) => { output.push(s) },
+    })
+    pending = started
+    const pidFile = path.join(dir, 'gc.pid')
+    await pollUntil(() => fs.existsSync(pidFile))
+    grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'))
+    const shell = spawned[0] as ChildProcess
+    if (shell.exitCode === null && shell.signalCode === null) await exitOf(shell)
+    fs.writeFileSync(path.join(dir, 'go'), '')
+    const gate = new Int32Array(new SharedArrayBuffer(4))
+    while (!fs.existsSync(path.join(dir, 'ack'))) Atomics.wait(gate, 0, 0, 5)
+    vi.advanceTimersByTime(PIPE_DRAIN_GRACE_MS)
+    const code = await started
+    pending = undefined
+    return { output: output.join(''), settled: Promise.resolve(code) }
+  }
+
+  it('is kept: the grace reads what was waiting before it closes the pipes', async () => {
+    const { output } = await runWithStalledLoop('once')
+    expect(output).toContain('late output line')
+    expect(output, 'the held pipes are still ended and said so').toContain('kept the output pipes open after the shell exited')
+  })
+
+  it('does not keep the run alive when the holder writes without end', async () => {
+    const { output } = await runWithStalledLoop('forever')
+    expect(output).toContain('late output line')
+    expect(output).toContain('kept the output pipes open after the shell exited')
   })
 })
 

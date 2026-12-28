@@ -266,16 +266,29 @@ function appendCapped(file: string, entry: string, now: number): void {
     return
   }
   const marker = `${JSON.stringify({ ts: now, trimmed: true })}\n`
-  const lines = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.length > 0 && !l.includes(TRIMMED_MARKER_TEXT))
-  const kept: string[] = []
-  let bytes = Buffer.byteLength(marker) + entryBytes
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const lineBytes = Buffer.byteLength(lines[i] as string) + 1
-    if (bytes + lineBytes > LOCK_HOLDER_LOG_MAX_BYTES / 2) break
-    kept.push(lines[i] as string)
-    bytes += lineBytes
+  keepNewestHalf(file, LOCK_HOLDER_LOG_MAX_BYTES, marker, entry, (l) => l.includes(TRIMMED_MARKER_TEXT))
+}
+
+/** Rewrite `file` as `marker`, its newest whole lines that fit in half of `maxBytes` with the marker and `entry`, then `entry`; a line `isMarker` names (an earlier marker) is dropped. Reads only the tail it keeps. */
+export function keepNewestHalf(file: string, maxBytes: number, marker: string, entry: string, isMarker: (line: string) => boolean): void {
+  const budget = Math.max(0, Math.floor(maxBytes / 2) - Buffer.byteLength(marker) - Buffer.byteLength(entry))
+  const size = fs.statSync(file).size
+  const start = Math.max(0, size - budget)
+  const buf = Buffer.alloc(size - start)
+  const fd = fs.openSync(file, 'r')
+  let read: number
+  try {
+    read = fs.readSync(fd, buf, 0, buf.length, start)
+  } finally {
+    fs.closeSync(fd)
   }
-  kept.reverse()
+  let tail = buf.subarray(0, read)
+  // A window that starts mid-file starts mid-line: drop that fragment so every kept line is whole.
+  if (start > 0) {
+    const firstBreak = tail.indexOf(0x0a)
+    tail = firstBreak === -1 ? tail.subarray(tail.length) : tail.subarray(firstBreak + 1)
+  }
+  const kept = tail.toString('utf8').split('\n').filter((l) => l.length > 0 && !isMarker(l))
   atomicWriteText(file, marker + kept.map((l) => `${l}\n`).join('') + entry)
 }
 

@@ -6,7 +6,7 @@ import * as path from 'node:path'
 import { dataDir, dataDirForHome } from './constants.js'
 import { tokenGoatHome } from './disk_cache.js'
 import { fileIsAbsent } from './fingerprint.js'
-import { HOOK_CONFIG_SUFFIX, readCreatedLedgerStrict } from './bridges/created_configs.js'
+import { createdLedgerPath, HOOK_CONFIG_SUFFIX, readCreatedLedgerStrict } from './bridges/created_configs.js'
 import { HOOKS_CONFIG_FILE } from './bridges/copilot_hooks_owners.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { copilotCliUserRoot } from './copilot_home.js'
@@ -16,7 +16,7 @@ import { parseJsonOrJsonc } from './jsonc_text.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { foldPath } from './path_containment.js'
 import { isKnownDataName, PROOF_FILE_NAMES } from './paths.js'
-import { removeFileInScope } from './util.js'
+import { atomicWriteText, removeFileInScope } from './util.js'
 
 export interface PurgeResult {
   /** Roots that were deleted, with the bytes each held. */
@@ -189,9 +189,30 @@ function purgeKnownNames(
 }
 
 /** Deletes every root in {@link purgeRoots}, except the hook targets under `<dataDir>/native` that a host config still names, or that cannot be ruled out (an unreadable config keeps them all). Reports what went, what was already gone, what was kept and why, and what would not delete. `scan` is read before anything is deleted, because the ledger it reads lives in the directory being purged. */
-export function purgeDataDirectories(scan: ReferenceScan = scanReferences()): PurgeResult {
+export function purgeDataDirectories(scan: ReferenceScan = scanReferences(), keepLedgerEntries: readonly string[] = []): PurgeResult {
   const kept: Array<{ path: string; reason: string }> = []
   const result: PurgeResult = { removed: [], absent: [], failed: [], kept }
+  try {
+    purgeRootsInto(scan, result, kept)
+  } finally {
+    keepLedgerRecords(keepLedgerEntries, result)
+  }
+  return result
+}
+
+/** Puts back the ledger entries a purge must not lose (the record that restores a setting token-goat turned off), as the only content of a fresh ledger. */
+function keepLedgerRecords(entries: readonly string[], result: PurgeResult): void {
+  if (entries.length === 0) return
+  const ledger = createdLedgerPath()
+  try {
+    atomicWriteText(ledger, `${JSON.stringify(entries)}\n`)
+    result.kept?.push({ path: ledger, reason: 'it holds the record that lets `token-goat uninstall --vscode` turn chat.useClaudeHooks back on, and that setting is still off' })
+  } catch (e) {
+    result.failed.push({ path: ledger, reason: e instanceof Error ? e.message : String(e) })
+  }
+}
+
+function purgeRootsInto(scan: ReferenceScan, result: PurgeResult, kept: Array<{ path: string; reason: string }>): void {
   const nativeDir = path.join(path.resolve(dataDir()), 'native')
   for (const root of purgeRoots()) {
     // fileIsAbsent, not fs.existsSync: existsSync answers false for a directory it has no permission to look at, and reporting "already gone" for a root that is still there, still holding the index, is the one answer this command must never give. Anything other than a plain ENOENT now falls through to the delete, so a permission problem is reported as a failure with the reason attached rather than as a success.
@@ -235,7 +256,6 @@ export function purgeDataDirectories(scan: ReferenceScan = scanReferences()): Pu
       result.failed.push({ path: root, reason: e instanceof Error ? e.message : String(e) })
     }
   }
-  return result
 }
 
 /** Human-readable size, matching the units the rest of the CLI prints. */

@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import { querySymbols } from './index_reader.js'
 import { displaySafeText, toDisplayPath } from './paths.js'
 import { redactReadText } from './fence_cap.js'
+import { foreignProjectRoot } from './path_suggest.js'
 import { resolveSpecPath } from './spec_path.js'
 import { resolveProjectRoot } from './project.js'
 import { fileIsGone, healStaleResultFiles, readFileText } from './read_commands.js'
@@ -231,15 +232,19 @@ export function formatCrossFileLead(
   projectRoot?: string,
   isAllowed: (filePath: string) => boolean = () => true,
 ): string[] {
-  const rootDir = projectRoot ?? process.cwd()
+  const homeRoot = projectRoot ?? process.cwd()
+  const excludeResolved = resolveSpecPath(excludeFilePath, homeRoot)
+  // A file of another project is looked up in that project and named by full path: a relative path would be read against the current one, and name a different file.
+  const foreignRoot = foreignProjectRoot(excludeResolved, homeRoot)
+  const rootDir = foreignRoot ?? homeRoot
+  const shownPath = (filePath: string): string => (foreignRoot === null ? toDisplayPath(rootDir, filePath) : filePath.replace(/\\/g, '/'))
   const allMatches = liveRows(() => querySymbols({ name, limit: 50, rootDir }))
   const matches = allMatches.filter((m) => isAllowed(m.filePath))
-  const excludeResolved = resolveSpecPath(excludeFilePath, rootDir)
   const seen = new Set<string>()
   const specs: string[] = []
   for (const m of matches) {
     if (foldPath(m.filePath) === foldPath(excludeResolved)) continue
-    const spec = `${toDisplayPath(rootDir, m.filePath)}::${m.name}`
+    const spec = `${shownPath(m.filePath)}::${m.name}`
     if (seen.has(spec)) continue
     seen.add(spec)
     specs.push(spec)
@@ -260,12 +265,16 @@ export function formatCrossFileLead(
   const near = nearSymbolNames(name, rootDir)
   if (!near.skipped && near.candidates.length > 0) {
     const cappedCandidates = near.candidates.slice(0, 50)
-    const nearSites = liveRows(() => symbolNameFiles(rootDir, cappedCandidates)).filter((s) => isAllowed(s.filePath))
+    const rankOf = new Map(cappedCandidates.map((candidate, i) => [candidate, i]))
+    // The rows come back in database order; the closest name leads, as it does in nearSymbolNames.
+    const nearSites = liveRows(() => symbolNameFiles(rootDir, cappedCandidates))
+      .filter((s) => isAllowed(s.filePath))
+      .sort((x, y) => (rankOf.get(x.name) ?? 0) - (rankOf.get(y.name) ?? 0))
     const fuzzySpecs: string[] = []
     const fuzzySeen = new Set<string>()
     for (const s of nearSites) {
       if (foldPath(s.filePath) === foldPath(excludeResolved)) continue
-      const spec = `${toDisplayPath(rootDir, s.filePath)}::${s.name}`
+      const spec = `${shownPath(s.filePath)}::${s.name}`
       if (fuzzySeen.has(spec)) continue
       fuzzySeen.add(spec)
       fuzzySpecs.push(spec)

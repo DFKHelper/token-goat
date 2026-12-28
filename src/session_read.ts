@@ -9,6 +9,7 @@ import { findLatestTranscript, safeStringify, extractResultText } from './waste.
 import { resolveProjectRoot } from './project.js'
 import { displaySafeText } from './paths.js'
 import { assertReadAllowed } from './read_deny.js'
+import { redactSecrets } from './secret_redact.js'
 
 // ---- resolution -----------------------------------------------------------
 
@@ -77,7 +78,8 @@ export interface SessionTurnDetail {
 const PREVIEW_MAX = 140
 
 function truncate(text: string, max: number): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim()
+  // Mask before the cut: a secret split by the cut leaves a fragment no pattern recognizes.
+  const collapsed = redactSecrets(text.replace(/\s+/g, ' ').trim()).text
   return collapsed.length > max ? `${collapsed.slice(0, max)}…` : collapsed
 }
 

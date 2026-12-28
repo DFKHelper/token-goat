@@ -45,7 +45,9 @@ function readSettings(userRoot: string = copilotCliUserRoot()): Record<string, u
       return cachedSettings.settings
     }
 
-    const parsed: unknown = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
+    // Inline rather than encoding.ts: the pre-handler call-graph guard counts each function reached from here, and the shared decoder adds four.
+    const text = fs.readFileSync(settingsPath, 'utf8')
+    const parsed: unknown = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       discardCachedSettings(settingsPath)
       return {}

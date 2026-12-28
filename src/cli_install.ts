@@ -15,14 +15,14 @@ import { assertHermesHookCommandsCarryable, HermesConfigParseError, HermesConfig
 import { installPi, isPiInstalled, uninstallPi } from './bridges/pi_install.js'
 import { installOpencode, isOpencodeInstalled, uninstallOpencode } from './bridges/opencode_install.js'
 import { installOpenclaw, isOpenclawInstalled, uninstallOpenclaw } from './bridges/openclaw_install.js'
-import { HOOKS_SCRIPT_FILE, installCopilotCli, isCopilotCliInstalled, uninstallCopilotCli } from './bridges/copilot_cli_install.js'
+import { copilotHooksFilePaths, HOOKS_SCRIPT_FILE, installCopilotCli, isCopilotCliInstalled, uninstallCopilotCli } from './bridges/copilot_cli_install.js'
 import { installGrok, isGrokInstalled, uninstallGrok } from './bridges/grok_install.js'
 import { installAntigravity, isAntigravityInstalled, uninstallAntigravity } from './bridges/antigravity_install.js'
-import { installVscode, otherScopeHasManagedServer, restoreVscodeClaudeHooks, uninstallVscode, vscodeDecoderConfigured, vscodeHooksInstalled, vscodeRunsTokenGoatClaudeHooks, vscodeScopeFromFlags } from './bridges/vscode_install.js'
+import { installVscode, otherScopeHasManagedServer, restoreVscodeClaudeHooks, uninstallVscode, vscodeDecoderConfigured, vscodeClaudeHooksRestorePending, vscodeHooksDir, vscodeHooksInstalled, vscodeInstalledInScope, vscodeRunsTokenGoatClaudeHooks, vscodeScopeFromFlags } from './bridges/vscode_install.js'
 import { installCursor, isCursorInstalled, uninstallCursor } from './bridges/cursor_install.js'
 import { installZed, isZedInstalled, uninstallZed } from './bridges/zed_install.js'
 import { installVisualStudio, isVisualStudioInstalled, uninstallVisualStudio, visualStudioDuplicateNote, visualStudioMcpStatus, visualStudioOtherScopeHasManagedServer } from './bridges/visualstudio_install.js'
-import { installJetbrains, isJetbrainsInstalled, uninstallJetbrains } from './bridges/jetbrains_install.js'
+import { isJetbrainsInstalled, JETBRAINS_NOT_WIRED_MESSAGE, uninstallJetbrains } from './bridges/jetbrains_install.js'
 import { installNeovim, isNeovimInstalled, uninstallNeovim } from './bridges/neovim_install.js'
 import { installAider, isAiderInstalled, uninstallAider } from './bridges/aider_install.js'
 import { detectEcosystems } from './bridges/detect_ecosystems.js'
@@ -37,7 +37,7 @@ import { formatBytes, purgeDataDirectories } from './purge.js'
 import { recordStat } from './stats.js'
 import { CLAUDE_HOOKS_UNINSTALLED_KIND } from './hook_latency.js'
 import { err, formatCommandError, out } from './cli.js'
-import { UnquotablePathError } from './process_util.js'
+import { installEntryPath, UnquotablePathError } from './process_util.js'
 import { HookCommandRewriteError } from './hook_guard.js'
 import { HookSelftestError } from './hook_selftest.js'
 import { formatInstallIndexResult, queueInstallIndex } from './install_index.js'
@@ -143,7 +143,13 @@ function refuseHermesBeforeWrites(): boolean {
   }
 }
 
-/** One host's install step: under --all a failure is recorded and the next host still runs; a named host rethrows as before. */
+/** The scope an uninstall names: -p/--project, --user, or neither, which means both. */
+function scopeForRemoval(flags: { project?: boolean; user?: boolean }): { project?: boolean; user?: boolean } {
+  if (flags.project === true) return { project: true }
+  return flags.user === true ? { project: false, user: true } : {}
+}
+
+/** One host's install step: under --all or --auto a failure is recorded and the next host still runs; a named host rethrows as before. */
 function hostStep(name: string, continueOnFailure: boolean, failures: string[], run: () => void): void {
   try {
     run()
@@ -211,7 +217,7 @@ export async function cmdInstall(opts: {
     }
     if (opts.auto !== true) return
   }
-  assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+  assertHookEntryAllowed(installEntryPath(), { dev: opts.dev === true })
 
   if (opts.auto === true) {
     const detected = detectEcosystems({ projectRoot: process.cwd() })
@@ -313,8 +319,9 @@ export async function cmdInstall(opts: {
   }
 
   const failures: string[] = []
+  const continueAcrossHosts = opts.all === true || opts.auto === true
   if (opts.codex === true) {
-    hostStep('codex', opts.all === true, failures, () => {
+    hostStep('codex', continueAcrossHosts, failures, () => {
       try {
         const codexResult = installCodex()
         if (codexResult.alreadyInstalled) {
@@ -333,7 +340,7 @@ export async function cmdInstall(opts: {
 
   // --gemini is additive, exactly like --codex above.
   if (opts.gemini === true) {
-    hostStep('gemini', opts.all === true, failures, () => {
+    hostStep('gemini', continueAcrossHosts, failures, () => {
       try {
         const geminiResult = installGemini()
         if (geminiResult.alreadyInstalled) {
@@ -352,7 +359,7 @@ export async function cmdInstall(opts: {
 
   // --qwen is additive, exactly like --gemini above.
   if (opts.qwen === true) {
-    hostStep('qwen', opts.all === true, failures, () => {
+    hostStep('qwen', continueAcrossHosts, failures, () => {
       try {
         const qwenResult = installQwen()
         if (qwenResult.alreadyInstalled) {
@@ -371,7 +378,7 @@ export async function cmdInstall(opts: {
 
   // --kimi is additive, exactly like --qwen above.
   if (opts.kimi === true) {
-    hostStep('kimi', opts.all === true, failures, () => {
+    hostStep('kimi', continueAcrossHosts, failures, () => {
       let kimiResult: ReturnType<typeof installKimi> | undefined
       try {
         kimiResult = installKimi()
@@ -392,7 +399,7 @@ export async function cmdInstall(opts: {
 
   // --pi is additive on both install and uninstall, exactly like --codex. --local and -p/--project both select the project-local scope for --pi and --copilot; passed without either of those flags they are ignored.
   if (opts.pi === true) {
-    hostStep('pi', opts.all === true, failures, () => {
+    hostStep('pi', continueAcrossHosts, failures, () => {
       const piResult = installPi({ local: opts.local === true || opts.project === true })
       if (piResult.alreadyInstalled) {
         out(`pi extension already installed → ${displaySafePath(piResult.extensionPath)}`)
@@ -405,7 +412,7 @@ export async function cmdInstall(opts: {
 
   // --openclaw is additive, exactly like --codex above.
   if (opts.openclaw === true) {
-    hostStep('openclaw', opts.all === true, failures, () => {
+    hostStep('openclaw', continueAcrossHosts, failures, () => {
       const openclawResult = installOpenclaw()
       if (openclawResult.alreadyInstalled) {
         out(`OpenClaw integration already installed → ${displaySafePath(openclawResult.configPath)}`)
@@ -418,7 +425,7 @@ export async function cmdInstall(opts: {
 
   // --copilot is additive, exactly like --codex above.
   if (opts.copilot === true) {
-    hostStep('copilot', opts.all === true, failures, () => {
+    hostStep('copilot', continueAcrossHosts, failures, () => {
       try {
         const copilotResult = installCopilotCli({ local: opts.local === true || opts.project === true })
         if (copilotResult.alreadyInstalled) {
@@ -438,7 +445,7 @@ export async function cmdInstall(opts: {
 
   // --opencode is additive, exactly like --pi above.
   if (opts.opencode === true) {
-    hostStep('opencode', opts.all === true, failures, () => {
+    hostStep('opencode', continueAcrossHosts, failures, () => {
       const opencodeResult = installOpencode()
       if (opencodeResult.alreadyInstalled) {
         out(`opencode plugin already installed → ${displaySafePath(opencodeResult.pluginPath)}`)
@@ -451,7 +458,7 @@ export async function cmdInstall(opts: {
 
   // --grok is additive, exactly like --codex above.
   if (opts.grok === true) {
-    hostStep('grok', opts.all === true, failures, () => {
+    hostStep('grok', continueAcrossHosts, failures, () => {
       try {
         const grokResult = installGrok()
         if (grokResult.alreadyInstalled) {
@@ -470,7 +477,7 @@ export async function cmdInstall(opts: {
 
   // --antigravity is additive, exactly like --grok above.
   if (opts.antigravity === true) {
-    hostStep('antigravity', opts.all === true, failures, () => {
+    hostStep('antigravity', continueAcrossHosts, failures, () => {
       try {
         const antigravityResult = installAntigravity()
         if (antigravityResult.alreadyInstalled) {
@@ -488,7 +495,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.vscode === true) {
-    hostStep('vscode', opts.all === true, failures, () => {
+    hostStep('vscode', continueAcrossHosts, failures, () => {
       const vscodeResult = installVscode(vscodeScopeFromFlags(opts))
       if (vscodeResult.migratedFromUserScope) out(VSCODE_USER_SCOPE_MIGRATED_NOTE)
       out(
@@ -511,7 +518,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.visualstudio === true) {
-    hostStep('visualstudio', opts.all === true, failures, () => {
+    hostStep('visualstudio', continueAcrossHosts, failures, () => {
       const vsResult = installVisualStudio({ project: opts.project === true })
       out(
         vsResult.alreadyInstalled
@@ -525,7 +532,7 @@ export async function cmdInstall(opts: {
 
   // --zed is additive and user-scope only: Zed's context_servers has no documented project-local equivalent to VS Code's .vscode/mcp.json, so -p/--project has no effect here.
   if (opts.zed === true) {
-    hostStep('zed', opts.all === true, failures, () => {
+    hostStep('zed', continueAcrossHosts, failures, () => {
       const zedResult = installZed()
       out(
         zedResult.alreadyInstalled
@@ -537,7 +544,7 @@ export async function cmdInstall(opts: {
 
   // Cursor imports Claude Code's hooks from ~/.claude/settings.json by default (confirmed against the installed 3.19.7 bundle), so token-goat never writes ~/.cursor/hooks.json -- see src/bridges/cursor_install.ts's header. This registers the MCP server only.
   if (opts.cursor === true) {
-    hostStep('cursor', opts.all === true, failures, () => {
+    hostStep('cursor', continueAcrossHosts, failures, () => {
       const cursorResult = installCursor({ project: opts.project === true })
       out(
         cursorResult.alreadyInstalled
@@ -549,31 +556,23 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.jetbrains === true) {
-    hostStep('jetbrains', opts.all === true, failures, () => {
-      const jbResult = installJetbrains({ project: opts.project === true })
-      out(
-        jbResult.alreadyInstalled
-          ? `JetBrains MCP integration (${jbResult.scope} scope) already installed → ${displaySafePath(jbResult.mcpPath)}`
-          : `Installed token-goat JetBrains MCP integration (${jbResult.scope} scope) → ${displaySafePath(jbResult.mcpPath)}, ${displaySafePath(jbResult.instructionsPath)}`,
-      )
-      if (jbResult.scope === 'project') out(projectHooksCommitNote([jbResult.mcpPath]))
-    })
+    out(JETBRAINS_NOT_WIRED_MESSAGE)
   }
 
   if (opts.neovim === true) {
-    hostStep('neovim', opts.all === true, failures, () => {
+    hostStep('neovim', continueAcrossHosts, failures, () => {
       const nvimResult = installNeovim({ project: opts.project === true })
       out(
         nvimResult.alreadyInstalled
           ? `Neovim Lua integration (${nvimResult.scope} scope) already installed → ${displaySafePath(nvimResult.configPath)}`
           : `Installed token-goat Neovim Lua integration (${nvimResult.scope} scope) → ${displaySafePath(nvimResult.configPath)}`,
       )
-      if (nvimResult.scope === 'project') out(projectHooksCommitNote([nvimResult.configPath]))
+      if (nvimResult.note !== undefined) out(nvimResult.note)
     })
   }
 
   if (opts.aider === true) {
-    hostStep('aider', opts.all === true, failures, () => {
+    hostStep('aider', continueAcrossHosts, failures, () => {
       const aiderResult = installAider({ project: opts.project === true })
       out(
         aiderResult.alreadyInstalled
@@ -592,7 +591,7 @@ export async function cmdInstall(opts: {
 
   // --hermes is additive on top of the Claude Code base install above: Hermes reads its own config.yaml, so its hook entries, shim and plugin are written here. A refused or unparseable config.yaml stops Hermes alone, with the snippet to paste, and writes nothing.
   if (opts.hermes === true) {
-    hostStep('hermes', opts.all === true, failures, () => {
+    hostStep('hermes', continueAcrossHosts, failures, () => {
       let hermesResult: ReturnType<typeof installHermes> | undefined
       try {
         hermesResult = installHermes()
@@ -773,10 +772,10 @@ export async function cmdUninstall(opts: {
     { flag: opts.vscode === true, run: () => uninstallVscode(vscodeScopeFromFlags(opts)), label: 'VS Code MCP integration' },
     { flag: opts.visualstudio === true, run: () => uninstallVisualStudio({ project: opts.project === true }), label: 'Visual Studio MCP integration' },
     { flag: opts.zed === true, run: uninstallZed, label: 'Zed MCP context-server integration' },
-    { flag: opts.cursor === true, run: () => uninstallCursor({ project: opts.project === true }), label: 'Cursor MCP integration' },
+    { flag: opts.cursor === true, run: () => uninstallCursor(scopeForRemoval(opts)), label: 'Cursor MCP integration' },
     { flag: opts.jetbrains === true, run: () => uninstallJetbrains({ project: opts.project === true }), label: 'JetBrains MCP integration', failure: 'report' },
     { flag: opts.neovim === true, run: () => uninstallNeovim({ project: opts.project === true }), label: 'Neovim Lua integration', failure: 'report' },
-    { flag: opts.aider === true, run: () => uninstallAider({ project: opts.project === true }), label: 'Aider coding conventions' },
+    { flag: opts.aider === true, run: () => uninstallAider(scopeForRemoval(opts)), label: 'Aider coding conventions' },
   ]
   // Hermes, OpenClaw, Grok, JetBrains and Neovim are reported, not aborted: a refused rewrite must not stop the rest of the uninstall. Other removals still throw.
   for (const removal of removals) {
@@ -806,7 +805,7 @@ export async function cmdUninstall(opts: {
   // An integration whose flag was not passed is left wired and, before this, was left silent: a plain `token-goat uninstall` printed three "Removed" lines while a Codex or Copilot hook still pointed at the binary about to be deleted. That is the offboarding case, and a Copilot preToolUse hook whose target is gone fails closed on every call. So each one that is still present is named here with the exact command that removes it, following the same report-rather-than-delete rule the stray CLAUDE.md blocks above already use: uninstall does not silently undo an integration the caller did not ask about.
   for (const leftover of leftoverIntegrations(opts)) {
     if (skippedUserOnly.includes(leftover.flag.slice(2))) continue
-    out(`NOTE: the token-goat ${leftover.label} is still installed. Run ${fencedCommand('token-goat uninstall ' + leftover.flag)} to remove it.`)
+    out(`NOTE: the token-goat ${leftover.label} is still installed.${leftover.detail === undefined ? '' : ` ${displaySafeText(leftover.detail)}`} Run ${fencedCommand('token-goat uninstall ' + leftover.flag)} to remove it.`)
   }
 
   // Cross-scope warning, mirroring installVscode's cross-scope guard (see otherScopeHasManagedServer): uninstall only ever touches the requested scope's mcp.json, so a server registered in the OTHER scope survives silently -- e.g. a project-scope install from before the project->user default flip, uninstalled with a bare `token-goat uninstall --vscode` (which now defaults to user scope). Warn rather than refuse: uninstall is best-effort cleanup (it already reports-not-deletes stray CLAUDE.md blocks above), and refusing here would block a caller who legitimately only wants to strip the requested scope.
@@ -833,6 +832,8 @@ export async function cmdUninstall(opts: {
 interface LeftoverIntegration {
   flag: string
   label: string
+  /** A sentence naming a file that stays because of this integration. */
+  detail?: string
 }
 
 /** Detects, never removes. Each entry pairs the flag that was not passed with a detector that reads the harness's own config, so a caller who only ever installed the Claude Code hooks sees nothing. */
@@ -848,6 +849,7 @@ export function leftoverIntegrations(opts: {
   opencode?: boolean
   grok?: boolean
   antigravity?: boolean
+  vscode?: boolean
   visualstudio?: boolean
   zed?: boolean
   cursor?: boolean
@@ -855,7 +857,23 @@ export function leftoverIntegrations(opts: {
   neovim?: boolean
   aider?: boolean
 }): LeftoverIntegration[] {
-  const candidates: Array<{ skipped: boolean; present: () => boolean; flag: string; label: string }> = [
+  const vscodeDetail = (scope: { project: boolean }) => (): string | undefined =>
+    vscodeHooksInstalled(scope) ? `It keeps the shared hooks file ${copilotHooksFilePaths(vscodeHooksDir(scope))[0]} for VS Code.` : undefined
+  const candidates: Array<{ skipped: boolean; present: () => boolean; flag: string; label: string; detail?: () => string | undefined }> = [
+    {
+      skipped: opts.vscode !== true,
+      present: () => vscodeInstalledInScope({ project: true }),
+      flag: '--vscode',
+      label: 'VS Code integration (project scope)',
+      detail: vscodeDetail({ project: true }),
+    },
+    {
+      skipped: opts.vscode !== true,
+      present: () => vscodeInstalledInScope({ project: false }),
+      flag: '--vscode --user',
+      label: 'VS Code integration (user scope)',
+      detail: vscodeDetail({ project: false }),
+    },
     { skipped: opts.codex !== true, present: isCodexInstalled, flag: '--codex', label: 'Codex CLI integration' },
     { skipped: opts.gemini !== true, present: isGeminiInstalled, flag: '--gemini', label: 'Gemini CLI integration' },
     { skipped: opts.qwen !== true, present: isQwenInstalled, flag: '--qwen', label: 'Qwen Code integration' },
@@ -909,7 +927,7 @@ export function leftoverIntegrations(opts: {
     if (!candidate.skipped) continue
     // A detector reads someone else's config file; a malformed one must not abort the uninstall.
     try {
-      if (candidate.present()) found.push({ flag: candidate.flag, label: candidate.label })
+      if (candidate.present()) found.push({ flag: candidate.flag, label: candidate.label, ...(candidate.detail?.() !== undefined ? { detail: candidate.detail() as string } : {}) })
     } catch {
       // Unreadable config: cannot claim it is installed, and cannot claim it is not. Stay quiet.
     }
@@ -932,7 +950,14 @@ export async function runPurge(): Promise<number> {
     err(formatCommandError('the background worker is running or cannot be identified, so --purge would delete files it is about to rewrite. Run `token-goat worker stop` first.'))
     return 1
   }
-  const result = purgeDataDirectories()
+  // The record that restores chat.useClaudeHooks outlives the purge while that setting is still off; an unreadable settings file keeps nothing and says nothing.
+  let restoreRecord: string | undefined
+  try {
+    restoreRecord = vscodeClaudeHooksRestorePending()
+  } catch {
+    restoreRecord = undefined
+  }
+  const result = purgeDataDirectories(undefined, restoreRecord === undefined ? [] : [restoreRecord])
   for (const root of result.absent) out(`Nothing to purge at ${displaySafePath(root)}.`)
   for (const removed of result.removed) {
     const verb = removed.partial === true ? 'Partially purged' : 'Purged'

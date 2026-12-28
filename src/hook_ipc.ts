@@ -289,7 +289,9 @@ export function markerPath(name: string, dir: string = dataDir()): string {
 /** Age of a marker in milliseconds, or `Infinity` when it does not exist. */
 export function markerAgeMs(name: string, dir: string = dataDir()): number {
   try {
-    return Date.now() - fs.statSync(markerPath(name, dir)).mtimeMs
+    const age = Date.now() - fs.statSync(markerPath(name, dir)).mtimeMs
+    // A marker dated more than a second ahead of the clock (a clock set back, a restored backup) is expired, like a missing one; a smaller lead is filesystem timestamp rounding and reads as just touched.
+    return age < -1000 ? Infinity : Math.max(0, age)
   } catch {
     return Infinity
   }

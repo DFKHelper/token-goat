@@ -8,7 +8,7 @@ import { YAML11_SCHEMA, dump as dumpYaml, load as loadYaml } from 'js-yaml'
 import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, refreshHookPointer, splitHookCommand } from '../native_hook.js'
 import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
 import { displaySafeText, firstLineDisplaySafe } from '../paths.js'
-import { UnquotablePathError } from '../process_util.js'
+import { installEntryPath, UnquotablePathError } from '../process_util.js'
 import { userConfigText, writeConfigText } from '../util_config.js'
 import { hermesConfigPath, hermesHomeDir } from '../purge.js'
 // The Hermes home and config paths live in purge.ts beside the other hosts' config paths; re-exported for existing callers.
@@ -386,7 +386,7 @@ function writeHermesFiles(paths: HermesPaths): boolean {
 export function refreshHermesFiles(): boolean {
   const changed = writeHermesFiles(hermesPaths())
   // The shim is written by now, so the copy beside it is named as a shim the pointer can resolve through.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return changed
 }
 
@@ -396,7 +396,7 @@ export function installHermes(): HermesInstallResult {
   const targets = [paths.configPath, paths.shimPath, paths.pluginYamlPath, paths.pluginInitPath]
   const result = recordCreatedBy(targets, () => undoCreatedOnFailure(targets, () => installHermesFiles(paths)))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
@@ -482,7 +482,7 @@ export function uninstallHermes(): boolean {
 
 /** The plugin's `__init__.py` as this process writes it: pinned to the Node binary and token-goat entry running it. */
 function pinnedPluginSource(): string {
-  return hermesPluginSource({ node: process.execPath, entry: process.argv[1] ?? '' })
+  return hermesPluginSource({ node: process.execPath, entry: installEntryPath() ?? '' })
 }
 
 // limit: 1 MiB per own file read whole; revisit-when: a shipped Hermes shim or plugin file passes 1 MiB.

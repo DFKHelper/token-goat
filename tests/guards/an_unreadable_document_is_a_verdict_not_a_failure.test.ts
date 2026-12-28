@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeAllDbs, getDb } from '../../src/db.js'
 import { DEFAULT_DIM, setPipelineFnForTesting } from '../../src/embeddings.js'
 import { extractEmbeddableDocumentText, isDocumentRefusal, isEmbeddableDocument, isTransientDocumentRefusal } from '../../src/doc_embed_extract.js'
+import { fingerprintContent } from '../../src/fingerprint.js'
 import { resolveIndexPath } from '../../src/paths.js'
 import { indexFileEmbeddings } from '../../src/parser.js'
 import { MAX_XML_DEPTH } from '../../src/xml_parser.js'
@@ -33,10 +34,12 @@ function zipWithout(parts: Record<string, string>): Uint8Array {
 /** The embed_sha the indexer left on the file, or null when it left none. Null is the retry-forever state. */
 async function stampAfterIndexing(file: string): Promise<string | null> {
   const db = getDb(dbPath)
-  db.prepare('INSERT OR REPLACE INTO files(path, sha, mtime, language) VALUES (?, ?, ?, ?)').run(file, SHA, 0, 'unknown')
-  await indexFileEmbeddings(file, dbPath, SHA)
+  const sha = fs.existsSync(file) ? fingerprintContent(fs.readFileSync(file)) : SHA
+  db.prepare('INSERT OR REPLACE INTO files(path, sha, mtime, language) VALUES (?, ?, ?, ?)').run(file, sha, 0, 'unknown')
+  await indexFileEmbeddings(file, dbPath, sha)
   const row = db.prepare('SELECT embed_sha FROM files WHERE path = ?').get(file) as { embed_sha: string | null } | undefined
-  return row?.embed_sha ?? null
+  // The stamp is reported as SHA when it is the file's own hash, so the assertions below keep their shape.
+  return row?.embed_sha === sha ? SHA : (row?.embed_sha ?? null)
 }
 
 async function errorFrom(file: string): Promise<unknown> {

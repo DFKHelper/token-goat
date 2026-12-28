@@ -59,5 +59,7 @@ export interface SearchExecutionSummary {
   readonly notes?: ReadonlyArray<{ readonly channel: SearchChannel; readonly note: string }> | undefined;
   /** Set when the semantic channel's best hit is above `semantic.weak_distance`, the same field `semantic --json` carries. */
   readonly lowConfidence?: SearchLowConfidence | undefined;
+  /** Set when the limit may have cut matching hits: the merged list was longer than the limit, or a channel returned as many hits as the limit. */
+  readonly truncated?: boolean | undefined;
   readonly results: ReadonlyArray<FusedSearchResult>;
 }

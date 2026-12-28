@@ -77,6 +77,8 @@ describe('missingPathsFromStderr', () => {
     ["Error: ENOENT: no such file or directory, open 'src/missing.js'", ['src/missing.js']],
     ["ls: cannot access 'my dir/file name.txt': No such file or directory", ['my dir/file name.txt']],
     ['cat: a.txt: No such file or directory\ncat: b.txt: No such file or directory\ncat: a.txt: No such file or directory', ['a.txt', 'b.txt']],
+    // CAPTURE: GNU sed 4.9 run on this machine, `sed -n 1p relative/nosuch_w271.ts`, prints exactly this line.
+    ["sed: can't read relative/nosuch_w271.ts: No such file or directory", ['relative/nosuch_w271.ts']],
     ['Exit code 1\nsome other failure', []],
   ])('reads %j', (stderr, expected) => {
     expect(missingPathsFromStderr(stderr)).toEqual(expected)

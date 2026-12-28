@@ -25,13 +25,13 @@ describe('checkDbExists with no global.db', () => {
     const r = checkDbExists(dataDir, undefined, root)
     expect(r.status).toBe('warn')
     expect(r.message).toContain(path.join(dataDir, 'global.db'))
-    expect(r.message).toContain('token-goat index . --walk')
+    expect(r.message).toContain('token-goat index "' + root.replace(/\\/g, '/') + '" --walk')
   })
 
   it('names the plain index command inside a git repo', () => {
     fs.mkdirSync(path.join(root, '.git'))
     const r = checkDbExists(dataDir, undefined, root)
-    expect(r.message).toContain('token-goat index .')
+    expect(r.message).toContain('token-goat index "' + root.replace(/\\/g, '/') + '"')
     expect(r.message).not.toContain('--walk')
   })
 })

@@ -496,13 +496,34 @@ export function loadConfigOrDefaults(load: () => Config): Config {
   }
 }
 
+const CONFIG_READ_RETRY_MS = 50
+let _lastGoodGlobalRaw: Record<string, unknown> | null = null
+let _configUnread = false
+registerReset(() => { _lastGoodGlobalRaw = null; _configUnread = false })
+
+/** True when the most recent loadConfig() found config.toml present but unreadable (a lock, a permission error), so the settings it returned may not be the user's. */
+export function isConfigUnread(): boolean {
+  return _configUnread
+}
+
 export function loadConfig(projectRoot?: string): Config {
   const p = configPath()
   const root = projectRoot ?? resolveConfigProjectRoot()
   const projPath = projectConfigPath(root)
 
-  // Content hash, not mtime: a `config set` immediately followed by another `config set` (or a concurrent writer) can land two different writes within the same mtime tick on some filesystems, which made the old mtime-only cache key silently keep serving the first write's config after the second landed. Reading the whole file is cheap (config.toml is always tiny) and this also skips the actual cost we care about avoiding on a hit -- re-parsing the TOML.
-  const { text, readError } = readConfigText(p)
+  // Content hash, not mtime: a `config set` immediately followed by another `config set` (or a concurrent writer) can land two different writes within the same mtime tick on some filesystems, which made the old mtime-only cache key silently keep serving the first write's config after the second landed. Reading the whole file is cheap (config.toml is always tiny) and this also skips the actual cost we care about avoiding on a hit -- re-parsing the TOML. A scanner or sync client holds the file for a moment: one short retry, and only after a failure, so a missing or readable file adds no wait.
+  let firstRead!: ReturnType<typeof readConfigText>
+  for (let attempt = 0; attempt < 2; attempt++) {
+    firstRead = readConfigText(p)
+    // Only the first failed read of a spell retries: while the previous load was unread too, a hook would pay the wait on every call.
+    if (firstRead.readError === null || _configUnread) break
+    // Inline wait: a helper here would join the pre-dispatch closure the population guard counts.
+    if (attempt === 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CONFIG_READ_RETRY_MS)
+  }
+  const { text, readError } = firstRead
+  // Unreadable is unknown, not empty: the last good global settings (or the defaults with env) are built under the project file of the root asked for, the result is never cached, and the flag tells the worker to leave its queue alone.
+  const unread = readError !== null
+  _configUnread = unread
   const contentFp = text !== null ? shortFingerprint(text) : ''
 
   // Same content-hash-not-mtime reasoning applies to the per-project override file, plus the resolved project root itself is part of the cache key -- an explicit projectRoot argument (or a cwd change between calls) can change which .token-goat.toml is in play even when neither the global file nor env vars changed.
@@ -511,6 +532,7 @@ export function loadConfig(projectRoot?: string): Config {
 
   const envFp = configEnvFingerprint()
   if (
+    !unread &&
     _cached !== null &&
     _cached.contentFp === contentFp &&
     _cached.envFp === envFp &&
@@ -524,7 +546,10 @@ export function loadConfig(projectRoot?: string): Config {
   }
 
   let raw: Record<string, unknown> = {}
-  if (text !== null) {
+  if (unread) {
+    raw = _lastGoodGlobalRaw ?? {}
+    _lastConfigParseError = readError
+  } else if (text !== null) {
     try {
       raw = parse(text) as Record<string, unknown>
       _lastConfigParseError = null
@@ -549,6 +574,8 @@ export function loadConfig(projectRoot?: string): Config {
   }
 
   const cfg = deepFreeze(_buildConfig(raw, projectRaw))
+  if (unread) return cfg
+  _lastGoodGlobalRaw = raw
 
   _cached = {
     config: cfg,
@@ -1062,10 +1089,11 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** Settings the loader works out from another setting when the file lacks them (a complement, a cut-down to a sibling's value); a save writes one only when the file already has it, the caller named it, or its value differs from what loading the file gives, since the loaded value is not something anyone wrote. */
-const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([
+export const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([
   'hint_stats.defiance_threshold_pct',
   'bash_compress.cache_max_bytes_per_output',
   'indexing.large_file_symbol_only_kb',
+  'agent_report.fence_collapse_keep_lines',
 ])
 
 /** Drop every leaf that equals the effective default (the empty-file config, after cross-field clamps) and is not literally present in the raw TOML being replaced (or named in `explicit`), and every table left empty, so a save never freezes a default into config.toml and a later default change still reaches the user. */
@@ -1117,7 +1145,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
   // auto_trigger_multiplier is the one field isAutoTriggerMultiplierExplicit() needs to tell "user explicitly set this" apart from "still holding the compiled default" by checking whether the raw TOML literally has the key. Writing it unconditionally below (like every other field) would bake it into config.toml on every save -- including a save that never touched this field -- permanently defeating that check. Check explicitness BEFORE this write lands, and omit the key entirely when it's still an untouched default.
   const wasExplicit = isAutoTriggerMultiplierExplicit()
   const defaultMultiplier = (getDefaultConfig('compact_assist') as CompactAssistConfig).auto_trigger_multiplier
-  const keepsMultiplierDefault = !wasExplicit && ca.auto_trigger_multiplier === defaultMultiplier
+  const keepsMultiplierDefault = !wasExplicit && !explicitKeys.includes('compact_assist.auto_trigger_multiplier') && ca.auto_trigger_multiplier === defaultMultiplier
 
   const data = {
     compact_assist: {

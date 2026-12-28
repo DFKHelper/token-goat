@@ -17,6 +17,7 @@ import { findProject, getDisplayRoot, type Project } from './project.js'
 import { anchorLabel, clearAll, detailsLabel, loadDatedEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, oneLineNoteValue, setEntry, unsetEntry, type NoteDetailsInput, type NoteEntry } from './project_memory.js'
 import { getSessionFiles } from './session.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { decodeSource } from './encoding.js'
 import { foldPath, requirePositiveStrictInt } from './util.js'
 import { suggestPackageNames } from './util_suggest.js'
 import { detectWalkMode } from './walk_mode.js'
@@ -330,7 +331,7 @@ export function parseLockFile(filePath: string): { deps: DepEntry[]; format: str
   if (!KNOWN_LOCK_BASENAMES.has(base) && !/\.txt$/i.test(base)) {
     throw new Error(`Unknown lock file ${echoedValue(base)}; supported: ${SUPPORTED_LOCK_NAMES}`)
   }
-  const content = fs.readFileSync(filePath, 'utf8')
+  const content = decodeSource(fs.readFileSync(filePath))
   if (base === 'package-lock.json') return { format: 'npm', deps: parsePackageLockJson(content) }
   if (base === 'yarn.lock') return { format: 'yarn', deps: parseYarnLock(content) }
   if (base === 'pnpm-lock.yaml') return { format: 'pnpm', deps: parsePnpmLock(content) }
@@ -429,7 +430,7 @@ function cmdLockdepsPackage(lockfile: string, format: string, deps: DepEntry[], 
   const primary = matches.find((d) => d.kind === 'direct') ?? (matches[0] as DepEntry)
   const otherVersions = [...new Set(matches.filter((d) => d.version !== primary.version).map((d) => d.version))]
 
-  const graph = format === 'npm' ? buildNpmEdges(fs.readFileSync(lockfile, 'utf8')) : null
+  const graph = format === 'npm' ? buildNpmEdges(decodeSource(fs.readFileSync(lockfile))) : null
   const graphAvailable = graph !== null
   const dependsOn = graph !== null ? [...(graph.edges.get(query) ?? [])].sort().map(hideAddressCredentials) : []
   const dependedOnBy = graph !== null ? findReverseDirectDeps(query, graph.edges, graph.directNames).map(hideAddressCredentials) : []
@@ -791,7 +792,7 @@ export function cmdIgnores(opts: { json?: boolean }): void {
 /** Counts the pattern lines in a project's .tokengoatignore, matching cmdPack's own parse: blank and #-comment lines are not patterns. */
 function countPackIgnorePatterns(root: string): number {
   try {
-    return sourceLines(fs.readFileSync(path.join(root, '.tokengoatignore'), 'utf8'))
+    return sourceLines(decodeSource(fs.readFileSync(path.join(root, '.tokengoatignore'))))
       .map((ln) => ln.trim())
       .filter((ln) => ln.length > 0 && !ln.startsWith('#')).length
   } catch {

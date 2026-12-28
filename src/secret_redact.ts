@@ -81,8 +81,8 @@ const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
   ['anthropic_api_key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
   // Modern (post-2024, now the default) OpenAI project keys: "sk-proj-" followed by a long base64url-ish body that legitimately contains '-' and '_' -- the generic pattern below deliberately excludes those characters (hyphenated prose would false-fire), so this needs its own entry with the more specific prefix matched first, like sk-ant- above.
-  ['openai_project_key', /sk-proj-[A-Za-z0-9_-]{20,}/g],
-  ['openai_api_key', /sk-(?!ant-|proj-)[A-Za-z0-9]{20,}/g],
+  ['openai_project_key', /sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/g],
+  ['openai_api_key', /sk-(?!ant-|proj-|svcacct-|admin-)[A-Za-z0-9]{20,}/g],
   // ASIA prefixes a temporary (STS) access key id; it shares AKIA's fixed 16-character tail.
   ['aws_access_key', /(?:AKIA|ASIA)[0-9A-Z]{16}/g],
   ['gitlab_token', /glpat-[A-Za-z0-9_-]{20,}/g],
@@ -441,13 +441,24 @@ function isKeyBodyOnly(text: string): boolean {
   return new Set(lines.join('')).size >= MIN_KEY_BODY_DISTINCT_CHARACTERS
 }
 
-/** {@link redactSecrets} for a cut of a file: keeps line breaks and hides a key block cut at either end. */
+const HEX_ID_LENGTHS: ReadonlySet<number> = new Set([40, 56, 64, 96, 128])
+
+const TEST_NAME_ID = /^(?:Test|test|Benchmark|Example|Fuzz)[A-Za-z0-9]*$/
+
+/** Whether a whole stored value is a commit or digest id (all hex, a hash length) or a test name, which is no key body. */
+function isIdentifierValue(text: string): boolean {
+  const value = text.trim()
+  if (/^[0-9a-fA-F]+$/.test(value) && HEX_ID_LENGTHS.has(value.length)) return true
+  return TEST_NAME_ID.test(value)
+}
+
+/** {@link redactSecrets} for a cut of a file: keeps line breaks and hides a key block cut at either end. With `wholeValue` the text is one stored value (a note, a failure name, a json field), not a window of a file, so an identifier is not read as a key body. */
 export function redactCutSecrets(
   text: string,
   config: Config = loadConfigOrDefaults(loadConfig),
-  opts: { keepLineCount?: boolean } = { keepLineCount: true },
+  opts: { keepLineCount?: boolean; wholeValue?: boolean } = { keepLineCount: true },
 ): RedactResult {
-  if (isKeyBodyOnly(text)) return { text: blankSpan(text, 0, text.length), count: 1 }
+  if (!(opts.wholeValue === true && isIdentifierValue(text)) && isKeyBodyOnly(text)) return { text: blankSpan(text, 0, text.length), count: 1 }
   const paired = redactSecrets(text, config, opts)
   let out = paired.text
   let count = paired.count

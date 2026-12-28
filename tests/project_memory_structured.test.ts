@@ -178,4 +178,15 @@ describe('structured project notes', () => {
     expect(oldReaderRefuses(lines)).toEqual([])
     expect(lines.filter((l) => /^# (cue|evidence|verdict):/.test(l))).toHaveLength(4)
   })
+
+  it('never shows half an emoji when the cut of a value or a cue falls inside one', () => {
+    // HAND-DERIVED: 299 and 199 units of ASCII, then U+1F600 (two units), so the 300th and 200th unit end between its halves.
+    const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+    writeRaw('emoji', `# cue: ${'c'.repeat(199)}\u{1f600}tail\n# evidence: seen\nk = "${'v'.repeat(299)}\u{1f600}tail"\n`)
+    const line = noteLines(buildInjection('emoji'))[0] ?? ''
+    expect(line).toContain('[cue: ')
+    expect(line).toContain('…')
+    expect(lone.test(line)).toBe(false)
+    expect(Buffer.from(line, 'utf8').toString('utf8')).toBe(line)
+  })
 })

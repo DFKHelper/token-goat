@@ -19,6 +19,8 @@ import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from '.
 
 /** Cap on tracked file entries kept per session; oldest by last-read are evicted. */
 const MAX_FILES = 500
+/** Places of MAX_FILES held for the newest reads that are not edits, so 500 edited files cannot shut every later read out. */
+const READ_RESERVE = 100
 export { SESSIONS_SUBDIR }
 
 /** The sanitized form of relay.ts's `sessionStateKey` agent-salt separator (`:agent:`), as it actually appears in an on-disk filename after {@link sessionPath}'s sanitization (`:` -> `_`). Exported so any code that needs to recognize or exclude a subagent-scoped session blob by filename (sibling-blob discovery for the pre_compact manifest, "latest session" resolution) derives the marker from the same sanitization logic rather than hardcoding a string that could drift out of sync with it. */
@@ -41,7 +43,8 @@ function saltedStemPrefix(sessionId: string): string {
 /** Filename stem for `sessionId`, which may be a plain session id or an agent-salted key (`${sessionId}:agent:${agentId}`, see relay.ts's `sessionStateKey`). A plain id keeps its exact human-readable `<sessionId>.json` spelling, capped at 64 chars. Callers and tests (`tests/session_persistence_e2e.test.ts`) rely on that, so it must not change. A salted key is spelled `<session id, capped>_agent_<12-hex digest of the agent id>`. The agent id is hashed rather than truncated because truncation lost the very distinction the salt exists to draw. `sessionStateKey`'s docstring states the salt is there so "a subagent's genuinely-first read of a file [is not] denied as 'already read' because a *different* subagent read it earlier" -- but the whole key used to be sanitized and sliced at 64 as one string, so once the session id reached 58 sanitized characters the 7-char marker itself was cut off and every subagent in that session, and at 64 the parent too, mapped onto one file. Reproduced against the built bundle: two sibling subagents each doing their first read of the same file produced two session files at a 36-char id and one at 55 and above, with the second subagent told "You've already read package.json" about a file it had never seen. Session ids come off the wire from whatever harness is driving (`relay.ts`'s `session_id` / `sessionId`), and `CLAUDE_CODE_SESSION_ID` is a plain env var a wrapper can set to any descriptive string, so ids well past 55 characters are not exotic. Hashing also retires the ~21-char-agent-id-prefix collision this function's previous comment accepted as a known risk: two agent ids sharing a long prefix no longer share a filename. */
 export function sessionFileStem(sessionId: string): string {
   const sep = sessionId.indexOf(AGENT_SALT_SEPARATOR)
-  if (sep < 0) return sanitizeIdForFilename(sessionId, 64)
+  // An id of up to 64 UTF-16 units keeps its name; a longer one keeps 51, an underscore and 12 hex of its sha256, as the copilot shim and native/tg-hook/src/session_begun.rs do (table: native/tg-hook/session_stems.json).
+  if (sep < 0) return sessionId.length <= 64 ? sanitizeIdForFilename(sessionId, 64) : `${sanitizeIdForFilename(sessionId, 51)}_${createHash('sha256').update(sessionId, 'utf8').digest('hex').slice(0, AGENT_DIGEST_CHARS)}`
   const agentId = sessionId.slice(sep + AGENT_SALT_SEPARATOR.length)
   const digest = createHash('sha256').update(agentId).digest('hex').slice(0, AGENT_DIGEST_CHARS)
   return `${saltedStemPrefix(sessionId.slice(0, sep))}${digest}`
@@ -232,6 +235,7 @@ function asFileEntry(raw: unknown): FileEntry | null {
   // Preserve the whole-file-read markers so a re-read's "unchanged since last read" denies survive a save -> load round-trip; without this a process boundary (every hook is a fresh process) silently drops them and a ranged-only read looks indistinguishable from a full one on the very next process, or vice versa.
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
+  if (typeof o['readsForgottenAt'] === 'number') entry = { ...entry, readsForgottenAt: o['readsForgottenAt'] }
   const repeats = parseTruncatedRepeats(o['truncatedRepeats'])
   if (repeats !== undefined) entry = { ...entry, truncatedRepeats: repeats }
   const booking = parseOpenBooking(o['openBooking'])
@@ -517,8 +521,20 @@ function mergedTruncatedRepeats(a: FileEntry, b: FileEntry): TruncatedRepeats | 
   return (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? ra : rb
 }
 
-/** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag. */
-function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
+/** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag, except the read marks a later forgetFileReads dropped. */
+function mergeFileEntry(rawA: FileEntry, rawB: FileEntry): FileEntry {
+  // limit: a read booked in the same millisecond as the forget is forgotten with it. revisit-when: a read is seen to vanish right after a refused Edit.
+  const forgottenAt = Math.max(rawA.readsForgottenAt ?? 0, rawB.readsForgottenAt ?? 0)
+  // A side last read at or before the forget keeps none of the read marks the forget dropped.
+  const sides: FileEntry[] = [rawA, rawB]
+  if (forgottenAt > 0) {
+    for (const [i, e] of sides.entries()) {
+      if (e.lastReadAt > forgottenAt) continue
+      const { lastFullReadAt: _full, wasTruncated: _truncated, truncatedRepeats: _repeats, wholeReadFolded: _folded, openBooking: _open, earlierBookings: _earlier, ...rest } = e
+      sides[i] = { ...rest, readCount: 0, ...(e.fullReadCount !== undefined ? { fullReadCount: 0 } : {}) }
+    }
+  }
+  const [a, b] = sides as [FileEntry, FileEntry]
   const newest = a.lastReadAt >= b.lastReadAt ? a : b
   // readCount is reconciled, not maxed: b (this process's own in-memory view) may have started from a stale disk snapshot and incremented independently of whatever other concurrent processes already wrote into a (the freshest disk read, taken under the save lock in saveSessionState). Math.max(a, b) silently drops a concurrent process's distinct increment whenever the two counters happen to coincide. Instead, add only the reads this process genuinely made since its own load (b.readCount minus its baseline at hydration time) on top of the freshest disk count, so two processes that each record one real read from the same starting point sum to two instead of collapsing to one.
   const baseline = filesReadCountAtLoad().get(b.path) ?? 0
@@ -533,6 +549,7 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
     wasEdited: a.wasEdited || b.wasEdited,
     sizeBytes: newest.sizeBytes,
   }
+  if (forgottenAt > 0) merged = { ...merged, readsForgottenAt: forgottenAt }
   if (newest.rangeFileIdentity) merged = { ...merged, rangeFileIdentity: newest.rangeFileIdentity }
   const markdownHint = [a.markdownHeadingHint, b.markdownHeadingHint]
     .filter((hint) => hint !== undefined)
@@ -542,8 +559,7 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const truncated = mergedWholeReadFlag(a, b)
   if (truncated) merged = { ...merged, wasTruncated: true }
   // The folded flag follows the same newest-whole-read rule as the truncation flag above.
-  const newerWhole = (a.lastFullReadAt ?? 0) === (b.lastFullReadAt ?? 0) ? undefined : (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? a : b
-  if (newerWhole === undefined ? a.wholeReadFolded === true || b.wholeReadFolded === true : newerWhole.wholeReadFolded === true) merged = { ...merged, wholeReadFolded: true }
+  if (mergedWholeReadFlag(a, b, 'wholeReadFolded')) merged = { ...merged, wholeReadFolded: true }
   // The count belongs to the whole read that decides the flag, so the same side decides it.
   const repeats = mergedTruncatedRepeats(a, b)
   if (repeats !== undefined) merged = { ...merged, truncatedRepeats: repeats }
@@ -561,7 +577,10 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const lastEditedAt = Math.max(a.lastEditedAt ?? 0, b.lastEditedAt ?? 0)
   if (lastEditedAt > 0) merged = { ...merged, lastEditedAt }
   if (booking !== undefined) merged = { ...merged, openBooking: booking }
-  const earlier = mergeEarlierBookings(a.earlierBookings, b.earlierBookings)
+  // Two parallel reads booked by two processes: the older one stays settleable by its id in the earlier list.
+  const other = booking === a.openBooking ? b.openBooking : a.openBooking
+  const passed = other?.toolUseId !== undefined && other.toolUseId !== booking?.toolUseId ? [other] : []
+  const earlier = mergeEarlierBookings([...(a.earlierBookings ?? []), ...passed], b.earlierBookings)
   if (earlier.length > 0) merged = { ...merged, earlierBookings: earlier }
   // A takeback merged from a skipped save must keep its delta, or the disk merge reads the lowered count as a dropped entry.
   if (a.failedTakebacks || b.failedTakebacks) {
@@ -583,6 +602,8 @@ function mergePairs<V>(disk: Array<[string, V]>, mem: Array<[string, V]>, atLoad
   const merged = new Map(disk)
   for (const [key, value] of mem) {
     if (atLoad && merged.has(key) && atLoad.get(key) === value) continue
+    // Delete first: Map.set keeps an existing key's old position, and a changed pair must count as the newest.
+    merged.delete(key)
     merged.set(key, value)
   }
   return Array.from(merged.entries())
@@ -732,7 +753,12 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const clearedServedFiles = new Set(consumedFileServedOutputKeys())
   const diskRanges = rawDiskRanges.filter(([path]) => !clearedRangeFiles.has(path))
   const diskServed = rawDiskServed.filter(([path]) => !clearedServedFiles.has(path))
-  const fileLineRanges = mergeLineRanges(diskRanges, memRanges)
+  // A forget saved by another process is not in this process's tombstones: where the disk copy holds a forget this copy never saw, this copy's ranges, served ids and range identities of that file predate it and are dropped (they carry no stamp to compare), as the epoch filter above drops a side that missed a compaction.
+  const memEntryForgotten = new Map(mem.files.map((e) => [foldPath(e.path), e.readsForgottenAt ?? 0]))
+  const forgottenOnDisk = new Set(disk.files.filter((e) => (e.readsForgottenAt ?? 0) > (memEntryForgotten.get(foldPath(e.path)) ?? 0)).map((e) => foldPath(e.path)))
+  const memRangesKept = memRanges.filter(([path]) => !forgottenOnDisk.has(path))
+  const memServedKept = memServed.filter(([path]) => !forgottenOnDisk.has(path))
+  const fileLineRanges = mergeLineRanges(diskRanges, memRangesKept)
   const diskRangeEvasion = (disk.compactedAt ?? 0) === compactedAt ? (disk.readRangeEvasion ?? []) : []
   const memRangeEvasion = (mem.compactedAt ?? 0) === compactedAt ? (mem.readRangeEvasion ?? []) : []
   // A file's range identity goes and comes with its ranges: the same epoch filter and cleared-file tombstones, this process's stamp over disk's, and none kept for a file left without ranges. Tasks merge by id: a row only on disk survives (another hook process added it), and a shared id keeps the copy with the larger `updated` stamp, ties going to mem. A removal travels as a `deleted` tombstone row, so only a snapshot or an explicit delete can take a row away.
@@ -745,7 +771,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const mergedTasks = taskById.size > 0 ? [...taskById.values()].slice(-MAX_STORED_TASKS) : undefined
   const rangedFiles = new Set(fileLineRanges.map(([path]) => path))
   const rawDiskIdentities = (disk.compactedAt ?? 0) === compactedAt ? (disk.fileLineRangeIdentities ?? []) : []
-  const memIdentities = (mem.compactedAt ?? 0) === compactedAt ? (mem.fileLineRangeIdentities ?? []) : []
+  const memIdentities = ((mem.compactedAt ?? 0) === compactedAt ? (mem.fileLineRangeIdentities ?? []) : []).filter(([path]) => !forgottenOnDisk.has(path))
   // Union, except a hint_once entry is one trigger per scope: this process's when it changed it, else disk's, so a superseded trigger is not resurrected from disk.
   const hintsByScope = new Map(disk.hintsShown.map((k) => [k.replace(HINT_ONCE_ENTRY, '$1'), k]))
   for (const k of mem.hintsShown) {
@@ -763,7 +789,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     fileLineRanges,
     readRangeEvasion: mergeReadRangeEvasion(diskRangeEvasion, memRangeEvasion),
     ...(fileLineRangeIdentities.length > 0 ? { fileLineRangeIdentities } : {}),
-    fileServedOutputs: mergeServedOutputs(diskServed, memServed),
+    fileServedOutputs: mergeServedOutputs(diskServed, memServedKept),
     ...(compactedAt > 0 ? { compactedAt } : {}),
     // Same epoch filter as the line ranges above: a CLI read recorded before the winning compaction is not in the model's context any more, so merging it back would resurrect the "you already ran this" note the compaction just cleared.
     cliReads: Array.from(new Set([...(rawDiskCliReads), ...(memCliReads)])),
@@ -803,19 +829,21 @@ export function isEphemeralScratchPath(filePath: string): boolean {
 
 function capFiles(s: SerializedSession, max: number): SerializedSession {
   if (s.files.length <= max) return s
-  const kept = [...s.files]
+  // The later of the read and edit times: an edited-only entry has lastReadAt 0 and would otherwise rank oldest.
+  const newest = (a: FileEntry, b: FileEntry): number => Math.max(b.lastReadAt, b.lastEditedAt ?? 0) - Math.max(a.lastReadAt, a.lastEditedAt ?? 0)
+  const edited = s.files
+    .filter((f) => f.wasEdited)
     .sort((a, b) => {
-      if (a.wasEdited !== b.wasEdited) return a.wasEdited ? -1 : 1
-      if (a.wasEdited && b.wasEdited) {
-        const aTemporary = isEphemeralScratchPath(a.path)
-        const bTemporary = isEphemeralScratchPath(b.path)
-        if (aTemporary !== bTemporary) return aTemporary ? 1 : -1
-      }
-      // The later of the read and edit times: an edited-only entry has lastReadAt 0 and would otherwise rank oldest.
-      return Math.max(b.lastReadAt, b.lastEditedAt ?? 0) - Math.max(a.lastReadAt, a.lastEditedAt ?? 0)
+      const aTemporary = isEphemeralScratchPath(a.path)
+      const bTemporary = isEphemeralScratchPath(b.path)
+      if (aTemporary !== bTemporary) return aTemporary ? 1 : -1
+      return newest(a, b)
     })
-    .slice(0, max)
-  return { ...s, files: kept }
+  const reads = s.files.filter((f) => !f.wasEdited).sort(newest)
+  // Edited files may not take every place: READ_RESERVE places go to the newest reads, and a place one group leaves unused goes to the other.
+  const editedKeep = Math.min(edited.length, max - Math.min(reads.length, READ_RESERVE))
+  const readKeep = Math.min(reads.length, max - editedKeep)
+  return { ...s, files: [...edited.slice(0, editedKeep), ...reads.slice(0, readKeep)] }
 }
 
 /** Read the on-disk JSON for `sessionPath`, coerced; null on miss/corrupt. */
@@ -888,25 +916,51 @@ export function loadSessionState(sessionId: string): void {
   const pending = sessionId ? _pendingUnsavedBySession.get(sessionId) : undefined
   _pairsAtLoad = { webFetches: new Map(disk.webFetches), bashOutputs: new Map(disk.bashOutputs), grepQueries: new Map(disk.grepQueries ?? []), globQueries: new Map(disk.globQueries ?? []) }
   importSessionState(pending ? capFiles(mergeSessionState(disk, pending), MAX_FILES) : disk)
-  applySessionCompaction(sessionId)
+  // A PreCompact that names an agent stamps that agent's key (`<sid>:agent:<id>`) and a PreCompact without one stamps the session's, which every agent reads too, so a subagent's compaction resets only that subagent. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context.
+  const at = sessionId.indexOf(':agent:')
+  for (const key of at < 0 ? [sessionId] : [sessionId.slice(0, at), sessionId]) {
+    const epoch = readCompactedAtEpoch(key)
+    if (epoch > 0) markCompacted(epoch)
+  }
 }
 
 /** Sidecar holding the epoch of the latest compaction of a session, written by PreCompact whatever agent it carries. */
 export const COMPACTED_AT_SUFFIX = '.compacted-at'
 
-/** A PreCompact that names an agent stamps that agent's key (`<sid>:agent:<id>`) and a PreCompact without one stamps the session's, which every agent reads too, so a subagent's compaction resets only that subagent. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context. */
-function applySessionCompaction(stateKey: string): void {
-  const at = stateKey.indexOf(':agent:')
-  for (const key of at < 0 ? [stateKey] : [stateKey.slice(0, at), stateKey]) {
-    const p = sessionSidecarPath(key, COMPACTED_AT_SUFFIX)
-    if (!p) continue
-    try {
-      const epoch = Number(fs.readFileSync(p, 'utf8').trim())
-      if (Number.isFinite(epoch) && epoch > 0) markCompacted(epoch)
-    } catch {
-      // fail-soft: no sidecar means no compaction has been recorded for this key
-    }
+/** The epoch PreCompact stamped for `stateKey` (the `.compacted-at` sidecar), or 0 when none is readable. */
+export function readCompactedAtEpoch(stateKey: string): number {
+  const p = sessionSidecarPath(stateKey, COMPACTED_AT_SUFFIX)
+  if (!p) return 0
+  try {
+    const epoch = Number(fs.readFileSync(p, 'utf8').trim())
+    return Number.isFinite(epoch) && epoch > 0 ? epoch : 0
+  } catch {
+    // fail-soft: no sidecar means no compaction has been recorded for this key
+    return 0
   }
+}
+
+/** The sidecar holding the one branch last told to the model under a state key, with the compaction epoch it was told in. */
+export const BRANCH_TOLD_SUFFIX = '.branch-told'
+
+/** Whether `branch` still has to be named for `stateKey`: true when it differs from the last one told, or a compaction has happened since, or the record cannot be read. The record is one value, the last branch told, never a set, so a return from B to A names A again. It is rewritten only when the answer is true, so a prompt that names nothing writes nothing. A write that fails still answers true: the branch is named, and the next prompt names it again. */
+export function branchNeedsTelling(stateKey: string, branch: string): boolean {
+  const p = sessionSidecarPath(stateKey, BRANCH_TOLD_SUFFIX)
+  if (!p) return true
+  const epoch = readCompactedAtEpoch(stateKey)
+  try {
+    const told = JSON.parse(fs.readFileSync(p, 'utf8')) as { branch?: unknown; epoch?: unknown }
+    if (told.branch === branch && told.epoch === epoch) return false
+  } catch {
+    // fail-soft: no record, or one that cannot be read, means the branch is named
+  }
+  try {
+    ensureSessionDirectory(stateKey)
+    fs.writeFileSync(p, JSON.stringify({ branch, epoch }), 'utf8')
+  } catch {
+    // fail-soft: see the doc comment above
+  }
+  return true
 }
 
 /** How long saveSessionState waits behind another process's session-file lock, in milliseconds. A holder keeps it for one read-merge-write of a small JSON file, so contention that resolves does so well inside this; a holder that has outlived it is wedged, and waiting longer only charges the agent 15 s per tool call (measured 15.6-18.4 s per Read behind a live holder). */

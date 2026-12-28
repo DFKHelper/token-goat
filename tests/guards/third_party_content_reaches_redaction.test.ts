@@ -45,10 +45,11 @@ const EXEMPT: ReadonlyMap<string, string> = new Map([
   [
     'cli_recall.ts::runRecallCommand',
     'searchRecall/listRecentRecall (both branches of this one function) read back the FTS recall ' +
-      'index, which indexRecallEntry only ever receives already-redacted text from -- ' +
+      'index, which indexRecallEntry receives already-redacted text from -- ' +
       'bash_output_cache.ts, web_cache.ts, and mcp_cache.ts all call redactSecrets before calling ' +
-      'indexRecallEntry, the same disk_cache.ts-adjacent funnel this repo already treats as the ' +
-      'redaction choke point for these three caches.',
+      'indexRecallEntry -- and which indexRecallEntry masks again after stripping colour codes ' +
+      '(recall_index.ts::maskStripped), so a coloured key and value that the first pass could not ' +
+      'see is not stored in clear.',
   ],
 ])
 

@@ -2,7 +2,7 @@
 
 import { spawnSync } from 'node:child_process'
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process'
-import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import * as path from 'node:path'
 
 import { quotedArg } from './hint_suggestion_guard.js'
@@ -101,9 +101,35 @@ export function installNodePath(): string {
 }
 
 /** The running token-goat entry (`process.argv[1]`) as an install writes it into a config, shim or sidecar; undefined when there is none. */
-export function installEntryPath(): string | undefined {
-  const entry = process.argv[1]
-  return entry ? plainWindowsPath(entry) : undefined
+export function installEntryPath(entry: string | undefined = process.argv[1], follow: (p: string) => string = resolveSymlinkChain, exists: (p: string) => boolean = existsSync): string | undefined {
+  if (!entry) return undefined
+  let bundle = entry
+  // A link that cannot be followed (a loop, no permission) is the path as it was: the lookups then fail as they did before, and nothing throws on an install or hook path.
+  try { bundle = follow(entry) } catch { /* the entry as written */ }
+  // A followed path that does not exist is worse than the entry as written, which at least ran before.
+  if (bundle !== entry && !exists(bundle)) bundle = entry
+  return plainWindowsPath(bundle)
+}
+
+/** Follows `p` through any chain of symlinks to the path a write has to land on, resolving a relative link against the directory that holds it. A link whose target does not exist yet resolves to that missing target, which is why this is not `realpathSync`: that throws on a dangling link, and the write would then replace the link instead of creating the file it points at. A path that is not a link, or does not exist, comes back unchanged. On POSIX a link owned by another user is not followed and comes back as itself, so the rename replaces it (or the sticky bit refuses it) as before: `fetch-image` writes into the shared temp directory, where anyone can plant a link at a predictable name pointing at the victim's own files, the attack the kernel's `protected_symlinks` blocks for `open()` but not for a readlink-then-rename done in user space. Lives here, not in util.ts, because util.ts imports this module. */
+export function resolveSymlinkChain(p: string): string {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+  let current = p
+  for (let hops = 0; hops < 40; hops++) {
+    let st: ReturnType<typeof lstatSync>
+    try {
+      st = lstatSync(current)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return current
+      throw err
+    }
+    if (!st.isSymbolicLink() || (uid !== undefined && st.uid !== uid && st.uid !== 0)) return current
+    // A relative target is resolved by the system against the real folder holding the link, which differs from its spelling when that folder is itself a link.
+    let holder = path.dirname(current)
+    try { holder = realpathSync(holder) } catch { /* the folder as spelled */ }
+    current = path.resolve(holder, readlinkSync(current))
+  }
+  throw Object.assign(new Error(`ELOOP: too many levels of symbolic links, resolving ${p}`), { code: 'ELOOP' })
 }
 
 /** A win32 path that cannot go in a hook command; its message names the path and the refused character. */

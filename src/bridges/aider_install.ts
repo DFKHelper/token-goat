@@ -109,6 +109,12 @@ function uninstallAiderScoped(options: AiderScopeOptions = {}): boolean {
 }
 
 export function uninstallAider(options: AiderScopeOptions = {}): boolean {
+  if (options.user !== true && options.project === undefined) {
+    // No scope named: remove from both, as uninstallCopilotCli does, so a project file does not outlive a plain uninstall.
+    const userRemoved = uninstallAider({ ...options, user: true })
+    const projectRemoved = uninstallAider({ ...options, project: true })
+    return userRemoved || projectRemoved
+  }
   const scope = resolveScope(options)
   if (scope === 'project') {
     const root = options.projectRoot ?? process.cwd()

@@ -3,10 +3,10 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { storeBlob } from '../src/disk_cache.js'
-import { SESSIONS_SUBDIR } from '../src/session_store.js'
+import { SESSIONS_SUBDIR, saveSessionState } from '../src/session_store.js'
 import { storeBashOutput } from '../src/bash_output_cache.js'
 import { storeOutput, setSkillOutputsDirForTesting } from '../src/skill_cache.js'
-import { WEB_FETCH_KEY_SEP, exportSessionState, recordWebFetch } from '../src/session.js'
+import { WEB_FETCH_KEY_SEP, exportSessionState, recordBashOutput, recordWebFetch } from '../src/session.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type * as gitAsyncModule from '../src/git_async.js'
 import type { GitResult } from '../src/types.js'
@@ -158,7 +158,7 @@ describe('buildResumePacket', () => {
   })
 
   it('includes the git diff --stat section when runGitAsync succeeds with non-empty output', async () => {
-    runGitAsyncMock.mockResolvedValue({ unfinished: false, exitCode: 0, stdout: ' src/foo.ts | 2 +-\n', stderr: '' })
+    runGitAsyncMock.mockImplementation(async (...args: unknown[]) => ({ unfinished: false, exitCode: 0, stdout: (args[0] as string[])[0] === 'status' ? ' M src/foo.ts\0' : ' src/foo.ts | 2 +-\n', stderr: '' }))
     const sessionId = 'sid-git-diff-present'
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [] })).toBe(true)
 
@@ -231,7 +231,7 @@ describe('buildResumePacket', () => {
   it('truncates to MAX_RESUME_CHARS and appends a truncation marker when the packet is oversized', async () => {
     const sessionId = 'sid-truncation'
     // Only the first 10 edited paths and 8 top-read paths ever make it into the packet, so truncation has to come from the git-diff --stat section instead -- that's the one part of the packet with no length cap of its own.
-    runGitAsyncMock.mockResolvedValue({ unfinished: false, exitCode: 0, stdout: 'a'.repeat(9000), stderr: '' })
+    runGitAsyncMock.mockImplementation(async (...args: unknown[]) => ({ unfinished: false, exitCode: 0, stdout: (args[0] as string[])[0] === 'status' ? ' M a.ts\0' : 'a'.repeat(9000), stderr: '' }))
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [] })).toBe(true)
 
     const packet = await buildResumePacket(sessionId)
@@ -412,6 +412,25 @@ describe('buildResumePacket — Skills section', () => {
     expect(packet).not.toContain('points at nothing')
   })
 
+  // HAND-DERIVED: twelve fetches against the packet's window of eight; the newest eight are 4..11 and the newest prints first.
+  it('prints the newest fetches first and drops the oldest past the window', async () => {
+    const sessionId = 'sid-web-newest-first'
+    clearModuleCaches()
+    for (let i = 0; i < 12; i++) {
+      const url = `https://example.com/page-${String(i).padStart(2, '0')}`
+      recordWebFetch(url, '', storeWebOutputOrThrow(url, `body ${i}`, `k-${i}`))
+    }
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, exportSessionState() as unknown as Record<string, unknown>)).toBe(true)
+    clearModuleCaches()
+
+    const packet = await buildResumePacket(sessionId)
+    expect(packet).not.toBeNull()
+    expect(packet).toContain('page-11')
+    expect(packet).not.toContain('page-03')
+    expect(packet!.indexOf('page-11')).toBeLessThan(packet!.indexOf('page-10'))
+    expect(packet!.indexOf('page-05')).toBeLessThan(packet!.indexOf('page-04'))
+  })
+
   it('collapses a session whose every fetch expired to one line with no cacheId', async () => {
     const sessionId = 'sid-web-all-dead'
     clearModuleCaches()
@@ -421,7 +440,7 @@ describe('buildResumePacket — Skills section', () => {
 
     const packet = await buildResumePacket(sessionId)
     expect(packet).not.toBeNull()
-    expect(packet).toContain('- 2 fetched pages, cache expired: https://example.com/a, https://example.com/b')
+    expect(packet).toContain('- 2 fetched pages, cache expired: https://example.com/b, https://example.com/a')
     expect(packet).not.toContain('cacheId:')
     expect(packet).not.toContain('p-a')
   })
@@ -434,6 +453,22 @@ describe('buildResumePacket — Skills section', () => {
     const packet = await buildResumePacket(sessionId)
     expect(packet).not.toBeNull()
     expect(packet).not.toContain('## Recent bash commands')
+  })
+
+  // HAND-DERIVED: the expected rows follow from the order the commands ran (a, b, c, then a again) and the packet's two-row window, not from the store's own ordering.
+  it('lists a command run again among the recent bash commands, through record and save', async () => {
+    const sessionId = 'sid-bash-rerun-order'
+    clearModuleCaches()
+    for (const name of ['cmd-a', 'cmd-b', 'cmd-c']) recordBashOutput(name, (await storeBashOutput(name, `out ${name} 1`, 0)) ?? '', 10)
+    saveSessionState(sessionId)
+    recordBashOutput('cmd-a', (await storeBashOutput('cmd-a', 'out cmd-a 2', 0)) ?? '', 10)
+    saveSessionState(sessionId)
+
+    const packet = await buildResumePacket(sessionId)
+    expect(packet).not.toBeNull()
+    expect(packet).toContain('- cmd-a')
+    expect(packet).toContain('- cmd-c')
+    expect(packet).not.toContain('- cmd-b')
   })
 
   it('omits the web section entirely when the session fetched nothing', async () => {

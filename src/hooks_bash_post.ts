@@ -3,6 +3,7 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
 import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
 import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
 import { type HookOutput } from './types.js'
@@ -510,7 +511,8 @@ async function maybeFoldCurlHtml(cmd: string, output: string, id: string): Promi
   if (!cfg.enabled || cfg.disabled_filters.includes('curl-html')) return null
   let cleaned: string
   try {
-    cleaned = await extractCleanText(output)
+    // Masked before the clip, so a secret the clip would split is still seen whole by the redactor.
+    cleaned = redactOrWithhold(await extractCleanText(output), true)
   } catch {
     return null
   }
@@ -849,8 +851,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
 
     // Working-tree rewrites that never move HEAD, so the block above cannot see them: `git restore`, `git stash pop|apply`, and the plain shell in-place writes (`sed -i`, `>`/`>>`, `tee`, `git apply`, `patch`, `prettier --write`, `eslint --fix`). Same staleness failure class, one gap over -- none of these go through the Edit tool either, so before this nothing enqueued them and every surgical read kept serving pre-mutation content. See enqueueNonHeadMovingRewrites. Run whatever the exit code was: a script that wrote files and then failed has changed the tree, and a path queued for a file that did not change costs one SHA check.
     await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), exitCode, shell)
-    // A command moved to the background has not finished: nothing below books an outcome it does not have yet.
-    if (movedToBackground(event.raw)) return passOutput()
+    // A command moved to the background has not finished: nothing below books an outcome it does not have yet, and the lines the pre hook booked for it never reached the model.
+    if (movedToBackground(event.raw)) {
+      forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
+      return passOutput()
+    }
 
     // Item 2: record curl -o downloads by URL for cross-command dedup — only after confirming the download actually succeeded. Recording it unconditionally (before checking exit code or that the file landed on disk) meant a FAILED curl (network error, 404, ...) still got recorded as if it succeeded, and the recall-deny above would then block the user from ever retrying the same download.
     const curlDl = extractCurlDownload(cmd)

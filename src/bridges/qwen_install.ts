@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
-import { POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
+import { installEntryPath, POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { userConfigText } from '../util_config.js'
@@ -15,13 +15,14 @@ import { userConfigText } from '../util_config.js'
 import { groupHasTokenGoat } from './matcher_group.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 
-// Qwen Code -> token-goat internal HookEventName (src/types.ts's HOOK_EVENTS). Only these five have a token-goat handler; every other real Qwen Code event (Notification, SessionEnd, PostToolUseFailure, StopFailure, SubagentStart, PermissionRequest, TodoCreated, TodoCompleted) is left unimplemented rather than guessed at, since token-goat's own docs source (QwenLM/qwen-code's hooks.md) was not live-tested against a running install to confirm each event's payload shape.
-const QWEN_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PreCompact', 'UserPromptSubmit', 'SubagentStop'] as const
+// Qwen Code -> token-goat internal HookEventName (src/types.ts's HOOK_EVENTS). Only these six have a token-goat handler (PostToolUseFailure reaches src/hooks_tool_failure.ts; the name is in https://github.com/QwenLM/qwen-code/blob/main/packages/harness/core/src/tools/hook-types.ts); every other real Qwen Code event (Notification, SessionEnd, StopFailure, SubagentStart, PermissionRequest, TodoCreated, TodoCompleted) is left unimplemented rather than guessed at, since token-goat's own docs source (QwenLM/qwen-code's hooks.md) was not live-tested against a running install to confirm each event's payload shape.
+const QWEN_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'UserPromptSubmit', 'SubagentStop'] as const
 type QwenHookEvent = (typeof QWEN_HOOK_EVENTS)[number]
 
 const QWEN_EVENT_ARG: Record<QwenHookEvent, string> = {
   PreToolUse: 'pre_tool_use',
   PostToolUse: 'post_tool_use',
+  PostToolUseFailure: 'post_tool_use_failure',
   PreCompact: 'pre_compact',
   UserPromptSubmit: 'user_prompt_submit',
   SubagentStop: 'subagent_stop',
@@ -45,8 +46,12 @@ interface QwenSettings {
 
 export class QwenSettingsParseError extends Error {}
 
+/** `~/.qwen/settings.json`, or `settings.json` directly inside `$QWEN_HOME` when that is set and non-empty: Qwen Code resolves a relative value from the working directory and expands a leading `~` (https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md). */
 export function qwenSettingsPath(): string {
-  return path.join(os.homedir(), '.qwen', 'settings.json')
+  const root = process.env['QWEN_HOME']
+  if (root === undefined || root === '') return path.join(os.homedir(), '.qwen', 'settings.json')
+  const expanded = root === '~' || root.startsWith('~/') || root.startsWith('~\\') ? path.join(os.homedir(), root.slice(1)) : root
+  return path.join(path.resolve(expanded), 'settings.json')
 }
 
 function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'install' | 'uninstall' } = {}): QwenSettings {
@@ -87,7 +92,7 @@ function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'instal
 
 const QWEN_LEGACY_COMMAND_MARKER = 'token-goat hook'
 const QWEN_LEGACY_MARKER_PATTERN = anchoredMarkerPattern(QWEN_LEGACY_COMMAND_MARKER)
-const QWEN_EVENTS_PATTERN = '(?:pre_tool_use|post_tool_use|pre_compact|user_prompt_submit|subagent_stop)'
+const QWEN_EVENTS_PATTERN = '(?:pre_tool_use|post_tool_use_failure|post_tool_use|pre_compact|user_prompt_submit|subagent_stop)'
 const QWEN_COMMAND_PATTERN = new RegExp(`^"([^"]+)"\\s+"([^"]+)"\\s+hook\\s+${QWEN_EVENTS_PATTERN}(?:\\s+--harness\\s+qwen)?$`)
 /** The Windows form {@link qwenHookCommand} writes, run with `shell: 'powershell'`: a PowerShell call plus the exit suffix. */
 const QWEN_POWERSHELL_COMMAND_PATTERN = new RegExp(
@@ -122,7 +127,7 @@ function isCurrentQwenTokenGoatCommand(command: string, desiredCommand: string):
 
 /** Bakes the absolute node/entry-script path, same robustness rationale as gemini_install.ts's geminiHookCommand: no assumption that `token-goat` resolves on Qwen Code's subprocess PATH. The trailing `--harness qwen` flag exists because detectHarness() (src/bridges/registry.ts) has no ambient env var that identifies a real Qwen Code subprocess -- unlike pi.ts and copilot_cli.ts, which are full JS relay scripts loaded in-process by their host tool and can set process.env.TOKEN_GOAT_HARNESS_OVERRIDE directly before invoking token-goat's hook logic, this bridge only writes a bare command string into Qwen Code's settings.json, so there is no JS relay in the middle to set an env var -- the override has to travel as a CLI flag instead. */
 function qwenHookCommand(eventArg: string): string {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   if (!entryPath) return `token-goat hook ${eventArg} --harness qwen`
   // Qwen Code starts a Windows hook through cmd.exe without verbatim arguments, which escapes the quotes; the PowerShell form has none.
   if (process.platform === 'win32') return powershellHookLine(`${quotePowershellPath(process.execPath)} ${quotePowershellPath(entryPath)} hook ${eventArg} --harness qwen`)

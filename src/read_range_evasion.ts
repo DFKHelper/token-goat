@@ -1,5 +1,6 @@
 /** Sticky, epoch-scoped explicit-range refusals and bounded recent-window evasion detection. */
 import { quotedArg } from './hint_suggestion_guard.js'
+import { detectLanguage } from './parser_types.js'
 
 export type ReadRange = readonly [number, number]
 type Identity = { size: number; mtimeMs: number }
@@ -193,15 +194,16 @@ export const RANGE_LOCK_MESSAGE_PREFIX = 'Line-range reads of this file are lock
 
 export function rangeLockMessage(shown: string, span: ReadRange, count: number = 1): string {
   const readCmd = '`token-goat read ' + quotedArg(shown + '@' + span[0] + '-' + span[1]) + '`'
-  const skeletonCmd = '`token-goat skeleton ' + quotedArg(shown) + '`'
+  // A file type with no symbol extractor (.txt, .csv, .log, .tsv) makes `skeleton` exit 1, so it is named only where it runs; hint_target.ts::structureCommandsRun cannot be imported here (cycle), so a headingless markdown file still gets it. limit: that one case, revisit-when: the cycle is broken.
+  const skeletonCmd = detectLanguage(shown) !== 'unknown' ? '`token-goat skeleton ' + quotedArg(shown) + '`' : null
 
   if (count <= 1) {
     return RANGE_LOCK_MESSAGE_PREFIX + ' for this compaction epoch. Use ' +
-      readCmd + ' for this window; use ' + skeletonCmd + ' for structure. Do not retry with a different range.'
+      readCmd + ' for this window' + (skeletonCmd === null ? '' : '; use ' + skeletonCmd + ' for structure') + '. Do not retry with a different range.'
   }
   if (count === 2) {
     return RANGE_LOCK_MESSAGE_PREFIX + ' (see earlier refusal). Use ' +
-      readCmd + ' for this window, or ' + skeletonCmd + ' for structure.'
+      readCmd + ' for this window' + (skeletonCmd === null ? '' : ', or ' + skeletonCmd + ' for structure') + '.'
   }
-  return RANGE_LOCK_MESSAGE_PREFIX + ': run ' + readCmd + ' or ' + skeletonCmd + '.'
+  return RANGE_LOCK_MESSAGE_PREFIX + ': run ' + readCmd + (skeletonCmd === null ? '' : ' or ' + skeletonCmd) + '.'
 }

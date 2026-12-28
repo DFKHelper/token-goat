@@ -639,8 +639,15 @@ export async function runSemanticMulti(queries: readonly string[], opts: Semanti
     const sub = await runSemantic(query, i === 0 ? opts : laterOpts)
     if (sub.code === 0) anyOk = true
     if (opts.json === true) {
-      // Every JSON return from runSemantic is a displaySafeJson object, so it nests as real JSON rather than an embedded string.
-      entries.push({ query, ...(JSON.parse(sub.text) as Record<string, unknown>) })
+      // A JSON return from runSemantic is a displaySafeJson object and nests as real JSON; a failed index search answers in plain text, which is kept as that query's error.
+      let parsed: Record<string, unknown> | undefined
+      try {
+        const value: unknown = JSON.parse(sub.text)
+        if (typeof value === 'object' && value !== null && !Array.isArray(value)) parsed = value as Record<string, unknown>
+      } catch {
+        parsed = undefined
+      }
+      entries.push({ query, ...(parsed ?? { error: sub.text }) })
       continue
     }
     blocks.push(`${echoedValue(query)}:\n${sub.text}`)

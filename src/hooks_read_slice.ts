@@ -446,12 +446,10 @@ export function loadSnapshotDiff(sessionId: string, normalized: string, basename
     const onDisk = hostPathOfIndexKey(normalized)
     const sz = statSize(onDisk)
     if (sz === null || sz > 256 * 1024) return { kind: 'none' }
-    const currentContent = fs.readFileSync(onDisk, 'utf8')
-    const TRUNC_MARKER = '\n<snapshot truncated at '
-    const oldRaw = oldSnap.toString('utf8')
-    const truncIdx = oldRaw.indexOf(TRUNC_MARKER)
-    if (truncIdx >= 0) return { kind: 'none' }
-    const oldContent = oldRaw
+    const currentContent = decodeSource(fs.readFileSync(onDisk))
+    // The marker is appended as plain bytes after the cut, so it is looked for in the bytes, before any decoding.
+    if (oldSnap.includes(Buffer.from('\n<snapshot truncated at '))) return { kind: 'none' }
+    const oldContent = decodeSource(oldSnap)
     if (oldContent === currentContent) return { kind: 'unchanged', currentContent }
     const { text: rawDiff, truncated } = buildLineDiffDetailed(oldContent, currentContent, basename)
     if (rawDiff === '') return { kind: 'none' }

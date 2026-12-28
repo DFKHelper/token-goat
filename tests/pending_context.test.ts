@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -237,5 +237,30 @@ describe('deferred hint delivery, through the real relay', () => {
     })
     expect(toParent).toContain('RECOVERY-FOR-PARENT')
     expect(peekPendingContext('parent-session')).toBeNull()
+  })
+
+  it('queues the compaction manifest on VS Code, which runs preCompact and discards its message, and delivers it once on the next tool call', async () => {
+    // HAND-DERIVED: VS Code 1.146 runs the shared hooks file's preCompact entry and reads no message from it (the brief's finding, bug 5); the marker text is the recovery preamble the queue itself writes.
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'vscode'
+    // The harness name is memoized per module instance and the beforeEach above had settled on copilot_cli; fresh modules re-register every handler, which clearModuleCaches would wipe.
+    vi.resetModules()
+    const { relayInProcess } = await import('../src/relay.js')
+    const { MANIFEST_RECOVERY_PREAMBLE } = await import('../src/manifest.js')
+    const sessionId = 'vscode-compaction'
+    // A project-shaped path the manifest keeps (it drops OS temp paths); recordFileRead only stats it. HAND-DERIVED from tests/hooks_compact.test.ts::makeTmpFile.
+    const { recordFileRead } = await import('../src/session.js')
+    // The relay would otherwise seed its own session from the payload and read a different ledger than this read lands in.
+    vi.stubEnv('CLAUDE_CODE_SESSION_ID', sessionId)
+    recordFileRead(join(process.platform === 'win32' ? 'C:/proj' : '/proj', 'src', 'vscode_compaction_probe.ts'))
+
+    const atCompaction = await relayInProcess('pre_compact', { session_id: sessionId, cwd: process.platform === 'win32' ? 'C:/proj' : '/proj', hook_event_name: 'PreCompact', trigger: 'auto' })
+    expect(atCompaction, 'nothing for VS Code to discard').not.toContain(MANIFEST_RECOVERY_PREAMBLE)
+    expect(peekPendingContext(sessionId), `after pre_compact the relay answered: ${atCompaction}`).toContain(MANIFEST_RECOVERY_PREAMBLE)
+
+    const first = await relayInProcess('post_tool_use', { session_id: sessionId, tool_name: 'TgPendingPassProbe', tool_input: {}, tool_response: { output: 'raw' } })
+    expect(first).toContain(MANIFEST_RECOVERY_PREAMBLE)
+    const second = await relayInProcess('post_tool_use', { session_id: sessionId, tool_name: 'TgPendingPassProbe', tool_input: {}, tool_response: { output: 'raw' } })
+    expect(second, 'one delivery only').not.toContain(MANIFEST_RECOVERY_PREAMBLE)
+    expect(peekPendingContext(sessionId)).toBeNull()
   })
 })

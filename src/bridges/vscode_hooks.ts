@@ -69,7 +69,7 @@ export function serializeVscodeOutput(
       return JSON.stringify({ decision: 'block', reason: output.message })
     case 'context': {
       if (NESTED_DECISION_EVENTS.has(eventName)) return '{}'
-      // Same systemMessage form serializeOutput gives these two everywhere else; VS Code never fires either through the Copilot hooks file, so this only keeps the contract uniform.
+      // Same systemMessage form serializeOutput gives these two everywhere else; VS Code never fires notification and discards the pre_compact message, so this only keeps the contract uniform.
       if (eventName === 'pre_compact' || eventName === 'notification') return JSON.stringify({ systemMessage: output.context })
       // preReadImageHandler writes the shrunk copy itself on VS Code and answers view_image with a rewriteInput, so a base64 payload reaching here has no channel and would only cost tokens as context text.
       if (isShrunkImagePayload(eventName, output.context)) return '{}'

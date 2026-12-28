@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { resolveProjectRoot } from './project.js'
+import { stripBom } from './encoding.js'
 import { claudeGlobalJsonPath } from './claude_config_dir.js'
 import { copilotCliUserRoot } from './copilot_home.js'
 import { listBlobs } from './disk_cache.js'
@@ -63,7 +64,7 @@ function readMcpJsonFile(configPath: string): McpServerConfig | null {
   try {
     if (!fs.existsSync(configPath)) return null
     const content = fs.readFileSync(configPath, 'utf-8')
-    const parsed = JSON.parse(content)
+    const parsed = JSON.parse(stripBom(content))
     // Support both { mcpServers: {...} } and direct {...} formats; a file with only Visual Studio's `servers` key (install --visualstudio -p) registers nothing for Claude Code, so it must not read as one server named "servers".
     const servers = parsed && typeof parsed === 'object' ? (parsed.mcpServers ?? ('servers' in parsed ? null : parsed)) : null
     return servers && typeof servers === 'object' ? servers : null
@@ -92,7 +93,7 @@ function readClaudeJsonConfig(claudeJsonPath: string, projectRoot: string): Clau
   const none: ClaudeJsonScopes = { local: null, user: null }
   try {
     if (!fs.existsSync(claudeJsonPath)) return none
-    const parsed = JSON.parse(fs.readFileSync(claudeJsonPath, 'utf-8'))
+    const parsed = JSON.parse(stripBom(fs.readFileSync(claudeJsonPath, 'utf-8')))
     if (!parsed || typeof parsed !== 'object') return none
     const projects = parsed.projects
     let local: McpServerConfig | null = null

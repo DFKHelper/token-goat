@@ -3,13 +3,14 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
-import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
+import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
-import { foldPath, toKB } from './util.js'
-import { gitFindings } from './git_hint.js'
+import { foldPath, runGit, toKB } from './util.js'
+import { findingsOfGitResult } from './git_hint.js'
 import type { GitFindings } from './git_hint.js'
+import type { GitResult } from './types.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { hasWebOutput } from './web_cache.js'
 import { loadConfig } from './config.js'
@@ -18,6 +19,7 @@ import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers, UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { projectNotesFor } from './project_memory.js'
 import { closeCutFence } from './untrusted_fence.js'
+import { getHarnessName } from './bridges/registry.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
 import { MAX_OPEN_TASK_ROWS, openTaskRows, taskState } from './task_list.js'
@@ -99,19 +101,20 @@ function selectManifestFiles(siblings: readonly SerializedSession[]): { files: F
   const files = siblingFiles.length > 0 ? mergeManifestFiles(ownFiles, siblingFiles) : ownFiles
   // Newest edit first, so the row cap and the byte budget drop the oldest edits; an entry with no stamp predates the field and sorts last, in stored order (the sort is stable).
   const editedFiles = files.filter((f) => f.wasEdited && !isEphemeralScratchPath(f.path)).sort((a, b) => (b.lastEditedAt ?? 0) - (a.lastEditedAt ?? 0))
-  // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic.
-  const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path))
+  // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic. Newest read first, like the edits above: stored order is oldest first, so the row cap and the byte budget would drop the files read last, the ones the next turn is most likely to need. Reversed first so reads stamped in the same millisecond keep the later-stored one ahead (the sort is stable).
+  const byNewestRead = (a: FileEntry, b: FileEntry): number => b.lastReadAt - a.lastReadAt
+  const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path)).reverse().sort(byNewestRead)
   // A file reached only through `token-goat read "file::symbol"` gets a readCount: 0, wasEdited: false entry carrying symbols_read (see recordSymbolRead in session.ts), so it falls through BOTH filters above and used to vanish from the manifest entirely -- while computeAdaptiveBudget was still granting it a symbolsBonus for content that was never emitted, and postCompactHandler's survival canary was sampling a path the manifest never printed. Give it its own bucket.
-  const symbolOnlyFiles = files.filter((f) => f.readCount === 0 && !f.wasEdited && (f.symbols_read?.length ?? 0) > 0)
+  const symbolOnlyFiles = files.filter((f) => f.readCount === 0 && !f.wasEdited && (f.symbols_read?.length ?? 0) > 0).reverse().sort(byNewestRead)
   return { files, readFiles, editedFiles, symbolOnlyFiles }
 }
 
-/** Every web fetch this session reached, the parent thread's and its subagents'. Merged for the same reason {@link selectManifestFiles} merges sibling files: a URL a subagent fetched lives only in that subagent's agent-salted blob, and `getSessionWebFetches` holds the parent's in-memory state alone. This section used to read that map directly, so a research subagent's fetches were absent from the one artifact whose job is to carry them across a compaction -- and a lost URL row costs more than a lost file row, because it takes the cache id that would have recalled the body for free with it. Parent entries are written last so a URL both fetched keeps the parent's cache id. The key already carries the prompt (see `WEB_FETCH_KEY_SEP`), so two fetches of one URL under different prompts stay two rows rather than collapsing into whichever was seen last. */
+/** Every web fetch this session reached, the parent thread's and its subagents'. Merged for the same reason {@link selectManifestFiles} merges sibling files: a URL a subagent fetched lives only in that subagent's agent-salted blob, and `getSessionWebFetches` holds the parent's in-memory state alone. This section used to read that map directly, so a research subagent's fetches were absent from the one artifact whose job is to carry them across a compaction -- and a lost URL row costs more than a lost file row, because it takes the cache id that would have recalled the body for free with it. Parent entries are written last so a URL both fetched keeps the parent's cache id. The list is returned newest first, so a row cap or the character budget drops the oldest page and not the last one fetched. The key already carries the prompt (see `WEB_FETCH_KEY_SEP`), so two fetches of one URL under different prompts stay two rows rather than collapsing into whichever was seen last. */
 function selectManifestWebFetches(siblings: readonly SerializedSession[]): [string, string][] {
   const merged = new Map<string, string>()
   for (const sibling of siblings) for (const [key, cacheId] of sibling.webFetches) merged.set(key, cacheId)
   for (const [key, cacheId] of getSessionWebFetches()) merged.set(key, cacheId)
-  return [...merged.entries()]
+  return [...merged.entries()].reverse()
 }
 
 /** Whose work a manifest lists: `ownOnly` is the compacting subagent's own session state, otherwise the main thread's merged with every subagent's. */
@@ -137,7 +140,7 @@ function buildManifestParts(
   const { files, readFiles, editedFiles, symbolOnlyFiles } = selectManifestFiles(siblings)
   const webFetches = selectManifestWebFetches(siblings)
 
-  // Fill priority is edits, notes, surgical reads, reads, web: the budget drops whole rows from the low end first, and a display-order cut used to take the tail whichever section it held. Edits outrank reads because the two sections are not worth the same. The budget is 1600 chars by default and a read row runs about 55, so roughly 28 read rows consume all of it -- MAX_ROWS (40) is not even reachable. With reads rendered first, any session past that many reads had its entire edited-files section truncated away, and the summarizing model was told what the session had looked at but not what it had changed. Measured: 45 reads and one edit printed no edited row at all. Reads are also the recoverable half, since a dropped read row costs a re-read while a dropped edit is a fact about the session that nothing else records. Notes sit behind the edits and ahead of the reads for the reason the edits lead: the cap cuts the tail, and a note is a finding the session recorded on purpose that nothing else holds, while a dropped read row costs a re-read. It is also the only way a note gets back into a Codex session, whose SessionStart is unwired and whose manifest arrives after the compaction. Unmarked: this builder is synchronous and the anchor resolver is loaded lazily to keep the index reader off the hook eager path. On Claude Code the SessionStart that follows a compaction re-injects the notes with their markers.
+  // Fill priority is edits, notes, surgical reads, reads, web: the budget drops whole rows from the low end first, and a display-order cut used to take the tail whichever section it held. Edits outrank reads because the two sections are not worth the same. The budget is 1600 chars by default and a read row runs about 55, so roughly 28 read rows consume all of it -- MAX_ROWS (40) is not even reachable. With reads rendered first, any session past that many reads had its entire edited-files section truncated away, and the summarizing model was told what the session had looked at but not what it had changed. Measured: 45 reads and one edit printed no edited row at all. Reads are also the recoverable half, since a dropped read row costs a re-read while a dropped edit is a fact about the session that nothing else records. Notes sit behind the edits and ahead of the reads for the reason the edits lead: the cap cuts the tail, and a note is a finding the session recorded on purpose that nothing else holds, while a dropped read row costs a re-read. It is also the only way a note gets back into a Codex session, whose SessionStart is unwired and whose manifest arrives after the compaction. Unmarked: this builder is synchronous and the anchor resolver is loaded lazily to keep the index reader off the hook eager path. On Claude Code the SessionStart that follows a compaction re-injects the notes with their markers, so there the notes are filled and shown after the reads (see notesAfterReads below).
   const fileSections: { entries: readonly FileEntry[]; section: FitSection }[] = []
   const fileSection = (header: string, entries: readonly FileEntry[], render: (entry: FileEntry) => string, priority: number): FitSection[] => {
     if (entries.length === 0) return []
@@ -146,6 +149,8 @@ function buildManifestParts(
     return [section]
   }
   const notes = projectNotesFor(cwd)
+  // Claude Code runs SessionStart after a compaction (payload source `compact`) and that hook sends the notes again, so here they follow the read rows instead of taking their room; Copilot CLI (source startup, resume or new), Codex CLI (SessionStart unwired) and VS Code send none after a compaction, so the manifest stays the carrier there and keeps them ahead.
+  const notesAfterReads = getHarnessName() === 'claudecode'
   const webRows = renderWebFetchRows(webFetches)
   const forRecovery = options?.forRecovery === true
   const taskRows = openTaskRows(taskState.tasks, displaySafeText)
@@ -154,9 +159,10 @@ function buildManifestParts(
     ...fileSection('### Edited files', editedFiles, (entry) => `- ${displaySafePath(entry.path)}`, 1),
     // Open tasks are reserved (filled right after the session header, bounded to a quarter of the budget) with priority 2 behind it: up to 40 long edited-file rows (priority 1) can use the whole budget, and the checklist is the one thing the model cannot rebuild from the files it touched.
     ...(taskRows.length === 0 ? [] : [{ header: ['', '### Open tasks (as this session last saw them; confirm with TaskList)'], rows: taskRows, priority: 2, reserved: true, maxRows: MAX_OPEN_TASK_ROWS }]),
-    ...(notes === null ? [] : [notesSection(notes)]),
+    ...(notes === null || notesAfterReads ? [] : [notesSection(notes, 2)]),
     ...fileSection('### Surgically read files (symbol/section reads, never read whole)', symbolOnlyFiles, renderSymbolReadRow, 3),
     ...fileSection('### Read files', readFiles, renderReadRow, 4),
+    ...(notes === null || !notesAfterReads ? [] : [notesSection(notes, 4.5)]),
     ...(webRows.length === 0 ? [] : [{ header: ['', '### Web URLs fetched'], rows: webRows, priority: 5, maxRows: MAX_ROWS }]),
     ...(forRecovery ? [] : buildSafeToDiscardSection(files)),
   ]
@@ -207,10 +213,18 @@ function gitDirtySignals(cwd: string): { pendingDiff: GitFindings; uncommitted: 
   // A directory outside every work tree has no dirty state to read; git would only exit 128 after a spawn that, past the short probe bound, is killed while its process may still hold `cwd` open.
   if (!insideGitWorkTree(cwd)) return { pendingDiff: 'clean', uncommitted: 'clean' }
   const timeoutMs = loadConfig().hints.git_hint_max_ms
-  return {
-    pendingDiff: gitFindings(['diff', '--no-color', '--stat', 'HEAD'], cwd, timeoutMs),
-    uncommitted: gitFindings(['status', '--porcelain'], cwd, timeoutMs),
+  // One `status` answers both: it compares content, where `diff --stat HEAD` lists a tracked file with only a stale index timestamp; a tracked change is any line not starting with `??`.
+  let result: GitResult
+  try {
+    result = runGit(['status', '--porcelain'], { cwd, timeoutMs })
+  } catch {
+    // runGit reports failures in its result; a throw (a cwd that is not a string) is a git that never answered.
+    return { pendingDiff: 'refused', uncommitted: 'refused' }
   }
+  const uncommitted = findingsOfGitResult(result)
+  if (uncommitted !== 'dirty') return { pendingDiff: uncommitted, uncommitted }
+  const tracked = result.stdout.split('\n').some((line) => line.trim() !== '' && !line.startsWith('??'))
+  return { pendingDiff: tracked ? 'dirty' : 'clean', uncommitted }
 }
 
 /** Extra manifest-char budget to add on top of the configured `compact_assist.max_manifest_chars` cap, driven by real git dirty state right before this compaction fires. Reuses `compact.ts`'s `computeAdaptiveBudget` -- ported from the Python predecessor's `build_manifest_adaptive` (see `eb119425`) but never wired to this, the real production PreCompact path, until now -- rather than reimplementing its bonus formula here. Calls it twice with identical cache/age/pressure inputs, toggling only the git-derived opts, and returns the *delta* between the two (in chars, at `estimateTokens`'s ~3 chars/token, floored at 0). Using the delta -- instead of using `computeAdaptiveBudget`'s absolute result as the cap outright -- guarantees the common case (a clean working tree: no pending diff, no uncommitted changes) adds exactly 0 and therefore reproduces today's fixed `max_manifest_chars` cap unchanged; a dirty tree only ever grows the cap, giving the compaction LLM more room for the "Pending Changes"-equivalent git context precisely when there is git state worth preserving, without ever shrinking below the configured default. No-op (zero chars) when `cwd` is unavailable (harness didn't send one) -- fails soft rather than guessing a working directory for the git spawns. `gitUnread` is true when a git probe was killed at the bound, so the caller can say the git-derived room is unknown instead of reading it as none. */
@@ -218,7 +232,8 @@ function adaptiveCharBonus(sessionId: string | undefined, cwd: string | undefine
   if (!cwd) return { chars: 0, gitUnread: false }
   const cache = loadSessionCache(sessionId ?? '') ?? {}
   const ageSecs = cache.created_ts !== undefined ? Math.max(0, Date.now() / 1000 - cache.created_ts) : 0
-  const contextPressure = getContextPressure(cache, transcriptPath)
+  // The legacy window keeps the budget cap where it was on Claude Code: judging against the real window would reach hot and critical there and shrink the manifest.
+  const contextPressure = getContextPressure(cache, transcriptPath, { legacyWindow: true })
   const { pendingDiff, uncommitted } = gitDirtySignals(cwd)
   const gitUnread = pendingDiff === 'timed-out' || uncommitted === 'timed-out'
   const hasPendingDiff = pendingDiff === 'dirty'
@@ -250,17 +265,17 @@ function fitManifest(sections: readonly FitSection[], sessionId?: string, cwd?: 
 export { closeCutFence }
 
 /** The project notes block as a fitter section: the lines up to and including the open fence tag are the header, the close tag and anything after it the footer, and each note is one row, so the fence is only ever emitted whole. A line that does not open a note belongs to the one before it. A block with no fence is header-only. */
-function notesSection(notes: string): FitSection {
+function notesSection(notes: string, priority: number): FitSection {
   const lines = notes.split('\n')
   const open = lines.indexOf(`<${UNTRUSTED_FILE_TAG}>`)
   const close = lines.lastIndexOf(`</${UNTRUSTED_FILE_TAG}>`)
-  if (open === -1 || close < open) return { header: ['', ...lines], priority: 2 }
+  if (open === -1 || close < open) return { header: ['', ...lines], priority }
   const rows: string[] = []
   for (const line of lines.slice(open + 1, close)) {
     if (rows.length > 0 && !line.startsWith('- ')) rows[rows.length - 1] += '\n' + line
     else rows.push(line)
   }
-  return { header: ['', ...lines.slice(0, open + 1)], rows, footer: lines.slice(close), priority: 2, maxRows: MAX_ROWS }
+  return { header: ['', ...lines.slice(0, open + 1)], rows, footer: lines.slice(close), priority, maxRows: MAX_ROWS }
 }
 
 /** Whether the earlier read content of `f` in context is replaced by something later, which needs a whole-file read: two of them, a ranged read followed by one, or an edit after one. readCount also counts offset/limit slices, and disjoint slices (lines 1-300 then 301-600) replace nothing, so neither a run of slices nor an edit after slices alone qualifies; a file only edited, never read, has no read to supersede. */
@@ -271,6 +286,20 @@ function readIsSuperseded(f: FileEntry): boolean {
   return fullReads > 1 || (reads > 1 && fullReads > 0 && f.lastFullReadAt !== undefined && f.lastFullReadAt >= f.lastReadAt)
 }
 
+/** Rows for the stored bash outputs in `outputs` (oldest first, as the session records them), newest first. Each output is loaded once, and the walk ends at {@link MAX_ROWS} rows (`cut`: more were left unexamined, so the count is a floor) or at the first output stored before the last compaction at `compactedAt`, whose raw copy is already gone from context. The section prints about MAX_ROWS rows per group, so loading every stored output to count past that was cost with no row to show for it. */
+function scanBashRows(outputs: ReadonlyArray<readonly [string, string]>, compactedAt: number, row: (command: string, id: string) => string): { rows: string[]; cut: boolean } {
+  const rows: string[] = []
+  for (let n = outputs.length - 1; n >= 0; n--) {
+    if (rows.length >= MAX_ROWS) return { rows, cut: true }
+    const id = outputs[n]![1]
+    const entry = getBashOutput(id)
+    if (entry === null) continue
+    if (entry.storedAt < compactedAt) break
+    rows.push(row(neutralizeSpokenMarkers(entry.command.replace(/[\t\r\n]+/g, ' ')), id))
+  }
+  return { rows, cut: false }
+}
+
 /** Build the SAFE_TO_DISCARD manifest section: provably-inert prior context that compaction can drop without losing data, because it is recoverable through an existing recall command. Conservative by construction -- only three classes, each backed by an explicit session-state signal (never inferred): 1. Superseded identical-command bash reruns: a store call this session overwrote an already-cached entry under the exact same command key (see recordBashRerun in session.ts, wired from hooks_bash_post.ts's Item F delta-folding path). The raw transcript copy of the OLDER run is dead -- the surviving cached id already holds the freshest output. 2. File reads superseded by a later Edit/Write/Read of the same file, as decided by {@link readIsSuperseded}: a later whole-file read, or an edit after a whole-file read, means an earlier textual copy in the transcript no longer reflects the file's current content; ranged slices never qualify, since a later slice of other lines replaces none of them. 3. Every other bash output still tracked in the session's cache index -- each is recallable verbatim via bash-output <id>, so its inline transcript copy is redundant regardless of whether it was ever rerun. Reruns already itemized under (1) are excluded here to avoid double counting the same command under two headings. Always labels the section with an explicit item count and the recall command needed to get each item's data back -- never implies data is gone, only that the inline copy is a redundant duplicate of something recallable. */
 function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
   const rerunHashes = getSessionBashReruns()
@@ -278,15 +307,11 @@ function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
   const rerunHashSet = new Set(rerunHashes)
 
   // entry.command only ever passes through redactSecrets (bash_output_cache.ts), never marker neutralization, so a command string containing `[tg]`/`[token-goat: ...]` reached this unfenced manifest row raw; neutralizeSpokenMarkers below closes that the same way the web-fetch URL row already does above.
-  const rerunRows: string[] = []
-  for (const hash of rerunHashes) {
-    const id = bashOutputs.find(([h]) => h === hash)?.[1]
-    if (id === undefined) continue
-    const entry = getBashOutput(id)
-    if (entry === null) continue
-    const flatCommand = neutralizeSpokenMarkers(entry.command.replace(/[\t\r\n]+/g, ' '))
-    rerunRows.push('- `' + flatCommand + '` — an older run of this exact command was superseded; recall the surviving copy with `bash-output ' + id + ' --full`')
-  }
+  const compactedAt = getCompactedAt()
+  const rerunOutputs = bashOutputs.filter(([hash]) => rerunHashSet.has(hash))
+  const cachedOutputs = bashOutputs.filter(([hash]) => !rerunHashSet.has(hash))
+  const rerunScan = scanBashRows(rerunOutputs, compactedAt, (command, id) => '- `' + command + '` — an older run of this exact command was superseded; recall the surviving copy with `bash-output ' + id + ' --full`')
+  const rerunRows = rerunScan.rows
 
   const supersededReadRows: string[] = []
   for (const f of files) {
@@ -296,23 +321,19 @@ function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
     }
   }
 
-  const cachedOutputRows: string[] = []
-  for (const [hash, id] of bashOutputs) {
-    if (rerunHashSet.has(hash)) continue
-    const entry = getBashOutput(id)
-    if (entry === null) continue
-    const flatCommand = neutralizeSpokenMarkers(entry.command.replace(/[\t\r\n]+/g, ' '))
-    cachedOutputRows.push('- `' + flatCommand + '` — recallable via `bash-output ' + id + ' --full`')
-  }
+  const cachedScan = scanBashRows(cachedOutputs, compactedAt, (command, id) => '- `' + command + '` — recallable via `bash-output ' + id + ' --full`')
+  const cachedOutputRows = cachedScan.rows
 
   const total = rerunRows.length + supersededReadRows.length + cachedOutputRows.length
   if (total === 0) return []
 
-  const title = '### SAFE_TO_DISCARD (' + total + ' items — provably inert; each is recallable, not gone)'
+  // A scan that stopped on a full group has not counted the rest, so the total and that group's count are floors, said as such.
+  const atLeast = rerunScan.cut || cachedScan.cut
+  const title = '### SAFE_TO_DISCARD (' + (atLeast ? 'at least ' : '') + total + ' items — provably inert; each is recallable, not gone)'
   const groups: [string, string[]][] = [
-    ['Superseded reruns (' + rerunRows.length + '):', rerunRows],
+    ['Superseded reruns (' + rerunRows.length + (rerunScan.cut ? '+' : '') + '):', rerunRows],
     ['Superseded file reads (' + supersededReadRows.length + '):', supersededReadRows],
-    ['Other cached bash outputs (' + cachedOutputRows.length + '):', cachedOutputRows],
+    ['Other cached bash outputs (' + cachedOutputRows.length + (cachedScan.cut ? '+' : '') + '):', cachedOutputRows],
   ]
   // The title rides on the first non-empty group's header, so it can never be emitted over nothing.
   const sections: FitSection[] = []

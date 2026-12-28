@@ -8,12 +8,12 @@ import * as path from 'node:path'
 import { parse, stringify } from 'smol-toml'
 
 import {
-  recordCreatedBy, removeCreatedBackups, removeCreatedTree, undoCreatedOnFailure,
+  recordCreatedBy, removeCreatedBackupsKeepingComments, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
 import { codexHomeDir, codexConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
-import { powershellHookLine } from '../process_util.js'
+import { installEntryPath, powershellHookLine } from '../process_util.js'
 import { anchoredMarkerPattern } from '../install.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
@@ -147,7 +147,7 @@ function anyGroupHasTokenGoat(
 /** Build the hook command for Codex. On Windows, Codex CLI executes hook commands via PowerShell (`powershell.exe -Command ...`). In PowerShell, adjacent quoted string literals without a call operator fail with a ParserError ("Unexpected token '...' in expression or statement"). On Windows the command is therefore powershellHookLine over hookPowershellCommand: the call operator, single-quoted paths (a double-quoted one let PowerShell expand a `$` in the path), and the exit suffix that keeps the hook's exit code; the same line `copilot_cli_install.ts` writes for Copilot CLI's `powershell` field and `grok_install.ts` for Grok. On Unix (Linux/macOS), Codex executes hooks via POSIX `sh`, where `&` would be an invalid background operator, so the bare quoted command is preserved. */
 export function codexHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
   // The native client in front, when this install wires it: quoted for PowerShell on Windows (single quotes, so a `$` in a path stays literal) and for the POSIX shell Codex runs hooks with elsewhere. `sync: false` (the installed check) never refreshes the Windows copy.
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   const native = nativeHookCommandLine(
     process.platform === 'win32' ? 'powershell' : 'sh',
     bin,
@@ -189,6 +189,17 @@ const MANAGED_BEGIN = '# >>> token-goat codex hooks (managed block; token-goat u
 const MANAGED_BEGIN_NO_EOL = '# >>> token-goat codex hooks (managed block; token-goat uninstall removes it; file had no final newline) >>>'
 const MANAGED_END = '# <<< token-goat codex hooks <<<'
 
+/** The offset of the first line in `text` between `from` and `to` that opens a table (`[a]` or `[[a]]`) whose name is not `hooks` or under it, or undefined when every table there is token-goat's. */
+function firstForeignTableOffset(text: string, from: number, to: number): number | undefined {
+  const header = /^[ \t]*\[\[?([^\]\r\n]*)\]\]?/gm
+  header.lastIndex = from
+  for (let m = header.exec(text); m !== null && m.index < to; m = header.exec(text)) {
+    if (m.index < from) continue
+    if (!/^hooks(?:\s*\.|$)/.test(m[1]!.trim())) return m.index
+  }
+  return undefined
+}
+
 /** `text` without the managed block and the separator newlines install put before it, or undefined when it holds no well-formed block. */
 function removeManagedBlock(text: string): string | undefined {
   for (const begin of [MANAGED_BEGIN_NO_EOL, MANAGED_BEGIN]) {
@@ -203,6 +214,9 @@ function removeManagedBlock(text: string): string | undefined {
       if (text[cut - 1] !== '\n') return undefined
       cut -= text[cut - 2] === '\r' ? 2 : 1
     }
+    // Codex writes its own tables (`[projects."..."]`) before our end marker, so the cut stops at the first table that is not under `hooks`, and what follows it up to the marker stays.
+    const foreign = firstForeignTableOffset(text, start, endMark)
+    if (foreign !== undefined) return text.slice(0, cut) + text.slice(foreign, endMark) + text.slice(end)
     return text.slice(0, cut) + text.slice(end)
   }
   return undefined
@@ -323,7 +337,7 @@ export function installCodex(): CodexInstallResult {
   const result = recordCreatedBy(paths, () =>
     undoCreatedOnFailure(paths, () => verifiedInstall([codexConfigPath()], installCodexFiles)))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
@@ -613,8 +627,8 @@ export function uninstallCodex(): boolean {
   }
   removeHookShimPointer([scriptPath, codexLegacyHookScriptPath()])
 
-  // The timestamped backups of this config are token-goat's own litter, so they leave with it.
-  if (!keepBackups) removeCreatedBackups(configPath)
+  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless the oldest holds a comment the file lacks, whichever run lost it.
+  removeCreatedBackupsKeepingComments(configPath, ['#'], keepBackups)
   removeCreatedTree(codexArtifactPaths())
 
   return removedAny

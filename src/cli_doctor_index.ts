@@ -9,7 +9,7 @@ import { isUnderSystemTemp } from './project.js'
 import { projectScopeClause } from './sql_path.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { isWorkerRunning, readSetAside, readWorkerCooldown } from './worker_lifecycle.js'
-import { emptyIndexMessage, suggestedIndexCommand, getProjectIndexCounts, getEmbeddingCoverage, getParserFreshness } from './index_health.js'
+import { emptyIndexMessage, suggestedIndexCommand, getProjectIndexCounts, getEmbeddingCoverage, getParserFreshness, EMBED_COVERAGE_WARN_FRACTION } from './index_health.js'
 import { loadConfig } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
 import { isEmbedFresh, oversizeEmbedSha } from './parser.js'
@@ -417,8 +417,6 @@ export function repairSearchTables(dbPath: string): string | null {
   return `Rebuilt the search tables ${missing.join(' and ')} from the indexed rows`
 }
 
-/** Fraction of indexed files that must be reachable by vector search before embedding coverage is reported as healthy. Set low deliberately: some files never embed by design (over `indexing.large_file_symbol_only_kb`, .profile-meta.xml, oversized Salesforce metadata, documents with no extractable text), so a perfectly healthy index is not at 100% and a strict threshold would warn forever on a correct install. A quarter is far enough below any normal install to mean something is systematically excluding files rather than a few skips landing. */
-const EMBED_COVERAGE_WARN_FRACTION = 0.25
 
 /** Why indexed files have no embeddings, counted with the indexer's own freshness gate under the current configuration. `owed` is the files whose stamp that gate rejects, which the worker puts back on its queue while idle (see requeueStaleEmbeddings in worker.ts): a NULL stamp left by a worker stopped with embeds still queued, or a stamp the configuration has since overtaken. `overSizeCap` is the files over indexing.large_file_symbol_only_kb, indexed for symbols only on purpose. Temp-dir files are counted in neither, because nothing ever embeds them. On the live index these differed by two orders of magnitude, 25,840 owed against 202 over the cap in one project, which is why the warning names each separately instead of calling the cap the usual reason. */
 export function unembeddedReasons(dbPath: string, rootDir: string | undefined, symbolOnlyKb: number, maxChunks: number): { owed: number; overSizeCap: number } {

@@ -102,6 +102,7 @@ import {
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
 import { mentionRetryPasses } from './write_guard_hooks.js'
 import { findShellSafetyViolation } from './write_guards.js'
+import { safeSlice } from './util.js'
 
 /** Token budget for an inline interpreter file read run under the wrapper: room for one registry entry or config block printed whole, well under a whole-file dump. */
 const INTERPRETER_READ_TOKEN_CAP = 2000
@@ -798,7 +799,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     if (curlOutputId !== null && curlEntry !== null && recallWorthShowing(curlOutputId, curlEntry)) {
       const curlBytes = curlEntry.sizeBytes
       recordStat('bash_compress:recall', curlBytes, savedTokensFromBytes(curlBytes))
-      const curlPreview = cmd.length > 60 ? cmd.slice(0, 57) + '...' : cmd
+      const curlPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
       const curlHeading = hintTarget('', 'section', { content: curlEntry.output })
       return contextOutput(
         'curl response cached (`' + curlPreview + '`).' + pipelineDivergenceNote(cmd, curlEntry.command) + ' ' +
@@ -818,7 +819,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     if (ghOutputId !== null && ghEntry !== null && recallWorthShowing(ghOutputId, ghEntry)) {
       const ghBytes = ghEntry.sizeBytes
       recordStat('bash_compress:recall', ghBytes, savedTokensFromBytes(ghBytes))
-      const ghPreview = cmd.length > 60 ? cmd.slice(0, 57) + '...' : cmd
+      const ghPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
       return contextOutput(
         'gh api response cached (`' + ghPreview + '`).' + pipelineDivergenceNote(cmd, ghEntry.command) + ' ' +
         'Use `token-goat bash-output ' + ghOutputId + '` to recall it. ' +
@@ -836,7 +837,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     if (gitScopedOutputId !== null && gitScopedEntry !== null && recallWorthShowing(gitScopedOutputId, gitScopedEntry)) {
       const gitScopedBytes = gitScopedEntry.sizeBytes
       recordStat('bash_compress:recall', gitScopedBytes, savedTokensFromBytes(gitScopedBytes))
-      const gitScopedPreview = cmd.length > 60 ? cmd.slice(0, 57) + '...' : cmd
+      const gitScopedPreview = cmd.length > 60 ? safeSlice(cmd, 57) + '...' : cmd
       return contextOutput(
         'Output from `' + gitScopedPreview + '`' + pipelineDivergenceNote(cmd, gitScopedEntry.command) + ' is cached and unchanged (no edits to that path or HEAD since). ' +
         'Use `token-goat bash-output ' + gitScopedOutputId + '` to recall it instead of re-running.',

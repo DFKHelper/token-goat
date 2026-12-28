@@ -8,7 +8,7 @@ import { findProject } from './project.js';
 import { fenceUntrustedFileContent } from './injection_scan.js';
 import { redactOrWithhold } from './redact_or_withhold.js';
 import { formatAge } from './skill_cache.js';
-import { atomicWriteText, countNoun, ensureDirSync, LOCK_WAIT_MS_HARDENED, sleepSync, withFileLock, withRetryOnLock } from './util.js';
+import { atomicWriteText, countNoun, ensureDirSync, LOCK_WAIT_MS_HARDENED, safeSlice, sleepSync, withFileLock, withRetryOnLock } from './util.js';
 
 export const MAX_ENTRIES = 30;
 const MAX_VALUE_LEN = 300;
@@ -95,7 +95,7 @@ export function detailsLabel(note: NoteEntry): string {
   if (note.cue !== undefined) {
     // A hand-edited notes file can hold a line break the set path would have folded, and it must not start a line of its own in the block.
     const cue = oneLineNoteValue(note.cue);
-    parts.push(`cue: ${cue.length <= MAX_CUE_LEN ? cue : cue.slice(0, MAX_CUE_LEN) + '…'}`);
+    parts.push(`cue: ${cue.length <= MAX_CUE_LEN ? cue : safeSlice(cue, MAX_CUE_LEN) + '…'}`);
   }
   return parts.length === 0 ? '' : ` [${parts.join('; ')}]`;
 }
@@ -260,7 +260,7 @@ function save(filePath: string, entries: Record<string, string>, setAt = new Map
 export function loadEntries(projectHash: string): Record<string, string> {
   const entries = loadRaw(memoryPath(projectHash));
   // Masked on every read too: a note stored before the store masked it is still printed clean.
-  for (const [k, v] of Object.entries(entries)) entries[k] = redactOrWithhold(v, true);
+  for (const [k, v] of Object.entries(entries)) entries[k] = redactOrWithhold(v, true, true);
   return entries;
 }
 
@@ -280,7 +280,7 @@ export function loadDatedEntries(projectHash: string): Record<string, NoteEntry>
   const entries = loadRaw(memoryPath(projectHash), false, setAt, anchors, details);
   const result = noteMap<NoteEntry>();
   for (const [key, value] of Object.entries(entries)) {
-    const note: NoteEntry = { value: redactOrWithhold(value, true) };
+    const note: NoteEntry = { value: redactOrWithhold(value, true, true) };
     const time = setAt.get(key);
     if (time !== undefined) note.setAt = time;
     const anchor = anchors.get(key);
@@ -321,7 +321,7 @@ export function setEntry(projectHash: string, key: string, value: string, anchor
   validateKey(key);
   // Before the lock and the directory, so a refused field leaves the file untouched.
   const newDetails = maskNoteDetails(normalizeNoteDetails(noteDetails ?? {}));
-  const maskedValue = redactOrWithhold(value, true);
+  const maskedValue = redactOrWithhold(value, true, true);
   const p = memoryPath(projectHash);
   const dir = path.dirname(p);
   ensureDirSync(dir);
@@ -335,7 +335,7 @@ export function setEntry(projectHash: string, key: string, value: string, anchor
     const entries = loadRaw(p, true, setAt, anchors, details);
     // Read under the lock, so the value reported as replaced is the one this write actually overwrote, even when another process set the key a moment earlier.
     const old = Object.hasOwn(entries, key) ? entries[key] : undefined;
-    if (old !== undefined) result.previous = old;
+    if (old !== undefined) result.previous = redactOrWithhold(old, true, true);
 
     // If this is a new key and we're at capacity, evict the oldest-set entries to make room: the same notes buildInjection's newest-first order would omit first at its size cap.
     const isNewKey = !Object.hasOwn(entries, key);
@@ -436,7 +436,7 @@ export function buildInjection(projectHash: string, root?: string, statusOf?: An
     const shown: string[] = [];
     for (const [key, note] of entries_list.slice(0, MAX_ENTRIES)) {
       const val = note.value;
-      const display = val.length <= MAX_VALUE_LEN ? val : val.slice(0, MAX_VALUE_LEN) + '…';
+      const display = val.length <= MAX_VALUE_LEN ? val : safeSlice(val, MAX_VALUE_LEN) + '…';
       // The anchor marker is part of the line too, so the cap counts it. Without the project root there is nothing to resolve the anchored file against, and without a resolver nothing to ask, and the note shows unmarked.
       const flag = root === undefined || statusOf === undefined || note.anchor === undefined ? '' : anchorLabel(statusOf(root, note.anchor));
       const line = `- **${key}**${noteAgeLabel(note, now)}${flag}${detailsLabel(note)}: ${oneLineNoteValue(display)}`;

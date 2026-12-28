@@ -10,7 +10,7 @@ import {
 import { grokHooksDir, grokConfigPath, referenceReason, removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, writeIfDifferent } from '../util.js'
 import { assertWriteInScope } from './project_scope_guard.js'
-import { powershellHookLine } from '../process_util.js'
+import { installEntryPath, powershellHookLine } from '../process_util.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
 import { HookCommandRewriteError, hookCommandRewrittenSpan, nativeHookBinary, nativeHookCommandLine, refreshHookPointer, splitHookCommand, type WiredHookEntry } from '../native_hook.js'
@@ -61,7 +61,7 @@ function grokLegacyHookScriptPath(): string {
 
 /** The hook command for `eventArg`: the native client in front of the Node command when this install wires it, quoted for the shell Grok runs a hook command in (PowerShell, `pwsh` or `powershell.exe -NoProfile -NonInteractive -Command`, on Windows; `sh -c` elsewhere), else the Node command alone in that same shell's form. The Windows Node form was once cmd-style (`"node" "shim" ...`), which PowerShell rejects as a ParserError before anything runs, so every Grok hook on Windows failed open and did nothing. */
 export function grokHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   const native = nativeHookCommandLine(
     process.platform === 'win32' ? 'powershell' : 'sh',
     bin,
@@ -124,7 +124,7 @@ export function installGrok(): GrokInstallResult {
   const result = recordCreatedBy(paths, () =>
     undoCreatedOnFailure(paths, () => verifiedInstall([grokConfigPath()], installGrokFiles)))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 

@@ -45,7 +45,7 @@ function toNoteRow(row: NoteDbRow): NoteRow {
     filePath: row.file_path,
     symbol: row.symbol,
     // Masked on every read too: a note stored before the store masked it is still printed clean.
-    content: redactOrWithhold(row.content, true),
+    content: redactOrWithhold(row.content, true, true),
     fingerprint: row.fingerprint,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -207,7 +207,7 @@ export function upsertNote(
 ): void {
   const db = getDb(dbPath)
   const now = Date.now() / 1000
-  const safeContent = redactOrWithhold(content, true)
+  const safeContent = redactOrWithhold(content, true, true)
   // The UNIQUE(file_path, symbol) constraint compares raw bytes, so on a case-folding volume the update has to match the way getNote does or `Src/A.ts` and `src/a.ts` become two rows and the older one wins the read
   db.transaction(() => {
     const updated = db

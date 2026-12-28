@@ -169,11 +169,11 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/bridges/jetbrains_install.ts': 2,
   'src/bridges/neovim_install.ts': 1,
   'src/bridges/openclaw.ts': 2,
-  'src/bridges/openclaw_install.ts': 1,
+  'src/bridges/openclaw_install.ts': 2,
   'src/bridges/opencode_install.ts': 4,
   'src/bridges/pi.ts': 2,
   'src/bridges/pi_install.ts': 1,
-  'src/bridges/qwen_install.ts': 1,
+  'src/bridges/qwen_install.ts': 2,
   'src/bridges/visualstudio_install.ts': 2,
   'src/bridges/vscode_install.ts': 7,
   'src/bridges/zed_install.ts': 4,
@@ -185,10 +185,9 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/cli_doctor_hooks.ts': 1,
   'src/cli_mcp_audit.ts': 1,
   'src/codex_rules.ts': 1,
-  'src/constants.ts': 6, // Includes the distinct TOKEN_GOAT_HOME fallback; explicit TOKEN_GOAT_DATA_DIR and /dev/shm routing remain unchanged.
+  'src/constants.ts': 7, // Includes the distinct TOKEN_GOAT_HOME fallback and isInDefaultDataFolder, which names the home-derived default data folder to tell the default index from one elsewhere; explicit TOKEN_GOAT_DATA_DIR and /dev/shm routing remain unchanged.
   'src/copilot_home.ts': 4,
   'src/copilot_skill_path.ts': 4,
-  'src/db.ts': 1, // linkedWorktreeRaiseRefusal: the platform default data folder, to tell the default index from one elsewhere; setup redirects it like the other defaults.
   'src/hooks_bash.ts': 2,
   'src/hooks_bash_commands.ts': 2,
   'src/mcp_server.ts': 2,

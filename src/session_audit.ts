@@ -670,7 +670,7 @@ interface LaneObservation {
   agentType: string
 }
 
-async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: Map<string, ToolRollup>, attachmentMap: Map<string, AttachmentKindRollup>, hookMap: Map<string, HookOutputRollup>, laneObservations: LaneObservation[], bashHeadMap: Map<string, BashHeadRollup>, denyRows: DenyRawRow[], toolErrorAcc: ToolErrorAccumulator, coldGapAcc: ColdGapAccumulator): Promise<void> {
+async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: Map<string, ToolRollup>, attachmentMap: Map<string, AttachmentKindRollup>, hookMap: Map<string, HookOutputRollup>, laneObservations: LaneObservation[], bashHeadMap: Map<string, BashHeadRollup>, denyRows: DenyRawRow[], toolErrorAcc: ToolErrorAccumulator, coldGapAcc: ColdGapAccumulator, projectSeenIds: Set<string>): Promise<void> {
   const isLane = filePath.split(/[\\/]/).includes('subagents')
   let laneFirstPrefix: number | null = null
   let laneBriefBytes = -1
@@ -728,6 +728,7 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
   let fileRepeatsFullNoRange = 0
   let fileRepeatsFullNoRangeAfterCompaction = 0
   const usageSeenIds = new Set<string>()
+  let fileCalls = 0
   const perCall: PerCallUsage[] = []
   // Residency model for attachment reread cost: each injection stays in context from its API-call index until the next compact boundary on its lane (main vs sidechain), or end of transcript. laneCalls[0] counts main-chain API calls, laneCalls[1] sidechain calls.
   const laneCalls = [0, 0]
@@ -791,8 +792,10 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
         const coldLane = obj['isSidechain'] === true ? 1 : 0
         const coldMs = typeof obj['timestamp'] === 'string' && Number.isFinite(Date.parse(obj['timestamp'])) ? Date.parse(obj['timestamp']) : null
         if (typeof message.id === 'string' && usageSeenIds.has(message.id)) coldFile.line(coldLane, message.id, coldMs)
-        if (usage !== undefined && typeof message.id === 'string' && !usageSeenIds.has(message.id)) {
+        if (usage !== undefined && typeof message.id === 'string' && !usageSeenIds.has(message.id) && !projectSeenIds.has(message.id)) {
           usageSeenIds.add(message.id)
+          projectSeenIds.add(message.id)
+          fileCalls += 1
           const num = (k: string): number => (typeof usage[k] === 'number' ? (usage[k] as number) : 0)
           const input = num('input_tokens')
           const cacheWrite = num('cache_creation_input_tokens')
@@ -1144,7 +1147,7 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
     } catch {
       // No meta file (older harness) or unparseable: keep '(none)'.
     }
-    laneObservations.push({ firstPrefixTokens: laneFirstPrefix, calls: usageSeenIds.size, briefBytes: Math.max(0, laneBriefBytes), agentType })
+    laneObservations.push({ firstPrefixTokens: laneFirstPrefix, calls: fileCalls, briefBytes: Math.max(0, laneBriefBytes), agentType })
   }
   coldFile.end()
   const callCount = perCall.length
@@ -1233,13 +1236,21 @@ function aggregateDenyOutcomes(rows: DenyRawRow[]): DenyOutcomeKindRollup[] {
 // ---- entry point -------------------------------------------------------------
 
 /** Snapshots every accumulator auditOneFile writes to and returns the function that rolls them back (the append-only arrays are truncated, the rest restored from a deep copy). */
-export function checkpointAudit(summary: SessionAuditSummary, maps: Map<string, object>[], arrays: unknown[][], toolErrorAcc: ToolErrorAccumulator, coldGapAcc?: ColdGapAccumulator): () => void {
+export function checkpointAudit(summary: SessionAuditSummary, maps: Map<string, object>[], arrays: unknown[][], toolErrorAcc: ToolErrorAccumulator, coldGapAcc?: ColdGapAccumulator, seenIds?: Map<string, Set<string>>): () => void {
   const savedSummary = structuredClone(summary)
   const savedMaps = maps.map((m) => structuredClone([...m]))
   const lengths = arrays.map((a) => a.length)
   const restoreErrors = toolErrorAcc.checkpoint()
   const restoreColdGap = coldGapAcc?.checkpoint()
+  const seenSizes = seenIds === undefined ? undefined : new Map([...seenIds].map(([k, v]) => [k, v.size]))
   return () => {
+    if (seenIds !== undefined && seenSizes !== undefined) {
+      for (const [k, set] of [...seenIds]) {
+        const size = seenSizes.get(k)
+        if (size === undefined) seenIds.delete(k)
+        else [...set].slice(size).forEach((id) => set.delete(id))
+      }
+    }
     Object.assign(summary, savedSummary)
     maps.forEach((m, i) => {
       m.clear()
@@ -1319,11 +1330,16 @@ export async function auditSessionCorpus(opts: SessionAuditOptions = {}): Promis
   const laneObservations: LaneObservation[] = []
   const bashHeadMap = new Map<string, BashHeadRollup>()
   const denyRows: DenyRawRow[] = []
+  // One set of message ids per project folder: a forked session copies its parent's lines, and an id counts once.
+  const seenByProject = new Map<string, Set<string>>()
   for (const file of files) {
+    const projectKey = path.relative(corpusDir, file).split(/[\\/]/)[0] ?? ''
+    const projectSeen = seenByProject.get(projectKey) ?? new Set<string>()
+    seenByProject.set(projectKey, projectSeen)
     // A file that throws partway has already added its earlier lines to every accumulator; put them all back so an unreadable file contributes nothing.
-    const restore = checkpointAudit(summary, [toolMap, attachmentMap, hookMap, bashHeadMap], [laneObservations, denyRows], toolErrorAcc, coldGapAcc)
+    const restore = checkpointAudit(summary, [toolMap, attachmentMap, hookMap, bashHeadMap], [laneObservations, denyRows], toolErrorAcc, coldGapAcc, seenByProject)
     try {
-      await auditOneFile(file, summary, toolMap, attachmentMap, hookMap, laneObservations, bashHeadMap, denyRows, toolErrorAcc, coldGapAcc)
+      await auditOneFile(file, summary, toolMap, attachmentMap, hookMap, laneObservations, bashHeadMap, denyRows, toolErrorAcc, coldGapAcc, projectSeen)
       summary.filesScanned += 1
     } catch {
       restore()

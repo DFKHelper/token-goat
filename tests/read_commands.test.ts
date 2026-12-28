@@ -2270,7 +2270,10 @@ describe('read_commands', () => {
     // Control: with every file succeeding there is no errors key at all, so the merged payload is shaped exactly like a single-file one and a caller never has to branch on file count.
     it('omits errors entirely when every file succeeded', () => {
       mockQuerySymbols.mockImplementation(() => [{ name: 'sym', kind: 'function', filePath: 'a.ts', lineStart: 1, lineEnd: 2, body: '', docstring: '', parent: '' }] as never)
-      const { text } = runOutline({ file: 'a.ts,b.ts', json: true })
+      // Both files exist: a file gone from disk now adds a top-level `deleted` list, which this row is not about.
+      fs.writeFileSync(path.join(tempDir, 'a.ts'), '')
+      fs.writeFileSync(path.join(tempDir, 'b.ts'), '')
+      const { text } = runOutline({ file: 'a.ts,b.ts', json: true, projectRoot: tempDir })
       const payload = JSON.parse(text) as Record<string, unknown>
       expect(payload).not.toHaveProperty('errors')
       expect(Object.keys(payload)).toEqual(['items', 'truncated', 'totalCount'])
@@ -2751,7 +2754,8 @@ describe('read_commands', () => {
       mockReadSection.mockReturnValue({ content: 'x'.repeat(2000), heading: 'Install', lineStart: 1, lineEnd: 400 } as any)
       const { text: stdout } = runSection({ spec: 'README.md::Install' })
       expect(stdout).toContain('output capped at ~50 tokens')
-      expect(stdout).toContain("Request a narrower sub-heading, e.g. 'doc.md::Section#2'.")
+      expect(stdout).not.toContain('Section#2')
+      expect(stdout).toMatch(/Next lines: token-goat read "README\.md@\d+-\d+"|Narrow it with --grep PATTERN or --max-lines N\./)
       expect(stdout).not.toContain('x'.repeat(2000))
     })
 
@@ -3178,7 +3182,7 @@ describe('read_commands', () => {
 
       const { text } = run('huge.ts')
 
-      const header = text.split('\n')[0] ?? ''
+      const header = text.split('\n').find((l) => !l.startsWith('[token-goat: ')) ?? ''
       expect(header).toContain('5000 of 130000 symbols')
       // The bare capped count on its own is the exact wording that used to be a lie.
       expect(header).not.toMatch(/\(5000 symbols/)
@@ -4332,10 +4336,9 @@ describe('read_commands', () => {
       fs.writeFileSync(f, 'line1\nline2\nmatchhere\nline4\nline5')
       const { stdout } = capture(() => { runGrep({ pattern: 'matchhere', path: f, context: 1 }) })
       const lines = stdout.trim().split('\n')
-      expect(lines).toHaveLength(3)
-      expect(lines[0]).toContain('-2- line2')
-      expect(lines[1]).toContain(':3: matchhere')
-      expect(lines[2]).toContain('-4- line4')
+      expect(lines).toHaveLength(4)
+      expect(lines[0]).toContain('context-plain.txt')
+      expect(lines.slice(1)).toEqual(['2- line2', '3: matchhere', '4- line4'])
     })
 
     it('omits the context field entirely when -C is not given (no regression in JSON shape)', () => {
@@ -7196,7 +7199,7 @@ describe('read_commands', () => {
       routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn' })
       expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD:./a.ts'], expect.anything())
-      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=20'], expect.anything())
+      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=21'], expect.anything())
     })
 
     it('appends an explicit ref as the starting point and respects a custom --max-count', () => {
@@ -7207,7 +7210,7 @@ describe('read_commands', () => {
       routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn', ref: 'HEAD~3', maxCount: 5 })
       expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD~3:./a.ts'], expect.anything())
-      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=5', 'HEAD~3'], expect.anything())
+      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=6', 'HEAD~3'], expect.anything())
     })
 
     it('reports a clean "no history" message (non-error) when git log has no output', () => {

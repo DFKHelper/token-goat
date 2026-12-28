@@ -55,9 +55,9 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/created_configs.ts": {
-    "reads": 5,
+    "reads": 8,
     "accessors": 0,
-    "reason": "own state: host and editor config files the installer or doctor edits, never project files"
+    "reason": "own state: the created-configs ledger under the token-goat data directory, host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/gemini_install.ts": {
     "reads": 1,
@@ -235,9 +235,14 @@
     "reason": "own state: the stats files in the data directory"
   },
   "cli_upgrade.ts": {
-    "reads": 3,
+    "reads": 2,
     "accessors": 0,
     "reason": "own state: the update cache file and the hook pointer file in the data directory"
+  },
+  "constants.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: the running build's own package.json, read by runningPackageRoot to find its install folder"
   },
   "codex_rules.ts": {
     "reads": 1,
@@ -300,9 +305,9 @@
     "reason": "count only: quick_check and bounded smoke probes check the own index database, never content"
   },
   "db_write_marks.ts": {
-    "reads": 3,
+    "reads": 4,
     "accessors": 0,
-    "reason": "own state: the write-mark files and the lock-holders log in the token-goat data directory, never project files"
+    "reason": "own state: the write-mark files and the lock-holders log in the token-goat data directory, never project files; keepNewestHalf's tail read serves lock-holders.log, stats-write-failed.log and worker-errors.log, all under that directory"
   },
   "dep_docs.ts": {
     "reads": 2,
@@ -765,9 +770,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "session_store.ts": {
-    "reads": 3,
+    "reads": 4,
     "accessors": 0,
-    "reason": "own state: image-probe ledger, session state and compaction sidecar in token-goat storage"
+    "reason": "own state: image-probe ledger, session state, compaction sidecar and branch-told sidecar in token-goat storage"
   },
   "shared_memory_db.ts": {
     "reads": 1,
@@ -800,7 +805,7 @@
     "reason": "guarded at sqlite_query.ts:openReadonlySqlite: every schema, table and query opens through it"
   },
   "stats.ts": {
-    "reads": 5,
+    "reads": 3,
     "accessors": 0,
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },

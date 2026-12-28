@@ -51,7 +51,7 @@ interface CallSite {
 const CALL_RE = /\b(?:install|uninstall)([A-Z]\w*)\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g
 
 /** `install`-prefixed helpers that are not harness installers. Named individually rather than filtered by shape, and asserted to still exist below, so a rename empties this list loudly instead of quietly re-admitting a false positive. */
-const NOT_A_HARNESS: readonly string[] = ['VerificationNotice']
+const NOT_A_HARNESS: readonly string[] = ['VerificationNotice', 'EntryPath']
 
 function callSites(code: string): CallSite[] {
   const sites: CallSite[] = []
@@ -75,6 +75,8 @@ function classify(arg: string): ScopeDefault | null {
   // --local and -p/--project are synonyms for pi and Copilot CLI; with neither flag the scope is still user.
   if (/^\{ local: opts\.local === true \|\| opts\.project === true \}$/.test(normalized)) return 'user-default'
   if (/^scope$/.test(normalized)) return 'no-scope'
+  // scopeForRemoval(opts) is -p/--project, --user, or neither; neither removes both scopes, so it names no default.
+  if (/^scopeForRemoval\(opts\)$/.test(normalized)) return 'no-scope'
   // installHooks takes its scope from the caller and adds only --dev, so it has no default of its own.
   if (/^scope, \{ dev: opts\.dev === true \}$/.test(normalized)) return 'no-scope'
   return null

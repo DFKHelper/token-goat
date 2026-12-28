@@ -10,7 +10,7 @@ import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
 import type { HookEventName } from '../types.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
-import { POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
+import { installEntryPath, POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { userConfigText } from '../util_config.js'
@@ -65,9 +65,10 @@ interface GeminiSettings {
 /** Thrown by {@link installGemini}/{@link uninstallGemini} when `settings.json` exists but cannot be read, isn't parseable JSON, or isn't a JSON object at the top level. A caller about to write the file must let this propagate rather than silently proceeding as if the file were empty -- otherwise a single JSON typo in the user's settings gets clobbered on write, or its backups are deleted while it still holds token-goat's hooks. */
 export class GeminiSettingsParseError extends Error {}
 
-/** Absolute path to `~/.gemini/settings.json`. */
+/** Absolute path to `~/.gemini/settings.json`, or `$GEMINI_CLI_HOME/.gemini/settings.json` when that variable is set and non-empty (Gemini CLI's documented root for its user-level config, https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md). */
 export function geminiSettingsPath(): string {
-  return path.join(os.homedir(), '.gemini', 'settings.json')
+  const root = process.env['GEMINI_CLI_HOME']
+  return path.join(root !== undefined && root !== '' ? path.resolve(root) : os.homedir(), '.gemini', 'settings.json')
 }
 
 /** Parse `settings.json` at `p`. A missing file yields `{}` -- the legitimate "nothing installed yet" case. When `opts.strict` is true, a file that *exists* but cannot be read, fails to parse, or whose top level isn't a JSON object throws {@link GeminiSettingsParseError} instead of returning `{}`, so a caller about to overwrite or strip the file can tell "genuinely empty" apart from "corrupt, do not touch"; `opts.command` names the command the message tells the user to run again. Non-strict (read-only) callers keep the lenient `{}` fallback. */
@@ -111,11 +112,11 @@ function readGeminiSettings(p: string, opts: { strict?: boolean; command?: 'inst
 const GEMINI_LEGACY_MARKER_PATTERN = anchoredMarkerPattern(GEMINI_LEGACY_COMMAND_MARKER)
 
 /** Shape of the current exec-path-hardened invocation {@link geminiHookCommand} writes: a quoted absolute Node binary, a quoted absolute token-goat entry path (captured), and a trailing `hook <event>` call for one of the events this bridge wires. Matching this shape alone is NOT sufficient to identify the command as token-goat's own -- see {@link GEMINI_ENTRY_PATH_MARKER_PATTERN}. */
-const GEMINI_COMMAND_PATTERN = /^"([^"]+)"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact)$/
+const GEMINI_COMMAND_PATTERN = /^"([^"]+)"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact)(?:\s+--harness\s+gemini)?$/
 
 /** The Windows form {@link geminiHookCommand} writes: a PowerShell call (`& '<node>' '<entry>' hook <event>`) plus the exit suffix, captured as node and entry. */
 const GEMINI_POWERSHELL_COMMAND_PATTERN = new RegExp(
-  `^& '((?:[^']|'')+)' '((?:[^']|'')+)' hook\\s+(?:pre_tool_use|post_tool_use|pre_compact)${escapeRegExp(POWERSHELL_EXIT_SUFFIX)}$`,
+  `^& '((?:[^']|'')+)' '((?:[^']|'')+)' hook\\s+(?:pre_tool_use|post_tool_use|pre_compact)(?:\\s+--harness\\s+gemini)?${escapeRegExp(POWERSHELL_EXIT_SUFFIX)}$`,
 )
 
 /** The node binary and entry script a Gemini hook command runs, in either form, or undefined for the legacy bare command. */
@@ -145,11 +146,12 @@ function isCurrentGeminiTokenGoatCommand(command: string, desiredCommand: string
 
 /** Build the shell command Gemini should run for one hook entry. Invoked via the absolute Node binary (`process.execPath`) and the running token-goat entry path (`process.argv[1]`), not a bare `token-goat` command -- see the module doc comment and `hookCommandFor` in `./codex_install.ts` / `./copilot_cli_install.ts` for the Windows global-install rationale. Falls back to the old PATH-based bare command when `process.argv[1]` is unavailable (should never happen under a real `node <script>` invocation). */
 function geminiHookCommand(eventArg: string): string {
-  const entryPath = process.argv[1]
-  if (!entryPath) return `token-goat hook ${eventArg}`
+  const entryPath = installEntryPath()
+  // The trailing flag names the host: detectHarness() knows Gemini only by an API key variable, which a user signed in with a Google account never sets.
+  if (!entryPath) return `token-goat hook ${eventArg} --harness gemini`
   // Gemini CLI runs hook lines in PowerShell on Windows, where two adjacent quoted paths are a parse error.
-  if (process.platform === 'win32') return powershellHookLine(`${quotePowershellPath(process.execPath)} ${quotePowershellPath(entryPath)} hook ${eventArg}`)
-  return `${quoteShellPath(process.execPath)} ${quoteShellPath(entryPath)} hook ${eventArg}`
+  if (process.platform === 'win32') return powershellHookLine(`${quotePowershellPath(process.execPath)} ${quotePowershellPath(entryPath)} hook ${eventArg} --harness gemini`)
+  return `${quoteShellPath(process.execPath)} ${quoteShellPath(entryPath)} hook ${eventArg} --harness gemini`
 }
 
 /** Group {@link GEMINI_TOOL_NAME_MAP}'s Gemini tool names by their mapped internal tool, preserving the map's own key order (so output is deterministic across runs). */

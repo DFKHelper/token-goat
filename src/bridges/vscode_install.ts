@@ -8,7 +8,7 @@ import { buildGuidanceBody } from './guidance_block.js'
 import { loadConfig } from '../config.js'
 import { canonicalProjectRoot, copilotHooksFilePaths, installCopilotHooksFile, readCopilotHooksOwners, releaseCopilotHooksFile } from './copilot_cli_install.js'
 import { assertProjectScopeTarget, projectPathIsConsultable, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
-import { hasCreatedConfig, recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty, takeTurnedOffSetting } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty, takeTurnedOffSetting, turnedOffSettingEntry } from './created_configs.js'
 import { claudeHooksInstalledAnyScope } from '../install.js'
 import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setManagedServer, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
@@ -105,6 +105,11 @@ export function vscodeHooksInstalled(opts: VscodeScopeOptions = {}): boolean {
   return readCopilotHooksOwners(vscodeHooksDir(opts)).has('vscode')
 }
 
+/** Whether token-goat is still wired into VS Code in this scope: its hooks in the shared hooks directory, or its server in that scope's mcp.json. Each half stands alone, since `uninstall --copilot` keeps the hooks file for VS Code and a server can outlive its hooks. */
+export function vscodeInstalledInScope(opts: VscodeScopeOptions = {}): boolean {
+  return vscodeHooksInstalled(opts) || hasManagedServer(vscodeMcpPath(opts), 'VS Code')
+}
+
 const CLAUDE_HOOKS_SETTING = 'chat.useClaudeHooks'
 
 export function vscodeUserSettingsPath(): string {
@@ -119,6 +124,13 @@ export function vscodeUsesClaudeHooks(settingsPath = vscodeUserSettingsPath()): 
 /** True when VS Code would run token-goat's own Claude Code hooks a second time: `chat.useClaudeHooks` is on AND token-goat's Claude Code hooks are installed. Without the second half there is no duplicate, and turning the setting off would only stop the user's own Claude hooks in VS Code. */
 export function vscodeRunsTokenGoatClaudeHooks(settingsPath = vscodeUserSettingsPath()): boolean {
   return vscodeUsesClaudeHooks(settingsPath) && claudeHooksInstalledAnyScope()
+}
+
+/** The ledger entry that lets `uninstall --vscode` turn `chat.useClaudeHooks` back on, while that is still possible: token-goat turned it off and it still reads false. Undefined once the user changed it, or when token-goat never turned it off. */
+export function vscodeClaudeHooksRestorePending(settingsPath = vscodeUserSettingsPath()): string | undefined {
+  const entry = turnedOffSettingEntry(settingsPath, CLAUDE_HOOKS_SETTING)
+  if (entry === undefined) return undefined
+  return readSettingsObject(settingsPath)?.[CLAUDE_HOOKS_SETTING] === false ? entry : undefined
 }
 
 /** The settings file as an object, or null when it is missing, unreadable, malformed, or not an object. */

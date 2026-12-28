@@ -215,4 +215,13 @@ describe('dist chunks are shared, not duplicated', () => {
     expect(codecs(everywhere).length, 'no chunk the hook reaches holds the codecs, so the check below reads nothing').toBeGreaterThan(0)
     expect(codecs(eager), 'JPEG or GIF codec code reached the hook eager set').toEqual([])
   })
+
+  it('keeps the failed-call handler out of the hook eager set but reachable by dynamic import', () => {
+    // FORMAT-DERIVED: the `// src/hooks_tool_failure.ts` module marker esbuild writes above each module in a chunk (modulesIn reads the same marker)
+    const eager = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'static')].map((c) => path.join(DIST, c))]
+    const everywhere = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'any')].map((c) => path.join(DIST, c))]
+    // Non-vacuous: a wrong marker would otherwise pass because it matches nothing anywhere.
+    expect(modulesIn(everywhere).has('src/hooks_tool_failure.ts'), 'no chunk the hook reaches holds the handler').toBe(true)
+    expect(modulesIn(eager).has('src/hooks_tool_failure.ts'), 'the failed-call handler is compiled eagerly').toBe(false)
+  })
 })

@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { analyzeFolderPayload, compressErrorsPayload, compressFilePayload, compressSymbolPayload, resetDecoderCheckedForTests } from '../src/extension'
+import { stubStoredTextTool } from './stored_text_tool'
 
 interface FakeDoc {
   uri: { fsPath: string }
@@ -86,7 +87,7 @@ beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'tg-payload-reads-'))
   state.active = undefined
   state.docs = []
-  runTokenGoat.mockImplementation(async () => JSON.stringify({ configured: false, checkedPaths: [] }))
+  stubStoredTextTool(runTokenGoat, { decoder: false })
   showWarningMessage.mockResolvedValue('Not now')
 })
 
@@ -101,12 +102,13 @@ describe('Send Symbol after a failed lookup', () => {
     const a = doc(path.resolve('/ws/a.ts'), ['alpha-one', 'alpha-two', 'alpha-three'])
     const b = doc(path.resolve('/ws/b.ts'), ['bravo-one', 'bravo-two', 'bravo-three'])
     state.active = editorOn(a, 1)
-    runTokenGoat.mockImplementation(async (args: string[]) => {
-      if (args[0] === 'scope') {
+    stubStoredTextTool(runTokenGoat, {
+      decoder: false,
+      extra: (args) => {
+        if (args[0] !== 'scope') return undefined
         state.active = editorOn(b, 1)
         throw new Error('project is not indexed')
-      }
-      return JSON.stringify({ configured: false, checkedPaths: [] })
+      },
     })
     const out = await compressSymbolPayload()
     expect(out).toContain('alpha-two')
@@ -170,9 +172,9 @@ describe('reading a file past the size limit', () => {
   })
 
   it('stops a folder at the total limit, naming each file past it', async () => {
-    const nine = 9 * 1024 * 1024
-    await sparse(path.join(tmp, 'a.txt'), nine)
-    await sparse(path.join(tmp, 'b.txt'), nine)
+    const part = 300 * 1024
+    await sparse(path.join(tmp, 'a.txt'), part)
+    await sparse(path.join(tmp, 'b.txt'), part)
     const out = await analyzeFolderPayload({ fsPath: tmp } as never)
     expect(out).toContain('These are 1 documents')
     expect(out).toMatch(/Left out because of their size: b\.txt/)

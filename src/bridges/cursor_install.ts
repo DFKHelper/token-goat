@@ -98,7 +98,13 @@ function installCursorScoped(opts: CursorScopeOptions): CursorInstallResult {
 
 /** Remove the Cursor MCP integration: drops `mcpServers.token-goat` (and the now-empty `mcpServers` object, if it was the last entry) from `mcp.json`, deleting `mcp.json` itself only if token-goat created it AND it now holds nothing else (mirrors `../bridges/zed_install.ts`'s `uninstallZed`). Returns true when an entry was present and removed; false when nothing was installed (no write occurs in that case). Never touches `hooks.json`. */
 export function uninstallCursor(opts: CursorScopeOptions = {}): boolean {
-  return withInstallScope(projectScopeRoot(opts), () => uninstallCursorScoped(opts))
+  if (opts.project !== undefined) return withInstallScope(projectScopeRoot(opts), () => uninstallCursorScoped(opts))
+  // No scope named: remove from both, as uninstallCopilotCli does, so a project entry does not outlive a plain uninstall.
+  const userOpts = { ...opts, project: false }
+  const projectOpts = { ...opts, project: true }
+  const userRemoved = withInstallScope(undefined, () => uninstallCursorScoped(userOpts))
+  const projectRemoved = withInstallScope(projectScopeRoot(projectOpts), () => uninstallCursorScoped(projectOpts))
+  return userRemoved || projectRemoved
 }
 
 function uninstallCursorScoped(opts: CursorScopeOptions): boolean {

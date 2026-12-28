@@ -1,20 +1,20 @@
 /** Cache and history commands: bash-history, web-history, clean-cache, prune-cache, cache-audit. D2 appends session / cost commands to this file. */
 
-import { blobFileProblem, listBlobs, pruneBlobs, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { blobFileProblem, collectNewestBlobs, listBlobs, pruneBlobs, sweepLimitsFor, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
-import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR } from './session_store.js'
+import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR, sessionFileStem } from './session_store.js'
 import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
 import { isInstalled } from './install.js'
 import { cleanupStaleDownloads } from './webfetch.js'
 import { buildResumePacket } from './resume.js'
-import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, loadSessionCache, CONTEXT_AUTOCOMPACT_TOKENS } from './compact.js'
+import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
 import { buildManifest } from './manifest.js'
 import { loadSessionState } from './session_store.js'
 import { resolveSessionTranscript } from './session_read.js'
 import { runStats } from './cli_stats.js'
 import { buildProjectMap, formatProjectMap, formatMemSuggestions, findMemSuggestionCandidates } from './baseline.js'
-import { pad, requireNonNegativeStrictInt, countNoun } from './util.js'
+import { pad, requireNonNegativeStrictInt, countNoun, safeSlice } from './util.js'
 import { loadConfig } from './config.js'
 import { envBool } from './env.js'
 import { displaySafeText, displaySafeJson } from './paths.js'
@@ -24,10 +24,13 @@ import { CliError } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 
 /** Cap a listing to `limit` rows and say so on stderr when rows were dropped. These listings serialize a bare JSON array under `--json`, so there is nowhere in-band to put a `truncated` flag without breaking every pipeline that consumes the array. stderr is the only channel left. A pipeline that discards stderr still cannot see the notice -- that residual risk is real, and named rather than hidden. What is not acceptable is disclosure on neither channel, which is what all three listings did: `--limit 10` against 200 cached entries printed ten rows that were byte-identical to a complete answer. Shared rather than written out three times because the three callers are the same listing with a different row shape, and a notice that exists in two of them is the failure this fixes. */
-function capAndNote<T>(rows: readonly T[], limit: number): T[] {
+function capAndNote<T>(rows: readonly T[], limit: number, partial = false): T[] {
   const shown = rows.slice(0, limit)
   if (shown.length < rows.length) {
-    emitErr(`Showing ${shown.length} of ${rows.length} entries (raise --limit to see the rest).`)
+    // A partial list came from a walk that stopped one row past the limit, so no total is known.
+    emitErr(partial
+      ? `Showing ${shown.length} entries; more are cached (raise --limit to see the rest).`
+      : `Showing ${shown.length} of ${rows.length} entries (raise --limit to see the rest).`)
   }
   return shown
 }
@@ -50,9 +53,21 @@ function parseLimitOpt(cmdName: string, limitStr: string | undefined, dflt = 30)
 // Confirmed storage subdirs operated on by clean-cache and prune-cache.
 const CACHE_SUBDIRS = [BASH_OUTPUT_SUBDIR, WEB_OUTPUT_SUBDIR, SESSIONS_SUBDIR, SKILLS_OUTPUT_SUBDIR] as const
 
-// skills entries are plain .txt/.meta files, not disk_cache.ts's JSON blob envelope, so they need skill_cache.ts's own eviction pass instead of the generic pruneBlobs.
-function pruneSubdir(sub: string, maxCount: number, maxAgeMs: number): number {
-  return sub === SKILLS_OUTPUT_SUBDIR ? pruneSkillOutputs(maxCount, maxAgeMs) : pruneBlobs(sub, maxCount, maxAgeMs)
+// skills entries are plain .txt/.meta files, not disk_cache.ts's JSON blob envelope, so they need skill_cache.ts's own eviction pass instead of the generic pruneBlobs. Sessions are never cut by count (see SWEEPABLE_CACHE_SUBDIRS): a blob is a live conversation's read-dedup state. An explicit count applies to the output folders only; without one the output folders use the worker sweep's limits, count and bytes both.
+function pruneSubdir(sub: string, maxCount: number | undefined, maxAgeMs: number): number {
+  if (sub === SKILLS_OUTPUT_SUBDIR) return pruneSkillOutputs(maxCount ?? DEFAULT_MAX_COUNT, maxAgeMs)
+  const limits = sweepLimitsFor(sub)
+  if (!limits.countCapped || maxCount === undefined) return pruneBlobs(sub, limits.maxCount, maxAgeMs, limits.maxBytes)
+  return pruneBlobs(sub, maxCount, maxAgeMs)
+}
+
+const SESSIONS_KEPT_NOTE = 'kept: sessions are never cut by count, only by age'
+
+function printRemoved(removed: Record<string, number>, total: number): void {
+  for (const [sub, n] of Object.entries(removed)) {
+    process.stdout.write(`${sub}: removed ${n}${sub === SESSIONS_SUBDIR ? ` (${SESSIONS_KEPT_NOTE})` : ''}\n`)
+  }
+  process.stdout.write(`total: ${total} removed\n`)
 }
 
 // Cache-feature env vars: any value envBool reads as false (the parse config.ts applies to the same keys) disables the named feature.
@@ -91,9 +106,10 @@ function emitHistoryOutput<T extends { storedAt: number }>(
   json: boolean | undefined,
   emptyMessage: string,
   printTable: (items: T[]) => void,
+  partial = false,
 ): void {
   const sorted = allItems.sort((a, b) => b.storedAt - a.storedAt)
-  const items = capAndNote(sorted, limit)
+  const items = capAndNote(sorted, limit, partial)
   if (json === true) {
     process.stdout.write(displaySafeJson(items) + '\n')
     return
@@ -107,31 +123,30 @@ function emitHistoryOutput<T extends { storedAt: number }>(
 
 export function cmdBashHistory(opts: { limit?: string; json?: boolean }): void {
   const limit = parseLimitOpt('bash-history', opts.limit)
-  const blobs = listBlobs(BASH_OUTPUT_SUBDIR).filter((b) => !isMcpWriteMarker(b.value))
-  const allItems = blobs
-    .map(({ id, mtime, value }) => {
-      if (typeof value !== 'object' || value === null) return null
-      const v = value as Record<string, unknown>
-      // The subdir also holds the command-hash redirect blobs storeBashOutputSync writes (a bare `latestId`, no body): they name no command and would list as blank, zero-byte, exit -1 rows beside the entry they point at.
-      if (typeof v['command'] !== 'string') return null
-      return {
-        id,
-        command: v['command'],
-        storedAt: typeof v['storedAt'] === 'number' ? v['storedAt'] : mtime,
-        exitCode: typeof v['exitCode'] === 'number' ? v['exitCode'] : -1,
-        sizeBytes: typeof v['sizeBytes'] === 'number' ? v['sizeBytes'] : 0,
-      }
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
+  // Newest file first, one row past the limit so a remainder is known without loading the rest of the folder.
+  const allItems = collectNewestBlobs(BASH_OUTPUT_SUBDIR, limit + 1, ({ id, mtime, value }) => {
+    if (isMcpWriteMarker(value)) return null
+    if (typeof value !== 'object') return null
+    const v = value as Record<string, unknown>
+    // The subdir also holds the command-hash redirect blobs storeBashOutputSync writes (a bare `latestId`, no body): they name no command and would list as blank, zero-byte, exit -1 rows beside the entry they point at.
+    if (typeof v['command'] !== 'string') return null
+    return {
+      id,
+      command: v['command'],
+      storedAt: typeof v['storedAt'] === 'number' ? v['storedAt'] : mtime,
+      exitCode: typeof v['exitCode'] === 'number' ? v['exitCode'] : -1,
+      sizeBytes: typeof v['sizeBytes'] === 'number' ? v['sizeBytes'] : 0,
+    }
+  })
   emitHistoryOutput(allItems, limit, opts.json, 'No bash output entries cached.\n', (items) => {
     process.stdout.write(`${pad('id', 18)}  ${pad('bytes', 8)}  ${pad('exit', 4)}  command\n`)
     for (const item of items) {
       // A multi-line command (heredoc, chained script) embeds literal newlines/tabs into item.command; printed raw, each embedded line would break this fixed-width table's one-row-per-entry structure. Same defect class already fixed in mcp_compress.ts's cellText and resume.ts's bash-command line. displaySafeText subsumes the old `[\t\r\n]+ -> ' '` flattening: it escapes those same characters (as `\n`, `\r`, `\t`) so a multi-line command still cannot break this table's one-row-per-entry structure, and it additionally neutralizes the `[tg]` and `[token-goat` spellings, which the strip alone left verbatim.
       const flatCommand = displaySafeText(item.command)
-      const preview = flatCommand.length > 80 ? flatCommand.slice(0, 77) + '...' : flatCommand
+      const preview = flatCommand.length > 80 ? safeSlice(flatCommand, 77) + '...' : flatCommand
       process.stdout.write(`${pad(displaySafeText(item.id), 18)}  ${pad(String(item.sizeBytes), 8)}  ${pad(String(item.exitCode), 4)}  ${preview}\n`)
     }
-  })
+  }, true)
 }
 
 // ── web-history ───────────────────────────────────────────────────────────────
@@ -194,7 +209,7 @@ export function cmdCleanCache(opts: { json?: boolean }): void {
   const removed: Record<string, number> = {}
   let total = 0
   for (const sub of CACHE_SUBDIRS) {
-    const n = pruneSubdir(sub, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS)
+    const n = pruneSubdir(sub, undefined, DEFAULT_MAX_AGE_MS)
     removed[sub] = n
     total += n
   }
@@ -203,20 +218,17 @@ export function cmdCleanCache(opts: { json?: boolean }): void {
   removed['web_cache_tmp'] = staleDownloads
   total += staleDownloads
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ removed, total }) + '\n')
+    process.stdout.write(displaySafeJson({ removed, total, sessions: SESSIONS_KEPT_NOTE }) + '\n')
     return
   }
-  for (const [sub, n] of Object.entries(removed)) {
-    process.stdout.write(`${sub}: removed ${n}\n`)
-  }
-  process.stdout.write(`total: ${total} removed\n`)
+  printRemoved(removed, total)
 }
 
 // ── prune-cache ───────────────────────────────────────────────────────────────
 
 /** prune-cache lets the caller specify eviction bounds; clean-cache uses the defaults. */
 export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; json?: boolean }): void {
-  let maxCount = DEFAULT_MAX_COUNT
+  let maxCount: number | undefined
   let maxAgeMs = DEFAULT_MAX_AGE_MS
 
   if (opts.maxCount !== undefined) {
@@ -247,13 +259,10 @@ export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; j
   removed['web_cache_tmp'] = staleDownloads
   total += staleDownloads
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ removed, total, maxCount, maxAgeMs }) + '\n')
+    process.stdout.write(displaySafeJson({ removed, total, maxCount: maxCount ?? null, maxAgeMs, sessions: SESSIONS_KEPT_NOTE }) + '\n')
     return
   }
-  for (const [sub, n] of Object.entries(removed)) {
-    process.stdout.write(`${sub}: removed ${n}\n`)
-  }
-  process.stdout.write(`total: ${total} removed\n`)
+  printRemoved(removed, total)
 }
 
 // ── cache-audit ───────────────────────────────────────────────────────────────
@@ -320,7 +329,7 @@ export function cmdCacheAudit(opts: { json?: boolean }): void {
 export async function cmdResume(opts: { sessionId: string; json?: boolean }): Promise<void> {
   const packet = await buildResumePacket(opts.sessionId)
   if (packet === null) {
-    const problem = opts.sessionId.includes(AGENT_SALT_SEPARATOR) ? null : blobFileProblem(SESSIONS_SUBDIR, opts.sessionId)
+    const problem = opts.sessionId.includes(AGENT_SALT_SEPARATOR) ? null : blobFileProblem(SESSIONS_SUBDIR, sessionFileStem(opts.sessionId))
     if (problem !== null) {
       throw new Error(`the session file for ${echoedValue(opts.sessionId)} exists but ${problem === 'unreadable' ? 'cannot be read' : 'cannot be parsed'}, so no resume packet can be built — check the file's permissions and content in the sessions folder of the data directory`)
     }
@@ -362,8 +371,9 @@ export function cmdCompactHint(opts: { sessionId?: string; trigger?: string; jso
   if (sessionId !== null) process.stdout.write(`Session: ${sessionId}\n`)
   process.stdout.write(`Manifest: ${manifestTokens} tokens, ${countNoun(events, 'event')}\n`)
   if (opts.trigger === 'auto') {
-    const remaining = Math.max(0, Math.round((1 - pressure.fillFraction) * CONTEXT_AUTOCOMPACT_TOKENS))
-    process.stdout.write(`Auto-compact at ${CONTEXT_AUTOCOMPACT_TOKENS.toLocaleString()} tokens; ~${remaining.toLocaleString()} remaining\n`)
+    const limit = Math.round(getEffectiveAutoTriggerWindow(transcriptPath !== null ? measurePromptTokens(transcriptPath) : null))
+    const remaining = Math.max(0, Math.round(limit - pressure.fillFraction * limit))
+    process.stdout.write(`Auto-compact at ${limit.toLocaleString()} tokens; ~${remaining.toLocaleString()} remaining\n`)
   }
 }
 

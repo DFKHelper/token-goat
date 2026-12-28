@@ -335,7 +335,7 @@ export async function cmdIndex(
   // An explicit index takes the stamp authority (a version tie included; --force from any build) before any row is read, so this run reparses foreign stamps. See stamp_authority.ts.
   claimAuthorityForIndex(getDb(dbPath), force)
   const useWalk = opts.walk === true || opts.forceWalk === true
-  let files = requireTrackedFiles(root)
+  let files = requireTrackedFiles(root, { includeUntracked: true })
   if (files.length === 0) {
     if (!useWalk) {
       throw new CliError(

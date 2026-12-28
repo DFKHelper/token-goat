@@ -15,7 +15,7 @@ describe('repomap', () => {
       const mockResult = {
         unfinished: false,
         exitCode: 0,
-        stdout: 'src/a.ts\nsrc/b.ts\ntests/c.ts',
+        stdout: 'src/a.ts\0src/b.ts\0tests/c.ts',
         stderr: '',
       }
       vi.mocked(util.runGit).mockReturnValue(mockResult)
@@ -23,11 +23,21 @@ describe('repomap', () => {
       const cwd = '/project'
       const files = listTrackedFiles(cwd).files
 
-      expect(util.runGit).toHaveBeenCalledWith(['ls-files'], { cwd })
+      expect(util.runGit).toHaveBeenCalledWith(['ls-files', '-z'], { cwd })
       expect(files).toHaveLength(3)
       expect(files[0]).toBe(path.join(cwd, 'src/a.ts'))
       expect(files[1]).toBe(path.join(cwd, 'src/b.ts'))
       expect(files[2]).toBe(path.join(cwd, 'tests/c.ts'))
+    })
+
+    it('splits on NUL so a name git would quote (tab, quote) arrives whole', () => {
+      // HAND-DERIVED: `git ls-files -z` ends every name with NUL and never quotes; git's quoted form of this name is "tab\there.ts".
+      vi.mocked(util.runGit).mockReturnValue({ unfinished: false, exitCode: 0, stdout: 'say "hi".ts\0tab\there.ts\0', stderr: '' })
+
+      const files = listTrackedFiles('/project').files
+
+      expect(vi.mocked(util.runGit).mock.lastCall?.[0]).toContain('-z')
+      expect(files).toEqual([path.join('/project', 'say "hi".ts'), path.join('/project', 'tab\there.ts')])
     })
 
     it('returns empty array on git error', () => {
@@ -43,7 +53,7 @@ describe('repomap', () => {
       const mockResult = {
         unfinished: false,
         exitCode: 0,
-        stdout: 'src/a.ts\n\nsrc/b.ts\n',
+        stdout: 'src/a.ts\0\0src/b.ts\0',
         stderr: '',
       }
       vi.mocked(util.runGit).mockReturnValue(mockResult)
@@ -58,11 +68,11 @@ describe('repomap', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-repomap-'))
       const file = path.join(dir, 'campaign-detectors.js')
       fs.writeFileSync(file, 'export const a = 1\n')
-      vi.mocked(util.runGit).mockReturnValue({ unfinished: false, exitCode: 0, stdout: 'campaign-detectors.js\n', stderr: '' })
+      vi.mocked(util.runGit).mockReturnValue({ unfinished: false, exitCode: 0, stdout: 'campaign-detectors.js\0', stderr: '' })
 
       const files = listTrackedFiles(file).files
 
-      expect(util.runGit).toHaveBeenCalledWith(['ls-files', '--error-unmatch', '--', 'campaign-detectors.js'], { cwd: dir })
+      expect(util.runGit).toHaveBeenCalledWith(['ls-files', '-z', '--error-unmatch', '--', 'campaign-detectors.js'], { cwd: dir })
       expect(files).toEqual([file])
       fs.rmSync(dir, { recursive: true, force: true })
     })

@@ -302,7 +302,7 @@ export function profileCsv(content: string, opts: { delimiter?: string; noHeader
   })
 }
 
-export function formatCsvProfile(profiles: CsvColumnProfile[]): string {
+export function formatCsvProfile(profiles: CsvColumnProfile[], judge: (column: string, value: string) => string = (_column, value) => value): string {
   return profiles
     .map((p) => {
       // Every one of these comes out of the file, and this summary is prose, not CSV: a cell holding a newline would otherwise end the line and start one that reads exactly like a column of token-goat's own. Escaped rather than dropped, so the value is still shown.
@@ -310,8 +310,10 @@ export function formatCsvProfile(profiles: CsvColumnProfile[]): string {
         `${displaySafeText(p.name)}  (${p.inferredType})`,
         `  nulls: ${p.nullCount}  distinct: ${p.distinctCount}`,
       ]
-      if (p.min !== undefined) lines.push(`  range: ${displaySafeText(p.min)} .. ${displaySafeText(p.max ?? '')}`)
-      if (p.topValues !== undefined) lines.push(`  values: ${p.topValues.map((t) => `${displaySafeText(t.value)} (${t.count})`).join(', ')}`)
+      // Each shown value is judged with its column name, so a plain value under `password` is hidden.
+      const judged = (value: string): string => displaySafeText(judge(p.name, value))
+      if (p.min !== undefined) lines.push(`  range: ${judged(p.min)} .. ${judged(p.max ?? '')}`)
+      if (p.topValues !== undefined) lines.push(`  values: ${p.topValues.map((t) => `${judged(t.value)} (${t.count})`).join(', ')}`)
       return lines.join('\n')
     })
     .join('\n\n')

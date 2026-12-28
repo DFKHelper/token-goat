@@ -42,6 +42,7 @@ import {
 } from '../src/compact.js'
 import { buildManifest, closeCutFence } from '../src/manifest.js'
 import { findProject } from '../src/project.js'
+import { clearModuleCaches } from '../src/reset.js'
 import { setEntry } from '../src/project_memory.js'
 import { invalidateConfigCache } from '../src/config.js'
 import { storeBlob } from '../src/disk_cache.js'
@@ -611,6 +612,10 @@ auto_trigger_multiplier = 2.0
     })
 
     it('carries the project notes behind the edits and ahead of the reads, so a long read list cannot cut them', () => {
+      // Pinned to a host that sends no session start after a compaction: on Claude Code the notes follow the reads (tests/manifest_notes_order.test.ts).
+      const prevHarness = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+      clearModuleCaches()
       const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-manifest-notes-'))
       try {
         fs.writeFileSync(path.join(projectDir, 'package.json'), '{}')
@@ -625,6 +630,9 @@ auto_trigger_multiplier = 2.0
         expect(manifest.indexOf('/proj/src/edited.ts')).toBeLessThan(note)
         expect(note).toBeLessThan(manifest.indexOf('### Read files'))
       } finally {
+        if (prevHarness === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+        else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = prevHarness
+        clearModuleCaches()
         fs.rmSync(projectDir, { recursive: true, force: true })
       }
     })

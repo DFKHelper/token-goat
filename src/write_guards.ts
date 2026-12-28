@@ -9,7 +9,7 @@ import { loadTs } from './ts_compiler.js'
 import { splitLines } from './line_diff.js'
 import { displaySafePath } from './paths.js'
 import { echoedValue, fencedCommand, fileSubject, quotedArg } from './hint_suggestion_guard.js'
-import { runGit } from './util.js'
+import { runGit, safeSlice } from './util.js'
 import { jsonc } from './jsonc_text.js'
 import { spanEnd } from './hooks_bash_commands.js'
 import type { ParseError } from 'jsonc-parser'
@@ -171,7 +171,7 @@ export function countRunLines(runs: ReadonlyArray<readonly [number, number]>): n
 const ELISION_ADVICE = 'Write the real content, or change only the part you mean to with `Edit` or `token-goat replace`. If this exact text is intended, repeat the identical call and it goes through.'
 
 export function placeholderMessage(line: string): string {
-  const shown = echoedValue(line.length > 100 ? line.slice(0, 100) + '...' : line)
+  const shown = echoedValue(line.length > 100 ? safeSlice(line, 100) + '...' : line)
   return `This call writes a placeholder line (${shown}) that is not in the file now. Written as it stands, that line replaces whatever it stands for. ${ELISION_ADVICE}`
 }
 
@@ -181,7 +181,7 @@ const MAX_QUOTED_PLACEHOLDERS = 3
 /** The message for one call that carries a placeholder in several edits: the first few lines quoted, each display-safe, and a count of the rest. One line is worded as {@link placeholderMessage} words it. */
 export function placeholdersMessage(found: readonly string[]): string {
   if (found.length === 1) return placeholderMessage(found[0]!)
-  const quoted = found.slice(0, MAX_QUOTED_PLACEHOLDERS).map((line) => echoedValue(line.length > 100 ? line.slice(0, 100) + '...' : line))
+  const quoted = found.slice(0, MAX_QUOTED_PLACEHOLDERS).map((line) => echoedValue(line.length > 100 ? safeSlice(line, 100) + '...' : line))
   const more = found.length > quoted.length ? ` and ${found.length - quoted.length} more` : ''
   return `This call writes ${found.length} placeholder lines (${quoted.join(', ')}${more}) that are not in the files now. Written as they stand, each replaces whatever it stands for. ${ELISION_ADVICE}`
 }

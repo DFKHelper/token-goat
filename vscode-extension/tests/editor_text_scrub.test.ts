@@ -7,6 +7,7 @@ import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { analyzeFolderPayload, compressErrorsPayload, compressFilePayload, compressSymbolPayload, resetDecoderCheckedForTests, scrubPii, zipListPayload } from '../src/extension'
+import { stubStoredTextTool } from './stored_text_tool'
 
 interface FakeDoc {
   uri: { fsPath: string; scheme?: string; query?: string }
@@ -78,7 +79,7 @@ beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'tg-editor-text-'))
   state.active = undefined
   state.docs = []
-  runTokenGoat.mockImplementation(async () => JSON.stringify({ configured: false, checkedPaths: [] }))
+  stubStoredTextTool(runTokenGoat, { decoder: false })
 })
 
 afterEach(async () => {
@@ -90,10 +91,9 @@ afterEach(async () => {
 describe('unsaved edits', () => {
   it('Send Symbol sends the text on screen when the document has unsaved edits, and never asks the index about the saved copy', async () => {
     state.active = editorOn(doc(path.resolve('/ws/a.ts'), ['unsaved-one', 'unsaved-two', 'unsaved-three'], { isDirty: true }), 1)
-    runTokenGoat.mockImplementation(async (args: string[]) => {
-      if (args[0] === 'scope') return 'savedName\tfunction\ta.ts:1-3'
-      if (args[0] === 'read') return 'SAVED-BODY'
-      return JSON.stringify({ configured: false, checkedPaths: [] })
+    stubStoredTextTool(runTokenGoat, {
+      decoder: false,
+      extra: (args) => (args[0] === 'scope' ? 'savedName\tfunction\ta.ts:1-3' : args[0] === 'read' ? 'SAVED-BODY' : undefined),
     })
     const out = await compressSymbolPayload()
     expect(out).toContain('unsaved-two')
@@ -174,7 +174,7 @@ describe('phone numbers', () => {
 
 describe('the archive listing', () => {
   it('is scrubbed and fenced like every other payload', async () => {
-    runTokenGoat.mockImplementation(async () => 'docs/contact-bob@example.com.txt\n')
+    stubStoredTextTool(runTokenGoat, { decoder: false, extra: (args) => (args[0] === 'zip-list' ? 'docs/contact-bob@example.com.txt\n' : undefined) })
     const out = await zipListPayload({ fsPath: path.join(tmp, 'a.zip') } as never)
     expect(out).not.toContain('bob@example.com')
     expect(out).toContain('[email removed]')

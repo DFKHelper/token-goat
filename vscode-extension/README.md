@@ -34,7 +34,7 @@ In Copilot Chat, type `@token-goat` and pick one, or open the Command Palette
   what's inside without extracting it.
 - **Find Recurring Issues Across This Folder** — right-click a folder of
   exported tickets; the extension bundles up to 20 text files into one
-  compressed "what keeps coming up?" question.
+  compressed "what keeps coming up?" question and says how many more it left out.
 - **Turn This Resolved Ticket into a KB Article** (`/kb`) — one click turns a
   resolved thread into a problem/cause/fix draft.
 - **Make My Text Friendlier / Shorter / More Formal** (`/friendlier`,
@@ -59,7 +59,9 @@ Right-click inside a code editor, use the icon in the editor title bar, or
   the cursor (configurable via `token-goat.contextLines`).
 - **Send Symbol at Cursor** (`/symbol`) — the full function/class under the
   cursor, resolved through the token-goat index.
-- **Send Whole File** (`/file`) and **Send Git Diff** (`/diff`).
+- **Send Whole File** (`/file`) and **Send Git Diff** (`/diff`); the diff is of
+  the workspace folder that holds the file on screen, or of the first folder
+  when no file is open.
 
 ## Requirements
 
@@ -76,9 +78,16 @@ server itself, so there is nothing to configure: VS Code starts it on demand
 the first time the model needs to decode something. You do not need to run
 `token-goat install --vscode`, edit `mcp.json`, or reload the window.
 
-Two things are still on you: chat has to be in **Agent mode** (other modes
-cannot call MCP tools at all), and the CLI has to be on your PATH per the
-requirements above.
+The extension opens chat in **Agent mode** for you, because other modes
+cannot call MCP tools at all. A VS Code that does not know that setting opens
+chat in whatever mode it had: switch it to Agent mode yourself then. The CLI
+also has to be on your PATH per the requirements above.
+
+When packing a text would not make it smaller in tokens, the message holds
+the text itself (up to 32 KiB, with secrets masked by the CLI) so the model
+needs no extra step to read it; a longer text keeps the `retrieve` command
+instead. Without the decoder the text is sent the same masked way, and if the
+CLI cannot be run nothing is sent and the message says to install it.
 
 ## Build and install manually
 

@@ -32,9 +32,9 @@ export const COMMENT_FOLD_MIN_BLOCK = 12
 const BODY_FOLD_SYMBOL_LIMIT = 10000
 
 /** The line standing in for a folded body. It names the symbol, the exact line range removed, and the command that returns it -- everything needed to undo the fold without re-reading the file. Unlike a re-read elision, the reader has never seen these lines, so the notice must read as "here is what is missing and how to get it", not as a pointer to something already in context. */
-export function bodyFoldNotice(name: string, firstLine: number, lastLine: number, shownPath: string, declLine?: number): string | null {
+export function bodyFoldNotice(name: string, firstLine: number, lastLine: number, shownPath: string, declLine?: number, windowCut = false): string | null {
   const n = lastLine - firstLine + 1
-  const spec = bodyFoldSpec(name, shownPath, declLine)
+  const spec = windowCut ? `${shownPath}@${firstLine}-${lastLine}` : bodyFoldSpec(name, shownPath, declLine)
   // A path or name holding `'` together with `$`, a backtick or `"` fits no quote mark, and quotedArg would print a placeholder that runs nothing: the caller keeps the body instead.
   if (!canQuoteArg(spec)) return null
   return `... ${countNoun(n, 'more line')} of ${displaySafeText(name)} (${firstLine}-${lastLine}) folded -- token-goat read ${quotedArg(spec)}`
@@ -223,7 +223,7 @@ export function foldDelivery(rows: readonly FoldRow[], normalizedPath: string, s
         notice = proseFoldNotice(fold.keep ?? '', fold.firstLine, shownPath, normalizedPath)
         break
       case 'body':
-        notice = bodyFoldNotice(fold.name, fold.firstLine, fold.lastLine, shownPath, fold.declLine)
+        notice = bodyFoldNotice(fold.name, fold.firstLine, fold.lastLine, shownPath, fold.declLine, fold.windowCut === true)
         break
       default: {
         const unreachable: never = fold.kind

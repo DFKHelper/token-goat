@@ -203,6 +203,7 @@ describe('buildManifest end to end', () => {
     expect(shownReads).toBeGreaterThan(0)
     expect(shownReads).toBeLessThan(40)
     const printed = manifestPrintedPaths(undefined, 100)
-    expect(printed).toEqual(['/proj/src/edited-file.ts', ...Array.from({ length: shownReads }, (_, i) => `/proj/src/read-only-file-number-${String(i).padStart(2, '0')}.ts`)])
+    // Newest read first: the reads share a millisecond, so the later-stored ones lead (this row used to expect the oldest).
+    expect(printed).toEqual(['/proj/src/edited-file.ts', ...Array.from({ length: shownReads }, (_, i) => `/proj/src/read-only-file-number-${String(44 - i).padStart(2, '0')}.ts`)])
   })
 })

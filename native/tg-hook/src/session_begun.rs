@@ -2,11 +2,15 @@
 #![cfg_attr(not(windows), allow(dead_code, reason = "only the Windows installed startup path stamps; the pin test runs the rule everywhere"))]
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::nodepath;
 use crate::paths::{self, Env, Platform};
 
 const STEM_UNITS: usize = 64;
+const DIGEST_CHARS: usize = 12;
+/// Units of a longer id that stay, so the underscore and the digest bring the stem to 64.
+const LONG_KEEP_UNITS: usize = STEM_UNITS - 1 - DIGEST_CHARS;
 
 /// JavaScript truthiness of a parsed JSON value.
 fn truthy(value: Option<&Value>) -> bool {
@@ -29,16 +33,29 @@ pub fn stem(payload: &Value) -> Option<String> {
     if truthy(payload.get("agent_id")) || truthy(payload.get("agentId")) {
         return None;
     }
-    let stem: String = id
+    let units = id.encode_utf16().count();
+    let keep = if units <= STEM_UNITS { STEM_UNITS } else { LONG_KEEP_UNITS };
+    let mut stem: String = id
         .encode_utf16()
-        .take(STEM_UNITS)
+        .take(keep)
         .map(|unit| match u8::try_from(unit) {
             Ok(byte) if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' => char::from(byte),
             _ => '_',
         })
         .collect();
+    if units > STEM_UNITS {
+        let digest = Sha256::digest(id.as_bytes());
+        stem.push('_');
+        for byte in digest.iter().take(DIGEST_CHARS / 2) {
+            stem.push_str(&format!("{byte:02x}"));
+        }
+    }
     Some(stem)
 }
+
+/// The shared table of ids and expected stems that session_store.ts, the Node shim and this file are all tested against.
+#[cfg(test)]
+const STEM_TABLE: &str = include_str!("../session_stems.json");
 
 /// Where token-goat keeps its per-session files: an absolute `TOKEN_GOAT_HOME` (a drive-less root is refused on win32), otherwise `.token-goat` under the Node home directory.
 fn sessions_dir(env: &dyn Env, platform: Platform) -> Option<String> {
@@ -79,11 +96,24 @@ mod tests {
     fn stem_follows_the_shim_rule() {
         assert_eq!(stem(&json!({"session_id": "plain-id_1"})).as_deref(), Some("plain-id_1"));
         assert_eq!(stem(&json!({"sessionId": "a b/c:d.e"})).as_deref(), Some("a_b_c_d_e"));
-        assert_eq!(stem(&json!({"session_id": "x".repeat(90)})).as_deref(), Some("x".repeat(64).as_str()));
+        // A longer id keeps 51 units, an underscore and 12 hex of the whole id's sha256.
+        assert_eq!(stem(&json!({"session_id": "x".repeat(90)})).as_deref(), Some(format!("{}_efdfd9ee977c", "x".repeat(51)).as_str()));
         // One underscore per UTF-16 unit: a character outside the BMP is two.
         assert_eq!(stem(&json!({"session_id": "a\u{1F642}b"})).as_deref(), Some("a__b"));
         assert_eq!(stem(&json!({"session_id": null, "sessionId": "ignored"})), None);
         assert_eq!(stem(&json!({"session_id": "s", "sessionId": "other"})).as_deref(), Some("s"));
+    }
+
+    #[test]
+    fn stem_matches_the_shared_table() {
+        let table: Value = serde_json::from_str(STEM_TABLE).expect("session_stems.json parses");
+        let rows = table["rows"].as_array().expect("rows");
+        assert!(rows.len() >= 10, "the table lost rows");
+        for row in rows {
+            let id = row["id"].as_str().expect("id");
+            let want = row["stem"].as_str().expect("stem");
+            assert_eq!(stem(&json!({"session_id": id})).as_deref(), Some(want), "{}", row["note"]);
+        }
     }
 
     #[test]

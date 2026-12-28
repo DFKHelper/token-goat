@@ -4,6 +4,7 @@ import * as path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { ensureInstallId } from '../src/resident_process.js'
 import { configStamp, markerAgeMs, markerPath, nonce, PROTOCOL_VERSION, readFrames, readMarker, readServerKey, writeFrame } from '../src/hook_ipc.js'
 
 import { type Env, bashDenyPayload, blockAutostart, cli, cold, distEndpoint, exitsWithin, expectSameRun, expectServedBySlot, expectServedTotal, inDataDir, occupy, pidAlive, rawRequest, registerHookServerCleanup, relay, sandbox, sandboxOnDistCopy, startServer, statuses, until, waitForSlots, writeConfig } from './helpers/hook_server_sandbox.js'
@@ -218,6 +219,8 @@ describe('retirement', () => {
     const sb = sandbox()
     const server = startServer(sb, 0)
     await waitForSlots(sb, [0])
+    // A purge keeps a named data folder with no install-id or global.db; a real one has the id its servers were started with.
+    expect(ensureInstallId(sb.dataDir).status).toBe('ok')
     const purge = cli(sb, ['uninstall', '--purge'])
     expect(purge.status, purge.stderr).toBe(0)
     expect(purge.stdout).toContain('Purged')

@@ -1,5 +1,6 @@
 /** Cross-process disk persistence for id-keyed content caches. token-goat hooks run as a fresh `token-goat hook <event>` process per tool call, so any state kept only in module-level Maps dies when the process exits. This module backs the bash-output and web-output content caches with small JSON blobs on disk, keyed by a content id, so a value stored by one hook process is readable by a later, separate process and by the session-less CLI (`token-goat bash-output <id>` / `web-output <id>`). The storage root mirrors {@link file://./snapshots.ts} (`~/.token-goat/...`), resolved lazily per call so tests can redirect it. Every operation is fail-soft: a disk error never throws into a hook. Blobs are content-addressed, so two processes that store the same id write identical bytes — concurrent writers cannot corrupt each other. `storeBlob()` also runs every value through {@link file://./secret_redact.ts}'s `redactSerializedJson()` before it touches disk, so a credential accidentally echoed into cached tool output never gets persisted in plaintext. */
 
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -17,9 +18,10 @@ export const DEFAULT_MAX_AGE_MS = 24 * 3600 * 1000
 /** Root for token-goat cross-process state, mirroring `snapshots.ts`. Defined in `constants.ts` and re-exported here, where every existing caller imports it from: `ensureDirSync` has to harden whichever root a path falls under, and `constants.ts` is the one module both it and this one can import without a cycle. */
 export { tokenGoatHome }
 
-/** Sanitize a content id to a filesystem-safe stem (ids are already hex; this is defense in depth, never trust the key). Empty result means "unusable id". */
-function sanitizeId(id: string): string {
-  return sanitizeIdForFilename(id, 64)
+/** Name stem for an id, shared by this cache and the snapshot folders (snapshots.ts); session_store.ts's sessionFileStem spells the same rule inline, because a function reached from the hook path would raise the pinned count in tests/guards/pre_handler_fs_touches_are_gated.test.ts, and tests/session_file_stem.test.ts and tests/snapshots.test.ts hold the three to one table: up to 64 UTF-16 units keep their sanitized spelling, a longer id keeps 51, an underscore and 12 hex digits of the SHA-256 of the whole id, so two long ids with an equal beginning stay apart (table: native/tg-hook/session_stems.json). A 64-unit stem passes through unchanged, so it is never hashed twice. Empty result means "unusable id"; `fallback` is as in {@link sanitizeIdForFilename}. */
+export function sanitizeId(id: string, fallback?: string): string {
+  if (id.length <= 64) return sanitizeIdForFilename(id, 64, fallback)
+  return `${sanitizeIdForFilename(id, 51)}_${createHash('sha256').update(id, 'utf8').digest('hex').slice(0, 12)}`
 }
 
 function blobDir(subdir: string): string {
@@ -182,6 +184,39 @@ export function blobFileProblem(subdir: string, id: string): 'unreadable' | 'unp
   }
 }
 
+/** Load blobs of `subdir` newest file first, one at a time, and stop once `want` rows are accepted. `pick` returns the row for a blob or null to skip it (a pointer, a marker), and a skipped blob does not count toward `want`, so older rows are still reached. Costs one stat per file and one parse per file visited, never a parse of every file. Missing dir or any top-level error returns what was collected. */
+export function collectNewestBlobs<T>(
+  subdir: string,
+  want: number,
+  pick: (blob: { id: string; mtime: number; value: unknown }) => T | null,
+): T[] {
+  const out: T[] = []
+  const dir = blobDir(subdir)
+  try {
+    if (!fs.existsSync(dir)) return out
+    const files: Array<{ id: string; mtime: number }> = []
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.json')) continue
+      let mtime = 0
+      try { mtime = fs.statSync(path.join(dir, file)).mtimeMs } catch {
+        // fail-soft: leave mtime at 0
+      }
+      files.push({ id: file.slice(0, -5), mtime })
+    }
+    files.sort((a, b) => b.mtime - a.mtime || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    for (const { id, mtime } of files) {
+      if (out.length >= want) break
+      const value = loadBlob(subdir, id)
+      if (value === null) continue
+      const row = pick({ id, mtime, value })
+      if (row !== null) out.push(row)
+    }
+  } catch {
+    return out
+  }
+  return out
+}
+
 /** List every blob in `subdir`, mirroring the pruneBlobs dir scan. Returns `{ id, mtime, value }` sorted by none (caller decides). Missing dir or any top-level error returns []. Entries whose file cannot be stat-ed get mtime 0; entries whose blob cannot be loaded are skipped. */
 export function listBlobs(subdir: string): Array<{ id: string; mtime: number; value: unknown }> {
   const dir = blobDir(subdir)
@@ -300,6 +335,14 @@ const SWEEPABLE_CACHE_SUBDIRS: ReadonlyArray<{ subdir: string; countCapped: bool
   { subdir: 'sessions', countCapped: false },
 ]
 
+/** The count and byte limits the worker's sweep applies to one cache subdir; a subdir not in the sweep list gets the generic defaults. A count of `Infinity` means the subdir is never cut by count (sessions). Shared with `clean-cache` and `prune-cache` so a manual clean never keeps less than the worker does. */
+export function sweepLimitsFor(subdir: string): { countCapped: boolean; maxCount: number; maxBytes: number } {
+  const entry = SWEEPABLE_CACHE_SUBDIRS.find((e) => e.subdir === subdir)
+  const defaults = subdirCacheDefaults(subdir)
+  if (entry?.countCapped === false) return { countCapped: false, maxCount: Number.POSITIVE_INFINITY, maxBytes: Number.POSITIVE_INFINITY }
+  return { countCapped: true, maxCount: defaults.maxCount, maxBytes: defaults.maxBytes }
+}
+
 /** Apply the standard blob-eviction policy to every cache subdir under `tokenGoatHome()` plus each of `extraRoots`, and return how many files were removed. Nothing invoked eviction for these directories automatically before this: `storeBlob` prunes the subdir it just wrote, but session state is written outside that funnel (session_store.ts writes through `sessionPath`, not `storeBlob`), so the sessions directory grew without any bound at all -- 83k files on the author's own machine, which every hook that lists sibling session states then had to `readdir` past. `clean-cache`/`prune-cache` could fix it, but only if a human remembered to run them. `extraRoots` exists for a second, older storage root: on Windows the caches used to live under the data dir (`%LOCALAPPDATA%/dfk-helper/token-goat`) rather than `~/.token-goat`. Rather than special-case "delete the legacy directory", the same age policy is applied to both roots. If a root is genuinely still live its files are fresh and survive the cutoff; if it is dead, its contents age out on their own. That reclaims the stranded copies with no bespoke migration code and no way to delete data that is still in use. Fail-soft throughout: a bad root or subdir is skipped, never thrown. */
 export function sweepCacheRoots(extraRoots: readonly string[] = []): number {
   let removed = 0
@@ -308,15 +351,10 @@ export function sweepCacheRoots(extraRoots: readonly string[] = []): number {
   for (const root of roots) {
     if (!root || seen.has(root)) continue
     seen.add(root)
-    for (const { subdir, countCapped } of SWEEPABLE_CACHE_SUBDIRS) {
+    for (const { subdir } of SWEEPABLE_CACHE_SUBDIRS) {
       try {
-        const defaults = subdirCacheDefaults(subdir)
-        removed += pruneBlobDir(
-          path.join(root, subdir),
-          countCapped ? defaults.maxCount : Number.POSITIVE_INFINITY,
-          DEFAULT_MAX_AGE_MS,
-          countCapped ? defaults.maxBytes : Number.POSITIVE_INFINITY,
-        )
+        const limits = sweepLimitsFor(subdir)
+        removed += pruneBlobDir(path.join(root, subdir), limits.maxCount, DEFAULT_MAX_AGE_MS, limits.maxBytes)
       } catch {
         // Best-effort housekeeping: one unreadable root or subdir must not abort the whole sweep.
       }

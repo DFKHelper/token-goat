@@ -35,6 +35,14 @@ afterEach(() => {
 })
 
 describe('Copilot host config', () => {
+  // HAND-DERIVED: Notepad and PowerShell 5 save UTF-8 JSON with a leading U+FEFF; the producer is a Windows editor, no capture taken.
+  it('reads a settings file saved with a byte order mark', () => {
+    setCopilotHostConfigClockForTesting(() => Date.now() + 60_000)
+    fs.writeFileSync(path.join(userRoot, 'settings.json'), '\uFEFF' + JSON.stringify({ skillDirectories: ['marked'], disableBuiltinMcps: true }), 'utf8')
+    expect(skillDirectories(userRoot)).toEqual(['marked'])
+    expect(disableBuiltinMcps(userRoot)).toBe(true)
+  })
+
   it('caches settings, resets through the registry, and reloads after metadata changes', () => {
     // A file written a moment ago is racy and never trusted; a clock a minute on makes it an old file.
     setCopilotHostConfigClockForTesting(() => Date.now() + 60_000)

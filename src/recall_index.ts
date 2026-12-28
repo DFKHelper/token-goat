@@ -6,6 +6,7 @@ import { getDb, getReadDb } from './db.js'
 import { globalDbPath } from './constants.js'
 import { sanitizeFtsQuery } from './index_reader.js'
 import { stripAnsiEscapes } from './render/ansi.js'
+import { redactSecrets } from './secret_redact.js'
 import { snippetAround } from './snippet_window.js'
 import { blobPath, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
 
@@ -52,6 +53,12 @@ export function isRecallCacheType(value: string): value is RecallCacheType {
   return (VALID_TYPES as readonly string[]).includes(value)
 }
 
+/** Strip colour codes, then mask what the strip uncovered: a code between a key and its value had hidden the pair from the masking done before indexing. */
+function maskStripped(text: string): string {
+  if (!text.includes('\x1b')) return text
+  return redactSecrets(stripAnsiEscapes(text)).text
+}
+
 /** Persist/refresh one searchable entry keyed by (cacheType, id). Fail-soft: never throws, mirroring disk_cache.ts's `storeBlob` contract, so a recall-indexing failure (e.g. a locked or corrupt index DB) never blocks the cache write it accompanies -- the underlying bash/web/mcp cache entry is still stored and recallable by its own id even if it doesn't become searchable via `recall`. */
 export function indexRecallEntry(cacheType: RecallCacheType, id: string, label: string, content: string, storedAt: number): void {
   try {
@@ -64,7 +71,7 @@ export function indexRecallEntry(cacheType: RecallCacheType, id: string, label: 
          content = excluded.content,
          stored_at = excluded.stored_at`,
     // Stripped so a query spanning a colour boundary matches the text a reader sees; the cached blob itself stays raw.
-    ).run({ cacheType, id, label: stripAnsiEscapes(label), content: stripAnsiEscapes(content), storedAt })
+    ).run({ cacheType, id, label: maskStripped(label), content: maskStripped(content), storedAt })
   } catch {
     // Fail-soft: see doc comment above.
   }
@@ -225,7 +232,7 @@ export function likeSearchForTesting(query: string, type?: RecallCacheType, limi
   return likeSearch(query, type, limit)
 }
 
-/** Browse the cross-cache recall index with no query: every cached entry, newest first, optionally narrowed to one cache type. This is the browse counterpart to {@link searchRecall}, and it exists for the same reason `recall` does at all -- an agent that doesn't know which cache type holds a result shouldn't have to run `bash-history`, `web-history`, and `mcp-history` in turn. Snippets are built with an empty query, which {@link buildSnippet} renders as a leading extract. Fail-soft like the rest of this module: any query-time failure yields no rows rather than surfacing an error for a best-effort lookup. */
+/** Browse the cross-cache recall index with no query: every cached entry, newest first, optionally narrowed to one cache type. This is the browse counterpart to {@link searchRecall}, and it exists for the same reason `recall` does at all -- an agent that doesn't know which cache type holds a result shouldn't have to run `bash-history`, `web-history`, and `mcp-history` in turn. Snippets are built with an empty query, which {@link buildSnippet} renders as a leading extract. A missing table or no database yields no rows; any other database error is raised. */
 export function listRecentRecall(opts: RecallSearchOptions = {}): RecallHit[] {
   const limit = opts.limit ?? RECALL_DEFAULT_LIMIT
   const columns = `SELECT entry_id AS id, cache_type AS cacheType, label, content, stored_at AS storedAt FROM cache_recall`
@@ -237,12 +244,13 @@ export function listRecentRecall(opts: RecallSearchOptions = {}): RecallHit[] {
         : db.prepare(`${columns} ORDER BY stored_at DESC LIMIT ?`).all(limit)
     ) as Array<{ id: string; cacheType: string; label: string | null; content: string | null; storedAt: number | null }>
     return mapRowsToHits(rows, '')
-  } catch {
-    return []
+  } catch (err) {
+    if (isBenignRecallError(err)) return []
+    throw err
   }
 }
 
-/** Search the cross-cache recall index. Empty/whitespace-only `query` returns no hits (never throws, never returns every entry) -- {@link listRecentRecall} is the deliberate "list all" entry point, so that a caller asking to *search* for nothing never silently receives everything. */
+/** Search the cross-cache recall index. Empty/whitespace-only `query` returns no hits (never returns every entry); a database error other than a missing table or a search-syntax one is raised -- {@link listRecentRecall} is the deliberate "list all" entry point, so that a caller asking to *search* for nothing never silently receives everything. */
 export function searchRecall(query: string, opts: RecallSearchOptions = {}): RecallHit[] {
   const limit = opts.limit ?? RECALL_DEFAULT_LIMIT
   if (query.trim() === '') return []
@@ -251,12 +259,20 @@ export function searchRecall(query: string, opts: RecallSearchOptions = {}): Rec
       return ftsSearch(query, opts.type, limit)
     }
     return likeSearch(query, opts.type, limit)
-  } catch {
-    // A MATCH-syntax edge case toFtsMatchExpr's quoting didn't anticipate, or any other query-time failure: degrade to the substring fallback rather than surfacing an error for what is fundamentally a best-effort recall lookup.
+  } catch (err) {
+    // A MATCH-syntax edge case toFtsMatchExpr's quoting didn't anticipate degrades to the substring fallback; any other database error reaches the caller, which says so instead of claiming the cache holds nothing.
+    if (!isBenignRecallError(err)) throw err
     try {
       return likeSearch(query, opts.type, limit)
-    } catch {
-      return []
+    } catch (fallbackErr) {
+      if (isBenignRecallError(fallbackErr)) return []
+      throw fallbackErr
     }
   }
+}
+
+/** A missing table, FTS5 module or column, or a MATCH expression SQLite rejects: an empty answer. Same set as searchSymbolsFts. */
+function isBenignRecallError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /no such table|no such module|no such column|fts5: syntax error|malformed MATCH|unterminated string|syntax error/i.test(message)
 }

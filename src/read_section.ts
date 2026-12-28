@@ -31,6 +31,26 @@ function htmlIdSectionFallback(filePath: string, heading: string): SectionResult
 
 export const AMBIGUOUS_HEADING_LIMIT = 10
 
+/** Masked text and raw-byte fingerprint of each file, read once for a whole call that names several headings. */
+export interface SectionReadCache {
+  text(p: string): string | null
+  sha(p: string): string | null
+}
+
+function makeSectionReadCache(): SectionReadCache {
+  const seen = new Map<string, { text: string | null; sha: string | null }>()
+  const load = (p: string): { text: string | null; sha: string | null } => {
+    const hit = seen.get(p)
+    if (hit !== undefined) return hit
+    let sha: string | null = null
+    const raw = readFileText(p, { onRawBuffer: (bytes) => { sha = fingerprintContent(bytes) } })
+    const entry = { text: raw === null ? null : redactReadText(raw), sha }
+    seen.set(p, entry)
+    return entry
+  }
+  return { text: (p) => load(p).text, sha: (p) => load(p).sha }
+}
+
 export interface SectionOptions {
   spec: string
   json?: boolean
@@ -44,6 +64,8 @@ export interface SectionOptions {
   grep?: string
   /** Internal: capture read-time evidence for the hidden section-read receipt option. */
   onServedSection?: (evidence: SectionReadEvidence) => void
+  /** Internal: the reads a multi-heading call shares, so each file is read and masked once. */
+  readCache?: SectionReadCache
 }
 
 // Keeps the section's own first line plus each matching line, preceded once by the nearest heading line above it, so a surviving line stays attributable to its sub-section.
@@ -69,11 +91,11 @@ function filterBodyByGrep(content: string, pattern: string): { content: string; 
   return { content: out.join('\n'), matched, total: lines.length }
 }
 
-export function literalHeadingExists(filePath: string, heading: string): boolean {
+export function literalHeadingExists(filePath: string, heading: string, readCache?: SectionReadCache): boolean {
   const ordinalMatch = /^([^#\r\n]+)#(\d+)$/.exec(heading)
   const base = (ordinalMatch?.[1] ?? heading).trim().toLowerCase()
   if (base.length === 0) return false
-  return listSections(filePath, readRedactedFileText).some((h) => h.trim().toLowerCase() === base)
+  return listSections(filePath, readCache === undefined ? readRedactedFileText : (p) => readCache.text(p)).some((h) => h.trim().toLowerCase() === base)
 }
 
 /** Where the file part of a `section` spec ends. The last `::` wins when the file it leaves exists (the long-standing rule, kept for a POSIX file whose own name holds `::`); otherwise each `::` is tried from the first, so `api.md::Foo::bar()` reads heading `Foo::bar()` of `api.md` instead of failing on a file called `api.md::Foo`. When no split names a file, the last one is returned and the caller reports it as before. A drive letter holds one colon, so it never reads as a separator. Returns -1 when the spec holds no `::`. */
@@ -106,16 +128,21 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
   const filePath = resolveAgainstProjectRoot(specFilePath, opts.projectRoot)
   const heading = opts.spec.slice(colonIdx + 2)
 
-  if (heading.includes(',') && !literalHeadingExists(filePath, heading)) {
-    const multiHeadings = heading.split(',').map((h) => h.trim()).filter((h) => h.length > 0)
-    if (multiHeadings.length > 1) return runSectionMulti(specFilePath, filePath, multiHeadings, opts)
+  if (heading.includes(',')) {
+    const commaCache = opts.readCache ?? makeSectionReadCache()
+    if (!literalHeadingExists(filePath, heading, commaCache)) {
+      const multiHeadings = heading.split(',').map((h) => h.trim()).filter((h) => h.length > 0)
+      if (multiHeadings.length > 1) return runSectionMulti(specFilePath, filePath, multiHeadings, opts, commaCache)
+    }
   }
 
   let rawSourceSha: string | null = null
   let rawSourceStable = true
+  const cache = opts.readCache
+  const baseReader = cache === undefined ? readRedactedFileText : (p: string) => cache.text(p)
   const sectionReader =
-    opts.onServedSection === undefined
-      ? readRedactedFileText
+    cache !== undefined || opts.onServedSection === undefined
+      ? baseReader
       : (p: string) => {
           const text = readFileText(p, {
             onRawBuffer: (bytes) => {
@@ -127,6 +154,7 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
           return text === null ? null : redactReadText(text)
         }
   const sectionResult = readSection(filePath, heading, sectionReader)
+  if (cache !== undefined) rawSourceSha = cache.sha(filePath)
   const result = sectionResult ?? htmlIdSectionFallback(filePath, heading)
   if (result === null) {
     if (!fs.existsSync(filePath)) {
@@ -135,7 +163,7 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
     const ordSpec = /^(.*?)#(\d+)$/.exec(heading)
     const ordBase = ordSpec?.[1]?.trim()
     if (ordBase !== undefined && ordBase.length > 0) {
-      const baseResult = readSection(filePath, ordBase, readRedactedFileText)
+      const baseResult = readSection(filePath, ordBase, baseReader)
       if (baseResult !== null) {
         const total = baseResult.occurrences?.length ?? 1
         return {
@@ -147,7 +175,7 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
       }
     }
     const messages = [`Section ${quotedArg(heading)} not found in ${quotedArg(filePath)}`]
-    const allHeadings = listSections(filePath, readRedactedFileText)
+    const allHeadings = listSections(filePath, baseReader)
     const available = filterSimilarHeadings(allHeadings, heading)
     if (available.length > 0) messages.push(didYouMean(available))
     else if (allHeadings.length === 0) messages.push(`${quotedArg(specFilePath)} has no headings`)
@@ -221,6 +249,10 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
   const text = guardText(
     `# ${result.heading} — ${filePath}:${result.lineStart}-${lineEnd}${redirectNote}${content.length > 0 ? `\n${content}` : ''}${truncatedNotice}${grepNote}`,
     'heading',
+    // With --grep the kept lines are scattered through the section, so no window of the file follows from where the cut fell.
+    opts.grep === undefined
+      ? { headerLines: 1, firstLine: result.lineStart, lastLine: lineEnd, command: (start, end) => `token-goat read ${quotedArg(`${filePath}@${start}-${end}`)}` }
+      : undefined,
   )
   if (opts.suppressStat !== true) recordReadStat(kind, fullSourceBytes, text, heading)
   if (
@@ -266,6 +298,7 @@ export function runSectionMulti(
   resolvedFilePath: string,
   headings: string[],
   opts: SectionOptions,
+  readCache: SectionReadCache = makeSectionReadCache(),
 ): { text: string; code: number } {
   let anyFound = false
   const jsonOut: Record<string, unknown> = {}
@@ -273,7 +306,7 @@ export function runSectionMulti(
   const includedSections: { heading: string; lineStart: number; lineEnd: number }[] = []
 
   for (const heading of headings) {
-    const sectionResult = readSection(resolvedFilePath, heading, readRedactedFileText)
+    const sectionResult = readSection(resolvedFilePath, heading, (p) => readCache.text(p))
     if (sectionResult !== null) {
       const parent = includedSections.find(
         (p) => sectionResult.lineStart >= p.lineStart && sectionResult.lineEnd <= p.lineEnd,
@@ -306,7 +339,7 @@ export function runSectionMulti(
       }
     }
 
-    const sub = runSection({ ...opts, spec: `${specFilePath}::${heading}`, suppressStat: true })
+    const sub = runSection({ ...opts, spec: `${specFilePath}::${heading}`, suppressStat: true, readCache })
     if (sub.code === 0) anyFound = true
     if (opts.json === true) {
       jsonOut[heading] = sub.code === 0 ? (JSON.parse(sub.text) as unknown) : { error: sub.text }
@@ -331,9 +364,10 @@ export function runSectionCrossFile(pairs: { file: string; symbol: string }[], o
   const keyFor = (p: { file: string; symbol: string }): string =>
     distinctFiles.size === 1 ? p.symbol : `${p.file}::${p.symbol}`
 
+  const readCache = makeSectionReadCache()
   for (const { file, symbol: heading } of pairs) {
     const resolved = resolveAgainstProjectRoot(file, opts.projectRoot)
-    const sectionResult = readSection(resolved, heading, readRedactedFileText)
+    const sectionResult = readSection(resolved, heading, (p) => readCache.text(p))
     const key = keyFor({ file, symbol: heading })
     const fileIncluded = includedByFile.get(resolved) ?? []
 
@@ -370,7 +404,7 @@ export function runSectionCrossFile(pairs: { file: string; symbol: string }[], o
       }
     }
 
-    const sub = runSection({ ...opts, spec: `${file}::${heading}`, suppressStat: true })
+    const sub = runSection({ ...opts, spec: `${file}::${heading}`, suppressStat: true, readCache })
     if (sub.code === 0) anyFound = true
     if (opts.json === true) {
       jsonOut[key] = sub.code === 0 ? (JSON.parse(sub.text) as unknown) : { error: sub.text }

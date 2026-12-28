@@ -17,7 +17,7 @@ import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
 import { resolveProjectRoot } from '../project.js';
-import { getEmbeddingCoverage } from '../index_health.js';
+import { EMBED_COVERAGE_WARN_FRACTION, getEmbeddingCoverage } from '../index_health.js';
 import { redactReadText } from '../fence_cap.js';
 import { sourceLines } from '../source_lines.js';
 import { indexedSourceText } from '../indexed_source.js';
@@ -117,10 +117,15 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
   try {
     const fileEntries = getOwnProjectFileEntries(rootDir ?? process.cwd());
     const lowerQuery = query.toLowerCase();
-    // Counted over every project file before any budget or query applies, so the line is the same whatever the query and never names a file.
-    noteUnsearchedDenied(
-      [...fileEntries.values()].filter((file) => projectPathIsConsultable(file.filePath, rootDir ?? process.cwd()) && fs.existsSync(file.filePath) && readDenial(file.filePath) !== null).length,
-    );
+    // Counted over every project file before any budget or query applies, so the line is the same whatever the query and never names a file. The one pass that asks the path, existence and Read rules: the scan below visits only the files it kept, and asks the Read rule again just before each read.
+    const keptFiles: Array<{ filePath: string }> = [];
+    let deniedCount = 0;
+    for (const file of fileEntries.values()) {
+      if (!projectPathIsConsultable(file.filePath, rootDir ?? process.cwd()) || !fs.existsSync(file.filePath)) continue;
+      if (readDenial(file.filePath) !== null) deniedCount++;
+      else keptFiles.push(file);
+    }
+    noteUnsearchedDenied(deniedCount);
     let totalBytesScanned = 0;
     let filesScanned = 0;
     let visited = 0;
@@ -131,7 +136,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     const PER_FILE_HITS = 3;
     const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string }> = [];
 
-    for (const file of fileEntries.values()) {
+    for (const file of keptFiles) {
       if (totalBytesScanned >= scanBudgetBytes) {
         capped = true;
         break;
@@ -141,10 +146,9 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
       }
       const fullPath = file.filePath;
       try {
-        if (!projectPathIsConsultable(fullPath, rootDir ?? process.cwd())) continue;
-        if (!fs.existsSync(fullPath)) continue;
-        // Before the budget check: a refused file is never read, so it is never named as skipped for size either; its count is said above.
+        // Before the budget check: a refused file is never read, so it is never named as skipped for size either; its count is said above. Asked again here because a rule can change between the two passes.
         if (readDenial(fullPath) !== null) continue;
+        if (!fs.existsSync(fullPath)) continue;
         const stat = fs.statSync(fullPath);
         if (totalBytesScanned + stat.size > scanBudgetBytes) {
           overBudgetFiles.push(fullPath);
@@ -225,7 +229,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
 function embeddingCoverageNote(rootDir: string | undefined): string | undefined {
   try {
     const { indexedFiles, embeddedFiles } = getEmbeddingCoverage(globalDbPath(), rootDir);
-    if (indexedFiles > 0 && embeddedFiles < indexedFiles) {
+    if (indexedFiles > 0 && embeddedFiles / indexedFiles < EMBED_COVERAGE_WARN_FRACTION) {
       return `only ${embeddedFiles} of ${countNoun(indexedFiles, 'indexed file')} have embeddings, so these hits cover part of the project; run \`token-goat doctor\` for why`;
     }
   } catch {
@@ -389,7 +393,10 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
     ...(options.minScore !== undefined ? { minScore: options.minScore } : {}),
   });
 
-  const fusedResults: FusedSearchResult[] = collapseIdenticalCopies(sinkGoneRows(fused, (r) => r.filePath))
+  const collapsed = collapseIdenticalCopies(sinkGoneRows(fused, (r) => r.filePath));
+  // A channel that came back with a full page may hold more behind it, so it counts as cut even when the merged list fits.
+  const truncated = collapsed.length > limit || [...channelHitsMap.values()].some((hits) => hits.length >= limit);
+  const fusedResults: FusedSearchResult[] = collapsed
     .slice(0, limit)
     .map((r) => (fileIsGone(r.filePath) ? { ...r, deleted: true as const } : r));
   // Counted over what is shown: a channel's own hit count includes hits the limit cut, which overstated what the header's channels contributed.
@@ -407,6 +414,7 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
     ...(degradedChannels.length > 0 ? { degradedChannels } : {}),
     ...(notes.length > 0 ? { notes } : {}),
     ...(lowConfidence !== undefined ? { lowConfidence } : {}),
+    ...(truncated ? { truncated } : {}),
     results: fusedResults,
   };
 }

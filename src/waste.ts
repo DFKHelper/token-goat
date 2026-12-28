@@ -102,20 +102,20 @@ function extractCommand(name: string, input: unknown): string | null {
 }
 
 function summarizeInput(name: string, input: unknown, filePath: string | null, command: string | null): string {
-  if (filePath !== null) return filePath
-  if (command !== null) {
-    // Masked before the cut, so a secret the cut would split is still seen whole by the redactor.
-    const masked = redactOrWithhold(command, true)
+  // Masked before the cut, so a secret the cut would split is still seen whole by the redactor.
+  const cut = (text: string): string => {
+    const masked = redactOrWithhold(text, true)
     return masked.length > 100 ? `${masked.slice(0, 100)}…` : masked
   }
+  if (filePath !== null) return cut(filePath)
+  if (command !== null) return cut(command)
   if (input === null || typeof input !== 'object') return ''
   const o = input as Record<string, unknown>
   for (const key of ['pattern', 'query', 'path', 'description', 'prompt']) {
     const v = o[key]
-    if (typeof v === 'string') return v.length > 100 ? `${v.slice(0, 100)}…` : v
+    if (typeof v === 'string') return cut(v)
   }
-  const s = safeStringify(input)
-  return s.length > 100 ? `${s.slice(0, 100)}…` : s
+  return cut(safeStringify(input))
 }
 
 /** Flatten a `tool_result` block's `content` (string or array of `{type:'text',text}` blocks) to plain text. */

@@ -35,12 +35,21 @@ export class OpenclawConfigParseError extends Error {}
 
 const OPENCLAW_PLUGIN_ID = 'token-goat'
 
-function openclawHomeDir(): string {
-  return path.join(os.homedir(), '.openclaw')
+/** An OpenClaw path variable's value when set and non-empty, with a leading `~` expanded as OpenClaw does (https://docs.openclaw.ai/help/environment). */
+function openclawEnvPath(name: string): string | undefined {
+  const value = process.env[name]
+  if (value === undefined || value === '') return undefined
+  return path.resolve(value === '~' || value.startsWith('~/') || value.startsWith('~\\') ? path.join(os.homedir(), value.slice(1)) : value)
 }
 
+/** `$OPENCLAW_STATE_DIR` when set, else `~/.openclaw`. */
+function openclawHomeDir(): string {
+  return openclawEnvPath('OPENCLAW_STATE_DIR') ?? path.join(os.homedir(), '.openclaw')
+}
+
+/** `$OPENCLAW_CONFIG_PATH` when set, else `openclaw.json` in the state folder. */
 export function openclawConfigPath(): string {
-  return path.join(openclawHomeDir(), 'openclaw.json')
+  return openclawEnvPath('OPENCLAW_CONFIG_PATH') ?? path.join(openclawHomeDir(), 'openclaw.json')
 }
 
 export function openclawPluginPath(): string {

@@ -103,7 +103,7 @@ async function tryInProcessRoutes(entryPath, eventName, input, harnessWaitMs) {
     const payload = JSON.parse(input)
     const served = await tryServer(entryPath, eventName, input, harnessWaitMs)
     if (served !== undefined) return served
-    const hookLibPath = path.join(path.dirname(entryPath), 'token-goat-hook.mjs')
+    const hookLibPath = shimSibling(entryPath, 'token-goat-hook.mjs')
     if (!require('node:fs').existsSync(hookLibPath)) return undefined
     const mod = await import(pathToFileURL(hookLibPath).href)
     // Abandoned means the shim is already answering from its fallback ladder; a worker armed now would fire after that answer.

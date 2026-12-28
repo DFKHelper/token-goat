@@ -14,7 +14,7 @@ import type {
 import { displaySafeText } from '../paths.js'
 import { toLocalDateKey } from '../stats.js'
 import { currentUpgradeDecision, getCachedUpdateStatus, updateAdvice } from '../cli_upgrade.js'
-import { countNoun } from '../util.js'
+import { countNoun, safeSlice } from '../util.js'
 
 // Statistics messages for insights section
 interface StatsMessages {
@@ -346,7 +346,7 @@ function _tableRow({
 }: TableRowParams): string {
   const prefixW = vlen(namePrefix)
   const maxName = _COL_NAME - prefixW
-  const truncated = name.length > maxName ? name.slice(0, maxName - 1) + '…' : name
+  const truncated = name.length > maxName ? safeSlice(name, maxName - 1) + '…' : name
   const nameStr = padR(`${namePrefix}${fg(...nameColor)}${truncated}${RESET}`, _COL_NAME)
 
   const dataStr = padL(_fmtBytes(bytes), _COL_DATA)

@@ -365,7 +365,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     cwd = ctx.cwd ?? process.cwd();
     const file = ctx.sessionManager?.getSessionFile?.();
-    sessionId = file ? \`pi-\${file.replace(/[^A-Za-z0-9._-]/g, "_")}\` : \`pi-\${process.pid}\`;
+    // The file's own name (a timestamp and a uuid) tells sessions apart; the directory in front of it is the same for every session of a project.
+    const stem = typeof file === "string" ? file.split(/[\\\\/]/).pop()!.replace(/\\.jsonl$/, "").replace(/[^A-Za-z0-9._-]/g, "_") : "";
+    sessionId = stem ? \`pi-\${stem}\` : \`pi-\${process.pid}\`;
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -422,12 +424,19 @@ export default function (pi: ExtensionAPI) {
       .filter((c: { type?: string }) => c && c.type === "text")
       .map((c: { text?: string }) => c.text ?? "")
       .join("\\n");
+    const toolInput = toToolInput(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx?.cwd ?? cwd);
+    // A failed call is passed on as one: a shell tool with the exit code pi prints in its own text ("Command exited with code N"), else 1; any other tool as a failure event, so a failed read or download is not booked as done.
+    if (event.isError === true && tg !== "Bash") {
+      await callHook("post_tool_use_failure", { session_id: sessionId, tool_name: tg, tool_input: toolInput, cwd: ctx?.cwd ?? cwd, error: output || "tool failed", tool_response: { output } });
+      return;
+    }
+    const exitMatch = event.isError === true ? /Command exited with code (\\d+)/.exec(output) : null;
     const resp = await callHook("post_tool_use", {
       session_id: sessionId,
       tool_name: tg,
-      tool_input: toToolInput(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx?.cwd ?? cwd),
+      tool_input: toolInput,
       cwd: ctx?.cwd ?? cwd,
-      tool_response: { output },
+      tool_response: event.isError === true ? { output, exit_code: exitMatch ? Number(exitMatch[1]) || 1 : 1 } : { output },
     });
     if (!resp) return;
 

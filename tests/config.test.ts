@@ -18,6 +18,8 @@ const _testConfigPath = tempConfigPath('tg-config-test.toml')
 const _testProjectConfigPath = tempConfigPath('tg-project-config-test.toml')
 
 import {
+  DERIVED_AT_LOAD,
+  numericFieldBounds,
   defaultConfig,
   getLastConfigParseError,
   getLastProjectConfigParseError,
@@ -442,6 +444,67 @@ describe('loadConfig', () => {
     expect(loaded.hints.cross_session_read_dedup_ttl_secs).toBe(cfg.hints.cross_session_read_dedup_ttl_secs)
   })
 })
+
+describe('saveConfig does not freeze a value the loader derived from another key', () => {
+  beforeEach(() => {
+    invalidateConfigCache()
+    try { fs.unlinkSync(_testConfigPath) } catch { /* ok */ }
+  })
+  afterEach(() => {
+    invalidateConfigCache()
+    try { fs.unlinkSync(_testConfigPath) } catch { /* ok */ }
+  })
+
+  it('a clamped fence_collapse_keep_lines is not written back when only fence_collapse_min_lines was set', () => {
+    fs.writeFileSync(_testConfigPath, '[agent_report]\nfence_collapse_min_lines = 5\n', 'utf8')
+    invalidateConfigCache()
+    const cfg = structuredClone(loadConfig())
+    expect(cfg.agent_report.fence_collapse_keep_lines).toBe(2)
+    cfg.compact_assist.max_manifest_chars = 42
+    saveConfig(cfg)
+    expect(fs.readFileSync(_testConfigPath, 'utf8')).not.toMatch(/fence_collapse_keep_lines/)
+  })
+
+  // HAND-DERIVED: a key is derived when loading a file that sets every other bounded key to its minimum (or maximum) and leaves this one out gives a value other than the empty-file default.
+  it('every numeric key that another key clamps at load is in DERIVED_AT_LOAD', () => {
+    const base = flattenNumbers(loadConfig() as unknown as Record<string, unknown>)
+    const keys = Object.keys(base).filter((k) => numericFieldBounds(k) !== undefined)
+    expect(keys.length).toBeGreaterThan(20)
+    const derived: string[] = []
+    for (const side of ['min', 'max'] as const) {
+      for (const key of keys) {
+        const lines = new Map<string, string[]>()
+        for (const other of keys) {
+          if (other === key) continue
+          const b = numericFieldBounds(other)!
+          const [sec, name] = splitKey(other)
+          const v = side === 'min' ? b.min : b.max
+          lines.set(sec, [...(lines.get(sec) ?? []), `${name} = ${Number.isInteger(base[other]) ? v : v.toFixed(1)}`])
+        }
+        fs.writeFileSync(_testConfigPath, [...lines].map(([sec, ls]) => `[${sec}]\n${ls.join('\n')}\n`).join('\n'), 'utf8')
+        invalidateConfigCache()
+        const loaded = flattenNumbers(loadConfig() as unknown as Record<string, unknown>)
+        if (loaded[key] !== base[key] && !derived.includes(key)) derived.push(key)
+      }
+    }
+    expect(derived.filter((k) => !DERIVED_AT_LOAD.has(k))).toEqual([])
+  })
+})
+
+function splitKey(dotted: string): [string, string] {
+  const i = dotted.lastIndexOf('.')
+  return [dotted.slice(0, i), dotted.slice(i + 1)]
+}
+
+function flattenNumbers(obj: Record<string, unknown>, prefix = ''): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    const dotted = prefix === '' ? k : `${prefix}.${k}`
+    if (typeof v === 'number') out[dotted] = v
+    else if (v !== null && typeof v === 'object' && !Array.isArray(v)) Object.assign(out, flattenNumbers(v as Record<string, unknown>, dotted))
+  }
+  return out
+}
 
 // --------------------------------------------------------------------------- saveConfig omits an untouched auto_trigger_multiplier (#323 regression) ---------------------------------------------------------------------------
 

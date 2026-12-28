@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { compressText, fencePayload, resetDecoderCheckedForTests, scrubPii } from '../src/extension'
+import { stubStoredTextTool } from './stored_text_tool'
 
 // 'vscode' only exists inside a real extension host; faked wholesale the way decoder_setup.test.ts does. `get` answers every setting with its own default so scrubbing and stats stay on.
 const { setStatusBarMessage, showWarningMessage, showInformationMessage, showErrorMessage } = vi.hoisted(() => ({
@@ -83,6 +84,76 @@ describe('scrubbing personal data out of a selection', () => {
   })
 })
 
+// Provenance: the card numbers are the published test numbers of each network (Stripe and PayPal test-card pages, the Visa, Mastercard, Amex, Discover, Diners, JCB and UnionPay ranges), with the 19-digit and Mir rows completed by a Luhn sum computed apart from the code under test. What counts as a card: 13 to 19 digits, a first digit of 3, 4, 5 or 6 (Amex, Diners, JCB, Visa, Mastercard, Discover, UnionPay, Maestro) or a first four digits of 2200 to 2204 (Mir) or 2221 to 2720 (Mastercard 2-series), and a valid Luhn sum; digits may be written plain, with single spaces or with single dashes.
+describe('card numbers', () => {
+  const CARDS: Array<[string, string]> = [
+    ['Visa 16', '4111111111111111'],
+    ['Visa 16 (2)', '4012888888881881'],
+    ['Visa 13', '4222222222222'],
+    ['Visa 19', '4000000000000000006'],
+    ['Mastercard', '5555555555554444'],
+    ['Mastercard (2)', '5105105105105100'],
+    ['Mastercard 2-series', '2223003122003222'],
+    ['Amex 15', '378282246310005'],
+    ['Amex 15 (2)', '371449635398431'],
+    ['Discover', '6011111111111117'],
+    ['Diners 14', '30569309025904'],
+    ['Diners 14 (2)', '38520000023237'],
+    ['JCB', '3530111333300000'],
+    ['UnionPay 16', '6200000000000005'],
+    ['UnionPay 19', '6000000000000000004'],
+    ['Maestro', '6759649826438453'],
+    ['Mir', '2200000000000004'],
+  ]
+  const grouped = (digits: string, separator: string): string =>
+    (digits.length === 15 ? [4, 6, 5] : digits.length === 14 ? [4, 6, 4] : [4, 4, 4, 4, 3]).reduce<string[]>((parts, size) => {
+      const used = parts.join('').length
+      if (used < digits.length) parts.push(digits.slice(used, used + size))
+      return parts
+    }, []).join(separator)
+
+  for (const [name, digits] of CARDS) {
+    for (const [style, written] of [['plain', digits], ['spaces', grouped(digits, ' ')], ['dashes', grouped(digits, '-')]]) {
+      it(`removes ${name} written with ${style}`, () => {
+        const scrubbed = scrubPii(`paid with ${written} today`)
+        expect(scrubbed.text).toBe('paid with [card-number removed] today')
+        expect(scrubbed.redactions).toBe(1)
+      })
+    }
+  }
+
+  it('removes a card written beside a date, and leaves the date', () => {
+    expect(scrubPii('on 2026-12-28 4111 1111 1111 1111 paid').text).toBe('on 2026-12-28 [card-number removed] paid')
+  })
+
+  it('removes two cards on one line', () => {
+    expect(scrubPii('4111 1111 1111 1111 and 378282246310005').text).toBe('[card-number removed] and [card-number removed]')
+  })
+
+  it('leaves a time in milliseconds in a JSON log line as written', () => {
+    const line = '{"ts":1735380000000,"level":"error","msg":"disk full"}'
+    expect(scrubPii(line)).toEqual({ text: line, redactions: 0 })
+  })
+
+  it('leaves two dates side by side as written', () => {
+    expect(scrubPii('2026-12-28 2026-12-29')).toEqual({ text: '2026-12-28 2026-12-29', redactions: 0 })
+  })
+
+  it('leaves 16 digits that fail the Luhn sum, and digits with no card prefix, as written', () => {
+    expect(scrubPii('id 4111111111111112').redactions).toBe(0)
+    // First digits 1 and 7 are no card network, whatever the sum says.
+    expect(scrubPii('id 1111111111111117').redactions).toBe(0)
+    expect(scrubPii('id 7000000000000008').redactions).toBe(0)
+  })
+
+  it('keeps the phone, mail and id rows answering as before', () => {
+    expect(scrubPii('tel (555) 867-5309 or 555-867-5309').text).toBe('tel [phone removed] or [phone removed]')
+    expect(scrubPii('mail a.b@example.com').text).toBe('mail [email removed]')
+    expect(scrubPii('ssn 123-45-6789').text).toBe('ssn [id-number removed]')
+    expect(scrubPii('call +14155550123').text).toBe('call [phone removed]')
+  })
+})
+
 describe('what reaches the chat message', () => {
   it('is fenced when the decoder is set up and the payload came back compressed', async () => {
     runTokenGoat.mockResolvedValue(JSON.stringify({ configured: true, checkedPaths: [] }))
@@ -94,7 +165,7 @@ describe('what reaches the chat message', () => {
 
   it('is fenced when there is no decoder and the text goes through as it is', async () => {
     // The branch every user hits before installing anything. It used to return the bare string, so editor content ran straight into the composer's own sentence on both sides.
-    runTokenGoat.mockResolvedValue(JSON.stringify({ configured: false, checkedPaths: [] }))
+    stubStoredTextTool(runTokenGoat, { decoder: false })
     showWarningMessage.mockResolvedValue('Not now')
     const out = await compressText('some selected text', '.txt')
     expect(out).toBe(fencePayload('some selected text'))
@@ -103,7 +174,7 @@ describe('what reaches the chat message', () => {
   })
 
   it('has the personal data out of it on that branch too, and says so', async () => {
-    runTokenGoat.mockResolvedValue(JSON.stringify({ configured: false, checkedPaths: [] }))
+    stubStoredTextTool(runTokenGoat, { decoder: false })
     showWarningMessage.mockResolvedValue('Not now')
     const out = await compressText('reach me at bob@example.com', '.txt')
     expect(out).toContain('[email removed]')

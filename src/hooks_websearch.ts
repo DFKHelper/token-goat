@@ -45,8 +45,8 @@ export function preWebSearchDedupHandler(event: HookEvent): HookOutput {
     recordStat('websearch_dedup_hint', 0, 0)
     return denyOutput(
       'An identical (or near-identical) WebSearch already ran this session and is cached. ' +
-        'Use `token-goat bash-output ' + id + '` to recall it ' +
-        '(add `--grep PATTERN`, `--tail N`, or `--head N` to slice) instead of repeating the search.',
+        'Use `token-goat bash-output ' + id + ' --full` to recall it ' +
+        '(swap `--full` for `--grep PATTERN`, `--tail N`, or `--head N` to slice) instead of repeating the search.',
     )
   } catch {
     return passOutput()

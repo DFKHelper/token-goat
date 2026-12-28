@@ -35,13 +35,20 @@ export function assertWalkableRoot(root: string): void {
   }
   const home = os.homedir()
   if (home) {
-    const normHome = foldPath(normalizePath(path.resolve(home)))
-    if (norm === normHome) {
+    // Both spellings of home are checked: a home reached through a link or junction is the same folder as its target.
+    let realHome = path.resolve(home)
+    try {
+      realHome = fs.realpathSync.native(realHome)
+    } catch {
+      // Home not readable: the lexical spelling alone is compared.
+    }
+    const homeSpellings = new Set([foldPath(normalizePath(path.resolve(home))), foldPath(normalizePath(realHome))])
+    if (homeSpellings.has(norm)) {
       throw new Error(`refusing to walk-index the home directory: ${resolved}`)
     }
     // `root` is an ancestor of home (home lives inside it) -> still too broad.
     const boundary = norm.endsWith('/') ? norm : `${norm}/`
-    if (normHome.startsWith(boundary)) {
+    if ([...homeSpellings].some((h) => h.startsWith(boundary))) {
       throw new Error(`refusing to walk-index ${echoedValue(resolved)} — it contains the home directory`)
     }
   }

@@ -23,7 +23,7 @@ import { LARGE_SYMBOL_LINE_THRESHOLD } from './hints/file_type_handler.js'
 import { getDb, isReadOnlyDb } from './db.js'
 import { fileIsAbsent, fingerprintFile } from './fingerprint.js'
 import { decodeSource, runGit, PER_FILE_COUNTERFACTUAL_CEILING, foldCaseForContainment, countNoun, requirePositiveStrictInt } from './util.js'
-import { renderContextWindow } from './util_context.js'
+import { renderContextWindow, renderSingleFileHits } from './util_context.js'
 import { emit, emitErr } from './emit.js'
 import { FIND_SCAN_LIMIT } from './query_limits.js'
 import { resolveProjectRoot } from './project.js'
@@ -32,7 +32,7 @@ import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
 import { redactSecrets } from './secret_redact.js'
 import { fenceIfScanMatched } from './untrusted_fence.js'
 import { guardThenFence, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
-import { trimToBudget, capJsonRows, type JsonRowCapResult } from './overflow_guard.js'
+import { trimToBudget, capJsonRows, type JsonRowCapResult, type TrimResume } from './overflow_guard.js'
 import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
 import { expandGlobs } from './cli_diagnostics.js'
@@ -530,10 +530,30 @@ export function emitGuarded(text: string, command: string): void {
 }
 
 /** Text a read command prints, redacted and then capped: the secret pass runs first so the cap cannot cut a credential short of the length its pattern needs. Every text-mode read command prints through here, from the stored index body or a live disk slice alike. */
-export function guardText(text: string, command: string): string {
+export function guardText(text: string, command: string, resume?: TrimResume): string {
   const cfg = loadConfig()
   const redacted = redactReadText(text)
-  return cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command) : redacted
+  const guarded = cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command, resume !== undefined ? { resume } : {}) : redacted
+  return withLargeResultHeader(guarded, resume)
+}
+
+/** A text result over this many bytes opens with a line giving its size in lines and where the next windows are. */
+const LARGE_RESULT_BYTES = 30_000
+
+/** Prefix a large text result with one line: the total number of lines and, when the caller can name a window, runnable ranges for the next three windows of about the same size. Nothing is cut, and a result at or under the limit comes back byte for byte. */
+function withLargeResultHeader(text: string, resume: TrimResume | undefined): string {
+  const bytes = Buffer.byteLength(text, 'utf8')
+  if (bytes <= LARGE_RESULT_BYTES) return text
+  const lines = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
+  const parts = [`${countNoun(lines, 'line')}, ${countNoun(bytes, 'byte')}`]
+  if (resume !== undefined) {
+    const bodyLines = Math.max(1, lines - resume.headerLines)
+    const width = Math.max(1, Math.floor((bodyLines * LARGE_RESULT_BYTES) / bytes))
+    const cmds: string[] = []
+    for (let start = resume.firstLine; start <= resume.lastLine && cmds.length < 3; start += width) cmds.push(resume.command(start, Math.min(resume.lastLine, start + width - 1)))
+    if (cmds.length > 0) parts.push(`windows of about ${LARGE_RESULT_BYTES} bytes: ${cmds.join('; ')}`)
+  }
+  return `[token-goat: ${parts.join('; ')}]\n${text}`
 }
 
 /** Cap `text` and fence it under {@link UNTRUSTED_GITHUB_TAG}. A PR's title, description, review comments, and diff are all authorable by anyone who opened the PR or left the comment, so the fence follows that provenance and not the scan result. The scan still runs, purely to name matched pattern(s) in the notice and record the stat. Used by every printed `pr-slice` emit site, each of which has already redacted its text. The `--json` sites use {@link fenceGithubFieldIfMatched} instead -- see the note there. */
@@ -1373,10 +1393,13 @@ export function runGrep(opts: GrepOptions): number {
     }
   }
 
+  // A path that is missing or not a regular file is reported and the others are still searched, so one bad name does not discard the matches of the rest; the exit code is 1 at the end.
+  let badPaths = 0
   for (const searchPath of searchPaths) {
     if (!pathExists(searchPath)) {
       emitErr(formatCommandError(`Path not found: ${echoedValue(searchPath)}`))
-      return 1
+      badPaths++
+      continue
     }
 
     const stat = fs.statSync(searchPath)
@@ -1406,7 +1429,7 @@ export function runGrep(opts: GrepOptions): number {
       searchFile(searchPath)
     } else {
       emitErr(formatCommandError(`Not a regular file: ${echoedValue(searchPath)}`))
-      return 1
+      badPaths++
     }
   }
 
@@ -1467,10 +1490,15 @@ export function runGrep(opts: GrepOptions): number {
     // Same {items, truncated, totalCount} envelope guardJsonRows uses for symbol/refs/skeleton/ outline's --json mode -- a bare truncated array here would silently hand a JSON consumer fewer hits than actually matched with no way to tell "capped by --max-lines" apart from "there just weren't more".
     const payload: JsonRowCapResult<GrepHit> = { items: renderedHits, truncated: totalHits > maxLines, totalCount: totalHits }
     emit(redactReadJson(payload))
-    return 0
+    return badPaths > 0 ? 1 : 0
   }
 
-  for (const hit of renderedHits) {
+  const oneFile = renderedHits.length > 0 && searchPaths.length === 1 && fileExists(searchPaths[0] as string) && renderedHits.every((h) => h.file === renderedHits[0]?.file)
+  if (oneFile) {
+    const tagFor = (hit: GrepHit): string => (opts.symbol === true && hit.symbol != null ? ` [${displaySafeText(redactReadText(hit.symbol.name))} (${displaySafeText(hit.symbol.kind)})]` : '')
+    for (const row of renderSingleFileHits(renderedHits[0]?.file ?? '', renderedHits.map((h) => ({ line: h.line, text: h.text, suffix: tagFor(h), ...(h.context !== undefined ? { context: h.context } : {}) })))) emit(row)
+  }
+  for (const hit of oneFile ? [] : renderedHits) {
     const symbolTag = opts.symbol === true && hit.symbol != null ? ` [${displaySafeText(redactReadText(hit.symbol.name))} (${displaySafeText(hit.symbol.kind)})]` : ''
     if (hit.context !== undefined) {
       // Same renderer `refs`/`callers` `-C` use, so the three cannot drift into different dialects.
@@ -1489,5 +1517,5 @@ export function runGrep(opts: GrepOptions): number {
     emitErr(`  token-goat outline <file> / token-goat skeleton <file>`)
   }
 
-  return 0
+  return badPaths > 0 ? 1 : 0
 }

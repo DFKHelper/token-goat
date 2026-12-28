@@ -93,6 +93,33 @@ describe('preCompactHandler', () => {
       expect(result.context).toContain('active task state')
     }
   })
+
+  // The `trigger` values are the ones each host's own payload fixture carries (tests/fixtures/harness_hook_payloads.ts: Claude Code manual, Codex auto, Kimi auto, Grok and Copilot CLI none).
+  const triggerRows: Array<{ host: string; raw: Record<string, unknown>; tier: string }> = [
+    { host: 'claudecode manual', raw: { trigger: 'manual', custom_instructions: null }, tier: 'cool' },
+    { host: 'claudecode auto', raw: { trigger: 'auto', custom_instructions: null }, tier: 'hot' },
+    { host: 'codex auto', raw: { hook_event_name: 'PreCompact', trigger: 'auto' }, tier: 'hot' },
+    { host: 'kimi auto', raw: { hook_event_name: 'PreCompact', trigger: 'auto' }, tier: 'hot' },
+    { host: 'grok, no trigger', raw: { hookEventName: 'pre_compact' }, tier: 'cool' },
+    { host: 'copilot cli, no trigger', raw: { hook_event_name: 'PreCompact' }, tier: 'cool' },
+    { host: 'unrecognised trigger', raw: { trigger: 'scheduled' }, tier: 'cool' },
+  ]
+  it.each(triggerRows)('states $tier context pressure for $host', ({ raw, tier }) => {
+    const result = preCompactHandler({ ...compactEvent, raw })
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') {
+      expect(result.context).toContain(`### Rolling compaction (${tier} context pressure)`)
+    }
+  })
+
+  it('an automatic compaction keeps the hot rule and drops the keep-recent-output rule', () => {
+    const result = preCompactHandler({ ...compactEvent, raw: { trigger: 'auto' } })
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') {
+      expect(result.context).toContain('Discard superseded successful test logs')
+      expect(result.context).not.toContain('Retain recent stdout, test logs')
+    }
+  })
 })
 
 // Regression: compact_assist.enabled was defined, validated, persisted, exported, and even had an env-var override (TOKEN_GOAT_COMPACT_ASSIST) wired in config.ts, but preCompactHandler injected the manifest unconditionally -- nothing ever read the flag, so disabling it had zero effect on the actual pre_compact hook.
@@ -203,7 +230,7 @@ describe('buildManifest', () => {
     recordWebFetch('https://example.com/b', 'p-b', 'deadbeef10000003')
     const manifest = buildManifest()
     expect(manifest).toContain('### Web URLs fetched')
-    expect(manifest).toContain('- 2 fetched pages, cache expired: https://example.com/a, https://example.com/b')
+    expect(manifest).toContain('- 2 fetched pages, cache expired: https://example.com/b, https://example.com/a')
     expect(manifest).not.toContain('cacheId:')
   })
 
@@ -721,7 +748,7 @@ describe('pre-compact manifest routing per harness', () => {
     expect(peekPendingContext('route-claude')).toBeNull()
   })
 
-  for (const harness of ['copilot_cli', 'codex']) {
+  for (const harness of ['copilot_cli', 'codex', 'vscode']) {
     it(`queues the manifest for a later channel on ${harness}, which discards what pre-compact returns`, async () => {
       process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = harness
       recordFileRead(makeTmpFile())

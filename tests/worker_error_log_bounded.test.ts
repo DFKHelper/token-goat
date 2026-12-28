@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { cleanupWorkerStateFiles } from '../src/worker.js'
-import { appendWorkerErrorLog, WORKER_ERROR_LOG_MAX_BYTES, workerErrorLogPath } from '../src/worker_lifecycle.js'
+import { appendWorkerErrorLog, rotateWorkerErrorLog, WORKER_ERROR_LOG_MAX_BYTES, workerErrorLogPath } from '../src/worker_lifecycle.js'
 
 const MB = 1024 * 1024
 // The documented cap, pinned as a literal so the export is checked against it rather than trusted.
@@ -56,6 +56,24 @@ describe('worker error log cap', () => {
     expect(content).toContain('rotated')
     expect(content).toContain(`${STAMP} ${LABEL}\n`)
     expect(Buffer.byteLength(content)).toBeLessThanOrEqual(CAP)
+  })
+
+  it('keeps the newest half of an oversized log, from a whole line, behind one rotation marker', () => {
+    // Provenance: HAND-DERIVED. Numbered lines are written here; the kept range is computed from the cap, not from the trim code.
+    const lines: string[] = []
+    for (let size = 0, n = 0; size < CAP + MB; n++) {
+      const line = `${STAMP} indexing failed for /repo/f${n}.ts: nope`
+      lines.push(line)
+      size += Buffer.byteLength(line) + 1
+    }
+    fs.writeFileSync(logPath, lines.join('\n') + '\n')
+    rotateWorkerErrorLog(logPath)
+    const kept = fs.readFileSync(logPath, 'utf8').split('\n').filter((l) => l !== '')
+    expect(kept[0]).toContain('rotated')
+    expect(kept.slice(1)).toEqual(lines.slice(lines.length - (kept.length - 1)))
+    expect(kept.length).toBeGreaterThan(1000)
+    expect(fs.statSync(logPath).size).toBeLessThanOrEqual(CAP / 2)
+    expect(fs.statSync(logPath).size).toBeGreaterThan(CAP / 2 - 4096)
   })
 
   it('leaves an oversized log at or under the cap when the periodic sweep runs', () => {

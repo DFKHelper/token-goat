@@ -479,7 +479,7 @@ export interface FailureDelta {
 
 /** A failure identity with secrets masked as the text form masks them. A masked name keeps a short digest of the original beside it, so two different secrets stay two failures in the delta while the secret itself is never stored; a name with nothing to mask is returned as it was. */
 export function maskSignature(name: string): string {
-  const masked = redactOrWithhold(name, false);
+  const masked = redactOrWithhold(name, false, true);
   if (masked === name) return name;
   return `${masked}#${createHash('sha256').update(name).digest('hex').slice(0, 12)}`;
 }

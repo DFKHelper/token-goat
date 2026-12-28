@@ -157,7 +157,7 @@ describe('MCP caching hooks (real runHook dispatch)', () => {
     const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
     expect(pre.hookType).toBe('deny')
     if (pre.hookType === 'deny') {
-      const m = /token-goat bash-output (mcp_[0-9a-f]{16})/.exec(pre.message)
+      const m = /`token-goat bash-output (mcp_[0-9a-f]{16}) --full`/.exec(pre.message)
       expect(m).not.toBeNull()
       expect(pre.message).toContain('already cached')
       // The recalled id resolves to the stored body on disk — the result a later `token-goat bash-output <id>` process would serve.

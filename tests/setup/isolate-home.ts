@@ -63,14 +63,19 @@ for (const key of ['LOCALAPPDATA', 'XDG_DATA_HOME', 'APPDATA', 'XDG_CONFIG_HOME'
   if (real !== undefined && !process.env[`TG_REAL_${key}`]) process.env[`TG_REAL_${key}`] = real
 }
 
-// CLAUDE_CONFIG_DIR is Claude Code's own config-home override and it OUTRANKS the HOME/USERPROFILE redirection below, so an inherited one reopens exactly the escape that redirecting HOME closed -- for the installer's writes, not only for reads. Deleted rather than pointed at the sandbox because the suite's ~40 home-overriding tests build their expectations as `<their own fake home>/.claude`, which only holds while this variable is unset; the fallback through HOME is what keeps them isolated. A test that wants to exercise the variable assigns it itself, after this file runs, and still wins.
-// A host RIPGREP_CONFIG_PATH makes the directory Grep answer pass through, so scope rows would read it.
+// CLAUDE_CONFIG_DIR is Claude Code's own config-home override and it OUTRANKS the HOME/USERPROFILE redirection below, so an inherited one reopens exactly the escape that redirecting HOME closed -- for the installer's writes, not only for reads. Deleted rather than pointed at the sandbox because the suite's ~40 home-overriding tests build their expectations as `<their own fake home>/.claude`, which only holds while this variable is unset; the fallback through HOME is what keeps them isolated. A test that wants to exercise the variable assigns it itself, after this file runs, and still wins. A host RIPGREP_CONFIG_PATH makes the directory Grep answer pass through, so scope rows would read it.
 delete process.env['RIPGREP_CONFIG_PATH']
 delete process.env['CLAUDE_CONFIG_DIR']
 // CLAUDE_PROJECT_DIR anchors rewrite_permission.ts's settings walk, and a suite started from a Claude Code hook inherits the developer's own project, so it is deleted too; a test that wants it sets its own.
 delete process.env['CLAUDE_PROJECT_DIR']
 // CODEX_HOME points rewrite_permission.ts at Codex's rules files, and an inherited one would hand spawned bundles the developer's own rules; a test that wants it sets its own.
 delete process.env['CODEX_HOME']
+// GEMINI_CLI_HOME, QWEN_HOME, PI_CODING_AGENT_DIR, OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH replace those hosts' config roots, and an inherited one would aim the bridge at the developer's own tree; a test that wants one sets its own.
+delete process.env['GEMINI_CLI_HOME']
+delete process.env['QWEN_HOME']
+delete process.env['PI_CODING_AGENT_DIR']
+delete process.env['OPENCLAW_STATE_DIR']
+delete process.env['OPENCLAW_CONFIG_PATH']
 // COPILOT_HOME replaces Copilot CLI's user root, and an inherited one would point hook and instruction reads at the developer's own tree; a test that wants it sets its own.
 delete process.env['COPILOT_HOME']
 // COPILOT_CACHE_HOME replaces Copilot CLI's cache root, and an inherited one would read the developer's MCP tool-definition cache; a test that wants it sets its own.

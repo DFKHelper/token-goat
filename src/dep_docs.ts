@@ -6,6 +6,7 @@ import { dirExists, displaySafeText, displaySafeJson } from './paths.js'
 import type TsModule from 'typescript'
 import { resolveProjectRoot } from './project.js'
 import { loadConfig } from './config.js'
+import { decodeSource, stripBom } from './encoding.js'
 import { trimToBudget, capJsonRows, estimateTokens, type JsonRowCapResult } from './overflow_guard.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { suggestPackageNames } from './util_suggest.js'
@@ -24,7 +25,7 @@ function readFileTextOrNull(p: string): string | null {
   // A dependency file the host's Read rules deny is left out of the answer; the check never throws.
   if (readDenial(p) !== null) return null
   try {
-    return fs.readFileSync(p, 'utf8')
+    return decodeSource(fs.readFileSync(p))
   } catch {
     return null
   }
@@ -367,7 +368,7 @@ export function runDepDocs(opts: DepDocsOptions): DepDocsResult {
   const pkgJsonRaw = fs.readFileSync(pkgJsonPath, 'utf8')
   let pkgJson: Record<string, unknown>
   try {
-    pkgJson = JSON.parse(pkgJsonRaw) as Record<string, unknown>
+    pkgJson = JSON.parse(stripBom(pkgJsonRaw)) as Record<string, unknown>
   } catch (e) {
     return { text: `Malformed package.json for ${echoedValue(opts.packageName)}: ${displaySafeText(e instanceof Error ? e.message : String(e))}`, code: 1 }
   }

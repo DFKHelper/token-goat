@@ -198,15 +198,22 @@ function preEditContentGuard(event: HookEvent): HookOutput {
     let applicable = true
     for (const edit of edits) {
       if (edit.oldText === edit.newText) continue
-      const index = content.indexOf(edit.oldText)
+      let { oldText, newText } = edit
+      let index = content.indexOf(oldText)
+      // A multi-line old text written with LF names a CRLF file's lines; it is matched, and its new text written, with CRLF so the checked text keeps the file's endings.
+      if (index < 0 && content.includes('\r\n') && !oldText.includes('\r') && oldText.includes('\n')) {
+        oldText = oldText.replace(/\n/g, '\r\n')
+        newText = newText.replace(/\r?\n/g, '\r\n')
+        index = content.indexOf(oldText)
+      }
       if (index < 0) {
         applicable = false
         break
       }
-      if (edit.replaceAll && edit.oldText !== '') {
-        content = content.split(edit.oldText).join(edit.newText)
+      if (edit.replaceAll && oldText !== '') {
+        content = content.split(oldText).join(newText)
       } else {
-        content = content.slice(0, index) + edit.newText + content.slice(index + edit.oldText.length)
+        content = content.slice(0, index) + newText + content.slice(index + oldText.length)
       }
     }
     if (!applicable) continue

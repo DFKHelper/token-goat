@@ -26,7 +26,7 @@ import {
 } from './native_hook.js'
 import { toolMatcherFor } from './hook_registry.js'
 import { displaySafeText, normalizeDarwinSystemAlias } from './paths.js'
-import { plainWindowsPath, resolveOnPath, spawnResolvedSync } from './process_util.js'
+import { installEntryPath, plainWindowsPath, resolveOnPath, spawnResolvedSync } from './process_util.js'
 import type { HookEventName } from './types.js'
 import {
   ensureDirRecordingCreation,
@@ -34,6 +34,7 @@ import {
   recordCreatedConfig,
   recordHookConfig,
   removeCreatedBackups,
+  removeCreatedBackupsKeepingComments,
   removeCreatedIfEmpty,
   removeCreatedTree,
   takeHookConfig,
@@ -138,7 +139,7 @@ export function expectedHookEntryFor(
   event: string,
   opts: { sync?: boolean } = {},
 ): { command: string; args?: string[]; shell?: 'bash' | 'powershell' } {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   // Guarded string form whenever a Node command can be built; exec and plain string are fallbacks.
   const shell = claudeHookShell()
   const guarded = nativeHookCommandLine(shell.guard, bin, 'claudecode', scriptPath, event)
@@ -359,12 +360,12 @@ function groupHasTokenGoat(
 
 /** Install token-goat hooks into the `scope` settings file. Reads the existing settings (creating an empty doc when absent), adds any missing current-format token-goat hook entries under each mapped event key, and writes the result atomically. A legacy-only entry for an event key (see {@link LEGACY_COMMAND_MARKERS}) does not count as already installed -- it is stripped and replaced with the current command, so an upgrade from a tokenwise/token_goat-era install ends up with exactly one, working, entry per event key rather than a dead leftover sitting next to a new one. `alreadyInstalled` is true when nothing had to change. */
 export function installHooks(scope: HookScope = 'user', opts: { dev?: boolean } = {}): InstallResult {
-  assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+  assertHookEntryAllowed(installEntryPath(), { dev: opts.dev === true })
   // Decide before the shim exists: the decision writes the pointer, so a rolled-back shim is never named.
-  nativeHookBinary(process.argv[1])
+  nativeHookBinary(installEntryPath())
   const result = withInstallScope(hookScopeRoot(scope), () => installHooksRetrying(scope))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
@@ -624,7 +625,7 @@ export function finishHookUninstall(p: string, settings: { hooks?: Record<string
     if (settings.hooks !== undefined && Object.keys(settings.hooks).length === 0) delete settings.hooks
     write(p, settings)
   }
-  removeCreatedBackups(p)
+  removeCreatedBackupsKeepingComments(p, ['//'])
   return removed
 }
 

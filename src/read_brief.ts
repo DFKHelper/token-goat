@@ -16,7 +16,7 @@ import { resolveCallers, type CallerEntry } from './graph_commands.js'
 import { setAsideNotice } from './graph_traversal.js'
 import { resolveProjectRoot } from './project.js'
 import { globalDbPath } from './constants.js'
-import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
+import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import { findContainingSection, type SectionResult } from './section_reader.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import type { SymbolEntry } from './parser_types.js'
@@ -170,6 +170,9 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     lines.push(callers.length === 0 && hiddenNote !== ''
       ? `Callers (0): no non-test callers${hiddenNote}`
       : `Callers (${totalCallers}):${hiddenNote}`)
+    // A bare zero in a partly indexed project reads as "nothing calls this"; the sentence names the files the answer does not cover, as `callers` does.
+    const coverage = callers.length === 0 ? indexCoverageLine(globalDbPath(), rootDir, true) : undefined
+    if (coverage !== undefined) lines.push(`  ${coverage}`)
   }
   for (const c of shown) {
     const callerDisplayPath = displaySafeText(toDisplayPath(rootDir, c.file))

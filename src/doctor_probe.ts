@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { BRIDGE_CAPABILITY_MATRIX } from './bridges_status.js'
+import { JETBRAINS_NOT_WIRED_MESSAGE } from './bridges/jetbrains_install.js'
 import type { HarnessName } from './bridges/types.js'
 import { displaySafeText } from './paths.js'
 import { resolveOnPath, spawnCommandFor } from './process_util.js'
@@ -27,7 +28,8 @@ export const NO_HEADLESS_PROBE_EXIT_CODE = 3
 
 /** The stderr line for `doctor --probe` on a host that runs inside an editor and has no headless mode. */
 export function noHeadlessProbeMessage(host: string): string {
-  return `${host} has no headless mode, so doctor --probe cannot send it a prompt; run token-goat doctor to check its install and hooks`
+  const base = `${host} has no headless mode, so doctor --probe cannot send it a prompt; run token-goat doctor to check its install and hooks`
+  return host === 'jetbrains' ? `${base}. ${JETBRAINS_NOT_WIRED_MESSAGE}` : base
 }
 
 /** `message` with each spelling of the resolved binary path replaced by `<harness>`; on Windows the match ignores case and slash direction and must end at a path-segment boundary, since `C:/x/Claude.exe` and `c:\x\claude.exe` name one file. */

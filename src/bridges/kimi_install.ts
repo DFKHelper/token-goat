@@ -9,6 +9,7 @@ import { parse, stringify } from 'smol-toml'
 import {
   recordCreatedBy,
   removeCreatedBackups,
+  removeCreatedBackupsKeepingComments,
   removeCreatedTree,
   reportRemovalFailure,
   undoCreatedOnFailure,
@@ -23,14 +24,16 @@ import { nativeHookBinary, nativeHookCommandLine, HookCommandRewriteError, hookC
 import { KIMI_HOOK_SCRIPT } from './kimi.js'
 import { LEGACY_SHIM_FILE, SHIM_FILE, legacyShimForwarder } from './shim_common.js'
 import { buildGuidanceBlock, buildGuidanceBody, skillDescriptionLine } from './guidance_block.js'
+import { installEntryPath } from '../process_util.js'
 import { loadConfig } from '../config.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 import { firstLineDisplaySafe } from '../paths.js'
 
-/** Kimi Code event names token-goat wires, mapped to the internal event arg. Every name here is a member of `HOOK_EVENT_TYPES` in `packages/agent-core-v2/src/agent/externalHooks/types.ts`. The remaining real Kimi events (`Notification`, `Stop`, `StopFailure`, `Interrupt`, `PostToolUseFailure`, `PermissionRequest`, `PermissionResult`, `UserPromptQueued`, `TurnStarted`, `TaskStarted`, `SubagentStart`, `SessionEnd`, `SessionHeartbeat`, `PostCompact`) are left unwired: none of them has a token-goat server-side handler to dispatch to, so wiring them would spawn a process per event to do nothing. */
+/** Kimi Code event names token-goat wires, mapped to the internal event arg. Every name here is a member of `HOOK_EVENT_TYPES` in `packages/agent-core-v2/src/agent/externalHooks/types.ts`. `PostToolUseFailure` ("Triggered after a tool fails or is blocked", https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/customization/hooks.md) reaches `src/hooks_tool_failure.ts`. The remaining real Kimi events (`Notification`, `Stop`, `StopFailure`, `Interrupt`, `PermissionRequest`, `PermissionResult`, `UserPromptQueued`, `TurnStarted`, `TaskStarted`, `SubagentStart`, `SessionEnd`, `SessionHeartbeat`, `PostCompact`) are left unwired: none of them has a token-goat server-side handler to dispatch to, so wiring them would spawn a process per event to do nothing. */
 const KIMI_EVENT_ARG: Readonly<Record<string, string>> = {
   PreToolUse: 'pre_tool_use',
   PostToolUse: 'post_tool_use',
+  PostToolUseFailure: 'post_tool_use_failure',
   PreCompact: 'pre_compact',
   UserPromptSubmit: 'user_prompt_submit',
   SubagentStop: 'subagent_stop',
@@ -185,7 +188,7 @@ export function installKimi(): KimiInstallResult {
   const result = recordCreatedBy(paths, () =>
     undoCreatedOnFailure(paths, () => verifiedInstall([kimiConfigPath()], installKimiFiles)))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
@@ -366,8 +369,8 @@ export function uninstallKimi(): boolean {
   }
   removeHookShimPointer([kimiHookScriptPath(), kimiLegacyHookScriptPath()])
 
-  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless they hold the user's comments.
-  if (!keepConfigBackups) removeCreatedBackups(configPath)
+  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless the oldest holds a comment the file lacks, whichever run lost it.
+  removeCreatedBackupsKeepingComments(configPath, ['#'], keepConfigBackups)
   removeCreatedTree(kimiArtifactPaths())
 
   return removed
@@ -375,7 +378,7 @@ export function uninstallKimi(): boolean {
 
 /** Kimi runs hooks by create_subprocess_shell (kimi-cli hooks/runner.py @9ab1286): cmd.exe on Windows. */
 export function kimiHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   const native = nativeHookCommandLine(
     process.platform === 'win32' ? 'cmd' : 'sh',
     bin,

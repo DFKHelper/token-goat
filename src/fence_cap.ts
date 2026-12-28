@@ -1,4 +1,3 @@
-import type { CsvQueryResult } from './csv_query.js'
 import { loadConfig } from './config.js'
 import { scanForInjectionPatterns, UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { estimateTokens, trimToBudget } from './overflow_guard.js'
@@ -163,6 +162,6 @@ export function capListField<K extends string, T extends Record<K, unknown[]>>(o
 }
 
 /** `result` with each cell hidden by the column it sits under, so a plain value in a `password` column is hidden as the key-anchored patterns hide it for json-query; the header and the counts are unchanged. */
-export function redactResultByColumn(result: CsvQueryResult): CsvQueryResult {
+export function redactResultByColumn<T extends { header: string[]; rows: string[][] }>(result: T): T {
   return { ...result, rows: result.rows.map((row) => row.map((cell, i) => redactKeyedValue(result.header[i] ?? '', cell))) }
 }

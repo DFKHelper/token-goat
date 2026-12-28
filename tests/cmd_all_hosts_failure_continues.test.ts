@@ -69,6 +69,14 @@ describe('cmdInstall when one host fails', () => {
     expect(process.exitCode).toBe(1)
   })
 
+  it('--auto records the failure, installs the later hosts, names the failure at the end and exits 1', async () => {
+    await cmdInstall({ auto: true, codex: true, gemini: true, index: false })
+
+    expect(output, 'a host after codex still ran').toContain('Gemini CLI integration')
+    expect(output, 'the failure is named').toContain('codex: codex boom')
+    expect(process.exitCode).toBe(1)
+  })
+
   it('a host named alone still throws', async () => {
     await expect(cmdInstall({ codex: true, index: false })).rejects.toThrow('codex boom')
   })

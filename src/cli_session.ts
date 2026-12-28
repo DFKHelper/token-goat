@@ -132,7 +132,9 @@ export async function cmdSessionOutline(sessionIdOrPath: string | undefined, opt
     )
   }
   const turns = await buildSessionOutline(transcriptPath)
-  const text = opts.json === true ? displaySafeJson({ transcriptPath, turns }, 0) : `Transcript: ${transcriptPath}\n${formatSessionOutline(turns)}`
+  const text = opts.json === true
+    ? redactSerializedJson(displaySafeJson({ transcriptPath, turns }, 0)).text
+    : `Transcript: ${transcriptPath}\n${fenceUntrusted(redactSecrets(formatSessionOutline(turns), undefined, { keepLineCount: true }).text, UNTRUSTED_TOOL_TAG)}`
   out(text)
   const fullSourceBytes = sessionTranscriptSize(transcriptPath)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(text, 'utf8'))

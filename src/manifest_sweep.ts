@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { SKIP_DIRS } from './baseline.js'
+import { stripBom } from './encoding.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { displaySafeText } from './paths.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -89,7 +90,7 @@ function readManifest(filePath: string): {
 
   let manifest: unknown
   try {
-    manifest = JSON.parse(contents) as unknown
+    manifest = JSON.parse(stripBom(contents)) as unknown
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     throw new Error(`Invalid package manifest ${displaySafeText(filePath)}: ${displaySafeText(detail)}`, { cause: error })

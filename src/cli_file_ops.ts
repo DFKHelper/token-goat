@@ -180,6 +180,12 @@ function readFileBoundedRaw(filePath: string, label: string, allowStdIn = false)
   }
 }
 
+/** A --content-from, --old-from or --new-from file saved with a UTF-8 byte order mark: the mark is the file's, not part of the text to splice. */
+function readFromFile(filePath: string, label: string): Buffer {
+  const buf = readFileBoundedRaw(filePath, label)
+  return buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? buf.subarray(3) : buf
+}
+
 function decodeBase64Buffer(payload: string, label: string): Buffer {
   const normalized = payload.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/')
   if (payload !== '' && normalized === '') {
@@ -275,7 +281,7 @@ export function cmdNoteAdd(file: string, opts: { symbol?: string; contentFrom?: 
     throw new CliError('must provide either --content-from or --content-b64')
   }
   const contentBytes = usingFrom
-    ? readFileBoundedRaw(opts.contentFrom!, '--content-from')
+    ? readFromFile(opts.contentFrom!, '--content-from')
     : decodeBase64Buffer(opts.contentB64!, '--content-b64')
   if (contentBytes.length === 0) {
     throw new CliError('note content cannot be empty')
@@ -692,10 +698,10 @@ export function cmdReplace(file: string, opts: { oldFrom?: string; newFrom?: str
   }
 
   const oldBytes = usingFrom
-    ? readFileBoundedRaw(opts.oldFrom!, '--old-from')
+    ? readFromFile(opts.oldFrom!, '--old-from')
     : decodeBase64Buffer(opts.oldB64!, '--old-b64')
   const newBytes = usingFrom
-    ? readFileBoundedRaw(opts.newFrom!, '--new-from')
+    ? readFromFile(opts.newFrom!, '--new-from')
     : decodeBase64Buffer(opts.newB64!, '--new-b64')
 
   const normalizedOldBytes = opts.normalizeNewlines === true ? normalizeEolToMatch(oldBytes, targetBuf) : oldBytes
@@ -790,7 +796,7 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
     throw new CliError('must provide either --content-from or --content-b64')
   }
   const contentBytes = usingFrom
-    ? readFileBoundedRaw(opts.contentFrom!, '--content-from')
+    ? readFromFile(opts.contentFrom!, '--content-from')
     : decodeBase64Buffer(opts.contentB64!, '--content-b64')
   if (contentBytes.length === 0) {
     throw new CliError('content to insert cannot be empty')

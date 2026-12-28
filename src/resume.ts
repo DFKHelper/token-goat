@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
-import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile } from './session_store.js'
+import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile, sessionFileStem } from './session_store.js'
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { quotedArg } from './hint_suggestion_guard.js'
@@ -20,6 +20,25 @@ export const MAX_RESUME_CHARS = MAX_RESUME_TOKENS * 4
 
 /** Bound for the packet's `git diff --stat`: the packet is built inside the hook server, and a stuck git only drops that section. */
 const RESUME_GIT_TIMEOUT_MS = 5000
+/** Largest total of the changed-path arguments handed to `git diff --stat`; a Windows command line stops at about 32,000 characters. */
+const RESUME_DIFF_ARGS_MAX_CHARS = 16_000
+
+/** The paths `git status --porcelain=v1 -z` reports as changed: entries are `XY path`, and a rename or copy is followed by its origin as a bare entry, which is kept so the diffstat names both ends. */
+function changedPathsOfStatusZ(stdout: string): string[] {
+  const out: string[] = []
+  const entries = stdout.split('\0')
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i] ?? ''
+    if (entry.length < 4) continue
+    out.push(entry.slice(3))
+    if (entry[0] === 'R' || entry[0] === 'C' || entry[1] === 'R' || entry[1] === 'C') {
+      i += 1
+      const origin = entries[i]
+      if (origin) out.push(origin)
+    }
+  }
+  return out
+}
 
 /** How many of a session's most recent web fetches the packet names. Eight matches the top-files-read cap: one line each, and a session that fetched more than eight pages has almost certainly moved on from the first ones. */
 const MAX_RESUME_WEB_FETCHES = 8
@@ -72,7 +91,7 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
 /** Build a recovery context packet for the given session id. Returns null if the session blob is not found. Never throws. */
 export async function buildResumePacket(sessionId: string): Promise<string | null> {
   // A subagent's state key is salted, and its file is spelled by sessionFileStem, which loadBlob does not know.
-  const blob = sessionId.includes(AGENT_SALT_SEPARATOR) ? readSessionStateFile(sessionId) : loadBlob(SESSIONS_SUBDIR, sessionId)
+  const blob = sessionId.includes(AGENT_SALT_SEPARATOR) ? readSessionStateFile(sessionId) : loadBlob(SESSIONS_SUBDIR, sessionFileStem(sessionId))
   if (blob === null || typeof blob !== 'object') return null
   const raw = blob as Record<string, unknown>
   const filesArr = Array.isArray(raw['files']) ? (raw['files'] as Array<Record<string, unknown>>) : []
@@ -143,6 +162,7 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
   const webFetches = Array.isArray(raw['webFetches']) ? (raw['webFetches'] as Array<unknown>) : []
   const webEntries = webFetches
     .slice(-MAX_RESUME_WEB_FETCHES)
+    .reverse()
     .filter((e): e is [string, string] => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string')
   const webRows = renderWebFetchRows(webEntries)
   if (webRows.length > 0) {
@@ -153,8 +173,18 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
 
   try {
     const projectRoot = resolveProjectRoot()
-    const result = await runGitAsyncLazy(['diff', '--stat'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
-    if (result.exitCode === 0 && result.stdout.trim().length > 0) {
+    // `diff --stat` lists a tracked file whose index timestamp is stale even when its content matches, so `status` (which compares content) names the changed paths first and the diffstat is limited to them.
+    const status = await runGitAsyncLazy(['status', '--porcelain=v1', '-z', '--untracked-files=no'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
+    const changed = changedPathsOfStatusZ(status.stdout)
+    // Status names paths from the top of the repository, so the pathspec reads them from the top too (the project root can be a folder inside it). Paths together past the limit make a command line Windows refuses, so the plain diffstat answers then.
+    const pathspecs = changed.map((p) => `:(top,literal)${p}`)
+    const fits = pathspecs.reduce((n, a) => n + a.length + 1, 0) <= RESUME_DIFF_ARGS_MAX_CHARS
+    const result = status.exitCode !== 0 || status.unfinished
+      ? status
+      : changed.length === 0
+        ? status
+        : await runGitAsyncLazy(fits ? ['diff', '--stat', '--', ...pathspecs] : ['diff', '--stat'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
+    if (result !== status && result.exitCode === 0 && result.stdout.trim().length > 0) {
       lines.push('## Uncommitted changes (git diff --stat)')
       // Per line rather than over the block: the diffstat's own newlines are its structure, and displaySafeText escapes a newline. The filenames in it are the repository's, so the block carries the same marker risk every other row here does.
       lines.push(result.stdout.trim().split('\n').map(displaySafeText).join('\n'))

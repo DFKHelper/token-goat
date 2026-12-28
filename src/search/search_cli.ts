@@ -90,6 +90,7 @@ export function formatSearchText(summary: SearchExecutionSummary, explicitChanne
   const shown = capped ? summary.results.slice(0, WEAK_PAGE_SHOWN_HITS) : summary.results;
   const lines = [header, ...shown.map((hit, idx) => formatTerminalHit(hit, idx + 1))];
   if (capped) lines.push(hiddenWeakHitsLine(summary.query, summary.results.length - WEAK_PAGE_SHOWN_HITS, rerun));
+  if (summary.truncated === true && !capped) lines.push('(a search reached its limit, so more results may match; raise it with --limit <n>)');
   return lines.join('\n');
 }
 

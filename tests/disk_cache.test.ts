@@ -1,4 +1,5 @@
 import { tempConfigPath } from './helpers/temp-config.js'
+import { ROOT } from './helpers/bundle.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -36,7 +37,7 @@ vi.mock('../src/stats.js', async (importOriginal) => {
 
 const _testConfigPath = tempConfigPath('tg-disk-cache-config-test.toml')
 
-import { storeBlob, loadBlob, pruneBlobs, readBlob, tokenGoatHome } from '../src/disk_cache.js'
+import { blobPath, storeBlob, loadBlob, pruneBlobs, readBlob, tokenGoatHome } from '../src/disk_cache.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { redactSecrets, redactSerializedJson } from '../src/secret_redact.js'
 import { recordStat, kindToSource, SOURCE_OTHER } from '../src/stats.js'
@@ -450,5 +451,37 @@ describe('storeBlob — secret redaction choke point', () => {
     expect(ok).toBe(true)
     const loaded = loadBlob('bash_outputs', 'recover2') as { stdout: string }
     expect(loaded.stdout).toBe('[REDACTED:aws_access_key]')
+  })
+})
+
+// Provenance: HAND-DERIVED lengths and prefixes; the stem rule is the one in native/tg-hook/session_stems.json.
+describe('stored file for a long id', () => {
+  it('keeps two 80-character ids with an equal first 70 characters in two files', () => {
+    const a = 'z'.repeat(70) + 'AAAAAAAAAA'
+    const b = 'z'.repeat(70) + 'BBBBBBBBBB'
+    expect(storeBlob('bash_outputs', a, { v: 'first' })).toBe(true)
+    expect(storeBlob('bash_outputs', b, { v: 'second' })).toBe(true)
+    expect(blobPath('bash_outputs', a)).not.toBe(blobPath('bash_outputs', b))
+    expect(loadBlob('bash_outputs', a)).toEqual({ v: 'first' })
+    expect(loadBlob('bash_outputs', b)).toEqual({ v: 'second' })
+  })
+
+  it('keeps an id of 64 characters or fewer under its name, and refuses an empty id', () => {
+    expect(path.basename(blobPath('bash_outputs', 'x'.repeat(64)) as string)).toBe(`${'x'.repeat(64)}.json`)
+    expect(path.basename(blobPath('bash_outputs', 'abc123') as string)).toBe('abc123.json')
+    expect(blobPath('bash_outputs', '')).toBeNull()
+  })
+
+  it('follows the plain-id rows of the shared stem table, as sessionFileStem does', () => {
+    const table = (JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'tg-hook', 'session_stems.json'), 'utf8')) as { rows: { id: string; stem: string }[] }).rows
+    for (const row of table.filter((r) => !r.id.includes(':agent:') && r.id.length > 0)) expect(path.basename(blobPath('bash_outputs', row.id) as string, '.json')).toBe(row.stem)
+  })
+
+  it('does not hash a 64-character stem a second time and keeps a traversal id inside its folder', () => {
+    const stem = path.basename(blobPath('bash_outputs', 'k'.repeat(90)) as string, '.json')
+    expect(stem.length).toBe(64)
+    expect(path.basename(blobPath('bash_outputs', stem) as string, '.json')).toBe(stem)
+    const p = blobPath('bash_outputs', '../../../escape') as string
+    expect(path.relative(path.join(tmpHome, 'bash_outputs'), p).startsWith('..')).toBe(false)
   })
 })

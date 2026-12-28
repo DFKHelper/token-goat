@@ -6,14 +6,14 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { dataDir } from './constants.js'
-import { liveWriteMarks } from './db_write_marks.js'
+import { buildMustAvoidDefaultFolder, dataDir } from './constants.js'
+import { keepNewestHalf, liveWriteMarks } from './db_write_marks.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
-import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
+import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutHookDeadline, withoutOwnerToken } from './resident_process.js'
 import type { RetireReport } from './stray_residents.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
@@ -215,14 +215,14 @@ function logSize(logPath: string): number {
   return fs.statSync(logPath, { throwIfNoEntry: false })?.size ?? 0
 }
 
-/** Rotate to one marker line when `incomingBytes` more would pass the cap; the sweep passes none. */
+const ROTATED_LINE = / worker-errors\.log rotated \(exceeded /
+
+/** Keep the newest half of the log behind one marker line when `incomingBytes` more would pass the cap; the sweep passes none. */
 export function rotateWorkerErrorLog(logPath: string, incomingBytes = 0): void {
   if (logSize(logPath) + incomingBytes <= WORKER_ERROR_LOG_MAX_BYTES) return
   errorLogFolds.delete(logPath)
-  fs.writeFileSync(
-    logPath,
-    `${new Date().toISOString()} worker-errors.log rotated (exceeded ${WORKER_ERROR_LOG_MAX_BYTES} bytes)\n`,
-  )
+  const marker = `${new Date().toISOString()} worker-errors.log rotated (exceeded ${WORKER_ERROR_LOG_MAX_BYTES} bytes)\n`
+  keepNewestHalf(logPath, WORKER_ERROR_LOG_MAX_BYTES, marker, '', (l) => ROTATED_LINE.test(l))
 }
 
 /** Clip an entry to half the cap on a UTF-8 boundary, so a rotation leaves room for it. */
@@ -338,8 +338,12 @@ function knownRootsSweepStampPath(dir: string): string {
 
 /** When the last known-roots sweep ran, from the stamp on disk, so a daemon that ends after 30 idle minutes does not make the next one sweep again. 0 (never run) when the stamp is missing or unreadable, and when it names a time after `nowMs`: a clock moved back must not hold the sweep off until that time. */
 export function readKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): number {
+  return readStampMs(knownRootsSweepStampPath(dir), nowMs)
+}
+
+function readStampMs(stampPath: string, nowMs: number): number {
   try {
-    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(knownRootsSweepStampPath(dir)))
+    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(stampPath))
     const last = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)['lastMs'] : undefined
     return typeof last === 'number' && Number.isFinite(last) && last > 0 && last <= nowMs ? last : 0
   } catch {
@@ -349,11 +353,29 @@ export function readKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): 
 
 /** Record that a known-roots sweep ran at `nowMs`; best effort, since a stamp that is not saved only brings the sweep back sooner. */
 export function writeKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): void {
+  writeStampMs(knownRootsSweepStampPath(dir), nowMs)
+}
+
+function writeStampMs(stampPath: string, nowMs: number): void {
   try {
-    atomicWriteText(knownRootsSweepStampPath(dir), JSON.stringify({ lastMs: nowMs }))
+    atomicWriteText(stampPath, JSON.stringify({ lastMs: nowMs }))
   } catch {
     // Best effort, as above.
   }
+}
+
+function idleVacuumStampPath(dir: string): string {
+  return path.join(dir, 'queue', 'idle-vacuum.json')
+}
+
+/** When the worker's idle rewrite of global.db last finished or failed, from the stamp on disk, so a worker that restarts often does not rewrite after each start. 0 when the stamp is missing, unreadable or names a time after `nowMs`. */
+export function readIdleVacuumMs(dir: string, nowMs: number = Date.now()): number {
+  return readStampMs(idleVacuumStampPath(dir), nowMs)
+}
+
+/** Record the time of an idle rewrite that finished or failed; best effort, since a stamp that is not saved only brings the next try sooner. */
+export function writeIdleVacuumMs(dir: string, nowMs: number = Date.now()): void {
+  writeStampMs(idleVacuumStampPath(dir), nowMs)
 }
 
 /** What the queue knows about a file that was being indexed when a daemon died: how many dead daemons left it in flight for this content, whether it is now set aside, and how many drains skipped it. */
@@ -514,6 +536,8 @@ let startupWakeRequested = false
 export function ensureWorkerAlive(dir: string = dataDir()): void {
   // Test-isolation escape hatch: this is the one auto-heal path that fires as an incidental side effect of exercising unrelated code (any test that drives postEditHandler), not a deliberate "test worker spawning" call -- without this, every such test spawned a REAL detached daemon child process, relying only on that daemon's own data-dir-deleted self-check to eventually notice and exit rather than never spawning it in the first place. tests/setup/isolate-home.ts pins TOKEN_GOAT_NO_WORKER_SPAWN='1' for exactly this reason; a test that deliberately wants real spawning through this function (worker.test.ts's own ensureWorkerAlive suite) opts back out by setting the var itself, the same override pattern used for the harness/embeddings pins. Never gates startDetachedWorker itself -- the explicit `worker start` CLI command and dedicated daemon e2e tests call that directly and must still spawn for real.
   if (process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] === '1') return
+  // A build that may not raise the default index leaves the default folder's worker to the installed release; an explicit `worker start` is unchanged.
+  if (buildMustAvoidDefaultFolder(dir)) return
   try {
     if (readWorkerCooldown(dir) !== null) return
   } catch {
@@ -522,7 +546,9 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
   const markerPath = workerHealthCheckMarkerPath(dir)
   try {
     const stat = fs.statSync(markerPath)
-    if (Date.now() - stat.mtimeMs < WORKER_HEALTHCHECK_MIN_INTERVAL_MS) return
+    // A marker dated more than a second ahead of the clock (clock set back, restored backup) is expired, never fresh; a smaller lead is timestamp rounding.
+    const markerAge = Date.now() - stat.mtimeMs
+    if (markerAge >= -1000 && markerAge < WORKER_HEALTHCHECK_MIN_INTERVAL_MS) return
   } catch {
     // No marker yet: first check ever for this data dir, proceed.
   }
@@ -1075,7 +1101,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
       stdio: 'ignore',
       windowsHide: true,
       env: withResidentHeapCap({
-        ...withoutOwnerToken(withEnvProxyEnabled(process.env)),
+        ...withoutHookDeadline(withoutOwnerToken(withEnvProxyEnabled(process.env))),
         TG_WORKER_POLL_MS: String(pollIntervalMs),
         TG_WORKER_DATA_DIR: dir,
         TOKEN_GOAT_DATA_DIR: dir,

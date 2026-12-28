@@ -60,6 +60,22 @@ describe('workspace evidence cache', () => {
     expect(findVerifiedFileEvidence(path.join(testDataDir, 'other'), source, content)).toBeNull()
   })
 
+  // HAND-DERIVED: a session's own earlier read is text it no longer holds after a compaction, so only another session's entry counts as evidence for it; an entry stored with no key is offered to every session, as before.
+  it('does not offer a session its own entry, and offers an entry with no key to every session', () => {
+    const project = path.join(testDataDir, 'project')
+    const source = path.join(project, 'src', 'own.ts')
+    const content = 'export const own = 1\n'
+
+    recordEvidence({ projectRoot: project, source, representation: 'file', text: content, sessionKey: 'session-a' })
+    expect(findVerifiedFileEvidence(project, source, content, 'session-a')).toBeNull()
+    expect(findVerifiedFileEvidence(project, source, content, 'session-b')?.source).toBe(normalizePath(source))
+    expect(findVerifiedFileEvidence(project, source, content)?.source).toBe(normalizePath(source))
+
+    const unkeyed = path.join(project, 'src', 'unkeyed.ts')
+    recordEvidence({ projectRoot: project, source: unkeyed, representation: 'file', text: content })
+    expect(findVerifiedFileEvidence(project, unkeyed, content, 'session-a')?.source).toBe(normalizePath(unkeyed))
+  })
+
   it('redacts persisted text while retaining a hash of the original content for verification', () => {
     const project = path.join(testDataDir, 'project')
     const source = path.join(project, 'config.ts')

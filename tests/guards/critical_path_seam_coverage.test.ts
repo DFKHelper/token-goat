@@ -25,6 +25,9 @@ const DECISIONS: Record<string, Decision> = {
       marker: 'processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
+  'src/parser.ts::indexFileSync::around': {
+    coveredBy: { test: 'tests/worker_parse_before_lock.test.ts', marker: 'never decodes or parses while the index connection is in a transaction' },
+  },
   'src/worker.ts::processDirtyBatch::remove': {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies it on every production call',

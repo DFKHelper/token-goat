@@ -377,6 +377,8 @@ const SAFE_BARE: ReadonlyArray<{ key: string; reason: string }> = [
   ...['bash_runner.ts::recallId', 'tool_filters/helpers.ts::id'].map((key) => ({ key, reason: 'a bash-output id storeBashOutput minted from a hash, hex digits only' })),
   ...['tool_filters/helpers.ts::cut.from', 'tool_filters/helpers.ts::cut.to'].map((key) => ({ key, reason: 'a line number elidedLineRange computes from array lengths' })),
   ...['hooks_read.ts::unseen.start', 'hooks_read.ts::unseen.end'].map((key) => ({ key, reason: 'a line number truncatedUnseenRange computes from the merged line ranges and a finite line estimate, both numbers' })),
+  { key: 'read_structured_data.ts::guardTag', reason: 'the command name runJsonQuery or runYamlQuery passes to runQueryCommand as a string literal (json-query, yaml-query), never user text' },
+  { key: 'read_structured_data.ts::target', reason: 'the single character - for stdin, or the file path already wrapped by quotedArg on the line above' },
   ...['served_lines.ts::at', 'served_lines.ts::1', 'served_lines.ts::len'].map((key) => ({ key, reason: 'a line offset, the literal 1 and a line count servedRunNotice takes as numbers, in the --lines range of a bash-output recall' })),
   { key: 'answer_router.ts::ANSWER_DELEGATE_LIMIT', reason: 'a numeric constant' },
   { key: 'answer_router.ts::ANSWER_SEARCH_LIMIT', reason: 'a numeric constant' },

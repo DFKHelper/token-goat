@@ -4,9 +4,9 @@ import * as fs from 'node:fs'
 import * as net from 'node:net'
 import * as os from 'node:os'
 
-import { dataDir } from './constants.js'
+import { buildMustAvoidDefaultFolder, dataDir } from './constants.js'
 import { envBool, envInt } from './env.js'
-import { installIdArgs, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
+import { installIdArgs, withResidentHeapCap, withoutHookDeadline, withoutOwnerToken } from './resident_process.js'
 import {
   configStamp,
   encodeFrame,
@@ -68,7 +68,7 @@ export function responseTimeoutFor(request: ServerRequest): number {
 let leftPendingConnect = false
 
 /** One attempt against one slot. Resolves exactly once. With `race`, an attempt that loses the claim, or is cancelled before its challenge arrives, hangs up without dispatching and resolves `busy`. */
-function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs: number, dir?: string, race?: Race): Promise<Outcome> {
+function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs: number, dir?: string, race?: Race, elapsedClock?: () => number): Promise<Outcome> {
   return new Promise((resolve) => {
     const socket = net.connect(endpointFor(slot, dir))
     const nc = nonce()
@@ -118,7 +118,8 @@ function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs:
           ns = typeof msg['ns'] === 'string' ? msg['ns'] : ''
           // The server proves it holds the key before anything about the request leaves this process.
           if (ns === '' || msg['v'] !== PROTOCOL_VERSION || !macMatches(mac(key, 'S', nc, ns), msg['mac'])) return finish({ kind: 'refused' })
-          const body = JSON.stringify(request)
+          // The caller's elapsed time is read here, once the slot has answered, so the wait on a held slot before it is counted.
+          const body = JSON.stringify(elapsedClock !== undefined && request.kind === 'hook' ? { ...request, elapsedMs: elapsedClock() } : request)
           const frame = encodeFrame({ t: 'req', mac: mac(key, 'C', nc, ns, body), body })
           // The server hangs up on a frame this long before reading any of it, which after dispatch would read as a lost request and fail it open unrun.
           if (!frameFits(frame)) return finish({ kind: 'oversize' })
@@ -153,11 +154,13 @@ function startServer(slot: number): void {
   // A server that found itself turned off leaves a marker naming the config it read; editing the config, or waiting out the marker, lets the next call try again.
   const disabled = markerAgeMs('disabled') < DISABLED_MARKER_TTL_MS && readMarker('disabled') === configStamp()
   if (disabled || markerAgeMs(`spawn-${slot}`) < SPAWN_RETRY_MS || !fs.existsSync(launcher)) return
+  // A build that may not raise the default index (a worktree, a bundle copied out of its package) leaves the default folder to the installed release: no server of its own is started there.
+  if (buildMustAvoidDefaultFolder(dataDir())) return
   touchMarker(`spawn-${slot}`)
   // The server is started in the temp directory, where it moves itself anyway (runHookServer), never in the calling hook's directory: on Windows a working directory is an open handle, and until the server's own chdir runs it would hold a throwaway project directory undeletable.
   try {
     // owner: none, the server outlives this hook on purpose; dies when idle for 30 minutes (3 for an overflow slot), when its key file is deleted, or when its build is replaced (runHookServer).
-    const child = spawn(process.execPath, [launcher, 'hook-server', 'run', '--slot', String(slot), ...installIdArgs(dataDir()), '--data-dir', dataDir()], { cwd: os.tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: withResidentHeapCap({ ...withoutOwnerToken(process.env), TOKEN_GOAT_DATA_DIR: dataDir() }) })
+    const child = spawn(process.execPath, [launcher, 'hook-server', 'run', '--slot', String(slot), ...installIdArgs(dataDir()), '--data-dir', dataDir()], { cwd: os.tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: withResidentHeapCap({ ...withoutHookDeadline(withoutOwnerToken(process.env)), TOKEN_GOAT_DATA_DIR: dataDir() }) })
     // A spawn that fails for want of that directory (TEMP naming one since deleted) reports it as an 'error' event after this returns, which the catch below never sees and which, unheard, would crash the hook that asked.
     child.on('error', () => undefined)
     // owner: none, the server outlives this hook on purpose; dies when idle for 30 minutes (3 for an overflow slot), when its key file is deleted, or when its build is replaced.
@@ -173,7 +176,7 @@ export function serverEnabled(): boolean {
 }
 
 /** Send `request` to the first free server. `undefined` means nothing was dispatched and the caller should do the work itself; `'lost'` means a server took the request and then failed to answer. Slot 0 is asked first; a slot that has not answered within {@link HEDGE_MS} keeps being waited on while the next slot is asked beside it, and the first server to answer the handshake takes the request. A server in synchronous work answers the handshake the moment that work ends, so waiting on every held slot at once is a bounded wait for whichever frees first, and no slot is newly asked once {@link FIND_BUDGET_MS} has passed. A slot that answers busy or refuses moves the call on to the next slot at once, and an absent slot (no endpoint or nothing listening) settles the call at once with `undefined` and cancels the slots still waiting, starting that slot in the background first when `autostart` is set; a stale answer or an oversize request also settles at once with `undefined`. */
-export async function callServer(request: ServerRequest, opts: { autostart?: boolean; handshakeMs?: number; hedgeMs?: number } = {}): Promise<ServerReply | 'lost' | undefined> {
+export async function callServer(request: ServerRequest, opts: { autostart?: boolean; handshakeMs?: number; hedgeMs?: number; elapsedClock?: () => number } = {}): Promise<ServerReply | 'lost' | undefined> {
   if (!serverEnabled()) return undefined
   const autostart = opts.autostart !== false
   const key = readServerKey()
@@ -219,7 +222,7 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
       const slot = next++
       pending++
       // Each slot gets the whole handshake allowance from when it is asked, as it did when slots were asked one after another; asking the next slot at most {@link HEDGE_MS} later is what keeps the total inside the budget.
-      void attempt(slot, key, request, handshakeMs, undefined, race).then((outcome) => {
+      void attempt(slot, key, request, handshakeMs, undefined, race, opts.elapsedClock).then((outcome) => {
         pending--
         if (outcome.kind === 'served') return settle(outcome.reply)
         if (outcome.kind === 'lost') return settle('lost')
@@ -252,7 +255,7 @@ export async function relayViaServer(event: string, input: string | object, harn
       cwd: process.cwd(),
     }
     if (harnessWaitMs !== undefined) request.harnessWaitMs = harnessWaitMs
-    const reply = await callServer(request)
+    const reply = await callServer(request, { elapsedClock: () => performance.now() })
     if (reply === undefined) return undefined
     if (reply === 'lost' || !reply.ok || !('stdout' in reply)) return '{}'
     return reply.stdout

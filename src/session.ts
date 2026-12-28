@@ -95,6 +95,8 @@ export interface FileEntry {
   readonly lastReadAt: number
   /** Unix-ms timestamp of the most recent whole-file (unranged) read, or undefined if every read of this file so far carried an explicit offset/limit/view-range slice. A ranged read never means the model has seen the whole file, so the whole-file "unchanged since last read" denies must check this instead of `lastReadAt`, which a slice bumps too (see `wasFileFullyReadThisSession`). */
   readonly lastFullReadAt?: number
+  /** Unix-ms when {@link forgetFileReads} dropped this file's read marks. A merge ignores whole-read marks, read counts and bookings at or before it, so a saved copy older than the forget cannot bring them back. */
+  readonly readsForgottenAt?: number
   /** Number of whole-file (unranged) reads this session, as opposed to `readCount`, which also counts offset/limit/view-range slices. The count-based "you've re-read this whole file N times" denies must gate on this, not `readCount`: a file touched only via a handful of narrow slices has never actually been re-read in full and must not trip a deny meant for repeated whole-file reads. */
   readonly fullReadCount?: number
   /** Repeats of a cut-short whole Read served since its first delivery, for this version and epoch. */
@@ -132,12 +134,12 @@ export interface EpochBase {
   readonly fullReadCount: number
 }
 
-/** The merged wasTruncated flag: the side with the newer whole read decides it, and equal stamps keep either side's flag. */
-export function mergedWholeReadFlag(a: Pick<FileEntry, 'lastFullReadAt' | 'wasTruncated'>, b: Pick<FileEntry, 'lastFullReadAt' | 'wasTruncated'>): boolean {
+/** The merged wasTruncated flag: the side with the newer whole read decides it, and equal stamps keep either side's flag unless a side holds an explicit false (a clear). */
+export function mergedWholeReadFlag(a: Pick<FileEntry, 'lastFullReadAt' | 'wasTruncated' | 'wholeReadFolded'>, b: Pick<FileEntry, 'lastFullReadAt' | 'wasTruncated' | 'wholeReadFolded'>, mark: 'wasTruncated' | 'wholeReadFolded' = 'wasTruncated'): boolean {
   const aFullAt = a.lastFullReadAt ?? 0
   const bFullAt = b.lastFullReadAt ?? 0
-  if (aFullAt === bFullAt) return a.wasTruncated === true || b.wasTruncated === true
-  return (aFullAt > bFullAt ? a : b).wasTruncated === true
+  if (aFullAt === bFullAt) return a[mark] !== false && b[mark] !== false && (a[mark] === true || b[mark] === true)
+  return (aFullAt > bFullAt ? a : b)[mark] === true
 }
 
 // path -> entry. The key is the normalized absolute path so a file referenced via different relative strings collapses to one entry.
@@ -509,10 +511,15 @@ export function recordSymbolRead(filePath: string, symbol: string): void {
     })
     return
   }
+  // Only a file never read whole gets a fresh read time: for one that was, lastReadAt feeds the epoch read counts and the unchanged-file check, which a slice read must not move.
+  const lastReadAt = prev.readCount === 0 ? Date.now() : prev.lastReadAt
   const existing = prev.symbols_read ?? []
-  if (existing.includes(symbol)) return
+  if (existing.includes(symbol)) {
+    if (lastReadAt !== prev.lastReadAt) _files.set(key, { ...prev, lastReadAt })
+    return
+  }
   const symbols_read = [...existing, symbol].slice(-MAX_SYMBOLS_PER_FILE)
-  _files.set(key, { ...prev, symbols_read })
+  _files.set(key, { ...prev, symbols_read, lastReadAt })
 }
 
 /** Snapshot of each file's readCount exactly as it was at hydration time, before this process made any changes. session_store.ts's merge uses this to compute how many *new* reads this process actually contributed since its own load, rather than assuming the larger of the two counters reflects every read that ever happened -- two concurrent processes that both start from the same on-disk count and each record one genuine read must sum to two, not one. */
@@ -794,6 +801,8 @@ export function getSessionWebFetches(): ReadonlyMap<string, string> {
 
 /** Index a bash-output result: `commandHash` -> `outputId`. `sizeBytes` is accepted to match the spec'd signature; the size itself lives with the full entry in the bash-output cache, so it is not stored here. */
 export function recordBashOutput(commandHash: string, outputId: string, _sizeBytes: number): void {
+  // A command run again moves to the end: the resume packet and the subagent briefing take the last entries as the recent ones, and Map.set keeps an existing key's old position.
+  _bashOutputs.delete(commandHash)
   _bashOutputs.set(commandHash, outputId)
 }
 
@@ -1125,6 +1134,27 @@ export function resetFileLineRanges(filePath: string): void {
     _files.set(entryKey, rest)
   }
   _fileLineRangesReset.add(key)
+}
+
+/** Forget everything this session booked as shown of `filePath` by Reads and commands, so the Read a refused Edit asks for is not refused as already served: Claude Code counts only its own Read tool toward read-before-edit, and a token-goat command, `cat` or `sed` that showed the lines left them on record. Drops the line ranges, the range lock, the served-output ids and the read counts (persisted through the take-back counters, as {@link unrecordFailedRead} does); keeps the edit flags, surgical-read symbols and heading hint. */
+export function forgetFileReads(filePath: string): void {
+  const normalized = normalizePath(filePath)
+  resetFileLineRanges(normalized)
+  _fileServedOutputs.delete(foldPath(normalized))
+  const key = resolveFilesKey(normalized)
+  const current = _files.get(key)
+  if (current === undefined) return
+  const { lastFullReadAt: _full, wasTruncated: _truncated, truncatedRepeats: _repeats, wholeReadFolded: _folded, openBooking: _open, earlierBookings: _earlier, ...rest } = current
+  _files.set(key, {
+    ...rest,
+    readsForgottenAt: Date.now(),
+    readCount: 0,
+    ...(current.fullReadCount !== undefined ? { fullReadCount: 0 } : {}),
+    failedTakebacks: {
+      reads: (current.failedTakebacks?.reads ?? 0) + current.readCount,
+      fullReads: (current.failedTakebacks?.fullReads ?? 0) + (current.fullReadCount ?? 0),
+    },
+  })
 }
 
 /** Cap on retained served-output ids per file. Deliberately small: every id retained here is a blob the containment check may have to read from disk before it can decide, so this is a bound on that read fan-out and not just on memory. Newest ids are kept, since a later body is the more likely container of the next read of the same file. */

@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 
-import { detectHarness } from './bridges/registry.js'
+import { hasClaudeCodeEnvSignal } from './bridges/registry.js'
 import { ENV_KEYS } from './constants.js'
 import { envBool } from './env.js'
 import { answeringMcpToolCall } from './mcp_client_text.js'
@@ -144,21 +144,21 @@ function isRequest(message: JsonRpcMessage): message is JsonRpcRequest {
   return 'method' in message && 'id' in message && message.id !== undefined && message.id !== null
 }
 
-/** True when the peer or the process environment names a hooks-capable harness, so hooks answer and the MCP tools stay off. `TOKEN_GOAT_MCP_WITH_HOOKS=1` is the one opt-out: it keeps the tools on for a user who wants MCP beside hooks, and the test suite sets it by default. */
+/** The exact client names (lower case, spaces as hyphens) of the hosts that run our hooks: Claude Code, and Copilot CLI (`github-copilot-developer`; `github-copilot-cli` is the spelling of its own product name). */
+const HOOKS_HOST_CLIENT_NAMES = new Set(['claude-code', 'github-copilot-developer', 'github-copilot-cli'])
+
+/** Editors that run no hooks of ours; one that inherits Claude Code or Copilot variables from the shell it was started in is still not that host. */
+const HOOKLESS_EDITOR_CLIENT_NAME = /\b(zed|vscode|visual studio|jetbrains|intellij)\b/i
+
+/** True when the peer names a hooks-capable host, so hooks answer and the MCP tools stay off. A known hookless editor always keeps the tools, whatever environment it inherited. Only for a client that is neither does the environment decide: an explicit harness override, `COPILOT_HOME`, or a variable Claude Code itself sets ({@link hasClaudeCodeEnvSignal}), never a bare `ANTHROPIC_API_KEY`. `TOKEN_GOAT_MCP_WITH_HOOKS=1` is the one opt-out: it keeps the tools on for a user who wants MCP beside hooks, and the test suite sets it by default. */
 function hooksDisableMcpTools(clientInfo: unknown): boolean {
   if (envBool(ENV_KEYS.MCP_WITH_HOOKS, false)) return false
   const nameValue = (clientInfo as Record<string, unknown> | undefined)?.['name']
-  const clientName = typeof nameValue === 'string' ? nameValue.toLowerCase() : ''
-  const harness = detectHarness()
-  return (
-    harness === 'copilot_cli' ||
-    harness === 'claudecode' ||
-    clientName.includes('copilot') ||
-    clientName.includes('claude') ||
-    process.env['COPILOT_HOME'] !== undefined ||
-    process.env['CLAUDE_CODE_SESSION_ID'] !== undefined ||
-    process.env['TERM_PROGRAM'] === 'claude-code'
-  )
+  const clientName = typeof nameValue === 'string' ? nameValue.trim().toLowerCase().replace(/\s+/g, '-') : ''
+  if (HOOKS_HOST_CLIENT_NAMES.has(clientName)) return true
+  if (HOOKLESS_EDITOR_CLIENT_NAME.test(clientName.replace(/-/g, ' '))) return false
+  const override = (process.env[ENV_KEYS.HARNESS_OVERRIDE] ?? '').toLowerCase().trim()
+  return override === 'claudecode' || override === 'copilot_cli' || process.env['COPILOT_HOME'] !== undefined || hasClaudeCodeEnvSignal()
 }
 
 /** A tools-only MCP server. Handlers are registered up front and never change, so there is no `notifications/tools/list_changed` and the `tools` capability declares no `listChanged`. */

@@ -153,7 +153,7 @@ function stampSessionStartOwedFiles(payload, dropClaim) {
     const rooted = override !== '' && require('node:path').isAbsolute(override) &&
       (process.platform !== 'win32' || !['', '/', String.fromCharCode(92)].includes(require('node:path').parse(override).root))
     const home = rooted ? override : require('node:path').join(require('node:os').homedir(), '.token-goat')
-    const stem = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+    const stem = raw.length <= 64 ? raw.replace(/[^a-zA-Z0-9_-]/g, '_') : raw.slice(0, 51).replace(/[^a-zA-Z0-9_-]/g, '_') + '_' + require('node:crypto').createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 12)
     if (stem === '') return
     // The claim goes, and the settle file is rewritten as a begun stamp: only a begun, unsettled start is owed.
     if (dropClaim) {
@@ -431,6 +431,14 @@ function superviseWindowsSessionStart({ args, env, payload, deadline }) {
         } else if (process.env.TOKEN_GOAT_NO_WORKER_SPAWN !== '1') {
           const workerEnv = Object.assign({}, process.env)
           delete workerEnv.TG_SESSION_START_DEFER_WORKER
+          delete workerEnv.TOKEN_GOAT_HOOK_DEADLINE_AT
+          // The same memory limit as resident_process.ts::withResidentHeapCap, in the environment only, so the command line stays the one worker stop and doctor recognise.
+          if (!/--max-old-space-size/i.test(String(workerEnv.NODE_OPTIONS || ''))) {
+            workerEnv.TG_SYNTHETIC_HEAP_CAP = '1'
+            if (workerEnv.NODE_OPTIONS !== undefined) workerEnv.TG_ORIG_NODE_OPTIONS = workerEnv.NODE_OPTIONS
+            else delete workerEnv.TG_ORIG_NODE_OPTIONS
+            workerEnv.NODE_OPTIONS = (String(workerEnv.NODE_OPTIONS || '') + ' --max-old-space-size=640').trim()
+          }
           try {
             // No --install-id here: a sweep treats it as unconfirmed; it ends as the daemon does.
             const worker = spawn(process.execPath, [args[0], '--worker-daemon', '--claim-worker'], {

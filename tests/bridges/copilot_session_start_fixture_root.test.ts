@@ -20,8 +20,8 @@ describe('the startup-worker fixture parent', () => {
 
   it('keeps the worker heartbeat of a fixture within the depth the sweep searches', () => {
     const runRoot = process.env['TG_TEST_INDEXABLE_ROOT'] as string
-    // The data dir the fixture hands the worker: <root>/home/dfk-helper/token-goat (tests/bridges/copilot_session_start_worker.test.ts), whose queue/ holds the heartbeat the sweep reads.
-    const dataDir = join(startupWorkerFixtureParent(), 'tg-session-tree-abc123', 'home', 'dfk-helper', 'token-goat')
+    // The data dir the fixture hands the worker: <root>/home/tg-data (tests/bridges/copilot_session_start_worker.test.ts), whose queue/ holds the heartbeat the sweep reads.
+    const dataDir = join(startupWorkerFixtureParent(), 'tg-session-tree-abc123', 'home', 'tg-data')
     expect(relative(runRoot, dataDir).split(sep).length).toBeLessThanOrEqual(DAEMON_SEARCH_DEPTH)
   })
 

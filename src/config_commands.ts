@@ -15,10 +15,10 @@ import { redactSecrets } from './secret_redact.js'
 import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
 import { findFilesUnderBlockedRoot, findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
-import { listBlobs } from './disk_cache.js'
+import { collectNewestBlobs } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
-import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun } from './util.js'
+import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource, safeSlice } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { configPath } from './constants.js'
 import { RETIRED_CONFIG_KEYS } from './config_defaults.js'
@@ -742,7 +742,11 @@ export function cmdCompactDoc(opts: {
       throw new CliError(`compact-doc: could not read or compact ${echoedValue(resolved)}`)
     }
     // Secrets are masked before the cut: a cut inside a key block would otherwise keep its start and lose the end the mask pairs with.
-    body = buildExtractiveCompact(redactSecrets(sourceBytes.toString('utf-8')).text, sentences)
+    body = buildExtractiveCompact(redactSecrets(decodeSource(sourceBytes)).text, sentences)
+    // The extractive pass keeps only what sits under a heading, so a document without one would be stored as an empty compact.
+    if (!/^#{1,6}\s/m.test(body)) {
+      throw new CliError(`compact-doc: ${echoedValue(resolved)} has no headings, so there is nothing to compact; nothing was written`)
+    }
     writeCompact(compactPath, resolved, body, undefined, sourceBytes)
     rebuilt = true
   } else {
@@ -837,8 +841,10 @@ export async function cmdFetchImage(opts: { url: string; out?: string; json?: bo
   if (meta === null || meta.format === 'svg') {
     throw new CliError('fetch-image: the reply was not an image; nothing was written')
   }
-  // Default extension (when --out wasn't given) comes from the response content-type rather than a hardcoded `.bin`, so e.g. a JPEG response lands under `.jpg` even before any shrink.
-  const outPath = opts.out ?? path.join(os.tmpdir(), `tg-fetch-${Date.now()}${extensionForContentType(fetched.contentType)}`)
+  // Default extension (when --out wasn't given) comes from the response content-type rather than a hardcoded `.bin`, so e.g. a JPEG response lands under `.jpg` even before any shrink. A reply typed octet-stream, or not typed at all, says nothing about the format, so the name then comes from the bytes.
+  const typedExt = extensionForContentType(fetched.contentType)
+  const defaultName = `tg-fetch-${Date.now()}${typedExt}`
+  const outPath = opts.out ?? (typedExt === '.bin' && meta.format !== null ? withExtension(path.join(os.tmpdir(), defaultName), meta.format) : path.join(os.tmpdir(), defaultName))
   const originalBytes = buf.length
   let shrunkBytes: number
   let outData: Buffer
@@ -891,38 +897,34 @@ export function cmdHistory(opts: { limit?: string; json?: boolean }): void {
     }
   }
 
-  const bashItems = listBlobs(BASH_OUTPUT_SUBDIR)
-    .filter((b) => !isMcpWriteMarker(b.value))
-    .map(({ id, mtime, value }) => {
-      if (typeof value !== 'object' || value === null) return null
-      const v = value as Record<string, unknown>
-      return {
-        type: 'bash' as const,
-        id,
-        storedAt: typeof v['storedAt'] === 'number' ? v['storedAt'] : mtime,
-        summary: typeof v['command'] === 'string' ? v['command'] : '',
-      }
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
-
-  const webItems = listBlobs(WEB_OUTPUT_SUBDIR)
-    .map(({ id, mtime, value }) => {
-      if (typeof value !== 'object' || value === null) return null
-      const v = value as Record<string, unknown>
-      return {
-        type: 'web' as const,
-        id,
-        storedAt: mtime,
-        summary: typeof v['url'] === 'string' ? v['url'] : '',
-      }
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
+  // Each folder is walked newest file first and stops one row past the limit, so the newest `limit` rows overall are found without parsing every stored file. A command-hash pointer (no command) is skipped, not shown as a blank row.
+  const bashItems = collectNewestBlobs(BASH_OUTPUT_SUBDIR, limit + 1, ({ id, mtime, value }) => {
+    if (isMcpWriteMarker(value) || typeof value !== 'object') return null
+    const v = value as Record<string, unknown>
+    if (typeof v['command'] !== 'string') return null
+    return {
+      type: 'bash' as const,
+      id,
+      storedAt: typeof v['storedAt'] === 'number' ? v['storedAt'] : mtime,
+      summary: v['command'],
+    }
+  })
+  const webItems = collectNewestBlobs(WEB_OUTPUT_SUBDIR, limit + 1, ({ id, mtime, value }) => {
+    if (typeof value !== 'object') return null
+    const v = value as Record<string, unknown>
+    return {
+      type: 'web' as const,
+      id,
+      storedAt: mtime,
+      summary: typeof v['url'] === 'string' ? v['url'] : '',
+    }
+  })
 
   const allItems = [...bashItems, ...webItems].sort((a, b) => b.storedAt - a.storedAt)
   const items = allItems.slice(0, limit)
-  // The --json payload is a bare array, so there is no in-band field to carry a truncation flag without breaking consumers; stderr is the only channel available. Emitted before the --json branch below so both output modes disclose, not just the human-readable one.
+  // The --json payload is a bare array, so there is no in-band field to carry a truncation flag without breaking consumers; stderr is the only channel available. Emitted before the --json branch below so both output modes disclose, not just the human-readable one. No total is known, since the walk stops early.
   if (items.length < allItems.length) {
-    process.stderr.write(`Showing ${items.length} of ${allItems.length} entries (raise --limit to see the rest).\n`)
+    process.stderr.write(`Showing ${items.length} entries; more are cached (raise --limit to see the rest).\n`)
   }
 
   if (opts.json === true) {
@@ -936,7 +938,7 @@ export function cmdHistory(opts: { limit?: string; json?: boolean }): void {
   const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.length))
   emit(`${pad('type', 5)}  ${pad('id', 18)}  summary`)
   for (const item of items) {
-    const preview = item.summary.length > 80 ? item.summary.slice(0, 77) + '...' : item.summary
+    const preview = item.summary.length > 80 ? safeSlice(item.summary, 77) + '...' : item.summary
     emit(`${pad(item.type, 5)}  ${pad(displaySafeText(item.id), 18)}  ${displaySafeText(preview)}`)
   }
 }

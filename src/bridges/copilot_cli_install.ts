@@ -14,7 +14,7 @@ import {
 import { removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
 import { readUserConfigFile } from '../util_config.js'
-import { directHookGate, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'
+import { directHookGate, installEntryPath, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { directExecEntriesInText, verifiedInstall } from '../hook_selftest.js'
@@ -193,7 +193,7 @@ function copilotHookFieldsFor(
 
 /** The gate for one event: the native client, else Node and its shim; undefined when a word is unsafe. */
 function copilotDirectGateFor(scriptPath: string, event: CopilotCliHookEvent, opts: { sync?: boolean }): { exec: string; args: string[] } | undefined {
-  const entryPath = process.argv[1]
+  const entryPath = installEntryPath()
   const bin = nativeHookBinary(entryPath, opts)
   const native = bin === undefined ? undefined : nativeHookExecParts(bin, 'copilot_cli', scriptPath, event, entryPath)
   if (native !== undefined) return directHookGate(native.command, native.args, 'program')
@@ -204,7 +204,7 @@ function copilotDirectGateFor(scriptPath: string, event: CopilotCliHookEvent, op
 
 /** The guarded shell pair for one event, with the native client when it is wired, else the Node form. */
 function copilotShellPairFor(scriptPath: string, event: CopilotCliHookEvent, opts: { sync?: boolean }): { bash: string; powershell: string } {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   const sh = nativeHookCommandLine('sh', bin, 'copilot_cli', scriptPath, event)
   const ps = nativeHookCommandLine('powershell', bin, 'copilot_cli', scriptPath, event)
   if (sh !== undefined && ps !== undefined) return { bash: sh, powershell: ps }
@@ -328,7 +328,7 @@ export function installCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
     { directExecEntriesInText: (raw) => directExecEntriesInText(raw, owners) },
   ))
   // Refresh once the shim is kept: pointer copies reach only existing shims, and a rolled-back shim must not be named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
