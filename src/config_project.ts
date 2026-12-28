@@ -215,8 +215,7 @@ export function resolveConfigProjectRoot(): string {
   if (_projectRootOverride !== null) return _projectRootOverride
   const cwd = process.cwd()
   if (_projectRootCache !== null && _projectRootCache.cwd === cwd) return _projectRootCache.root
-  const project = findProject(cwd)
-  const root = project !== null ? project.root : cwd
+  const root = configProjectRootFor(cwd)
   _projectRootCache = { cwd, root }
   return root
 }

@@ -9,7 +9,7 @@ import type { HookEvent } from './hook_registry.js'
 import { getFilePath, getFilePaths, getToolInput, getToolName } from './hooks_common.js'
 import { indexMatchesDisk } from './index_freshness.js'
 import { countSymbols, queryRefs, querySymbols } from './index_reader.js'
-import { displaySafePath, toDisplayPath } from './paths.js'
+import { displaySafePath, normalizePath, toDisplayPath } from './paths.js'
 import { findProject } from './project.js'
 import { dropDeniedRows } from './read_deny.js'
 import { markHintShown, wasHintShown } from './session.js'
@@ -182,7 +182,16 @@ export function editCallersHint(event: HookEvent): string | null {
   const edits = editsOf(event)
   if (edits.length === 0) return null
   const fileText = readKnownText(filePath)
-  const rootDir = fileText === '' ? undefined : findProject(dirname(filePath))?.root
+  // Callers are counted across the repository, as `refs --callers` does: the nearest ancestor holding a `.git` file or folder (a linked worktree has a file), found by stat with no git process.
+  let repoDir: string | undefined
+  for (let dir = dirname(filePath), parent = dirname(dir); fileText !== ''; dir = parent, parent = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) {
+      repoDir = normalizePath(dir)
+      break
+    }
+    if (parent === dir) break
+  }
+  const rootDir = fileText === '' ? undefined : (repoDir ?? findProject(dirname(filePath))?.root)
   if (rootDir === undefined || !indexMatchesDisk(filePath)) return null
   const changed = changedLines(fileText, edits, MAX_LINES_CHECKED).slice(0, MAX_LINES_CHECKED)
   if (changed.length === 0) return null
