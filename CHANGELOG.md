@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `exports` now prints the kind and line span of the row that is the export, so a method `start` no longer stands in for `export function start()` (with overloads, the first exported one is shown); a name found only in the file's text, such as one in `export { start }`, still takes the first row of that name.
+- `exports` on a `.tsx` or `.jsx` file now reads `<` straight after a letter, digit, `_` or `$` (`Array<string>`) as a type argument list, so the comment after it is a comment again: an export named in it is no longer listed and a lone backtick in it no longer hides the exports after it; a tag after an operator, a parenthesis or a space is still JSX, and a closing tag is one wherever it sits.
 - `symbol NAME` now refreshes the files of the rows it prints, so another project's files that sort first no longer use up the 25-file refresh limit and leave this project's old body printed as current; `locate` likewise refreshes the files of the matching rows, and keeps refreshing the scanned files when nothing matched.
 - `locate` with `--file` or `file::name` now refuses a file outside this project when `indexing.cross_project_symbols` is `false`, as `exports` does; a file inside the project, and any file while the setting is `true`, is answered as before.
 - `html-query` now masks a credential held in an attribute by the attribute's name, as `xml-query` does, in `--json` output and with `--attr` or `selector@attr`, while an ordinary attribute such as `class`, `href` or `id` prints as before; with `--json` it now exits 1 when nothing matches, as the text form does, and still prints the empty result.

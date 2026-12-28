@@ -652,17 +652,20 @@ export function runExports(opts: ImportsExportsOptions): number {
   healStaleIndex(specPath)
   const symbols = querySymbols({ filePath: specPath, limit: -1 })
   warnIfFilesStale([specPath], 'exports')
-  const kindOf = (name: string): string => symbols.find((s: SymbolEntry) => s.name === name)?.kind ?? 'export'
-  const locOf = (name: string): { lineStart: number; lineEnd: number } | null => {
-    const s = symbols.find((sym: SymbolEntry) => sym.name === name)
-    return s === undefined ? null : { lineStart: s.lineStart, lineEnd: s.lineEnd }
-  }
-
+  // The row that passed the export test stands for its name; a namesake the file also holds (a method `start` beside `export function start()`) is only the fallback for a name found in the text alone.
+  const exportedRow = new Map<string, SymbolEntry>()
   const names: string[] = []
   for (const s of symbols) {
     if (/^(?:export|pub\b|public\b)/.test(s.body.trimStart()) && !names.includes(s.name)) {
       names.push(s.name)
+      exportedRow.set(s.name, s)
     }
+  }
+  const rowOf = (name: string): SymbolEntry | undefined => exportedRow.get(name) ?? symbols.find((s: SymbolEntry) => s.name === name)
+  const kindOf = (name: string): string => rowOf(name)?.kind ?? 'export'
+  const locOf = (name: string): { lineStart: number; lineEnd: number } | null => {
+    const s = rowOf(name)
+    return s === undefined ? null : { lineStart: s.lineStart, lineEnd: s.lineEnd }
   }
   const ext = path.extname(opts.file).toLowerCase()
   const text = readFileText(diskPath)

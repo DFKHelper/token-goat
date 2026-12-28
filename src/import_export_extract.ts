@@ -113,10 +113,10 @@ function skipLiteral(text: string, i: number, lastSig: number): number {
   return i
 }
 
-/** True when the character at `i` sits in JSX text: after the `>` of a tag on the same line, with no `<`, `{`, `}`, `(`, `)`, `=` or `;` between. */
+/** True when the character at `i` sits in JSX text: after the `>` of a tag on the same line, with no `<`, `{`, `}`, `(`, `)`, `=` or `;` between. An opening tag that follows a letter, digit, `_` or `$` is a type argument list (`Array<string>`), not a tag; a closing tag is one wherever it sits. */
 function inJsxText(text: string, i: number): boolean {
   const prefix = text.slice(text.lastIndexOf('\n', i - 1) + 1, i)
-  return /(?:<\/?[A-Za-z][^<>]*|<)>[^<>{}()=;]*$/.test(prefix)
+  return /(?:(?<![\w$])<[A-Za-z][^<>]*|<\/[A-Za-z][^<>]*|(?<![\w$])<)>[^<>{}()=;]*$/.test(prefix)
 }
 
 /** `text` with every comment and the inside of every string, template and regular expression literal replaced by spaces (newlines and offsets kept), so a name written in one is never read as code. */
