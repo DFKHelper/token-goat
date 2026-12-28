@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `stats` now credits a file as avoided once per session: a later `read`, `section`, `outline` or other call on the same file in the same session books its event and no bytes (it booked the whole file again each time, about 4.6 times too much on one measured day); the session is the one `CLAUDE_CODE_SESSION_ID` or `COPILOT_AGENT_SESSION_ID` names, a subagent shares its session's credit, a call with no session named still books its own, rows stored earlier are not rewritten, and `stats --methodology` says so.
+- A recall hint before a command that still runs (a monitoring command, `curl`, `gh api`, a scoped `git status`, a repeated build) now books its event and no bytes, where it booked the full cached size as saved.
+
 - `token-goat waste` no longer counts a call twice: Claude Code repeats assistant messages in `api-request-blob` transcript lines, which are now skipped, and a tool-use id is counted once whatever line it arrives on, so totals, top calls, repeated commands and "read once, never touched again" are no longer doubled or emptied; `audit` already counted by message and tool-use id and is unchanged.
 - `token-goat waste` now counts what the model wrote for each call (a Write or Edit body, a command) as well as the result, so a large Write shows in the totals, and the report says what is counted.
 - `budget`, `tokens` and `pack` no longer read an image as text: `budget` and `tokens` price an image at the visual tokens `image-meta` gives (one PNG showed as 459,521 tokens), `pack` leaves an image out of the bundle and names it with that count, and another binary file (a known binary extension, or a NUL byte in its first 8 KB) is skipped and named in both; a PDF or a document format is not on that list and is still read as before.

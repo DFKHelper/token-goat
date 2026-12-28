@@ -113,7 +113,7 @@ wrong escalates rather than acting.
 
 | id | scope | reason |
 |---|---|---|
-| DL-01 | Six `bash_compress:recall` advisory-hint credits | advisory by design |
+| DL-01 | Six `bash_compress:recall` advisory-hint credits | RESOLVED: the command still runs after the hint, so each of the six books its event and no bytes |
 | DL-02 | `MavenFilter.compress` subcommand routing, and its failure branch reordering earlier errors after the tail | low traffic |
 | DL-03 | `_compressKubectlDescribe` `Conditions:` branch | rarely load-bearing |
 | DL-04 | `SnykFilter` uncollapsed `Info:` line and global `treeLines` budget | acceptable |

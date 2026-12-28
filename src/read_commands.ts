@@ -23,7 +23,9 @@ import { LARGE_SYMBOL_LINE_THRESHOLD } from './hints/file_type_handler.js'
 import { getDb, isReadOnlyDb } from './db.js'
 import { fileIsAbsent, fingerprintFile } from './fingerprint.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
-import { decodeSource, runGit, PER_FILE_COUNTERFACTUAL_CEILING, foldCaseForContainment, countNoun, requirePositiveStrictInt } from './util.js'
+import { decodeSource, runGit, PER_FILE_COUNTERFACTUAL_CEILING, foldCaseForContainment, countNoun, requirePositiveStrictInt, withFileLock, atomicWriteText } from './util.js'
+import { ensureSessionDirectory, sessionSidecarPath } from './session_store.js'
+import { createHash } from 'node:crypto'
 import { renderContextWindow, renderSingleFileHits } from './util_context.js'
 import { emit, emitErr } from './emit.js'
 import { FIND_SCAN_LIMIT } from './query_limits.js'
@@ -577,19 +579,82 @@ export function guardJsonRows<T>(items: readonly T[]): JsonRowCapResult<T> {
 /** Sum of on-disk byte sizes for a set of file paths, deduplicated so a command that matched several symbols/refs/hits in the same file only counts that file's size once. Used as the "full source" side of a stat's bytes-saved calculation. Best-effort: a path that no longer exists on disk (stale index entry) or can't be stat'd contributes 0 rather than throwing -- stat recording must never turn a successful read into a hard error. */
 export function sumFileSizes(filePaths: Iterable<string>): number {
   let total = 0
+  const sized: Array<[string, number]> = []
   for (const fp of new Set(filePaths)) {
     try {
-      total += Math.min(fs.statSync(fp).size, PER_FILE_COUNTERFACTUAL_CEILING)
+      const size = Math.min(fs.statSync(fp).size, PER_FILE_COUNTERFACTUAL_CEILING)
+      total += size
+      sized.push([fp, size])
     } catch {
       // Stale index entry pointing at a deleted/moved file — contributes nothing.
     }
   }
+  lastSized = { total, files: sized }
   return total
+}
+
+/** The files the latest sumFileSizes call sized, held for the recordReadStat call that follows it. */
+let lastSized: { total: number; files: Array<[string, number]> } | null = null
+const READ_CREDITS_SUFFIX = '.read-credits'
+// limit: one session remembers the newest 4096 credited files; revisit-when: a session reads more distinct files than that and a file already credited is credited again.
+const MAX_READ_CREDITS = 4096
+
+/** The session a CLI process runs under, from the variables the hosts set for it. Null when no host names one, and a call then keeps its own credit. */
+function readCreditSessionId(): string | null {
+  for (const name of ['CLAUDE_CODE_SESSION_ID', 'COPILOT_AGENT_SESSION_ID']) {
+    const value = process.env[name]
+    if (value !== undefined && value.trim() !== '') return value.trim()
+  }
+  return null
+}
+
+function readCreditKey(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return createHash('sha256').update(process.platform === 'win32' ? resolved.toLowerCase() : resolved).digest('hex').slice(0, 16)
+}
+
+/** The bytes a read command may credit as avoided once files already credited in this session are left out, or null when the session or the files are unknown and the caller keeps its own total. The files come from the sumFileSizes call whose total is `fullSourceBytes`. A file is credited by the first call that names it in a session; a later call books its event and no bytes. Fail-soft: a sidecar that cannot be read or written leaves the caller's total in place. */
+function uncreditedSourceBytes(fullSourceBytes: number): number | null {
+  const sized = lastSized
+  lastSized = null
+  if (sized === null || sized.total !== fullSourceBytes || sized.files.length === 0) return null
+  const sessionId = readCreditSessionId()
+  if (sessionId === null) return null
+  const filePath = sessionSidecarPath(sessionId, READ_CREDITS_SUFFIX)
+  const lockPath = sessionSidecarPath(sessionId, `${READ_CREDITS_SUFFIX}.lock`)
+  if (filePath === null || lockPath === null) return null
+  try {
+    ensureSessionDirectory(sessionId)
+    return withFileLock(lockPath, () => {
+      let credited: string[] = []
+      try {
+        const parsed: unknown = JSON.parse(readFileText(filePath) ?? '[]')
+        if (Array.isArray(parsed)) credited = parsed.filter((v): v is string => typeof v === 'string')
+      } catch {
+        credited = []
+      }
+      const seen = new Set(credited)
+      let bytes = 0
+      for (const [fp, size] of sized.files) {
+        const key = readCreditKey(fp)
+        if (seen.has(key)) continue
+        seen.add(key)
+        credited.push(key)
+        bytes += size
+      }
+      atomicWriteText(filePath, JSON.stringify(credited.slice(-MAX_READ_CREDITS)))
+      return bytes
+    }) ?? null
+  } catch {
+    return null
+  }
 }
 
 /** The "full source" side for a search-shaped result: the largest one of the matched files, each capped like sumFileSizes, rather than their sum. A `symbol NAME` or `semantic` result lists matches across files the caller never named, and the alternative it replaces is a search followed by a read of the file wanted, not a read of every file that matched: summing them credited one `symbol main` lookup 1.92M tokens on a real ledger, the same overstatement `refs` was corrected for. One file is the lower bound the result can prove; a caller who names several files (`read a::x,b::y`) still gets sumFileSizes, since each named file is a read the call replaced. */
 export function largestFileSize(filePaths: Iterable<string>): number {
   let largest = 0
+  // A search-shaped result names no file, so a sizing held for an earlier call must not be taken for it.
+  lastSized = null
   for (const fp of new Set(filePaths)) {
     try {
       largest = Math.max(largest, Math.min(fs.statSync(fp).size, PER_FILE_COUNTERFACTUAL_CEILING))
@@ -603,7 +668,9 @@ export function largestFileSize(filePaths: Iterable<string>): number {
 /** Records a surgical-read stat event: bytes saved is the full on-disk source size minus the emitted slice, floored at 1 (mirrors image_shrink.ts's recordStat call and the retired Python read_commands.py's `max(1, saved // 3 + 1)` -- this repo drops the //3 constant-token fudge factor in favor of the same bytes/4 approximation image_shrink already uses, for consistency across every recordStat call site). Fail-soft via recordStat itself: never blocks or fails a read on a stats-recording error. */
 export function recordReadStat(kind: string, fullSourceBytes: number, emittedText: string, detail?: string): void {
   const emittedBytes = Buffer.byteLength(emittedText, 'utf8')
-  const bytesSaved = Math.max(1, fullSourceBytes - emittedBytes)
+  const uncredited = uncreditedSourceBytes(fullSourceBytes)
+  // A file already credited in this session books its event and no bytes.
+  const bytesSaved = uncredited === 0 ? 0 : Math.max(1, (uncredited ?? fullSourceBytes) - emittedBytes)
   recordStat(kind, bytesSaved, savedTokensFromBytes(bytesSaved), undefined, detail)
 }
 
