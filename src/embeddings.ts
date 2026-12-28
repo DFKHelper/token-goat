@@ -522,7 +522,7 @@ export function insertChunkVector(
 }
 
 /** Outcome of an embedding attempt, so callers can distinguish a real embed (or a legitimately empty file) from a skip forced by absent optional deps (the inference runtime or the sqlite-vec `chunk_vectors` table). The caller (parser.ts::indexFileEmbeddings) stamps a bare `embed_sha` for `'embedded'` but an `unavailable:`-prefixed marker for `'unavailable'`, so a file skipped only because deps were missing is re-embedded once the deps are installed instead of masquerading as permanently fresh. See {@link embeddingsDepsAvailable}. */
-// 'stale' means the file was reindexed to a different sha while this embed ran, so nothing was written and the caller must not stamp
+// 'stale' means nothing was written and the caller must not stamp: the file was reindexed to a different sha while this embed ran, or another build owns the stamps and cut the database's chunks differently
 export type EmbedOutcome = 'embedded' | 'unavailable' | 'stale'
 
 export async function upsertChunks(
@@ -572,8 +572,8 @@ export async function upsertChunks(
       const current = db.prepare(`SELECT sha FROM files WHERE ${pathEqClause('path')}`).pluck().get(foldPath(filePath)) as string | null | undefined
       if (current !== expectedSha) return 'stale'
     }
-    // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index.
-    reconcileEmbeddingProvenance(db)
+    // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index. A build that does not own the stamps writes nothing when only the chunking differs, so embed_sha stays empty for the build that does; 'stale' is the outcome that leaves the file unstamped.
+    if (reconcileEmbeddingProvenance(db).chunkingIsAnotherBuilds) return 'stale'
     // Delete the file's prior chunks/vectors inside the same transaction as the inserts below, so a failed insert rolls back the delete too instead of leaving the file's embeddings deleted-but-not-replaced.
     deleteFileEmbeddings(db, filePath)
 
@@ -718,16 +718,16 @@ export function ensureEmbeddingProvenance(db: SqliteDatabase, modelName: string 
 }
 
 /** The read-and-reset behind {@link ensureEmbeddingProvenance}, without its per-connection memo, so an upsert can re-read the stamp under its own write lock. */
-function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): void {
+function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): { chunkingIsAnotherBuilds: boolean } {
   const current = embeddingProvenance(modelName)
   const stored = db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get() as
     | string
     | undefined
-  if (stored === current) return
+  if (stored === current) return { chunkingIsAnotherBuilds: false }
 
   const keepVectors = stored !== undefined && vectorSpaceOf(stored) === vectorSpaceOf(current)
-  // A chunking-only difference recorded by a newer build is that build's to keep: re-marking its files stale from here made two builds on one database take turns re-embedding everything. See stamp_authority.ts.
-  if (keepVectors && !holdsStampAuthority(db)) return
+  // A chunking-only difference recorded by a newer build is that build's to keep: re-marking its files stale from here made two builds on one database take turns re-embedding everything. See stamp_authority.ts. The caller of an embed must then write no vectors either: they would be cut at this build's boundaries and stamped as current by the build that cleared them.
+  if (keepVectors && !holdsStampAuthority(db)) return { chunkingIsAnotherBuilds: true }
   // The reset and the stamp commit together or not at all: a failure between them (SQLITE_BUSY past busy_timeout is the ordinary one, with the worker, the hooks and the CLI all writing this database) would otherwise discard vectors under a stamp that still names the old stack. The helpers' own transactions nest inside this one as savepoints.
   const cleared = db
     .transaction(() => {
@@ -745,4 +745,5 @@ function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DE
         'Run `token-goat index` to rebuild them.',
     )
   }
+  return { chunkingIsAnotherBuilds: false }
 }
