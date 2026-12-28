@@ -300,7 +300,6 @@ function restoreCdata(text: string, payloads: string[], prefix: string): string 
   return text.replace(new RegExp(`${prefix}(\\d+)___`, 'g'), (match, index: string) => payloads[Number(index)] ?? match)
 }
 
-/** Cuts every `<script ...>...</script>` and `<style ...>...</style>` out of `text`. An opening with no `>` after it ends the search, and a kind with no end tag after one opening has none after a later one. */
 /** Drops the spaces and tabs before each newline; `/[ \t]+\n/` rescans a long space run once per start in it when no newline follows. */
 function trimLineEnds(text: string): string {
   const parts = text.split('\n')
@@ -313,6 +312,7 @@ function trimLineEnds(text: string): string {
   return parts.join('\n')
 }
 
+/** Cuts every `<script ...>...</script>` and `<style ...>...</style>` out of `text`. An opening with no `>` after it ends the search, and a kind with no end tag after one opening has none after a later one. */
 function stripScriptStyle(text: string): string {
   const open = /<(script|style)\b/gi
   const closers: Record<string, RegExp> = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi }
