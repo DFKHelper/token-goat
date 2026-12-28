@@ -114,6 +114,7 @@ function nativeHooksModeFromEnv(raw: string | undefined): NativeHooksMode | unde
 /** Keys whose environment variable is not spelled like the value it sets, with the reading that turns one into the other. resolveConfigKeyLayer asks here before its type-based coercion, which would compare the raw `0` against `off` and call a working variable unusable. */
 const ENV_VALUE_COERCERS: Readonly<Record<string, (raw: string) => unknown>> = {
   'hooks.native': nativeHooksModeFromEnv,
+  'image_shrink.ocr_lang': (raw) => { const spelled = validatedOcrLang(raw, ''); return spelled === '' ? undefined : spelled },
 }
 
 function validatedOcrLang(raw: unknown, def: string): string {
@@ -403,7 +404,8 @@ function rawValueEquals(a: unknown, b: unknown): boolean {
 
 /** Why `rawValue` could not be used as-is, stated from the field's own declared constraints where it has them, or `null` when nothing in this module can justify a specific cause. Never guesses. */
 function rejectionReason(key: string, rawValue: unknown, effectiveValue: unknown, cfg: Record<string, unknown>): string | null {
-  if (typeof rawValue === 'number') {
+  // A number for a key that holds something else (an on/off key, a list, text) is ignored by the loader, so it falls through to the kind check below.
+  if (typeof rawValue === 'number' && (effectiveValue === undefined || typeof effectiveValue === 'number')) {
     const bounds = ownGet(NUMERIC_FIELD_BOUNDS, key)
     if (bounds !== undefined) {
       if (rawValue < bounds.min || rawValue > bounds.max) return `outside the allowed range ${bounds.min}-${bounds.max}`
@@ -470,7 +472,7 @@ export function resolveConfigKeyLayer(key: string, effectiveValue: unknown, cfg:
     if (rawValueEquals(rawValue, effectiveValue)) return { layer: 'global' }
     return { layer: 'project-invalid', path: projectInfo.path, rawValue, effectiveValue, reason: 'a security setting, which only the global config or the environment may set' }
   }
-  if (rawValueEquals(rawValue, effectiveValue)) return { layer: 'project', path: projectInfo.path }
+  if (rawValueEquals(key === 'image_shrink.ocr_lang' && typeof rawValue === 'string' ? validatedOcrLang(rawValue, rawValue) : rawValue, effectiveValue)) return { layer: 'project', path: projectInfo.path }
   return { layer: 'project-invalid', path: projectInfo.path, rawValue, effectiveValue, reason: rejectionReason(key, rawValue, effectiveValue, cfg) }
 }
 

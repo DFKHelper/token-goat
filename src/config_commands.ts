@@ -21,6 +21,7 @@ import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource, safeSlice } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { configPath } from './constants.js'
+import { PROJECT_LOCKED_SECTIONS, PROJECT_LOCKED_KEYS } from './config_project.js'
 import { RETIRED_CONFIG_KEYS } from './config_defaults.js'
 import { performHttpFetch } from './webfetch.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -433,6 +434,11 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
       // The loader decides what a key holds: a value it would not keep as set (a fraction for a whole-number key, a value its table-array parser drops) is refused here, not saved and changed at load.
       const loaded = walkGet(buildPersistedConfig(cfg) as unknown as Record<string, unknown>, parts)
       if (!loaded.found || !isDeepStrictEqual(loaded.value, coercedValue)) {
+        // Text the loader only respells (`fra,spa` read as `fra+spa`) is saved in the loader's spelling; the enum check above already refused text it would replace by the default.
+        if (typeof coercedValue === 'string' && loaded.found && typeof loaded.value === 'string') {
+          ref.parent[ref.leaf] = loaded.value
+          return { changed: true, result: loaded.value }
+        }
         const loadsAs = loaded.found ? displaySafeJson(loaded.value, 0) : 'nothing'
         throw new Error(`config set: ${key} = ${displaySafeJson(coercedValue, 0)} is not kept as set (the loader reads it as ${loadsAs}); rejected`)
       }
@@ -444,11 +450,14 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
     const effectiveCfg = loadConfig() as unknown as Record<string, unknown>
     const setEffective = walkGet(effectiveCfg, parts)
     const setState = resolveConfigKeyLayer(key, setEffective.found ? setEffective.value : undefined, effectiveCfg, getProjectConfigInfo())
+    const lockedKey = PROJECT_LOCKED_SECTIONS.includes(parts[0] ?? '') || PROJECT_LOCKED_KEYS.includes(key)
     const shadowed = setEffective.found && setEffective.value !== coerced
     if (shadowed && setState.layer === 'env') {
       emitErr(`config set: warning: ${key} was saved to config.toml, but ${setState.envVar} is currently set and overrides it at runtime — unset ${setState.envVar} for this change to take effect`)
     } else if (shadowed && setState.layer === 'env-invalid') {
       emitErr(`config set: warning: ${key} was saved to config.toml, but ${setState.envVar} is currently set to ${displaySafeJson(setState.rawValue, 0)}${setState.reason !== null ? ` (${displaySafeText(setState.reason)})` : ''} and still overrides it at runtime, taking effect as ${displaySafeJson(setState.effectiveValue, 0)} — unset ${setState.envVar} for this change to take effect`)
+    } else if (lockedKey) {
+      // loadConfig drops a locked key from a project file before merging, so the file overrides nothing and a warning that it does would be false.
     } else if (setState.layer === 'project') {
       emitErr(`config set: warning: ${key} was saved to config.toml, but ${displaySafeText(setState.path)} also sets it and overrides it in this project — remove it there for this change to take effect here`)
     } else if (setState.layer === 'project-invalid') {

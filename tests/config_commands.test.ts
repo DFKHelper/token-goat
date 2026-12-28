@@ -661,6 +661,23 @@ describe('cmdConfig set', () => {
     })
   })
 
+  // HAND-DERIVED: mcp.confine_reads_to_project_root is in a locked section (PROJECT_LOCKED_SECTIONS, config_project.ts), so loadConfig drops it from a project file before merging and the file cannot override what was just saved.
+  it('does not claim a project .token-goat.toml overrides a locked key it just saved', () => {
+    inProjectDir('[mcp]\nconfine_reads_to_project_root = false\n', () => {
+      cmdConfig({ action: 'set', key: 'mcp.confine_reads_to_project_root', value: 'true' })
+      expect(capturedErr()).toBe('')
+      invalidateConfigCache()
+      expect(loadConfig().mcp.confine_reads_to_project_root).toBe(true)
+    })
+  })
+
+  it('config validate accepts "fra,spa" written in a project .token-goat.toml', () => {
+    inProjectDir('[image_shrink]\nocr_lang = "fra,spa"\n', () => {
+      cmdConfig({ action: 'validate', json: true })
+      expect((JSON.parse(captured()) as { findings: unknown[] }).findings).toEqual([])
+    })
+  })
+
   it('still warns about a genuinely set env var, naming it', () => {
     process.env['TOKEN_GOAT_MIN_FILE_LINES_FOR_HINT'] = '42'
     try {
@@ -1598,6 +1615,104 @@ describe('project exclude and prune leave an unparsed config.toml as it is', () 
     const out = captured()
     expect(out).toContain(`kept: ${away}`)
     expect(out).toContain('config set worker.blocked_roots')
+  })
+})
+
+// HAND-DERIVED: the loader reads image_shrink.ocr_lang by splitting on + , ; and blanks, lower-casing each part and joining with + (config.ts validatedOcrLang), so each spelling below is computed from that rule, not read off the command's output.
+describe('config set and validate judge a value the way the loader reads it', () => {
+  afterEach(() => { process.exitCode = undefined })
+
+  it.each([
+    ['fra,spa', 'fra+spa'],
+    ['fra;spa', 'fra+spa'],
+    ['fra spa', 'fra+spa'],
+    ['FRA, Spa', 'fra+spa'],
+    ['  fra  ', 'fra'],
+    ['fra+spa', 'fra+spa'],
+  ])('config set image_shrink.ocr_lang %j saves the loader spelling %j', (given, kept) => {
+    cmdConfig({ action: 'set', key: 'image_shrink.ocr_lang', value: given })
+    expect(captured()).toContain(`image_shrink.ocr_lang = "${kept}"`)
+    invalidateConfigCache()
+    expect(loadPersistedConfig().image_shrink.ocr_lang).toBe(kept)
+    expect(loadConfig().image_shrink.ocr_lang).toBe(kept)
+  })
+
+  it('config set still refuses an ocr_lang no language is in', () => {
+    expect(() => cmdConfig({ action: 'set', key: 'image_shrink.ocr_lang', value: 'zz,qq' })).toThrow(/not valid/)
+  })
+
+  it.each([['1e3', 1000], ['7.0', 7], [' 7 ', 7], ['0x10', 16]])('config set hints.min_file_lines_for_hint %j keeps the whole number %j', (given, kept) => {
+    cmdConfig({ action: 'set', key: 'hints.min_file_lines_for_hint', value: given })
+    invalidateConfigCache()
+    expect(loadConfig().hints.min_file_lines_for_hint).toBe(kept)
+  })
+
+  it('config set still refuses a fraction for a whole-number key', () => {
+    expect(() => cmdConfig({ action: 'set', key: 'hints.min_file_lines_for_hint', value: '7.5' })).toThrow(/not kept as set/)
+  })
+
+  it('config validate accepts the environment spelling "fra,spa" and exits 0', () => {
+    process.env['TOKEN_GOAT_OCR_LANG'] = 'fra,spa'
+    try {
+      invalidateConfigCache()
+      cmdConfig({ action: 'validate', json: true })
+      const parsed = JSON.parse(captured()) as { findings: unknown[]; ok: boolean }
+      expect(parsed.findings).toEqual([])
+      expect(process.exitCode ?? 0).toBe(0)
+    } finally {
+      delete process.env['TOKEN_GOAT_OCR_LANG']
+      invalidateConfigCache()
+    }
+  })
+
+  it('config validate still reports an environment ocr_lang no language is in', () => {
+    process.env['TOKEN_GOAT_OCR_LANG'] = 'zz,qq'
+    try {
+      invalidateConfigCache()
+      cmdConfig({ action: 'validate', json: true })
+      const parsed = JSON.parse(captured()) as { findings: Array<{ kind: string; key: string }> }
+      expect(parsed.findings.map((f) => `${f.kind}:${f.key}`)).toEqual(['env_value_ignored:image_shrink.ocr_lang'])
+      expect(process.exitCode).toBe(1)
+    } finally {
+      delete process.env['TOKEN_GOAT_OCR_LANG']
+      invalidateConfigCache()
+    }
+  })
+
+  it('config validate accepts "fra,spa" written in config.toml', () => {
+    fs.writeFileSync(_testConfigPath, '[image_shrink]\nocr_lang = "fra,spa"\n', 'utf8')
+    invalidateConfigCache()
+    cmdConfig({ action: 'validate', json: true })
+    expect((JSON.parse(captured()) as { findings: unknown[] }).findings).toEqual([])
+  })
+
+  // The loader keeps only a value of the key's own kind and falls back to the default for any other, so each pair below runs as the default while the file says otherwise.
+  it.each([
+    ['a number for an on/off key', 'compact_assist', 'enabled = 1', 'compact_assist.enabled', 'expected a boolean, got a number'],
+    ['a number for a list', 'worker', 'blocked_roots = 5', 'worker.blocked_roots', 'expected a list, got a number'],
+    ['a number for text', 'worker', 'priority = 5', 'worker.priority', 'expected a string, got a number'],
+    ['text for a list', 'worker', 'blocked_roots = "C:/private"', 'worker.blocked_roots', 'expected a list, got a string'],
+    ['a list for text', 'screenshot', 'chrome_path = ["a"]', 'screenshot.chrome_path', 'expected a string, got a list'],
+    ['text for a number', 'hints', 'min_file_lines_for_hint = "7"', 'hints.min_file_lines_for_hint', 'expected a number, got a string'],
+    ['on/off for a number', 'hints', 'min_file_lines_for_hint = true', 'hints.min_file_lines_for_hint', 'expected a number, got a boolean'],
+    ['text for an on/off key', 'compact_assist', 'enabled = "yes"', 'compact_assist.enabled', 'expected a boolean, got a string'],
+  ])('config validate reports %s and exits 1', (_name, section, line, key, why) => {
+    fs.writeFileSync(_testConfigPath, `[${section}]\n${line}\n`, 'utf8')
+    invalidateConfigCache()
+    cmdConfig({ action: 'validate', json: true })
+    const parsed = JSON.parse(captured()) as { findings: Array<{ kind: string; key: string; suggestion?: string }>; ok: boolean }
+    const f = parsed.findings.find((x) => x.key === key)
+    expect(f?.kind).toBe('value_ignored')
+    expect(f?.suggestion).toContain(why)
+    expect(parsed.ok).toBe(false)
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('config validate stays clean for a number written for a number key', () => {
+    fs.writeFileSync(_testConfigPath, '[hints]\nmin_file_lines_for_hint = 7\n', 'utf8')
+    invalidateConfigCache()
+    cmdConfig({ action: 'validate', json: true })
+    expect((JSON.parse(captured()) as { findings: unknown[] }).findings).toEqual([])
   })
 })
 
