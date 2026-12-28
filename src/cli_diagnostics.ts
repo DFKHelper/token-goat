@@ -8,7 +8,8 @@ import { displaySafeJson, displaySafePath, displaySafeText } from './paths.js'
 import { runScreenshot } from './read_commands.js'
 import { runCoverageReportGaps } from './read_inspect.js'
 import { runConflicts } from './read_git.js'
-import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText } from './pack.js'
+import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText, type BudgetResult } from './pack.js'
+import { countNoun } from './util.js'
 import { loadConfig } from './config.js'
 import {
   extractFailures,
@@ -178,12 +179,55 @@ export function cmdPack(
   }
 }
 
+/** Measures `files` for `tokens` and `budget`: a file under `root` is measured as before, a readable regular file elsewhere is measured with its own folder as the root (named by its full path), and every path that cannot be measured is listed in `skipped` with the reason, here and on stderr. Read rules, the size ceiling and the symlink check still apply per file. `pack` does not use this: it stays confined to the project. */
+function measureFiles(root: string, files: string[]): BudgetResult {
+  const merged: BudgetResult = { entries: [], skipped: [], total_lines: 0, total_tokens: 0 }
+  const rootResolved = path.resolve(root)
+  const inside = new Set<string>()
+  const outside = new Set<string>()
+  for (const file of files) {
+    const p = path.resolve(file)
+    let isFile = false
+    try {
+      isFile = fs.statSync(p).isFile()
+    } catch {
+      // absent or unreadable: named in skipped below
+    }
+    const rel = path.relative(rootResolved, p)
+    if (!isFile) merged.skipped.push(`${p.replace(/\\/g, '/')} (not found or not a regular file)`)
+    else if (rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) inside.add(p)
+    else outside.add(p)
+  }
+  const parts: BudgetResult[] = []
+  if (inside.size > 0 || outside.size === 0) parts.push(estimateBudget(root, [...inside]))
+  for (const p of outside) {
+    const display = p.replace(/\\/g, '/')
+    const base = path.basename(p)
+    const one = estimateBudget(path.dirname(p), [p])
+    // The file's own folder is the root, so its rows name it by basename; the full path says where it is.
+    parts.push({
+      ...one,
+      entries: one.entries.map((e) => ({ ...e, rel_path: display })),
+      skipped: one.skipped.map((s) => (s.startsWith(base) ? display + s.slice(base.length) : s)),
+    })
+  }
+  for (const part of parts) {
+    for (const e of part.entries) merged.entries.push(e)
+    for (const s of part.skipped) merged.skipped.push(s)
+    merged.total_lines += part.total_lines
+    merged.total_tokens += part.total_tokens
+  }
+  merged.entries.sort((a, b) => b.tokens - a.tokens)
+  if (merged.skipped.length > 0) err(`[tg] ${countNoun(merged.skipped.length, 'file')} skipped: ${displaySafeText(merged.skipped.join('; '))}`)
+  return merged
+}
+
 export function cmdTokens(
   patterns: string[] | undefined,
   opts: { tree?: boolean; top?: string; asc?: boolean; json?: boolean },
 ): void {
   const root = process.cwd()
-  const result = estimateBudget(root, expandGlobs(root, patterns ?? []))
+  const result = measureFiles(root, expandGlobs(root, patterns ?? []))
   let entries = [...result.entries]
   if (opts.asc === true) entries.reverse()
   const eligibleCount = entries.length
@@ -191,7 +235,7 @@ export function cmdTokens(
   const truncated = entries.length < eligibleCount
   if (opts.json === true) {
     // `total_tokens`/`total_lines` have always described the whole matched set, not the rows in `entries`. That is fine on a complete result and actively misleading on a capped one: three entries printed beside a total spanning hundreds of files reads as three files that sum to it. The added fields say which of the two the reader is looking at.
-    out(displaySafeJson({ entries, truncated, totalCount: eligibleCount, total_tokens: result.total_tokens, total_lines: result.total_lines }))
+    out(displaySafeJson({ entries, ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}), truncated, totalCount: eligibleCount, total_tokens: result.total_tokens, total_lines: result.total_lines }))
     return
   }
   if (opts.tree === true) {
@@ -237,7 +281,7 @@ export function cmdBudget(
   opts: { context?: string; json?: boolean },
 ): void {
   const root = process.cwd()
-  const result = estimateBudget(root, expandGlobs(root, patterns))
+  const result = measureFiles(root, expandGlobs(root, patterns))
   if (opts.json === true) {
     out(displaySafeJson(result))
   } else {

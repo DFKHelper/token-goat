@@ -1366,10 +1366,13 @@ export function runGrep(opts: GrepOptions): number {
     }
   }
 
+  // A path that is missing or not a regular file is reported and the others are still searched, so one bad name does not discard the matches of the rest; the exit code is 1 at the end.
+  let badPaths = 0
   for (const searchPath of searchPaths) {
     if (!pathExists(searchPath)) {
       emitErr(formatCommandError(`Path not found: ${echoedValue(searchPath)}`))
-      return 1
+      badPaths++
+      continue
     }
 
     const stat = fs.statSync(searchPath)
@@ -1399,7 +1402,7 @@ export function runGrep(opts: GrepOptions): number {
       searchFile(searchPath)
     } else {
       emitErr(formatCommandError(`Not a regular file: ${echoedValue(searchPath)}`))
-      return 1
+      badPaths++
     }
   }
 
@@ -1460,7 +1463,7 @@ export function runGrep(opts: GrepOptions): number {
     // Same {items, truncated, totalCount} envelope guardJsonRows uses for symbol/refs/skeleton/ outline's --json mode -- a bare truncated array here would silently hand a JSON consumer fewer hits than actually matched with no way to tell "capped by --max-lines" apart from "there just weren't more".
     const payload: JsonRowCapResult<GrepHit> = { items: renderedHits, truncated: totalHits > maxLines, totalCount: totalHits }
     emit(redactReadJson(payload))
-    return 0
+    return badPaths > 0 ? 1 : 0
   }
 
   for (const hit of renderedHits) {
@@ -1482,5 +1485,5 @@ export function runGrep(opts: GrepOptions): number {
     emitErr(`  token-goat outline <file> / token-goat skeleton <file>`)
   }
 
-  return 0
+  return badPaths > 0 ? 1 : 0
 }
