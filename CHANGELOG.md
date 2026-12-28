@@ -355,6 +355,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `extract_entities.py` now reads a JSON, JSONL, CSV, Markdown, text or text-based `.xls` file that starts with a byte order mark (as Windows PowerShell 5.1 writes) the same as one without it; before, a marked JSON file gave no entities and the first entity of the other kinds was lost; a mark anywhere but the start of the file is read as before.
 - `npm run deps:refresh` now reads the package list of a Dependabot pull request only from outside its `<details>` blocks, so a table row or `Updates` line quoted in a release note is no longer taken for a proposed package (before, it could replace the real list); the existing refusals stay: a name that is not an npm package name, a missing list, and an `Updates` count that does not match are still refused.
 - The recall hint, the history and config lists, the write-guard placeholder message, the subagent briefing, the bash hints, the doctor process lines, the stats table and the fetch URL notes no longer split an emoji where they cut long text, so none ends in half of one.
 - The native hook no longer takes a lock file when a call is served and there is no hook-broken notice to clear; a notice that is there is still cleared. When every route timed out, a write or shell call still gets the safe answer and is never told the hook is busy.

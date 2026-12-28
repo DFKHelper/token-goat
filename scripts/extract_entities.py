@@ -123,7 +123,7 @@ def _load_xls(path: Path) -> List[DocumentChunk]:
         except Exception:
             pass
     # Many web-exported .xls files are actually HTML table dumps
-    content = path.read_text(encoding="utf-8", errors="replace")
+    content = path.read_text(encoding="utf-8-sig", errors="replace")
     if "<table" in content.lower():
         rows = re.findall(r"<tr[^>]*>(.*?)</tr>", content, re.DOTALL | re.IGNORECASE)
         rows_txt = []
