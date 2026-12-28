@@ -4,8 +4,8 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { fingerprintContent } from './fingerprint.js'
-import { decodeSource, ensureDirSync, foldPath, normalizePath, atomicWriteBytes, sanitizeIdForFilename } from './util.js'
-import { tokenGoatHome } from './disk_cache.js'
+import { decodeSource, ensureDirSync, foldPath, normalizePath, atomicWriteBytes } from './util.js'
+import { sanitizeId, tokenGoatHome } from './disk_cache.js'
 import { hasPreciseSecret } from './secret_redact.js'
 
 export const MAX_SNAPSHOTS_PER_SESSION = 150
@@ -24,7 +24,7 @@ const VALID_KINDS = new Set([KIND_READ, KIND_PREDICTIVE])
 
 function sessionDir(sessionId: string): string | null {
   if (!sessionId) return null
-  const safe = sanitizeIdForFilename(sessionId, 64, 'anon')
+  const safe = sanitizeId(sessionId, 'anon')
   const base = path.join(tokenGoatHome(), 'session_snapshots')
   const candidate = path.join(base, safe)
 

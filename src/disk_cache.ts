@@ -1,5 +1,6 @@
 /** Cross-process disk persistence for id-keyed content caches. token-goat hooks run as a fresh `token-goat hook <event>` process per tool call, so any state kept only in module-level Maps dies when the process exits. This module backs the bash-output and web-output content caches with small JSON blobs on disk, keyed by a content id, so a value stored by one hook process is readable by a later, separate process and by the session-less CLI (`token-goat bash-output <id>` / `web-output <id>`). The storage root mirrors {@link file://./snapshots.ts} (`~/.token-goat/...`), resolved lazily per call so tests can redirect it. Every operation is fail-soft: a disk error never throws into a hook. Blobs are content-addressed, so two processes that store the same id write identical bytes — concurrent writers cannot corrupt each other. `storeBlob()` also runs every value through {@link file://./secret_redact.ts}'s `redactSerializedJson()` before it touches disk, so a credential accidentally echoed into cached tool output never gets persisted in plaintext. */
 
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -17,9 +18,10 @@ export const DEFAULT_MAX_AGE_MS = 24 * 3600 * 1000
 /** Root for token-goat cross-process state, mirroring `snapshots.ts`. Defined in `constants.ts` and re-exported here, where every existing caller imports it from: `ensureDirSync` has to harden whichever root a path falls under, and `constants.ts` is the one module both it and this one can import without a cycle. */
 export { tokenGoatHome }
 
-/** Sanitize a content id to a filesystem-safe stem (ids are already hex; this is defense in depth, never trust the key). Empty result means "unusable id". */
-function sanitizeId(id: string): string {
-  return sanitizeIdForFilename(id, 64)
+/** Name stem for an id, shared by this cache and the snapshot folders (snapshots.ts); session_store.ts's sessionFileStem spells the same rule inline, because a function reached from the hook path would raise the pinned count in tests/guards/pre_handler_fs_touches_are_gated.test.ts, and tests/session_file_stem.test.ts and tests/snapshots.test.ts hold the three to one table: up to 64 UTF-16 units keep their sanitized spelling, a longer id keeps 51, an underscore and 12 hex digits of the SHA-256 of the whole id, so two long ids with an equal beginning stay apart (table: native/tg-hook/session_stems.json). A 64-unit stem passes through unchanged, so it is never hashed twice. Empty result means "unusable id"; `fallback` is as in {@link sanitizeIdForFilename}. */
+export function sanitizeId(id: string, fallback?: string): string {
+  if (id.length <= 64) return sanitizeIdForFilename(id, 64, fallback)
+  return `${sanitizeIdForFilename(id, 51)}_${createHash('sha256').update(id, 'utf8').digest('hex').slice(0, 12)}`
 }
 
 function blobDir(subdir: string): string {

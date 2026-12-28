@@ -3,6 +3,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { store, load, load_kind, cleanup_session, snapshot_path } from '../src/snapshots.js'
+import { ROOT } from './helpers/bundle.js'
 
 let TMP: string
 
@@ -286,5 +287,40 @@ describe('concurrent writes (regression: fixed .tmp filename collision)', () => 
       if (prevHome === undefined) delete process.env.TOKEN_GOAT_HOME
       else process.env.TOKEN_GOAT_HOME = prevHome
     }
+  })
+})
+
+// Provenance: HAND-DERIVED lengths and prefixes; the plain-id rows of native/tg-hook/session_stems.json are the shared table for the stem rule.
+describe('snapshot folder for a long session id', () => {
+  const dirOf = (id: string): string => path.basename(path.dirname(snapshot_path(id, '/f.ts') as string))
+
+  it('gives two 80-character ids with an equal first 70 characters two folders', () => {
+    const a = 'z'.repeat(70) + 'AAAAAAAAAA'
+    const b = 'z'.repeat(70) + 'BBBBBBBBBB'
+    expect(dirOf(a)).not.toBe(dirOf(b))
+    expect(dirOf(a).length).toBeLessThanOrEqual(64)
+  })
+
+  it('keeps an id of 64 characters or fewer under its present name', () => {
+    expect(dirOf('x'.repeat(64))).toBe('x'.repeat(64))
+    expect(dirOf('a b/c:d.e')).toBe('a_b_c_d_e')
+  })
+
+  it('does not hash a name that is already a 64-character stem a second time', () => {
+    const stem = dirOf('k'.repeat(90))
+    expect(stem.length).toBe(64)
+    expect(dirOf(stem)).toBe(stem)
+  })
+
+  it('follows the plain-id rows of the shared stem table', () => {
+    const table = (JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'tg-hook', 'session_stems.json'), 'utf8')) as { rows: { id: string; stem: string }[] }).rows
+    for (const row of table.filter((r) => !r.id.includes(':agent:') && r.id.length > 0)) expect(dirOf(row.id)).toBe(row.stem)
+  })
+
+  it('still refuses an empty id and keeps a traversal id inside its folder', () => {
+    expect(snapshot_path('', '/f.ts')).toBeNull()
+    const p = snapshot_path('../../../escape', '/f.ts') as string
+    const base = path.join(process.env.TOKEN_GOAT_HOME as string, 'session_snapshots')
+    expect(path.relative(base, p).startsWith('..')).toBe(false)
   })
 })
