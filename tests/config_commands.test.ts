@@ -1701,6 +1701,22 @@ describe('cmdCompactDoc', () => {
     expect(out.toLowerCase()).not.toContain('usage')
   })
 
+  // HAND-DERIVED: a document with no heading line has nothing the extractive pass keeps, so it must not be stored as an empty compact.
+  it('refuses a document without headings, stores nothing and names the reason', () => {
+    const md = path.join(tmpHome, 'plain.md')
+    fs.writeFileSync(md, 'Just a paragraph.\nAnd another line.\n', 'utf8')
+    expect(() => cmdCompactDoc({ filePath: md })).toThrow(/no headings/)
+    expect(fs.existsSync(compactPathFor(md))).toBe(false)
+    expect(captured()).toBe('')
+  })
+
+  it('still builds a compact for a document that has a heading', () => {
+    const md = path.join(tmpHome, 'headed.md')
+    fs.writeFileSync(md, 'Intro line.\n\n# Title\nBody line.\n', 'utf8')
+    cmdCompactDoc({ filePath: md })
+    expect(fs.existsSync(compactPathFor(md))).toBe(true)
+  })
+
   it('--json wraps the compact', () => {
     const md = path.join(tmpHome, 'j.md')
     fs.writeFileSync(md, '# Doc\n\nIntro text.\n\n<!-- COMPACT_END -->\n\nBody text here.\n', 'utf8')
@@ -1923,6 +1939,24 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
     await cmdFetchImage({ url: 'http://example.test/photo.jpg', json: true })
     const parsed = JSON.parse(captured()) as { out: string }
     expect(parsed.out.endsWith('.jpg')).toBe(true)
+    expect(fs.existsSync(parsed.out)).toBe(true)
+  })
+
+  // HAND-DERIVED: a server that labels an image application/octet-stream, or sends no type at all, says nothing about the format, so the name comes from the bytes.
+  it.each([
+    ['application/octet-stream', { 'content-type': 'application/octet-stream' }],
+    ['no content-type', {}],
+  ])('names the default file from the bytes when the reply says %s', async (_label, headers) => {
+    performHttpFetchMock.mockImplementationOnce(async () => ({
+      status: 200,
+      statusText: 'OK',
+      headers,
+      body: makeSolidColorPng(2, 2, 10, 20, 30),
+    }))
+    shrinkImageMock.mockResolvedValueOnce(null)
+    await cmdFetchImage({ url: 'http://example.test/blob', json: true })
+    const parsed = JSON.parse(captured()) as { out: string }
+    expect(parsed.out.endsWith('.png')).toBe(true)
     expect(fs.existsSync(parsed.out)).toBe(true)
   })
 

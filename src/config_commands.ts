@@ -743,6 +743,10 @@ export function cmdCompactDoc(opts: {
     }
     // Secrets are masked before the cut: a cut inside a key block would otherwise keep its start and lose the end the mask pairs with.
     body = buildExtractiveCompact(redactSecrets(decodeSource(sourceBytes)).text, sentences)
+    // The extractive pass keeps only what sits under a heading, so a document without one would be stored as an empty compact.
+    if (!/^#{1,6}\s/m.test(body)) {
+      throw new CliError(`compact-doc: ${echoedValue(resolved)} has no headings, so there is nothing to compact; nothing was written`)
+    }
     writeCompact(compactPath, resolved, body, undefined, sourceBytes)
     rebuilt = true
   } else {
@@ -837,8 +841,10 @@ export async function cmdFetchImage(opts: { url: string; out?: string; json?: bo
   if (meta === null || meta.format === 'svg') {
     throw new CliError('fetch-image: the reply was not an image; nothing was written')
   }
-  // Default extension (when --out wasn't given) comes from the response content-type rather than a hardcoded `.bin`, so e.g. a JPEG response lands under `.jpg` even before any shrink.
-  const outPath = opts.out ?? path.join(os.tmpdir(), `tg-fetch-${Date.now()}${extensionForContentType(fetched.contentType)}`)
+  // Default extension (when --out wasn't given) comes from the response content-type rather than a hardcoded `.bin`, so e.g. a JPEG response lands under `.jpg` even before any shrink. A reply typed octet-stream, or not typed at all, says nothing about the format, so the name then comes from the bytes.
+  const typedExt = extensionForContentType(fetched.contentType)
+  const defaultName = `tg-fetch-${Date.now()}${typedExt}`
+  const outPath = opts.out ?? (typedExt === '.bin' && meta.format !== null ? withExtension(path.join(os.tmpdir(), defaultName), meta.format) : path.join(os.tmpdir(), defaultName))
   const originalBytes = buf.length
   let shrunkBytes: number
   let outData: Buffer

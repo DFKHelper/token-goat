@@ -361,6 +361,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `compact-doc` now refuses a document that has no headings, writes no sidecar and says why with exit 1, where before it stored an empty compact and reported it built; a document with at least one heading builds as before.
+- `fetch-image` now names the default file from the image bytes (`.png`, `.jpg`, and so on) when the server sent `application/octet-stream` or no content type, where before the file was saved as `.bin`; a known image type still decides the name, and `--out` is untouched.
+- The Copilot CLI `settings.json` reader now accepts a file saved with a UTF-8 byte order mark, where before it read the file as empty, so the custom skill directories and disabled MCP servers in it were ignored; token-goat never rewrites that file here.
 - The compaction manifest and `resume` now list the newest web fetches first, so the row cap and the character budget drop the oldest page and not the last one fetched; two fetches of one address under different prompts are still two rows.
 - `clean-cache` and `prune-cache` no longer keep only 200 files per folder: without `--max-count` they use the worker's own limits (bash and web output by the configured file count, 4096 by default), and sessions are never cut by count, only by age, so one run no longer resets live sessions; `--max-count <n>` keeps `n` files per output folder and the output says that sessions were kept.
 - Saving an outline listing to the index now waits only 200 ms for the write lock, as the stats writer does, and quietly skips the save when the lock stays held, instead of waiting 15 seconds; the stats flush now takes the write lock when its transaction begins, so a flush that cannot get it fails at once.
