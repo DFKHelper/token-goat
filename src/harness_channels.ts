@@ -37,6 +37,9 @@ export function sessionStartMayBeDeferred(host: string): boolean {
   return SESSION_START_MAY_BE_DEFERRED.has(host)
 }
 
+/** Harnesses whose pre-tool bridge acts only on a deny, an input rewrite or an image-shrink path and has no way to carry a context-only answer to the model: the pi extension's tool_call handler has no context-injection channel, and opencode and OpenClaw translate a pre-tool answer into the same three shapes. A hint returned from a pre-tool hook there reaches no one, so it is logged as a detection and not booked as shown. */
+export const PRE_TOOL_CONTEXT_DROPPED = new Set<string>(['opencode', 'openclaw', 'pi'])
+
 /** The token-goat commands that read a slice of a file, a document or a cached output: running one after a refusal that named it is following the refusal. One list for the session audit and the hint follow-through check, so a command a refusal starts to name is credited in both. tests/audit_surgical_commands_shared.test.ts fails for a command that a hook or hint names and neither list holds. */
 export const SURGICAL_COMMANDS: readonly string[] = [
   'read', 'section', 'symbol', 'skeleton', 'outline', 'brief', 'bash-output', 'web-output', 'mcp-output', 'config-get', 'skill-section', 'skill-body',

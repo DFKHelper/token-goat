@@ -3,7 +3,7 @@
 import { getDb, SCHEMA_VERSION } from './db.js'
 import { globalDbPath } from './constants.js'
 import { getHarnessName } from './bridges/registry.js'
-import { isShellToolName } from './harness_channels.js'
+import { PRE_TOOL_CONTEXT_DROPPED, isShellToolName } from './harness_channels.js'
 import { loadConfig } from './config.js'
 import type { HintStatsConfig } from './config_types.js'
 import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
@@ -201,6 +201,11 @@ export function applyHintTracking(event: HookEvent, output: HookOutput, classify
   const correlator = output.correlators === undefined ? classified.correlator : joinCorrelators(output.correlators)
   // A pre_tool_use-emitted hint (bash_redirect/bash_recall from preBashHandler, read_structural_nav/read_reread_dedup from preReadHandler) is always followed, in a guaranteed-next, separate `token-goat hook post_tool_use` process invocation, by resolvePendingHintsForEvent processing that SAME tool call's own post_tool_use event before any genuinely later tool call can occur -- consuming one calls_remaining unit against the very command the hint was warning about, not a "further" call. A post_tool_use-emitted hint (edit_reread_suggest from postEditHandler, or any hint from postReadHandler) does not have this problem: resolvePendingHintsForEvent is registered before those handlers (hint_stats.ts is pulled in transitively by hooks_read.ts, the first hook module relay.ts imports), so it runs earlier in the same runHook pass and never sees a row that handler hasn't inserted yet. Compensate only for the pre_tool_use case so both paths get the documented ACTED_ON_WINDOW worth of genuinely subsequent chances.
   const compensateSelfResolve = event.eventName === 'pre_tool_use'
+  if (compensateSelfResolve && PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())) {
+    // The host throws a context-only pre-tool answer away, so the agent never saw this hint: a detection, not an emission.
+    logSuppressedDetection(category, event.sessionId, correlator)
+    return passOutput()
+  }
   if (shouldSuppress(category, event.sessionId)) {
     const occasion = bumpSuppressionStreak(category)
     const thresholds = loadConfig().hints.backoff_thresholds
