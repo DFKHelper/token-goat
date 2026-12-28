@@ -496,13 +496,33 @@ export function loadConfigOrDefaults(load: () => Config): Config {
   }
 }
 
+const CONFIG_READ_RETRY_MS = 50
+let _lastGoodGlobalRaw: Record<string, unknown> | null = null
+let _configUnread = false
+registerReset(() => { _lastGoodGlobalRaw = null; _configUnread = false })
+
+/** True when the most recent loadConfig() found config.toml present but unreadable (a lock, a permission error), so the settings it returned may not be the user's. */
+export function isConfigUnread(): boolean {
+  return _configUnread
+}
+
 export function loadConfig(projectRoot?: string): Config {
   const p = configPath()
   const root = projectRoot ?? resolveConfigProjectRoot()
   const projPath = projectConfigPath(root)
 
-  // Content hash, not mtime: a `config set` immediately followed by another `config set` (or a concurrent writer) can land two different writes within the same mtime tick on some filesystems, which made the old mtime-only cache key silently keep serving the first write's config after the second landed. Reading the whole file is cheap (config.toml is always tiny) and this also skips the actual cost we care about avoiding on a hit -- re-parsing the TOML.
-  const { text, readError } = readConfigText(p)
+  // Content hash, not mtime: a `config set` immediately followed by another `config set` (or a concurrent writer) can land two different writes within the same mtime tick on some filesystems, which made the old mtime-only cache key silently keep serving the first write's config after the second landed. Reading the whole file is cheap (config.toml is always tiny) and this also skips the actual cost we care about avoiding on a hit -- re-parsing the TOML. A scanner or sync client holds the file for a moment: one short retry, and only after a failure, so a missing or readable file adds no wait.
+  let firstRead!: ReturnType<typeof readConfigText>
+  for (let attempt = 0; attempt < 2; attempt++) {
+    firstRead = readConfigText(p)
+    if (firstRead.readError === null) break
+    // Inline wait: a helper here would join the pre-dispatch closure the population guard counts.
+    if (attempt === 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CONFIG_READ_RETRY_MS)
+  }
+  const { text, readError } = firstRead
+  // Unreadable is unknown, not empty: the last good global settings (or the defaults with env) are built under the project file of the root asked for, the result is never cached, and the flag tells the worker to leave its queue alone.
+  const unread = readError !== null
+  _configUnread = unread
   const contentFp = text !== null ? shortFingerprint(text) : ''
 
   // Same content-hash-not-mtime reasoning applies to the per-project override file, plus the resolved project root itself is part of the cache key -- an explicit projectRoot argument (or a cwd change between calls) can change which .token-goat.toml is in play even when neither the global file nor env vars changed.
@@ -511,6 +531,7 @@ export function loadConfig(projectRoot?: string): Config {
 
   const envFp = configEnvFingerprint()
   if (
+    !unread &&
     _cached !== null &&
     _cached.contentFp === contentFp &&
     _cached.envFp === envFp &&
@@ -524,7 +545,10 @@ export function loadConfig(projectRoot?: string): Config {
   }
 
   let raw: Record<string, unknown> = {}
-  if (text !== null) {
+  if (unread) {
+    raw = _lastGoodGlobalRaw ?? {}
+    _lastConfigParseError = readError
+  } else if (text !== null) {
     try {
       raw = parse(text) as Record<string, unknown>
       _lastConfigParseError = null
@@ -549,6 +573,8 @@ export function loadConfig(projectRoot?: string): Config {
   }
 
   const cfg = deepFreeze(_buildConfig(raw, projectRaw))
+  if (unread) return cfg
+  _lastGoodGlobalRaw = raw
 
   _cached = {
     config: cfg,

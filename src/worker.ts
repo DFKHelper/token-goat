@@ -14,7 +14,7 @@ import { parserStampCurrent } from './stamp_authority.js'
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
 
-import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
+import { configProjectRootFor, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
@@ -905,6 +905,9 @@ export function drainOnce(
   cpuGuard?: CpuSaturationGuard,
   onCpuSample?: (sample: CpuSaturationSample) => void,
 ): number {
+  // A config.toml that exists but cannot be read must not switch off the user's exclusions: leave the queue as it is and try again next cycle.
+  try { loadConfig() } catch { /* a throwing loader is handled where the config is used */ }
+  if (isConfigUnread()) return 0
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
   const dbPath = path.join(dir, 'global.db')

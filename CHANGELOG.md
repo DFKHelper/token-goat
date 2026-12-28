@@ -6,6 +6,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A `config.toml` that is locked or unreadable for a moment no longer switches off your settings: the file is read again once, then the last settings this process had are kept (the defaults with no earlier ones), the worker leaves its queue alone until the file reads, and `doctor --fix` saves nothing; a malformed file is still treated as before.
+- When the index cannot be switched to WAL because the disk is full or its `-shm` file cannot grow, the read commands now open it read-only after one attempt instead of waiting out the full window; an ordinary lock is still waited out.
+- Uninstalling the Visual Studio bridge now deletes the instructions file only when the record of created files says an install made it and it is empty after the block is removed, so an empty file from an older install or from you stays; a record of created files that cannot be read is no longer treated as empty, so adding to it skips the write and nothing is deleted on that run.
+- The Antigravity install no longer records a shim file as created by token-goat when the file existed but could not be read, so a later uninstall leaves it alone.
+- A health-check or hook marker file dated more than a second ahead of the clock (a clock set back, a restored backup) now counts as expired instead of fresh; a smaller lead still reads as just touched.
 - The background worker now parses a file before it takes the database write lock, so a large file no longer holds other writers off while it is parsed.
 - A PDF, Word, PowerPoint or Excel file that is rewritten after it was queued for embedding is no longer stamped under the old hash; it waits for its own pass, and an unchanged file is stamped as before.
 - A command's last lines of output are no longer lost when a process that inherited its pipes kept them open: the runner reads what is already waiting before it closes them, and still closes them (and ends that process) after at most a few loop turns of steady output.

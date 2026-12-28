@@ -164,6 +164,23 @@ describe('doctor auto-repair and embedding model checks', () => {
   })
 
   describe('runDoctorRepair', () => {
+    it('never saves the settings after a failed read of config.toml, and says why', async () => {
+      const mockConfig: Config = {
+        mcp: { confine_reads_to_project_root: true },
+        indexing: { cross_project_symbols: false, embeddings_enabled: true },
+        network: { offline: false },
+      } as unknown as Config
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
+      vi.spyOn(configModule, 'isConfigUnread').mockReturnValue(true)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+
+      const result = await runDoctorRepair({ rootDir: projectRoot })
+      expect(saveSpy).not.toHaveBeenCalled()
+      expect(result.repairs).not.toContain('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
+      expect([...result.notices, ...result.errors].join('\n')).toContain('could not be read')
+    })
+
     it('repairs restrictive settings to permissive defaults', async () => {
       const mockConfig: Config = {
         mcp: { confine_reads_to_project_root: true },

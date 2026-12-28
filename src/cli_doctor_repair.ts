@@ -7,6 +7,7 @@ import { extractErrorMessage } from './util.js'
 import { displaySafeText } from './paths.js'
 import { dataDir as defaultDataDir } from './constants.js'
 import {
+  isConfigUnread,
   loadConfig,
   loadPersistedConfig,
   saveConfig,
@@ -127,6 +128,7 @@ export async function runDoctorRepair(opts?: {
   const repairs: string[] = []
   const errors: string[] = []
   const cfg = loadConfig(opts?.rootDir)
+  const configUnread = isConfigUnread()
   const notices: string[] = []
   // Set by performUpgrade's doctor run: an upgrade must not change a setting the user chose, while an explicit repair may.
   const upgradeDriven = process.env['TG_SKIP_UPGRADE_IN_REPAIR'] === '1'
@@ -177,7 +179,10 @@ export async function runDoctorRepair(opts?: {
     }
   }
 
-  if (configRepairs.length > 0) {
+  if (configRepairs.length > 0 && configUnread) {
+    // The persisted copy was built from defaults after a failed read: saving it would overwrite the user's file.
+    notices.push('Left config.toml as it is: it could not be read (another program may hold it), so no setting was repaired. Run doctor --fix again.')
+  } else if (configRepairs.length > 0) {
     try {
       saveConfig(persisted)
       invalidateConfigCache()
