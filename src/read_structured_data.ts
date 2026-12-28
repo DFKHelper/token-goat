@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
-import { FAILSAFE_SCHEMA, loadAll as loadAllYaml, type LoadOptions } from 'js-yaml'
+import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
 import { formatCsvProfile, formatCsvTable, parseWhereSpecs, profileCsv, queryCsv } from './csv_query.js'
 import { displaySafeJson, displaySafeText } from './paths.js'
@@ -476,8 +476,21 @@ export function parseYamlDocumentAsWritten(text: string): unknown {
   }
 }
 
+// A local tag (`!Ref`, `!Sub`, `!reference`, `!secret`) names a type this reader does not know: the tag is dropped and the value under it kept, for a scalar, a sequence and a mapping. A `!!` tag is another prefix and keeps its meaning.
+const LOCAL_TAGS = [
+  defineScalarTag('!', { matchByTagPrefix: true, resolve: (source) => source, identify: () => false }),
+  { ...seqTag, tagName: '!', matchByTagPrefix: true, identify: () => false },
+  { ...mapTag, tagName: '!', matchByTagPrefix: true, identify: () => false },
+]
+const CORE_LOCAL_SCHEMA = new Schema([...CORE_SCHEMA.tags, ...LOCAL_TAGS])
+const FAILSAFE_LOCAL_SCHEMA = new Schema([...FAILSAFE_SCHEMA.tags, ...LOCAL_TAGS])
+
+function withLocalTags(options?: LoadOptions): LoadOptions {
+  return { ...options, schema: options?.schema === FAILSAFE_SCHEMA ? FAILSAFE_LOCAL_SCHEMA : CORE_LOCAL_SCHEMA }
+}
+
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
-  return selectYamlDocuments(loadAllYaml(text, options).map((doc) => resolveYamlMergeKeys(doc)))
+  return selectYamlDocuments(loadAllYaml(text, withLocalTags(options)).map((doc) => resolveYamlMergeKeys(doc)))
 }
 
 function selectYamlDocuments(docs: unknown[]): unknown {
@@ -489,10 +502,10 @@ function selectYamlDocuments(docs: unknown[]): unknown {
 
 /** Like `parseYamlDocument`, but an integer too large for a JS number keeps the digits the file wrote. */
 export function parseYamlDocumentKeepingIntegers(text: string): unknown {
-  const plain = loadAllYaml(text).map((doc) => resolveYamlMergeKeys(doc))
+  const plain = loadAllYaml(text, withLocalTags()).map((doc) => resolveYamlMergeKeys(doc))
   let written: unknown[] = []
   try {
-    written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+    written = loadAllYaml(text, withLocalTags({ schema: FAILSAFE_SCHEMA })).map((doc) => resolveYamlMergeKeys(doc))
   } catch {
     // The as-written load rejects a type tag, so the first load's values stand and no large integer keeps its digits.
   }
