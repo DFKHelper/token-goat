@@ -355,6 +355,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `npm run deps:refresh` now reads the package list of a Dependabot pull request only from outside its `<details>` blocks, so a table row or `Updates` line quoted in a release note is no longer taken for a proposed package (before, it could replace the real list); the existing refusals stay: a name that is not an npm package name, a missing list, and an `Updates` count that does not match are still refused.
 - The recall hint, the history and config lists, the write-guard placeholder message, the subagent briefing, the bash hints, the doctor process lines, the stats table and the fetch URL notes no longer split an emoji where they cut long text, so none ends in half of one.
 - The native hook no longer takes a lock file when a call is served and there is no hook-broken notice to clear; a notice that is there is still cleared. When every route timed out, a write or shell call still gets the safe answer and is never told the hook is busy.
 - The native hook now hands the call's input to its second Node route when the first route could not start at all (a missing Node or entry file, or no lane), so a session start on Linux no longer runs the second route with empty input; a first route that started and then failed still leaves the second with none, so it never gets half an input.
