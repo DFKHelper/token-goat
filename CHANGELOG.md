@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `html-query` now masks a credential held in an attribute by the attribute's name, as `xml-query` does, in `--json` output and with `--attr` or `selector@attr`, while an ordinary attribute such as `class`, `href` or `id` prints as before; with `--json` it now exits 1 when nothing matches, as the text form does, and still prints the empty result.
 - `yaml-outline`, `yaml-query` and `config-get` now read a YAML file that uses local tags such as CloudFormation's `!Ref`, `!Sub` and `!GetAtt`, GitLab's `!reference` or `!secret`, keeping the value under the tag, whether it is a scalar, a list or a mapping, and masking it by its key name as before; a `!!` tag such as `!!str` keeps its meaning and a file that is not valid YAML is still refused.
 - The pre-push cleanup process's record now also states how many one-second ticks it had taken when it saw the hook gone and when it exited (`ticks at hook gone`, `ticks at exit`), and its tests wait for each process to end instead of judging by elapsed seconds, so a slow PC no longer fails them; a cleanup process that leaves the leg, its sleep or itself running still fails them.
 - A notebook inside token-goat's own stripped-notebook folder is now recognised when your data folder is reached through a link or a short Windows name (`/var` on macOS, `RUNNER~1` on Windows), so such a file is no longer stripped a second time; any other notebook is still stripped as before.

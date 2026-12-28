@@ -853,6 +853,16 @@ export interface HtmlQueryCliOptions {
   content?: boolean
 }
 
+/** The attribute an html-query asks for: `--attr`, or the `@name` that ends the selector, lower-cased as the parser keys it. */
+function htmlQueriedAttribute(opts: HtmlQueryCliOptions): string {
+  return (opts.attr ?? /@([a-zA-Z0-9_:-]+)$/.exec(opts.selector.trim())?.[1] ?? '').toLowerCase()
+}
+
+/** Each attribute value redacted under its own name, as xml-query does, so a credential held in an attribute never prints. */
+function redactHtmlAttributes(attributes: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(attributes).map(([k, v]) => [k, redactKeyedValue(k, v)]))
+}
+
 export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
   const text = readFileText(opts.file)
   if (text === null) {
@@ -894,13 +904,13 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
           recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
         } else {
           emitErr(formatCommandError(`No attributes matched selector: ${echoedValue(opts.selector)}`))
-          return 1
         }
-        return 0
+        return 1
       }
 
       const totalCount = result.attributeValues.length
-      const limited = head !== undefined ? result.attributeValues.slice(0, head) : result.attributeValues
+      const attrName = htmlQueriedAttribute(opts)
+      const limited = (head !== undefined ? result.attributeValues.slice(0, head) : result.attributeValues).map((v) => redactKeyedValue(attrName, v))
       const headTruncated = limited.length < totalCount
 
       if (opts.json === true) {
@@ -927,9 +937,8 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
         recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
       } else {
         emitErr(formatCommandError(`No elements matched selector: ${echoedValue(opts.selector)}`))
-        return 1
       }
-      return 0
+      return 1
     }
 
     const totalCount = result.elements.length
@@ -942,14 +951,14 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
           opts.content === true
             ? {
                 tag: n.tag,
-                attributes: n.attributes,
+                attributes: redactHtmlAttributes(n.attributes),
                 content: redactKeyedValue(n.tag, n.text),
                 line: n.line,
                 endLine: n.endLine,
               }
             : {
                 tag: n.tag,
-                attributes: n.attributes,
+                attributes: redactHtmlAttributes(n.attributes),
                 text: redactKeyedValue(n.tag, extractNodeText(n, text)),
                 line: n.line,
                 endLine: n.endLine,
