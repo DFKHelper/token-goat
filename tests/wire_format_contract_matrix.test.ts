@@ -232,7 +232,26 @@ describe('wire-format contract matrix: pre_compact `context` -> raw stdout on Cl
     expect(r.stdout).toContain('When summarizing this session')
   })
 
-  for (const harness of RAW_PASSTHROUGH_HARNESSES.filter((h) => h !== 'claudecode')) {
+  // 5de19cbcb: VS Code 1.146 runs the preCompact entry and discards its message, so the manifest is queued and the next tool call carries it, once. HAND-DERIVED from that commit's message; the wire shape of the carrying PostToolUse is the one the VS Code row below pins.
+  it('vscode: preCompact answers nothing the host would discard, and the next post_tool_use carries the manifest as additionalContext, once', () => {
+    const sessionId = 'wireformat-compact-vscode'
+    const env = tgEnv('vscode', dataBase, homeBase)
+    const compact = run(['hook', 'pre_compact'], env, JSON.stringify({ session_id: sessionId, trigger: 'auto' }))
+    expect(compact.status, `stderr: ${compact.stderr}`).toBe(0)
+    expect(compact.stdout).not.toContain('systemMessage')
+    expect(compact.stdout).not.toContain('hookSpecificOutput')
+    expect(compact.stdout).not.toContain('When summarizing this session')
+    const tool = JSON.stringify({ hook_event_name: 'PostToolUse', session_id: sessionId, cwd: dataBase, tool_name: 'run_in_terminal', tool_input: { command: 'ls' }, tool_response: 'ok', tool_use_id: 'tu-1' })
+    const first = run(['hook', 'post_tool_use', '--harness', 'vscode'], env, tool)
+    expect(first.status, `stderr: ${first.stderr}`).toBe(0)
+    const parsed = JSON.parse(first.stdout) as { hookSpecificOutput?: { additionalContext?: string } }
+    expect(parsed.hookSpecificOutput?.additionalContext ?? '').toContain('session context restored from ledger after compaction')
+    const second = run(['hook', 'post_tool_use', '--harness', 'vscode'], env, tool)
+    expect(second.status, `stderr: ${second.stderr}`).toBe(0)
+    expect(second.stdout).not.toContain('session context restored from ledger after compaction')
+  })
+
+  for (const harness of RAW_PASSTHROUGH_HARNESSES.filter((h) => h !== 'claudecode' && h !== 'vscode')) {
     it(`${harness}: preCompactHandler's manifest reaches stdout as a top-level systemMessage, with no hookSpecificOutput field at all`, () => {
       const sessionId = `wireformat-compact-${harness}`
       const env = tgEnv(harness, dataBase, homeBase)

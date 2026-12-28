@@ -74,7 +74,7 @@ describe('per-family truncation keeps the part that carries the answer', () => {
       '    touch a lot of files',
       '',
       'diff --git a/src/aaa.ts b/src/aaa.ts',
-      ...Array.from({ length: 300 }, (_, i) => `+  const filler${i} = ${i}`),
+      ...Array.from({ length: 5000 }, (_, i) => `+  const filler${i} = ${i}`), // 57f2197a3: few commits share the whole line cap, so the first file must outrun it to be cut
       'diff --git a/src/zzz.ts b/src/zzz.ts',
       '+  const LAST_FILE_SENTINEL = true',
     ].join('\n')
