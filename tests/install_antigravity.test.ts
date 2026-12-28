@@ -40,7 +40,7 @@ import {
   antigravityPluginDir,
   installAntigravity,
   isAntigravityInstalled,
-  isAntigravityNodeMissing,
+  isAntigravityRewriteDue,
   uninstallAntigravity,
 } from '../src/bridges/antigravity_install.js'
 import { takeFailedRemovals } from '../src/util.js'
@@ -364,21 +364,36 @@ describe('isAntigravityInstalled', () => {
   })
 })
 
-describe('isAntigravityNodeMissing reads the quoted Node path a non-Windows hook command leads with', () => {
+describe.skipIf(process.platform === 'win32')('isAntigravityRewriteDue reads the quoted Node path a non-Windows hook command leads with', () => {
   const absent = path.join(os.tmpdir(), 'tg-no-such-node-dir', 'node')
   // The POSIX quoting the installer writes (backslash, dollar, backtick and quote escaped), whatever host runs the test.
   const posixQuoted = (value: string): string => `"${value.replace(/[\\$`"]/g, '\\$&')}"`
 
-  it('reports a leading node path that is not on disk', () => {
-    expect(isAntigravityNodeMissing(`${posixQuoted(absent)} "/x/token-goat.mjs" hook pre_tool_use`)).toBe(true)
+  /** Installs, then rewrites every wired command with `rewrite`, so the file keeps the shape the installer wrote. */
+  function rewireCommands(rewrite: (command: string) => string): void {
+    installAntigravity()
+    const hooks = readHooks()
+    for (const events of Object.values(hooks)) {
+      for (const groups of Object.values(events)) {
+        for (const group of groups) for (const hook of group.hooks) hook.command = rewrite(hook.command)
+      }
+    }
+    fs.writeFileSync(antigravityHooksPath(), JSON.stringify(hooks))
+  }
+
+  it('is due when a leading node path is not on disk', () => {
+    rewireCommands((command) => command.replace(/^"(?:[^"\\]|\\.)*"/, posixQuoted(absent)))
+    expect(isAntigravityRewriteDue()).toBe(true)
   })
 
-  it('reports a leading node path that exists as present', () => {
-    expect(isAntigravityNodeMissing(`${posixQuoted(process.execPath)} "/x/token-goat.mjs" hook pre_tool_use`)).toBe(false)
+  it('is not due when the leading node path exists', () => {
+    rewireCommands((command) => command.replace(/^"(?:[^"\\]|\\.)*"/, posixQuoted(process.execPath)))
+    expect(isAntigravityRewriteDue()).toBe(false)
   })
 
-  it('reports a command with no quoted node path as present, since the shim is checked separately', () => {
-    expect(isAntigravityNodeMissing('token-goat hook pre_tool_use')).toBe(false)
+  it('is not due for a command with no quoted node path', () => {
+    rewireCommands(() => 'token-goat hook pre_tool_use')
+    expect(isAntigravityRewriteDue()).toBe(false)
   })
 })
 

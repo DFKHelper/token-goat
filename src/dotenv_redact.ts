@@ -11,6 +11,9 @@ const ASSIGNMENT_RE = /^(\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*(?:\+?=|:(?!\/\/)))
 /** A blank line or a whole-line comment. The only content in a dotenv file that is never a value. */
 const SAFE_LINE_RE = /^\s*(?:[#;].*)?$/
 
+/** A comment line whose text is `KEY=value` (or `export KEY=value`, or `KEY+=value`): the prefix up to and including the equals sign. Only `=` counts, so prose with a colon stays readable. */
+const COMMENTED_ASSIGNMENT_RE = /^(\s*[#;]+\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*\+?=\s*)/
+
 /** Is this path one of the dotenv variants? Routed through `detectLanguage` rather than a second filename pattern, so this can never cover a different file set than the indexer's own. */
 export function isDotenvPath(filePath: string): boolean {
   return detectLanguage(filePath) === 'env_file'
@@ -47,7 +50,9 @@ export function redactDotenvValues(text: string): string {
       continue
     }
     if (SAFE_LINE_RE.test(line)) {
-      emit(line)
+      const cm = COMMENTED_ASSIGNMENT_RE.exec(line)
+      // A commented-out assignment is a switched-off secret: keep the key, mask the value, and open no multi-line state.
+      emit(cm !== null && cm[1] !== undefined && line.slice(cm[1].length).trim() !== '' ? `${cm[1]}${DOTENV_VALUE_PLACEHOLDER}` : line)
       continue
     }
     const m = ASSIGNMENT_RE.exec(line)

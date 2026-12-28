@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // Importing relay registers EVERY hook module (including hooks_websearch) for its side-effects, so runHook dispatches through the real production registry -- not a test-only handler reference. buildEvent maps a Claude Code payload onto a HookEvent exactly as relay() does on stdin.
 import { buildEvent } from '../src/relay.js'
 import { translateCopilotPayload } from '../src/bridges/copilot_cli.js'
-import { runHook } from '../src/hook_registry.js'
+import { runHook, serializeOutput } from '../src/hook_registry.js'
 import { getBashOutput } from '../src/bash_output_cache.js'
 import type { HookOutput } from '../src/types.js'
 import { unfence } from './helpers/unfence.js'
@@ -372,5 +372,49 @@ describe.each([
     await runHook(buildEvent('post_tool_use', payload({ query: 'other words' }, 'plain')))
     const withUndefined = await runHook(buildEvent('pre_tool_use', payload({ query: 'other words', numResults: undefined })))
     expect(withUndefined.hookType).toBe('deny')
+  })
+})
+
+// The fence and the masking must be in the bytes Claude Code will use: the host refuses an updatedToolOutput that is not the tool's own shape and shows the model the original, so the rewrite is read back through the real serializer.
+describe('WebSearch rewrite as Claude Code receives it', () => {
+  const AWS_KEY = 'AKIAABCDEFGHIJKLMNOP'
+  // CAPTURE-shaped: {durationSeconds,query,results:[{content:[{title,url}],tool_use_id}, string],searchCount}, 16 results in recorded Claude Code transcripts; the values are invented.
+  const response = {
+    durationSeconds: 2.5,
+    query: 'deploy config',
+    results: [
+      { tool_use_id: 'srvtoolu_test', content: [{ title: 'Deploy guide', url: 'https://example.com/deploy' }] },
+      `Use aws_access_key=${AWS_KEY} to deploy.`,
+    ],
+    searchCount: 1,
+  }
+
+  it('reaches the host as an object with a results array holding the fenced, redacted answer', async () => {
+    const event = buildEvent('post_tool_use', { tool_name: 'WebSearch', tool_input: { query: 'deploy config' }, session_id: sessionId, tool_response: response })
+    const out = await runHook(event)
+    expect(out.hookType).toBe('rewriteOutput')
+    const wire = JSON.parse(serializeOutput(out, 'post_tool_use', 'claudecode', event)) as { hookSpecificOutput: { updatedToolOutput: Record<string, unknown> } }
+    const shaped = wire.hookSpecificOutput.updatedToolOutput
+    expect(typeof shaped).toBe('object')
+    expect(shaped['query']).toBe('deploy config')
+    expect(shaped['searchCount']).toBe(1)
+    const results = shaped['results'] as unknown[]
+    expect(results).toHaveLength(1)
+    const text = results[0] as string
+    expect(text).toContain('<untrusted-web-content>')
+    expect(text).toContain('Deploy guide')
+    expect(text).toContain('https://example.com/deploy')
+    expect(text).toContain('[REDACTED:aws_access_key]')
+    expect(text).not.toContain(AWS_KEY)
+  })
+
+  it('reaches Copilot CLI as a plain string with the same fence and masking', async () => {
+    const event = buildEvent('post_tool_use', { tool_name: 'WebSearch', tool_input: { query: 'deploy config' }, session_id: sessionId, tool_response: response })
+    const out = await runHook(event)
+    const wire = JSON.parse(serializeOutput(out, 'post_tool_use', 'copilot_cli', event)) as { hookSpecificOutput: { updatedToolOutput: unknown } }
+    const text = wire.hookSpecificOutput.updatedToolOutput
+    expect(typeof text).toBe('string')
+    expect(text).toContain('<untrusted-web-content>')
+    expect(text).not.toContain(AWS_KEY)
   })
 })

@@ -41,6 +41,11 @@ export const KNOWN_DATA_NAMES: ReadonlySet<string> = new Set([
   'stats-write-failed.marker',
   'stats-write-failed.log',
   'lock-holders.log',
+  'workspace-evidence.json',
+  'skills',
+  'write-marks',
+  'hook-entry.json',
+  'hook-broken.json',
 ])
 
 /** Name prefixes token-goat writes with a variable suffix: a hook-server file per name, a known-root marker per root, a staged install id, and a write probe per pid. */
@@ -296,6 +301,11 @@ export function displaySafeText(text: string): string {
       ? '\\x' + code.toString(16).padStart(2, '0')
       : '\\u' + code.toString(16).padStart(4, '0')
   })
+}
+
+/** The first line of a parser's error text, display-safe: the lines after it quote the file, which may hold a secret. */
+export function firstLineDisplaySafe(text: string): string {
+  return displaySafeText(text.split(/\r?\n/, 1)[0] ?? '')
 }
 
 /** Recurse a JSON-shaped value, neutralizing token-goat's spoken markers in every string it holds. */

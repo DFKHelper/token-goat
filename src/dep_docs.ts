@@ -31,6 +31,17 @@ function readFileTextOrNull(p: string): string | null {
   }
 }
 
+/** A directory, or a symlink or junction that resolves to one (npm link and pnpm install packages that way). */
+function isDirectoryEntry(parent: string, entry: fs.Dirent): boolean {
+  if (entry.isDirectory()) return true
+  if (!entry.isSymbolicLink()) return false
+  try {
+    return fs.statSync(path.join(parent, entry.name)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /** Every installed package name directly under `nodeModulesDir` (top-level plus scoped `@scope/name`). */
 function listInstalledPackageNames(nodeModulesDir: string): string[] {
   let entries: fs.Dirent[]
@@ -41,7 +52,7 @@ function listInstalledPackageNames(nodeModulesDir: string): string[] {
   }
   const names: string[] = []
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    if (!isDirectoryEntry(nodeModulesDir, entry) || entry.name.startsWith('.')) continue
     if (entry.name.startsWith('@')) {
       let scoped: fs.Dirent[]
       try {
@@ -50,7 +61,7 @@ function listInstalledPackageNames(nodeModulesDir: string): string[] {
         continue
       }
       for (const s of scoped) {
-        if (s.isDirectory()) names.push(`${entry.name}/${s.name}`)
+        if (isDirectoryEntry(path.join(nodeModulesDir, entry.name), s)) names.push(`${entry.name}/${s.name}`)
       }
       continue
     }
@@ -106,14 +117,47 @@ function typesPackageDirName(pkgName: string): string {
   return pkgName
 }
 
-/** Recursively finds a `"types"` string anywhere in a package.json `exports` map's self-entry. */
-function findTypesInExports(exportsField: unknown, depth = 0): string | undefined {
-  if (depth > 4 || typeof exportsField !== 'object' || exportsField === null) return undefined
-  const obj = exportsField as Record<string, unknown>
+/** Recursively finds a `"types"` string anywhere under one `exports` target. */
+function findTypesInTarget(target: unknown, depth = 0): string | undefined {
+  if (depth > 4 || typeof target !== 'object' || target === null) return undefined
+  const obj = target as Record<string, unknown>
   if (typeof obj['types'] === 'string') return obj['types']
   for (const v of Object.values(obj)) {
     if (typeof v === 'string') continue
-    const found = findTypesInExports(v, depth + 1)
+    const found = findTypesInTarget(v, depth + 1)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+/** The first plain string leaf under one `exports` target, in key order. */
+function firstStringLeaf(target: unknown, depth = 0): string | undefined {
+  if (typeof target === 'string') return target
+  if (depth > 4 || typeof target !== 'object' || target === null) return undefined
+  for (const v of Object.values(target as Record<string, unknown>)) {
+    const found = firstStringLeaf(v, depth + 1)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+/** The declaration file named by a package.json `exports` map: the main entry first (its `types`, else the sibling declaration file of its entry), sub-paths last. */
+function findTypesInExports(exportsField: unknown): string | undefined {
+  const toDts = (entry: string): string => entry.replace(/\.[cm]?[jt]s$/, '.d.ts')
+  if (typeof exportsField === 'string') return toDts(exportsField)
+  if (typeof exportsField !== 'object' || exportsField === null) return undefined
+  const obj = exportsField as Record<string, unknown>
+  const keys = Object.keys(obj)
+  const isSubpathMap = keys.some((k) => k.startsWith('.'))
+  const main = isSubpathMap ? obj['.'] : obj
+  const mainTypes = findTypesInTarget(main)
+  if (mainTypes !== undefined) return mainTypes
+  const mainEntry = firstStringLeaf(main)
+  if (mainEntry !== undefined) return toDts(mainEntry)
+  if (!isSubpathMap) return undefined
+  for (const k of keys) {
+    if (k === '.') continue
+    const found = findTypesInTarget(obj[k])
     if (found !== undefined) return found
   }
   return undefined
@@ -176,8 +220,11 @@ export interface DeclarationRow {
   signature: string
 }
 
+const MAX_SIGNATURE_CHARS = 200
+
 function firstLine(text: string): string {
-  return text.split('\n').find((l) => l.trim() !== '')?.trim() ?? ''
+  const line = text.split('\n').find((l) => l.trim() !== '')?.trim() ?? ''
+  return line.length > MAX_SIGNATURE_CHARS ? `${line.slice(0, MAX_SIGNATURE_CHARS - 3)}...` : line
 }
 
 function isExportedStatement(ts: typeof TsModule, node: TsModule.Node): boolean {
@@ -226,7 +273,13 @@ export function extractDtsOutline(filePath: string, content: string): Declaratio
       } else if (ts.isNamespaceExport(clause)) {
         push('export * as', clause.name.text, stmt)
       } else {
-        for (const specifier of clause.elements) push('export', specifier.name.text, stmt)
+        // The signature is the specifier's own text plus its module, never the statement's first line, which for a long list is one shared line printed against every name.
+        const from = stmt.moduleSpecifier !== undefined && ts.isStringLiteral(stmt.moduleSpecifier) ? ` from ${echoedValue(stmt.moduleSpecifier.text)}` : ''
+        for (const specifier of clause.elements) {
+          const line = sourceFile.getLineAndCharacterOfPosition(specifier.getStart(sourceFile)).line + 1
+          const own = `export { ${specifier.getText(sourceFile)} }${from}`
+          rows.push({ kind: 'export', name: specifier.name.text, line, signature: own.length > MAX_SIGNATURE_CHARS ? `${own.slice(0, MAX_SIGNATURE_CHARS - 3)}...` : own })
+        }
       }
     }
   }

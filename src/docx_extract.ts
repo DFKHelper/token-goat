@@ -75,7 +75,7 @@ function headingLevelsByStyleId(stylesPart: unknown): Map<string, number | null>
 
 /** A tab in Word is not text: it is an empty `<w:tab/>` element sitting between `<w:t>` runs (`Section 1.<w:tab/>Definitions.`), and a line break inside a paragraph is `<w:br/>` (`<w:cr/>` the legacy form) the same way. The parse folds same-name siblings into one array per name, so once the part is a tree the element's position among the runs is gone -- `<w:t>A</w:t><w:tab/><w:t>B</w:t>` arrives as `{'w:t': ['A', 'B'], 'w:tab': ''}` -- and every reader glued the words on either side together. Rewriting each into a `<w:t>` run holding the character BEFORE the parse makes it a same-name sibling of the text it sits between, and those the parse does keep in order. Only the bare `<w:tab/>` is a tab character; `<w:tab w:val=".." w:pos=".."/>` under `w:tabs` is a tab-stop definition and always carries attributes. */
 function inlineRunSeparators(xml: string): string {
-  return xml.replace(/<w:tab\s*\/>/g, '<w:t>\t</w:t>').replace(/<w:(?:br|cr)(?:\s[^/>]*)?\/>/g, '<w:t>\n</w:t>')
+  return xml.replace(/<w:tab\s*\/>/g, '<w:t>\t</w:t>').replace(/<w:noBreakHyphen\s*\/>/g, '<w:t>-</w:t>').replace(/<w:(?:br|cr)(?:\s[^/>]*)?\/>/g, '<w:t>\n</w:t>')
 }
 
 interface DocxBody {

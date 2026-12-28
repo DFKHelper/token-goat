@@ -145,7 +145,8 @@ abstract class GitBaseFilter extends ToolFilter {
 
 const _GIT_LOG_COMMIT_RE = /^commit [0-9a-f]{7,}/
 // `diff --git ` for normal diffs; `diff --cc ` for combined diffs (merge-commit conflict resolutions, e.g. `git diff --cc <merge-sha>` / `git show --cc <merge-sha>`).
-const _GIT_DIFF_FILE_RE = /^diff --(?:git|cc) /
+const _GIT_DIFF_FILE_RE = /^diff --(?:git|cc|combined) /
+const _GIT_DIFF_FILE_ANYWHERE_RE = new RegExp(_GIT_DIFF_FILE_RE.source, 'm')
 // `@@ -a,b +c,d @@` for normal diffs; combined diffs (`diff --cc`) use one extra `@` per parent being merged, e.g. `@@@ -a,b -c,d +e,f @@@` for a 2-parent merge. Without this, large-hunk truncation never engages on a combined diff's hunks -- they're indistinguishable from plain content and the whole (potentially huge) hunk passes through untouched.
 const _GIT_DIFF_HUNK_RE = /^@{2,}\s/
 
@@ -207,11 +208,13 @@ function _compressGitLogFull(stdout: string, stderr: string): string {
 
 /** Compress -p/--patch log: truncate large diff sections per commit. */
 // Caps the diff/patch portion of a single commit block (header lines kept in full, diff lines truncated past `maxLines`). Factored out of _compressGitLogPatch so the oneline+patch combo in _compressGitLogEnhanced can apply the identical per-commit truncation to blocks split on the oneline commit-header boundary instead of the verbose "commit <hash>" boundary.
-function _capPatchLinesInBlock(block: string, maxLines: number): string {
+function _capPatchLinesInBlock(block: string, minLines: number, lineShare?: number): string {
   const lines = block.split('\n')
   const diffStart = lines.findIndex((ln) => _GIT_DIFF_FILE_RE.test(ln))
   if (diffStart === -1) return block
   const headerLines = lines.slice(0, diffStart)
+  // With few commits shown, the whole line budget is shared among them: a commit's patch may take its share less its header, and never less than `minLines`.
+  const maxLines = lineShare === undefined ? minLines : Math.max(minLines, lineShare - headerLines.length)
   let diffLines = lines.slice(diffStart)
   if (diffLines.length > maxLines) {
     // The budget is spent on both ends of the patch rather than all on its front. A commit's patch runs file by file, so a head-only cap showed the first file and dropped every later one outright: on a commit touching a dozen files, the one the reader was looking for was usually not the alphabetically first. The split is weighted towards the head, since a hunk's opening carries the file header that says what is being changed.
@@ -252,7 +255,7 @@ function _collapseCommitBody(block: string): string {
 function _compressGitLogCapped(
   stdout: string,
   stderr: string,
-  capBlock: (block: string) => string,
+  capBlock: (block: string, lineShare?: number) => string,
   maxLines?: number,
 ): string {
   const blocks = splitBlocks(stdout, _GIT_LOG_COMMIT_RE)
@@ -260,7 +263,8 @@ function _compressGitLogCapped(
   const prelude = !_GIT_LOG_COMMIT_RE.test(blocks[0]!) ? blocks[0]! : ''
   const commits = blocks.filter((b) => _GIT_LOG_COMMIT_RE.test(b))
 
-  let outBlocks = commits.map(capBlock)
+  const lineShare = maxLines === undefined ? undefined : Math.floor(maxLines / commits.length)
+  let outBlocks = commits.map((b) => capBlock(b, lineShare))
 
   // The per-commit stat/patch cap above bounds only the stat/patch portion of each block; a multi-paragraph commit message body is untouched and can alone push a stat-shaped log past the line cap the caller is about to ship into, at which point the generic tail truncation picks survivors by prose keyword match rather than by git structure. Collapse each commit's message body to its header summary before that happens, but only when the cap would otherwise be blown -- a log that already fits ships byte-identical to today.
   if (maxLines !== undefined) {
@@ -275,7 +279,7 @@ function _compressGitLogCapped(
 
 function _compressGitLogPatch(stdout: string, stderr: string, maxLines?: number): string {
   const MAX_PATCH_LINES = 30
-  return _compressGitLogCapped(stdout, stderr, (block) => _capPatchLinesInBlock(block, MAX_PATCH_LINES), maxLines)
+  return _compressGitLogCapped(stdout, stderr, (block, share) => _capPatchLinesInBlock(block, MAX_PATCH_LINES, share), maxLines)
 }
 
 /** Compress --stat log: limit file list per commit block. */
@@ -333,7 +337,8 @@ function _compressGitLogEnhanced(
     }
   }
 
-  const isPatch = flags.has('-p') || flags.has('--patch') || flags.has('-u')
+  // A patch is whatever the output holds, since a line range (`-L`), a combined diff (`-c`, `--cc`), `--diff-merges` and `--format` aliases all print one without `-p`; a message line that quotes a diff header is indented four spaces, so it does not start a line.
+  const isPatch = flags.has('-p') || flags.has('--patch') || flags.has('-u') || _GIT_DIFF_FILE_ANYWHERE_RE.test(stdout)
   const isStat =
     flags.has('--stat') ||
     argv.some((a) => a.startsWith('--stat=')) ||
@@ -349,9 +354,9 @@ function _compressGitLogEnhanced(
       // `--oneline` combined with `--stat`/`-p` interleaves each commit's one-line header with its own stat/patch body. This branch used to run before isStat/isPatch were ever consulted and capped by raw non-empty LINE count -- so a multi-line stat/patch body inflated the apparent commit count, tearing a kept commit's body off mid-way and making the "+N more commits" figure count stat/patch lines instead of commits. Cap by commit BLOCK (header + full body) instead, and apply the same per-commit stat/patch truncation the non-oneline isStat/isPatch paths already use below.
       const MAX_STAT_FILES = 20
       const MAX_PATCH_LINES = 30
-      blocks = splitBlocks(stdout, _GIT_LOG_ONELINE_RE)
-        .filter((b) => b.trim())
-        .map((b) => (isPatch ? _capPatchLinesInBlock(b, MAX_PATCH_LINES) : _capStatLinesInBlock(b, MAX_STAT_FILES)))
+      const shown = splitBlocks(stdout, _GIT_LOG_ONELINE_RE).filter((b) => b.trim())
+      const lineShare = maxLines === undefined ? undefined : Math.floor(maxLines / Math.max(1, Math.min(shown.length, ONELINE_CAP)))
+      blocks = shown.map((b) => (isPatch ? _capPatchLinesInBlock(b, MAX_PATCH_LINES, lineShare) : _capStatLinesInBlock(b, MAX_STAT_FILES)))
     } else {
       // One-line mode only when every line is a commit line or a graph connector; a custom `--format` or a `--left-right` marker matches neither, and filtering would print no commits at all.
       const allOneline = stdout
@@ -467,6 +472,14 @@ function _diffStatDirRollup(statLines: string[]): string[] {
 
 /** Compress --stat diff output: roll up into directory groups when too many files. */
 function _compressGitDiffStat(stdout: string, stderr: string, argv: string[]): string {
+  // Each revision keeps its own header and its own file table: pooled, the headers all come first and one table follows.
+  const revisions = splitBlocks(stdout, _GIT_LOG_COMMIT_RE)
+  let out = revisions.length > 1 ? revisions.map((rev) => _compressGitDiffStatOne(rev, argv)).join('\n') : _compressGitDiffStatOne(stdout, argv)
+  if (stderr.trim()) out = out.replace(/\s+$/, '') + '\n---\n' + stderr.replace(/\s+$/, '')
+  return out
+}
+
+function _compressGitDiffStatOne(stdout: string, argv: string[]): string {
   const lines = stdout.split('\n')
   const statLines = lines.filter((ln) => _GIT_DIFF_STAT_FILE_RE.test(ln))
   const summaryLines = lines.filter((ln) => _GIT_DIFF_STAT_SUMMARY_RE.test(ln))
@@ -500,7 +513,6 @@ function _compressGitDiffStat(stdout: string, stderr: string, argv: string[]): s
     }
   }
 
-  if (stderr.trim()) out = out.replace(/\s+$/, '') + '\n---\n' + stderr.replace(/\s+$/, '')
   return out
 }
 
@@ -527,18 +539,32 @@ function _isRepetitiveJsonHunk(hunkLines: string[]): boolean {
   return valid / added.length >= 0.75 && keySets.size <= 5
 }
 
+// A combined diff opens a hunk with one `@` more than it has parents (`@@@` is two, `@@@@` is three) and gives every row one marker column per parent; a plain hunk has one column.
+function _hunkParentCount(header: string): number {
+  const m = /^(@{2,}) /.exec(header)
+  return m ? m[1]!.length - 1 : 1
+}
+
 /** Trim trailing context lines from a hunk, keeping at most maxTrail after the last changed line. Returns [trimmedLines, nTrimmed]. */
 function _trimHunkTrailingContext(hunkLines: string[], maxTrail = 2): [string[], number] {
+  const parents = _hunkParentCount(hunkLines[0] ?? '')
   let lastChanged = -1
   for (let i = 0; i < hunkLines.length; i++) {
     const ln = hunkLines[i]!
-    if (ln.startsWith('+') || ln.startsWith('-')) lastChanged = i
+    if (ln.startsWith('+') || ln.startsWith('-') || (i > 0 && parents > 1 && ln.slice(0, parents).trim() !== '')) lastChanged = i
   }
   if (lastChanged === -1) return [hunkLines, 0]
   const trailingContext = hunkLines.slice(lastChanged + 1).filter((ln) => ln.startsWith(' '))
   const nTrim = Math.max(0, trailingContext.length - maxTrail)
   if (nTrim === 0) return [hunkLines, 0]
+  // A note as long as the lines it replaces saves nothing and loses the lines, so they stay.
+  const droppedChars = hunkLines.slice(lastChanged + 1 + maxTrail).reduce((sum, ln) => sum + ln.length + 1, 0)
+  if (droppedChars <= _trimNote(nTrim).length + 1) return [hunkLines, 0]
   return [hunkLines.slice(0, lastChanged + 1 + maxTrail), nTrim]
+}
+
+function _trimNote(nTrimmed: number): string {
+  return `[token-goat: ${countNoun(nTrimmed, 'trailing context line')} trimmed]`
 }
 
 // Normalise one source line for the whitespace-only comparison: leading indentation is kept exactly, trailing whitespace and CR are dropped, text inside quotes is kept exactly, and outside quotes whitespace touching a non-word character vanishes while any other run collapses to one space (so `int x` never equals `intx`).
@@ -571,8 +597,10 @@ function _normalizeLineForWhitespaceCompare(line: string): string {
 
 // A hunk is whitespace/EOL-only when -/+ counts match and each pair is identical under _normalizeLineForWhitespaceCompare; any other difference (indentation, whitespace inside a string literal, content) makes the whole hunk ineligible. Returns the pair count when eligible, else null.
 function _hunkWhitespaceEolOnlyPairCount(hunkLines: string[]): number | null {
-  const removed = hunkLines.filter(isDiffRemove).map((ln) => ln.slice(1))
-  const added = hunkLines.filter(isDiffAdd).map((ln) => ln.slice(1))
+  // Inside a hunk a `--` or `++` line is content (an SQL comment, `++n;`), so only the first character decides; the file header lines before the first hunk and a merge hunk (one marker column per parent) are not read here.
+  if (_hunkParentCount(hunkLines[0] ?? '') !== 1 || !(hunkLines[0] ?? '').startsWith('@@ ')) return null
+  const removed = hunkLines.slice(1).filter((ln) => ln.startsWith('-')).map((ln) => ln.slice(1))
+  const added = hunkLines.slice(1).filter((ln) => ln.startsWith('+')).map((ln) => ln.slice(1))
   if (removed.length === 0 || added.length === 0) return null
   if (removed.length !== added.length) return null
   for (let i = 0; i < removed.length; i++) {
@@ -583,8 +611,8 @@ function _hunkWhitespaceEolOnlyPairCount(hunkLines: string[]): number | null {
   const after: string[] = []
   for (const ln of hunkLines.slice(1)) {
     const text = _normalizeLineForWhitespaceCompare(ln.slice(1))
-    if (isDiffRemove(ln)) before.push(text)
-    else if (isDiffAdd(ln)) after.push(text)
+    if (ln.startsWith('-')) before.push(text)
+    else if (ln.startsWith('+')) after.push(text)
     else if (ln.startsWith(' ')) {
       before.push(text)
       after.push(text)
@@ -656,7 +684,8 @@ function _compressGitDiffBody(stdout: string, stderr: string, maxHunksPerFile = 
   const HUNK_HEAD_KEEP = 15
   const HUNK_TAIL_KEEP = 5
 
-  const fileBlocks = splitBlocks(stdout, _GIT_DIFF_FILE_RE)
+  // One revision at a time: a later revision's header would otherwise sit at the tail of the previous file's last hunk, where the trimming below reads it as hunk content.
+  const fileBlocks = splitBlocks(stdout, _GIT_LOG_COMMIT_RE).flatMap((rev) => splitBlocks(rev, _GIT_DIFF_FILE_RE))
   if (!fileBlocks.length) return stdout
 
   const outBlocks: string[] = []
@@ -728,7 +757,7 @@ function _compressGitDiffBody(stdout: string, stderr: string, maxHunksPerFile = 
         if (nTrimmed > 0) {
           compressedHunks.push(
             trimmedLines.join('\n') +
-              `\n[token-goat: ${countNoun(nTrimmed, 'trailing context line')} trimmed]`,
+              '\n' + _trimNote(nTrimmed),
           )
         } else {
           compressedHunks.push(hunk)
@@ -1029,7 +1058,7 @@ export class GitBlameFilter extends GitBaseFilter {
 const _LEFTHOOK_BANNER_RE = /lefthook/i
 const _LEFTHOOK_PASS_RE = /[✔✓](?:️)?\s+(\S+)/
 const _LEFTHOOK_FAIL_RE = /[✖✗✘]\s+(\S+)/
-const _GIT_COMMIT_SUMMARY_RE = /^\[(\S+)\s+([0-9a-f]+)\]\s+(.+)$/
+const _GIT_COMMIT_SUMMARY_RE = /^\[(\S+)(?:\s+\(root-commit\)|\s+HEAD)?\s+([0-9a-f]+)\]\s+(.+)$/
 const _GIT_COMMIT_STAT_RE = /^\s*(\d+\s+files?\s+changed.*)/
 const _DOT_LINE_RE = /^[.\s]+(?:\[\s*\d+%\])?$/
 

@@ -141,7 +141,7 @@ describe('pytest filter', () => {
       `${(20 - i).toFixed(2)}s call tests/test_${i}.py::test_slow`,
     ).join('\n')
     const text = header + durations + '\n= 0 failed, 20 passed in 25.5s =\n'
-    const result = pytestFilter.apply(text, '', 0, ['pytest', '--durations=20'])
+    const result = pytestFilter.apply(text, '', 0, ['pytest'])
     expect(result.text).toContain('20.00s call')
     expect(result.text).toContain('16.00s call')
     expect(result.text).toContain('collapsed')

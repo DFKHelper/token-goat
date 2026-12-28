@@ -268,8 +268,8 @@ describe('GitLogFilter patch format', () => {
     expect(result).not.toContain('omitted by token-goat')
   })
 
-  it('large patch (60 lines) collapsed with omission marker', () => {
-    const text = makePatchLog(60)
+  it('a patch longer than the whole line budget is collapsed with an omission marker', () => {
+    const text = makePatchLog(1500)
     const result = apply(gitLogFilter, text, ['git', 'log', '-p'])
     expect(result).toMatch(/patch:.*omitted by token-goat/)
   })

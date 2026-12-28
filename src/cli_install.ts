@@ -27,7 +27,7 @@ import { installNeovim, isNeovimInstalled, uninstallNeovim } from './bridges/neo
 import { installAider, isAiderInstalled, uninstallAider } from './bridges/aider_install.js'
 import { detectEcosystems } from './bridges/detect_ecosystems.js'
 import { VSCODE_CLAUDE_HOOKS_RESTORED_NOTE, VSCODE_CLAUDE_HOOKS_TURNED_OFF_NOTE, VSCODE_DOUBLE_FIRE_NOTE, VSCODE_PROJECT_SCOPE_COVERAGE_NOTE, VSCODE_USER_SCOPE_MIGRATED_NOTE, VSCODE_USER_SCOPE_MULTIROOT_NOTE } from './cli_doctor_platforms.js'
-import { isWorkerRunning, workerIdentityUnsettled } from './worker_lifecycle.js'
+import { isWorkerRunning, stopWorkerAndStraysDetailed, workerIdentityUnsettled } from './worker_lifecycle.js'
 import { queryServers } from './hook_client.js'
 import { installVerificationNotice } from './bridges_status.js'
 import type { HarnessName } from './bridges/types.js'
@@ -935,10 +935,16 @@ export function leftoverIntegrations(opts: {
   return found
 }
 
-/** The destructive half of uninstall, opt-in behind --purge. Refuses while the worker is alive: it would rewrite the pid file and re-open the database under the directory being deleted, so the purge would report success over a directory that grows back. Returns the exit code: 1 when it refused or any directory would not delete, so a script that checks `$?` does not take a purge that did not happen for one that did. */
+/** The destructive half of uninstall, opt-in behind --purge. Stops this install's confirmed worker first, then refuses while a worker is still alive: it would rewrite the pid file and re-open the database under the directory being deleted, so the purge would report success over a directory that grows back. Returns the exit code: 1 when it refused or any directory would not delete, so a script that checks `$?` does not take a purge that did not happen for one that did. */
 export async function runPurge(): Promise<number> {
   // A resident hook server holds nothing open between requests, but one mid-request would recreate what this deletes.
   await queryServers('stop')
+  // Only a worker the stop path confirms as this install's is ended; the check below still refuses whatever stays.
+  try {
+    await stopWorkerAndStraysDetailed()
+  } catch {
+    // A stop that threw ended nothing it could name; the liveness check below decides.
+  }
   // Unknown is not dead: a pid whose process cannot be identified refuses too.
   if (isWorkerRunning() || workerIdentityUnsettled()) {
     err(formatCommandError('the background worker is running or cannot be identified, so --purge would delete files it is about to rewrite. Run `token-goat worker stop` first.'))

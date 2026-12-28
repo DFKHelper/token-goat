@@ -133,7 +133,7 @@ export function isCursorInstalled(opts: CursorScopeOptions = {}): boolean {
 }
 
 /** Reads back the token-goat `mcpServers` entry from `mcpPath` through `./mcp_servers_json.ts`'s `managedServerEntry`, for `../cli_doctor_platforms.ts`'s Cursor check. Returns `null` when the file is missing, unreadable, or holds no token-goat-managed entry. */
-export function cursorManagedEntry(mcpPath: string): { command: string } | null {
+export function cursorManagedEntry(mcpPath: string): { command: string; bundlePath: string } | null {
   const entry = managedServerEntry(mcpPath, 'Cursor', MCP_SERVERS_KEY, isCursorManagedServer)
-  return entry === null ? null : { command: entry['command'] as string }
+  return entry === null ? null : { command: entry['command'] as string, bundlePath: (entry['args'] as string[])[0] ?? '' }
 }

@@ -387,3 +387,28 @@ describe('blank header cells (O1)', () => {
     expect(r.rows[0]).toEqual(['1', '2']);
   });
 });
+
+// HAND-DERIVED: cells are trimmed by the parser, so a filter value with outer spaces (a quoted shell argument) must compare trimmed too.
+describe('where value outer spaces', () => {
+  const SKUS = 'sku,qty\nSKU-1044,1\nSKU-2000,2\n';
+  it('= and != ignore outer spaces on the value, via parseWhereSpecs', () => {
+    const ne = queryCsv(SKUS, { wheres: parseWhereSpecs(['sku != SKU-1044 ']) });
+    expect(ne.rows).toEqual([['SKU-2000', '2']]);
+    const eq = queryCsv(SKUS, { wheres: parseWhereSpecs(['sku = SKU-1044']) });
+    expect(eq.rows).toEqual([['SKU-1044', '1']]);
+  });
+  it('trims the value after a column name that holds an operator character', () => {
+    const csv = 'a=b,qty\nx,1\ny,2\n';
+    const r = queryCsv(csv, { wheres: [{ column: 'a', op: '=', value: 'b= x' }] });
+    expect(r.rows).toEqual([['x', '1']]);
+  });
+});
+
+describe('profileCsv date detection', () => {
+  it('does not call an SKU a date, but keeps real date forms', () => {
+    expect(profileCsv('sku\nSKU-1044\nSKU-1045\n')[0]?.inferredType).toBe('string');
+    for (const v of ['2026-01-05', '01/05/2026', '2026-01-05T10:00:00Z']) {
+      expect(profileCsv(`d\n${v}\n`)[0]?.inferredType).toBe('date');
+    }
+  });
+});

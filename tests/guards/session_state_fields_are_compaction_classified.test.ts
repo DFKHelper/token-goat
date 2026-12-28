@@ -37,7 +37,6 @@ const COMPACTION_ANSWERS: ReadonlyMap<string, CompactionAnswer> = new Map<string
   ['grepQueries', { how: 'survives', reason: 'dedup hint reads a prior match count; it refuses no search' }],
   ['globQueries', { how: 'survives', reason: 'dedup hint reads a prior match count; it refuses no search' }],
   ['outstandingAgentSpawns', { how: 'survives', reason: 'agent spawns still in flight; not content the model holds' }],
-  ['lastTabContextDigest', { how: 'cleared-and-epoch-filtered', reason: 'fingerprint of the last Tab Context block the model was shown' }],
   ['seenImageHashes', { how: 'cleared-and-epoch-filtered', reason: 'fingerprints of screenshots the model was shown' }],
   ['verificationRuns', { how: 'survives', reason: 'record of verification commands run; a run that happened stays run' }],
   ['tasks', { how: 'survives', reason: "the model's own task list: state it keeps, not content it was shown" }],

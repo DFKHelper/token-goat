@@ -163,13 +163,13 @@ const COVERED: Row[] = [
     run: pagingReason,
   },
   {
-    site: '/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized) => readDedupDeny',
+    site: '/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny',
     label: 'a re-read of an orchestrator state file that is unchanged is refused',
     expect: 'Orchestrator state already read this session',
     run: rereadOf('.improve-state-w115h.json', 'refusal-sites-improve', '{"round":1}\n'),
   },
   {
-    site: '/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized) => readDedupDeny',
+    site: '/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny',
     label: 'a re-read of an orchestrator state file that changed since the first read is served',
     allow: true,
     run: rereadOf('.improve-state-w115h-changed.json', 'refusal-sites-improve-changed', '{"round":1}\n', '{"round":2,"more":"bytes"}\n'),

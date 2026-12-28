@@ -195,7 +195,10 @@ export function subagentStartHandler(event: HookEvent): HookOutput {
 }
 
 /** Every tool that spawns a subagent, with the input field that carries its brief. Claude Code's Agent (and its older name Task) and Copilot CLI's task take `prompt`; Codex's `spawn_agent` takes `message` or `items` (codex-rs/core/src/tools/handlers/multi_agents_spec.rs::spawn_agent_common_properties_v1) and reaches the hook under that name, with `Agent` only a matcher alias (codex-rs/core/src/tools/hook_names.rs, registry.rs::function_hook_tool_name). The one table the handlers and the registrations at the foot of this file both read. */
-const SPAWN_TOOL_BRIEF_FIELD: Readonly<Record<string, string>> = { Agent: 'prompt', task: 'prompt', Task: 'prompt', spawn_agent: 'message' }
+const SPAWN_TOOL_BRIEF_FIELD: Readonly<Record<string, string>> = { Agent: 'prompt', task: 'prompt', Task: 'prompt', spawn_agent: 'message', collaborationspawn_agent: 'message' }
+
+/** The two names Codex's spawn tool reaches a hook under: the older `spawn_agent` and the current models' `collaborationspawn_agent`, whose `message` is encrypted, so a spawn there gets context added and its input is never rewritten. */
+const isCodexSpawn = (toolName: string | undefined): boolean => toolName === 'spawn_agent' || toolName === 'collaborationspawn_agent'
 
 function isAgentTool(toolName: string | undefined): boolean {
   return toolName !== undefined && Object.hasOwn(SPAWN_TOOL_BRIEF_FIELD, toolName)
@@ -214,7 +217,7 @@ function readSpawnBrief(toolName: string | undefined, toolInput: Record<string, 
   const written = toolInput[field]
   if (typeof written === 'string' && written.trim()) return { text: written, withSuffix: (suffix) => ({ ...toolInput, [field]: written + suffix }) }
   const items = toolInput['items']
-  if (toolName !== 'spawn_agent' || !Array.isArray(items)) return null
+  if (!isCodexSpawn(toolName) || !Array.isArray(items)) return null
   const joined = items.flatMap((item: { type?: unknown; text?: unknown } | null) => (item?.type === 'text' && typeof item.text === 'string' ? [item.text] : [])).join(' ')
   if (!joined.trim()) return null
   return { text: joined, withSuffix: (suffix) => ({ ...toolInput, items: [...items, { type: 'text', text: suffix }] }) }
@@ -249,6 +252,8 @@ export function preAgentHandler(event: HookEvent): HookOutput {
     // If there is nothing to add (briefing failed to build and no duplicate warning), pass through unchanged
     if (!briefing && !advisory) return passOutput()
 
+    // An encrypted brief is never rewritten: the text goes out as added context instead.
+    if (event.toolName === 'collaborationspawn_agent') return contextOutput((briefing + advisory).trim())
     // Append briefing and/or duplicate-spawn advisory to the brief
     const updatedPrompt = prompt + briefing + advisory
     const updatedInput = brief.withSuffix(briefing + advisory)
@@ -649,7 +654,7 @@ export async function postAgentHandler(event: HookEvent): Promise<HookOutput> {
     const finished = readSpawnBrief(event.toolName, event.toolInput)
     if (finished !== null) removeOutstandingAgentSpawn(finished.text)
     // Codex's spawn_agent returns the new agent's handle (multi_agents_spec.rs::spawn_agent_output_schema_v1), not the subagent's report, which arrives later through another tool, so there is nothing here to compact or cache.
-    if (event.toolName === 'spawn_agent') return passOutput()
+    if (isCodexSpawn(event.toolName)) return passOutput()
 
     // Redact BEFORE anything downstream reads the report, so the compacted envelope this handler hands the model and the blob storeMcpOutput() writes to disk are the same sanitized text. They were not: storeMcpOutput redacts its own copy (see mcp_cache.ts), while the rewriteOutput branch below built `updatedOutput` from the raw result -- so a credential a subagent pasted into its report was redacted on disk and raw in the model's context, in text token-goat itself authored. Redacting at the single point the report enters this handler is what keeps every consumer below on one sanitized source instead of each having to remember.
     const redactedReport = redactSecrets(extractToolResultText(event.raw))

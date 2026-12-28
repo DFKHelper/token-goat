@@ -2,14 +2,14 @@
 
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
-import { contextOutput, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
+import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
 import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
 import { type HookOutput } from './types.js'
 import { sweepStaleRepairScripts } from './bash_backslash_repair.js'
 import { mayBeVerificationCommand } from './hooks_verification.js'
-import { getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
+import { clearWholeReadFolded, cliReadFileStamp, markWholeReadFolded,getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
 import { recordImageProbe } from './session_store.js'
 import { resolveIndexPath, toDisplayPath, displaySafePath, displaySafeText, dirAtIndexKey, hostPathOfIndexKey, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { decodeSource } from './encoding.js'
@@ -123,7 +123,7 @@ function elideServedShellLines(cmd: string, output: string, priorIds: readonly s
     const first = rows[cut.start]
     const last = rows[cut.start + cut.len - 1]
     if (first === undefined || last === undefined) return null
-    push(servedRunNotice(first.no, last.no, cut.id, cut.len), true)
+    push(servedRunNotice(first.no, last.no, cut.id, cut.len, cut.at), true)
     at = cut.start + cut.len
   }
   for (let i = at; i < rows.length; i++) push(rows[i]?.raw ?? '', false)
@@ -246,7 +246,11 @@ async function maybeCollapseIdenticalRead(
   const filePath = pureFileReadPath(cmd, shell)
   if (filePath === null) return null
   const originalBytes = Buffer.byteLength(output, 'utf-8')
-  if (originalBytes < Math.max(cacheMinBytes, IDENTICAL_READ_MIN_BODY_BYTES)) return null
+  if (originalBytes < Math.max(cacheMinBytes, IDENTICAL_READ_MIN_BODY_BYTES)) {
+    // A short whole `cat` is delivered whole, so an earlier fold of the file no longer says lines are withheld.
+    if (!persisted && extractCatFile(cmd, shell) !== null) clearWholeReadFolded(resolveIndexPath(filePath, runDir ?? process.cwd()))
+    return null
+  }
 
   // Session-scoped, deliberately. The blob cache behind storeBashOutput is on disk and outlives the session, but this rewrite's whole claim is that the model already holds these bytes -- which is only true if the earlier read happened in THIS conversation. Keying on the session's own per-file index (serialized per session id, and cleared on compaction) rather than on the blob cache alone is what makes the claim true: a first read in a fresh session finds nothing here and passes through whole, even when an identical body from yesterday is still sitting in the blob cache.
   //
@@ -302,6 +306,11 @@ async function maybeCollapseIdenticalRead(
     if (storedId !== null) recordBashOutput(sessionKey, storedId, originalBytes)
     // A persisted result reached the model as a 2 KB preview, so none of it counts as served: a later overlapping read withheld against it would point at lines the model never saw, and a recall of a body this size is persisted and previewed all over again.
     if (!persisted && storedId !== null) recordFileServedOutput(fileKey, storedId)
+    // A whole `cat` folded to its tree or skeleton withheld lines, so it is not a full read; one that arrived whole is, whatever an earlier fold said. The elision rewrite withholds only lines already shown, so it leaves the booking alone.
+    if (!persisted && extractCatFile(cmd, shell) !== null) {
+      if (rewrite === null) clearWholeReadFolded(fileKey)
+      else if (rewrite.kind !== 'bash_compress:served-elide') markWholeReadFolded(fileKey)
+    }
     if (rewrite === null) return null
     // Priced against the delivered size for the same reason the containment pointer below is: the harness truncates a Bash result before the model sees it, so collapsing an oversized body spares at most the delivered slice.
     return emitRewrite(rewrite.text, rewrite.reason, { kind: rewrite.kind, originalBytes: deliveredOutputBytes(originalBytes), ...(rewrite.detail === undefined ? {} : { detail: rewrite.detail }) })
@@ -377,6 +386,14 @@ function isHeadBoundedWithinCap(cmd: string, output: string): boolean {
   return cfg.enabled && Buffer.byteLength(output, 'utf8') <= cfg.max_bytes
 }
 
+/** The output with its secrets redacted, or null when it holds none. Fenced like the other Bash rewrites: the redacted bytes are the command's own output, and the cap clip keeps the closing tag. */
+function redactionOnlyRewrite(output: string): HookOutput | null {
+  const redacted = redactSecrets(output)
+  if (redacted.count === 0) return null
+  const fenced = fenceRewriteWithinCap([{ text: redacted.text }]) ?? redacted.text
+  return emitRewrite(fenced, 'bash')
+}
+
 async function maybeCompressCompoundOutput(
   cmd: string,
   optedOut: boolean,
@@ -394,13 +411,7 @@ async function maybeCompressCompoundOutput(
   // token-goat's own commands already print the narrow form, whatever launcher spelled them, so piping one through head or 2>&1 must not run it through generic compression.
   if (isTokenGoatOwnCommand(cmd)) return null
   // Head-bounded output within the cap passes whole: only redaction runs, and no saving is booked.
-  if (isHeadBoundedWithinCap(cmd, output)) {
-    const redacted = redactSecrets(output)
-    if (redacted.count === 0) return null
-    // Fenced like the other Bash rewrites: the redacted bytes are the command's own output, and the cap clip keeps the closing tag.
-    const fenced = fenceRewriteWithinCap([{ text: redacted.text }]) ?? redacted.text
-    return emitRewrite(fenced, 'bash')
-  }
+  if (isHeadBoundedWithinCap(cmd, output)) return redactionOnlyRewrite(output)
   // Keep unrelated non-zero output verbatim. A dedicated test-runner filter preserves the failure details while distilling framework frames.
   const failedTestRun = exitCode !== null && exitCode !== 0
   if (failedTestRun && !isTestRunnerCommand(cmd)) return null
@@ -769,10 +780,13 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (process.platform === 'win32') sweepStaleRepairScripts()
     const rawCmdRaw = extractCommand(event)
     if (rawCmdRaw === undefined) return passOutput()
+    // The files and token-goat live on another machine: nothing here may book a local file, so only the redaction runs.
+    if (event.raw['tool_target_is_remote'] === true) return redactionOnlyRewrite(extractBashOutput(event)) ?? passOutput()
     // True when the call ran as written, not inside a `token-goat compress` wrapper the pre hook rewrote it into.
     const isUnwrapped = unwrapCompressCommand(rawCmdRaw) === null
     const output = extractBashOutput(event)
     const exitCode = extractExitCode(event.raw)
+    const harness = event.raw['_tg_harness']
     const cwd = getCwd(event) ?? null
     // The directory the call started in, which the pre hook saw and held under this call's id. Claude Code's main thread reports the directory a `cd` left the shell in here, so resolving the command's own `cd` against this hook's cwd applies it twice. A call with no pre hook on record falls back to this hook's cwd, which is where the call started whenever the shell does not move: a subagent, or a cd out of the working directories, which the harness resets.
     const toolUseId = event.raw['tool_use_id']
@@ -783,7 +797,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
       const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
-      verification.noteVerificationRun(cmd, exitCode, background, cwd ?? undefined)
+      verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, cwd ?? undefined)
     }
     // Matches MIN_CACHE_BYTES's old hardcoded value as the config default, so an untouched install sees identical behavior; a configured cache_min_bytes now actually moves the floor instead of being silently ignored.
     const cacheMinBytes = loadConfig().bash_compress.cache_min_bytes
@@ -846,7 +860,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Item 2: record curl -o downloads by URL for cross-command dedup — only after confirming the download actually succeeded. Recording it unconditionally (before checking exit code or that the file landed on disk) meant a FAILED curl (network error, 404, ...) still got recorded as if it succeeded, and the recall-deny above would then block the user from ever retrying the same download.
     const curlDl = extractCurlDownload(cmd)
     // Without a fail flag curl exits 0 on an HTTP error and saves the error page, which a recall would then hold against every retry.
-    if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === null || exitCode === 0)) {
+    if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === 0 || (exitCode === null && harness !== 'codex'))) {
       // Recorded at its host path, which is the key except for a drive-letter key on WSL, so the recall names a file the shell there can open.
       const outputOnDisk = hostPathOfTypedPath(curlDl.outputPath, runDir ?? process.cwd())
       if (existsSync(outputOnDisk)) {
@@ -890,7 +904,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const { isCappedOutput } = await import('./overflow_guard.js')
       // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
       const deliveredWhole = !persisted && !isCappedOutput(output)
-      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd))
+      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
       if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)
@@ -982,8 +996,10 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     }
 
     const detectedTestRunner = isTestRunnerCommand(cmd) ? detectFromCommand(cmd, runDir ?? undefined) : null
-    // In environments without pre-hook wrapping (VS Code run_in_terminal, unwrapped shells), a test run with a filter or a `git diff` that ran directly is compressed here on post-hook; other unwrapped commands fall through so cat recall, curl and build caching below still see them. Failed supported test runs are distilled here before the generic failing-test advisory below.
-    if (isUnwrapped && (detectedTestRunner !== null || /^git(?:\s+-[^\s]+|\s+--[^\s]+)*\s+diff\b/i.test(cmd))) {
+    // In environments without pre-hook wrapping (VS Code run_in_terminal, unwrapped shells), a test run with a filter or a `git diff` that ran directly is compressed here on post-hook; other unwrapped commands fall through so cat recall, curl and build caching below still see them. Failed supported test runs are distilled here before the generic failing-test advisory below. A host whose pre hook cannot wrap (Copilot CLI, opencode) also gets a lone recognized command shortened here; a host that drops a rewritten result, a file read, curl and `gh api` are left out.
+    const loneKnown = !dropsResultRewrite() && !cmd.startsWith('gh api') && !isCurlGetCommand(cmd) && pureFileReadPath(cmd, postCallShell(event)) === null &&
+      isCompressibleSingleCommand(cmd) && (isBuildCommand(cmd) || detectFromCommand(cmd, runDir ?? undefined) !== null)
+    if (isUnwrapped && (detectedTestRunner !== null || loneKnown || /^git(?:\s+-[^\s]+|\s+--[^\s]+)*\s+diff\b/i.test(cmd))) {
       const unwrappedCompressed = await maybeCompressCompoundOutput(cmd, optedOut, output, exitCode, runDir, cacheMinBytes, isUnwrapped)
       if (unwrappedCompressed !== null) {
         // The compressor already stored this output under bashOutputIdSync's id; record the same session mapping the monitoring cache below writes, or a repeat run of the same test command loses its recall hint.
@@ -1080,7 +1096,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  }, postCallShell(event))
+  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null)
 }
 
 /** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */

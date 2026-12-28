@@ -123,8 +123,8 @@ describe('a windowed Read marks only the lines it delivered', () => {
     const body = out !== null && out.hookType === 'rewriteOutput' ? out.updatedOutput : ''
     const notice = body.split('\n').find((l) => l.includes(NOTICE))
     expect(notice).toBeDefined()
-    // Without `--full` every render path in cmdBashOutput elides the middle past head+tail, so the command the notice names returns less than the notice just withheld. Pinned as an exact substring rather than a loose /--full/ match so a pointer that carries the flag on some other token still fails.
-    expect(notice).toMatch(/token-goat bash-output [0-9a-f]+ --full`/)
+    // An explicit `--lines A-B` is never cut by the head/tail window (cli_cached_output), so the command the notice names returns exactly the withheld lines. Pinned as an exact substring so a pointer without the position fails.
+    expect(notice).toMatch(/token-goat bash-output [0-9a-f]+ --lines \d+-\d+`/)
   })
 
   it('a disjoint later window does not overwrite an earlier windows stored pointer, and the earlier window is still elided next time', () => {
@@ -143,7 +143,7 @@ describe('a windowed Read marks only the lines it delivered', () => {
     expect(secondRead).not.toBeNull()
     const secondBody = secondRead !== null && secondRead.hookType === 'rewriteOutput' ? secondRead.updatedOutput : ''
     expect(secondBody).toContain(NOTICE)
-    const idMatch = /token-goat bash-output ([0-9a-f]+) --full/.exec(secondBody)
+    const idMatch = /token-goat bash-output ([0-9a-f]+) --lines \d+-\d+/.exec(secondBody)
     expect(idMatch).not.toBeNull()
     const id = idMatch?.[1] as string
 

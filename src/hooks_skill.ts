@@ -223,19 +223,33 @@ export async function postSkillHandler(event: HookEvent): Promise<HookOutput> {
 
     let body: string;
     let sourcePath: string | null;
+    let readFromFile = false;
     if (skillResultIsConfirmationOnly()) {
       // The tool result is only a confirmation line, so the body is read from the file Copilot loaded. With no such file there is nothing recallable to store, and storing the confirmation would make the next load's deny point at a `skill-body` that cannot find the skill.
       sourcePath = await harnessSkillPath(event, skillName);
       if (sourcePath === null) {
         return passOutput();
       }
-      // skill-diff prints stored bodies, so a host-denied skill file is not read into the cache.
-      const postCwd = getCwd(event);
-      if (readDenial(sourcePath, postCwd === undefined ? {} : { cwd: postCwd }) !== null) return passOutput();
-      body = await readFile(sourcePath, 'utf-8');
+      body = '';
+      readFromFile = true;
     } else {
       body = extractSkillBody(event.raw);
       sourcePath = await installedSkillPath(skillName);
+      // A skill run in its own agent answers with a launch line, not the skill text: storing it would make the next run look like a repeat load.
+      if (body.length < 200 && /^\s*Running in the background as @/.test(body)) return passOutput();
+      if (!body) {
+        // Claude Code's ordinary result holds only success and commandName, so the text comes from the installed file, as on Copilot; a failed load delivered nothing to store.
+        const response = event.raw['tool_response'];
+        const failed = response !== null && typeof response === 'object' && (response as Record<string, unknown>)['success'] === false;
+        if (failed || sourcePath === null) return passOutput();
+        readFromFile = true;
+      }
+    }
+    if (readFromFile && sourcePath !== null) {
+      // skill-diff prints stored bodies, so a host-denied skill file is not read into the cache.
+      const fileCwd = getCwd(event);
+      if (readDenial(sourcePath, fileCwd === undefined ? {} : { cwd: fileCwd }) !== null) return passOutput();
+      body = await readFile(sourcePath, 'utf-8');
     }
     if (!body) {
       return passOutput();

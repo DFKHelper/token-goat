@@ -6,13 +6,15 @@ import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, q
 import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
-import { getBashOutputId, getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
+import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
 import { resolveIndexPath, displaySafePath, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
 import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand } from './bash_output_cache.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
-import { loadConfig } from './config.js'
+import { isBashCompressTimeoutExplicit, loadConfig } from './config.js'
+import { largeFileDenyBytes } from './hooks_read.js'
+import { isSecretFileName } from './secret_file_names.js'
 import { detectHarness } from './bridges/registry.js'
 import { detectFromCommand, hasBareBackground } from './tool_filters/index.js'
 import { canRunWrappedShell, canRunPowerShell } from './shell.js'
@@ -107,7 +109,18 @@ const INTERPRETER_READ_TOKEN_CAP = 2000
 
 // Runs an inline interpreter file read under a token cap instead of refusing it. Many are projections, `json.load(open('r.json'))['118615']`, that print a few lines no token-goat command beats by a second round trip; refused, each cost the agent a retry and often a second refusal before it found a spelling the hook let through. A projection now passes whole, and a whole-file dump comes back capped with its recall id and the same surgical command the refusal named. The refusal stays wherever the wrapper cannot run: compression off, a pipeline or chain, a background `&`, a script past the command-line ceiling, VS Code. The hint passes the suggestion guard here because the relay only guards a refusal: printed after the capped output, a path that broke its quoting would reach the model unguarded.
 function cappedInterpreterRead(event: HookEvent, rawCmd: string, cmd: string, hint: string, denial: string): HookOutput {
-  return maybeCompressRewrite(event, rawCmd, cmd, { maxTokens: INTERPRETER_READ_TOKEN_CAP, hint: stripUnsafeSuggestions(hint) }) ?? denyOutput(denial)
+  return maybeCompressRewrite(event, rawCmd, cmd, { maxTokens: INTERPRETER_READ_TOKEN_CAP, hint: stripUnsafeSuggestions(hint) }) ?? (copilotResultIsCompressedAfterRun(rawCmd) ? passOutput() : denyOutput(denial))
+}
+
+/** Whether the read can run unwrapped on Copilot CLI, where no shell rewrite ships: shortening and its generic filter are on and the line has not opted out, so postBashHandler caps the result and adds a recall id. Every other host, and a Copilot call with shortening off, keeps the refusal. */
+function copilotResultIsCompressedAfterRun(rawCmd: string): boolean {
+  if (detectHarness() !== 'copilot_cli' || compressionOptedOut(rawCmd)) return false
+  try {
+    const cfg = loadConfig().bash_compress
+    return cfg.enabled && !cfg.disabled_filters.includes('generic')
+  } catch {
+    return false
+  }
 }
 
 /** A rewrite of this Bash call's command, or null when rewrite_permission.ts finds it could change the permission outcome of the command the model wrote. */
@@ -132,10 +145,27 @@ const CURL_DOWNLOAD_RECORD_MAX_AGE_MS = 24 * 60 * 60 * 1000
 /** Equals the config upper bound for bash_compress.timeout_seconds; a test pins it. */
 export const COMPRESS_TIMEOUT_MAX = 7200
 
-/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound. */
+/** Commands a Codex model's script splits and parses, so compressed output would be read as data: search, listing, and JSON answers. */
+const CODEX_SCRIPTED_RE = /^\s*(?:(?:[ef]?grep|rg|findstr|select-string|sls|ls|find|fd|fdfind|dir|tree|gci|get-childitem|jq)|git\s+(?:-\S+\s+)*(?:grep|ls-files)|gh\s+api)(?![\w-])|(?:^|\s)--(?:json(?![\w-])|format[\s=]+json\b)/i
+
+/** A command that keeps running (a dev server, a watcher): the wrapper would hold all its output until it ended. */
+const KEEPS_RUNNING_RE = /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?start\b|\S+\s+(?:run\s+)?(?:dev|serve|watch)\b)|(?:^|\s)--watch(?:All)?\b/i
+
+/** cmd.exe built-ins and the PowerShell aliases of them, the first word of a line that cmd.exe may be running on Codex for Windows. */
+const CMD_BUILTIN_RE = /^\s*(?:["']|(?:dir|type|copy|move|del|erase|ren(?:ame)?|md|mkdir|rd|rmdir|cd|chdir|echo|set|cls|ver|vol|date|time|path|assoc|ftype|mklink|title|color|pause|start|call|for|if)(?![\w-]))|%[A-Za-z_]\w*%/i
+
+/** Whether Codex gets this command unwrapped: its script reads the output, it keeps running, or (on Windows, where Codex does not name its shell) the line holds a quote start, a cmd built-in or `%NAME%` that `--shell pwsh` would misread. */
+function codexLeavesAlone(body: string): boolean {
+  if (CODEX_SCRIPTED_RE.test(body) || KEEPS_RUNNING_RE.test(body)) return true
+  return process.platform === 'win32' && CMD_BUILTIN_RE.test(body)
+}
+
+/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound, and so does a Claude Code call that names none while the user set no value of their own. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
+  if (event.raw['_tg_harness'] === 'codex') return COMPRESS_TIMEOUT_MAX
   const ms = event.toolInput['timeout']
-  return typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
+  if (typeof ms !== 'number' && event.raw['_tg_harness'] === 'claude' && !isBashCompressTimeoutExplicit()) return COMPRESS_TIMEOUT_MAX
+  return typeof ms === 'number' ?Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }
 
 /** Wrap a recognized command in `token-goat compress` so its output is structurally compressed on this run. Returns a `rewriteInput` HookOutput that replaces the Bash tool input wholesale (preserving description/timeout), or null when compression is disabled (`TOKEN_GOAT_BASH_COMPRESS=0` or config), the command is unsuitable, or the chosen filter is disabled. @param event  hook event; its toolInput is preserved verbatim except `command` @param rawCmd original command INCLUDING any `cd … &&` prefix and leading assignments (run by compress) @param cmd    the command with both stripped, used only to pick the filter */
@@ -151,6 +181,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
+  if (event.raw['_tg_harness'] === 'codex' && codexLeavesAlone(rawCmd.slice(cdHead.length))) return null
   // No usable shell to run the wrapper under (Windows with no Git-Bash): leave the command to run normally in the harness bash, uncompressed, rather than wrapping it into a cmd.exe execution. Off Windows the only wrapper built is quoted for bash, which the PowerShell tool does not run.
   if (isPwshHarness(event) ? !canRunPowerShell() : isPs(event) || !canRunWrappedShell()) return null
 
@@ -209,6 +240,31 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   return counted(shellRewrite(event, 'shell-wrap', rawCmd, wrapped))
 }
 
+/** Files under this many lines are handed over whole, as the Read tool does, when they are also under its byte limit and not credentials. */
+const SHORT_FILE_LINES = 200
+
+function isShortWholeReadable(onDisk: string, size: number, lines: number): boolean {
+  return lines < SHORT_FILE_LINES && size < largeFileDenyBytes() && !isSecretFileName(onDisk)
+}
+
+/** The line count of a file already confirmed small enough to read; the one place this module reads file text to count lines. */
+function lineCountOf(onDisk: string): number {
+  return countTextLines(readFileSync(onDisk, 'utf8'))
+}
+
+/** True when a whole-file `cat` of `hintPath` may pass: a short file, not credentials, and not already held whole this session. */
+function shortCatPasses(hintPath: string, cwd: string): boolean {
+  try {
+    const onDisk = hostPathOfTypedPath(hintPath, cwd)
+    const st = statSync(onDisk)
+    if (!st.isFile() || st.size >= largeFileDenyBytes() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
+    if (!isShortWholeReadable(onDisk, st.size, lineCountOf(onDisk))) return false
+    return !wasFileFullyReadThisSession(resolveIndexPath(hintPath, cwd))
+  } catch {
+    return false
+  }
+}
+
 /** The single range of a `sed`/`awk` line-range read when it runs from line 1 to the file's last line, on a file `cat` would be refused for, with the reason to give. Null for any other range, and for a file past SLICE_ESTIMATE_SCAN_CAP_BYTES or unreadable, since counting its lines means reading it. */
 function wholeFileRange(
   filePath: string,
@@ -225,8 +281,8 @@ function wholeFileRange(
     const onDisk = hostPathOfTypedPath(hintPath, cwd)
     const st = statSync(onDisk)
     if (!st.isFile() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return null
-    const total = countTextLines(readFileSync(onDisk, 'utf8'))
-    if (total === 0 || range[1] < total) return null
+    const total = lineCountOf(onDisk)
+    if (total === 0 || range[1] < total || isShortWholeReadable(onDisk, st.size, total)) return null
     return { start: range[0], end: range[1], cat, reason: '`' + tool + '` over lines ' + range[0] + '-' + range[1] + ' is the whole file (' + total + ' lines), and loads all of it into context.' }
   } catch {
     return null
@@ -250,6 +306,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       `Safety violation (${violation.rule}) at line ${violation.line}, column ${violation.column}, token ${JSON.stringify(violation.token)}: ${violation.message}`,
     ))
   }
+  // The files and token-goat live on another machine: a hint or rewrite here would speak of the wrong one.
+  if (event.raw['tool_target_is_remote'] === true) return passOutput()
   const cmd = stripCommandPrefix(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // The leading assignments the command match drops, kept in the recall key so `NODE_ENV=production` and `NODE_ENV=development` runs are two entries.
   const env = leadingEnvAssignments(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
@@ -512,6 +570,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     recordStat('session_hint', 0, 0)
+    if (shortCatPasses(hintPath, hintCwd)) return passOutput()
     const reason = '`' + cmd0 + '` loads the entire file into context.'
     if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), reason)
@@ -695,6 +754,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
           '`' + sliceCommand(displaySafePath(catFile), targetFor(displaySafePath(catFile))) + '` to extract only the part you need.'
         )
       }
+      // The hint leaves this run raw, so a run that can be wrapped is wrapped and the hint is what remains for one that cannot.
+      const wrappedMon = maybeCompressRewrite(event, rawCmd, cmd)
+      if (wrappedMon !== null) return wrappedMon
       const cmdSummary = cmd.length > 60 ? cmd.slice(0, 57).trimEnd() + '...' : cmd
       recordStat('bash_compress:recall', monBytes, savedTokensFromBytes(monBytes))
       return contextOutput(
@@ -786,7 +848,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // CLI surgical-read dedup: warn on an exact repeat `token-goat symbol|read|section` invocation, and cross-check against the Read-tool ledger (a file already fully Read this session may already cover the same content).
   const tgRead = extractTgSurgicalRead(cmd, runDir)
   if (tgRead !== null) {
-    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd)
+    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath)
     const notes = []
     if (wasCliReadThisSession(cliKey) && !wasHintShown('cli_repeat::' + cliKey)) {
       markHintShown('cli_repeat::' + cliKey)
@@ -829,6 +891,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const entry = entryRaw !== null && !isBashEntryStale(entryRaw, cmd, runDir) ? entryRaw : null
   const recallable = entry !== null && cachedRunCoversCommand(entry.command, cmd)
   if (outputId !== null && recallable && recallWorthShowing(outputId, entry)) {
+    // The hint leaves this run raw, so a run that can be wrapped is wrapped and the hint is what remains for one that cannot.
+    const wrappedRepeat = maybeCompressRewrite(event, rawCmd, cmd)
+    if (wrappedRepeat !== null) return wrappedRepeat
     const bytes = entry.sizeBytes
     recordStat('bash_compress:recall', bytes, savedTokensFromBytes(bytes))
     return contextOutput(buildRecallHint(cmd, outputId))

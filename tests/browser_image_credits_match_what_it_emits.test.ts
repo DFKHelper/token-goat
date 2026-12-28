@@ -20,12 +20,11 @@ import { postBrowserImageHandler } from '../src/hooks_browser_image.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { invalidateConfigCache } from '../src/config.js'
 import { makeHookEvent } from './helpers/hook-event.js'
-import { recordStat, kindToSource } from '../src/stats.js'
+import { recordStat } from '../src/stats.js'
 import type { HookEvent } from '../src/hook_registry.js'
 
 const SCREENSHOT_NOTICE =
   '[token-goat: screenshot identical to one already shown this session; not re-sent. Nothing on the page has changed since.]'
-const TAB_NOTICE = '(tabs unchanged since last check)'
 
 let jpegB64: string
 let jpegDecodedBytes: number
@@ -58,16 +57,6 @@ function imageEvent(dataB64: string): HookEvent {
     raw: {
       tool_response: { content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: dataB64 } }] },
     },
-  })
-}
-
-function tabEvent(text: string): HookEvent {
-  return makeHookEvent({
-    eventName: 'post_tool_use',
-    toolName: 'mcp__claude-in-chrome__computer',
-    toolInput: {},
-    sessionId: 'credit-test',
-    raw: { tool_response: { content: [{ type: 'text', text }] } },
   })
 }
 
@@ -115,37 +104,5 @@ describe('browser image handler credits the unit its stat kind is denominated in
     expect(shrinkCredit).toBeLessThan(jpegDecodedBytes)
     expect(repeatCredit, 'dropping the image entirely cannot save less than shrinking it').toBeGreaterThan(shrinkCredit)
     expect(repeatCredit, 'nor can it save more than the whole decoded image').toBeLessThan(jpegDecodedBytes)
-  })
-
-  it('credits the Tab Context dedup, measured against the placeholder it emitted', async () => {
-    const tabs = `\nTab Context:\n${Array.from({ length: 40 }, (_, i) => `  tab ${i}: https://example.invalid/page/${i} -- Some Page Title ${i}`).join('\n')}`
-
-    const first = await postBrowserImageHandler(tabEvent(tabs))
-    expect(first.hookType, 'a first-seen tab listing is passed through unchanged').toBe('pass')
-    expect(callsFor('browser_tab_dedup').length, 'nothing is saved the first time, so nothing may be credited').toBe(0)
-
-    const second = await postBrowserImageHandler(tabEvent(tabs))
-    expect(second.hookType).toBe('rewriteOutput')
-    if (second.hookType !== 'rewriteOutput') return
-    expect(second.updatedOutput).toBe(TAB_NOTICE)
-
-    const calls = callsFor('browser_tab_dedup')
-    expect(calls.length, 'a collapsed repeat tab listing must be credited exactly once').toBe(1)
-
-    const expectedBytes = Buffer.byteLength(tabs, 'utf-8') - Buffer.byteLength(second.updatedOutput, 'utf-8')
-    expect(calls[0]!.slice(0, 3), 'the credit must equal the original minus the string actually emitted').toEqual([
-      'browser_tab_dedup',
-      expectedBytes,
-      Math.round(expectedBytes / 4),
-    ])
-    expect(kindToSource('browser_tab_dedup'), 'a real rewrite belongs under content, not filed as "other"').toBe('content')
-  })
-
-  it('credits nothing when the net-benefit gate declines to collapse a short repeat', async () => {
-    const tabs = '\nTab Context:\n  tab 0: a'
-    await postBrowserImageHandler(tabEvent(tabs))
-    const second = await postBrowserImageHandler(tabEvent(tabs))
-    expect(second.hookType, 'the placeholder is longer than the listing, so no rewrite fires').toBe('pass')
-    expect(callsFor('browser_tab_dedup').length).toBe(0)
   })
 })

@@ -127,6 +127,20 @@ afterEach(() => {
   clearModuleCaches()
 })
 
+/** The pre hook with compression off, so a repeated command gets its recall hint: with it on, the repeat is wrapped instead and the hint is what remains only for a run that cannot be wrapped. */
+function preBashRecall(event: HookEvent): HookOutput {
+  const prev = process.env['TOKEN_GOAT_BASH_COMPRESS']
+  process.env['TOKEN_GOAT_BASH_COMPRESS'] = '0'
+  invalidateConfigCache()
+  try {
+    return preBashHandler(event)
+  } finally {
+    if (prev === undefined) delete process.env['TOKEN_GOAT_BASH_COMPRESS']
+    else process.env['TOKEN_GOAT_BASH_COMPRESS'] = prev
+    invalidateConfigCache()
+  }
+}
+
 describe('postBashHandler', () => {
   beforeEach(() => {
     clearModuleCaches()
@@ -365,7 +379,7 @@ describe('postBashHandler', () => {
       // Post side: store the output
       await postBashHandler(makePostBashEvent('cd C:/Projects/wellsent && npx tsc --noEmit', bigOutput))
       // Pre side: second run should get a recall hint
-      const result = preBashHandler(makeBashEvent('cd C:/Projects/wellsent && npx tsc --noEmit'))
+      const result = preBashRecall(makeBashEvent('cd C:/Projects/wellsent && npx tsc --noEmit'))
       expect(result.hookType).toBe('context')
       if (result.hookType === 'context') {
         expect(result.context).toContain('bash-output')
@@ -396,11 +410,11 @@ describe('postBashHandler', () => {
     }
   })
 
-  it('does NOT compress a single (non-compound) command — that is the pre-hook wrapper\'s job', async () => {
+  // The pre hook wraps a lone command where it can; one that arrives here unwrapped (a host whose pre hook refuses the wrap) is shortened by the post hook instead, and a file read is still passed whole.
+  it('shortens an unwrapped single command after the run, but never a file read', async () => {
     const dup = 'this is a repeated noisy progress line that dedupes away\n'.repeat(3000)
-    // Same large, highly-compressible output, but a single command with no shell operators.
-    const result = await postBashHandler(makePostBashEvent('grep pattern app.log', dup))
-    expect(result.hookType).toBe('pass')
+    expect((await postBashHandler(makePostBashEvent('grep pattern app.log', dup))).hookType).toBe('rewriteOutput')
+    expect((await postBashHandler(makePostBashEvent('cat app.log', dup))).hookType).toBe('pass')
   })
 
   it('does not compress compound output when TOKEN_GOAT_BASH_COMPRESS=0', async () => {
@@ -602,10 +616,10 @@ describe('preBashHandler — Codex on Windows wraps via PowerShell runner or ski
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const event = makeHookEvent({
       toolName: 'Bash',
-      toolInput: { command: 'rg "TODO" src/foo.ts' },
+      toolInput: { command: 'cargo build' },
       sessionId: 'test-session-codex-win',
       agentId: undefined,
-      raw: { tool_name: 'Bash', tool_input: { command: 'rg "TODO" src/foo.ts' }, _tg_harness: 'codex' },
+      raw: { tool_name: 'Bash', tool_input: { command: 'cargo build' }, _tg_harness: 'codex' },
     })
     const result = preBashHandler(event)
     if (canRunPowerShell()) {
@@ -623,10 +637,10 @@ describe('preBashHandler — Codex on Windows wraps via PowerShell runner or ski
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
     const event = makeHookEvent({
       toolName: 'Bash',
-      toolInput: { command: 'rg "TODO" src/foo.ts' },
+      toolInput: { command: 'cargo build' },
       sessionId: 'test-session-codex-linux',
       agentId: undefined,
-      raw: { tool_name: 'Bash', tool_input: { command: 'rg "TODO" src/foo.ts' }, _tg_harness: 'codex' },
+      raw: { tool_name: 'Bash', tool_input: { command: 'cargo build' }, _tg_harness: 'codex' },
     })
     const result = preBashHandler(event)
     expect(result.hookType).toBe('rewriteInput')
@@ -1101,7 +1115,7 @@ describe('preBashHandler — cat source file recall', () => {
     })
 
     // Pre handler should emit the tailored recall message
-    const result = preBashHandler({
+    const result = preBashRecall({
       eventName: 'pre_tool_use',
       toolName: 'Bash',
       toolInput: { command: cmd },
@@ -2743,7 +2757,8 @@ describe('preBashHandler — awk line-range interception', () => {
 /** A line range from line 1 to the last line is `cat` spelled another way. Regression: pricing compared the range against a surgical read of the same lines, which is also the whole file, found no saving and declined, so `awk 'NR>=1 && NR<=324' SKILL.md` over the humanizer skill (324 lines, 53,931 bytes, the ~15.8k-token read named on a feedback card, measured 2026-09-24) passed with no word while `cat SKILL.md` was refused. Provenance: HAND-DERIVED. The fixture is a 40-line markdown file written here; the skill's line and byte counts are read off the file on disk. */
 describe('preBashHandler — a line range spanning the whole file', () => {
   let doc: string
-  const LINES = 40
+  // 200 lines or more is refused whole; a shorter file is handed over, as the Read tool does.
+  const LINES = 240
 
   beforeEach(() => {
     clearModuleCaches()
@@ -3181,7 +3196,7 @@ describe('preBashHandler — stale cache recall by fingerprint (M44 regression)'
       await postBashHandler(makePostBashEvent(cmd, largeOutput, tmpDir))
 
       // Sanity check: immediately after caching (nothing has changed), the recall hint fires.
-      const freshResult = preBashHandler(makeBashEvent(cmd, tmpDir))
+      const freshResult = preBashRecall(makeBashEvent(cmd, tmpDir))
       expect(freshResult.hookType).toBe('context')
       if (freshResult.hookType === 'context') {
         expect(freshResult.context).toContain('is cached')
@@ -4149,7 +4164,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
 
     // Pre: same base command without redirect — must hit cache.
-    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
+    const result = preBashRecall(makeBashEvent(baseCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
@@ -4163,7 +4178,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
 
     await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
 
-    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
+    const result = preBashRecall(makeBashEvent(baseCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')

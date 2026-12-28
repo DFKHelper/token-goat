@@ -91,12 +91,12 @@ describe('runPurge exit code', () => {
 })
 
 describe('uninstall --purge through the built bundle', () => {
-  it('exits 1 and leaves the data directory in place while the worker is running', () => {
+  it('does not take a live pid that is not a worker for a running worker, and purges', () => {
     const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-purge-exit-')))
     try {
       const dataDir = dataDirForHome(base)
       const envRoot = process.platform === 'win32' ? path.dirname(path.dirname(dataDir)) : path.dirname(dataDir)
-      // A live pid (this test process) plus a fresh heartbeat naming it is what isWorkerRunning reads as a running worker, so no worker has to be spawned.
+      // A live pid (this test process) plus a fresh heartbeat reads as a running worker, but the stop step finds its command line is no token-goat worker, leaves it alone and clears the pid file, so the purge goes ahead. The refusal while a worker stays is covered in-process above and in purge_worker_identity.test.ts.
       fs.mkdirSync(path.dirname(workerPidPath(dataDir)), { recursive: true })
       fs.writeFileSync(workerPidPath(dataDir), String(process.pid))
       fs.mkdirSync(path.dirname(drainHeartbeatPathFor(dataDir)), { recursive: true })
@@ -118,9 +118,9 @@ describe('uninstall --purge through the built bundle', () => {
         TOKEN_GOAT_NO_WORKER_SPAWN: '1',
       }
       const res = spawnSync(process.execPath, [BUNDLE, 'uninstall', '--purge'], { cwd: base, env, encoding: 'utf8', timeout: 60_000 })
-      expect(res.status, res.stderr).toBe(1)
-      expect(res.stderr).toContain('token-goat: the background worker is running')
-      expect(fs.existsSync(dataDir)).toBe(true)
+      expect(res.status, res.stderr).toBe(0)
+      expect(res.stderr).not.toContain('token-goat: the background worker is running')
+      expect(fs.existsSync(dataDir)).toBe(false)
     } finally {
       fs.rmSync(base, { recursive: true, force: true })
     }

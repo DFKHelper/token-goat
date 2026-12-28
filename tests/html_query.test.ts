@@ -490,3 +490,39 @@ describe('a slash on a tag is a self-close only where the document allows it', (
     expect(countOf('<div/><p>x</p>', 'div > p', { componentSyntax: true })).toBe(0)
   })
 })
+
+describe('omitted end tags close implicitly (w276 case 6)', () => {
+  // HAND-DERIVED from the HTML Living Standard's optional end tag rules (https://html.spec.whatwg.org/multipage/syntax.html#optional-tags).
+  type Node = ReturnType<typeof parseHtml>['root']
+  const collect = (node: Node, tag: string): Node[] => [...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => collect(c, tag))]
+
+  it('a table without </td> keeps one cell per td, sibling cells, and raises no unclosed-tag error', () => {
+    const { root, issues } = parseHtml('<table><tr><td>a<td>b<tr><td>c</table>')
+    const rows = collect(root, 'tr')
+    expect(rows.length).toBe(2)
+    expect(rows[0]!.children.map((c) => c.tag)).toEqual(['td', 'td'])
+    expect(rows[1]!.children.map((c) => c.tag)).toEqual(['td'])
+    expect(issues.filter((i) => i.rule === 'unclosed-tag')).toEqual([])
+  })
+
+  it('an inner li in a nested list does not close the outer li', () => {
+    const { root } = parseHtml('<ul><li>one<ul><li>inner</ul><li>two</ul>')
+    const outer = root.children[0]!
+    expect(outer.children.map((c) => c.tag)).toEqual(['li', 'li'])
+    expect(outer.children[0]!.children.map((c) => c.tag)).toEqual(['ul'])
+    expect(collect(outer, 'li').length).toBe(3)
+  })
+
+  it('p, dt, dd and option close a sibling of the same kind', () => {
+    expect(collect(parseHtml('<div><p>a<p>b</div>').root, 'p').map((p) => p.parent!.tag)).toEqual(['div', 'div'])
+    expect(collect(parseHtml('<dl><dt>a<dd>b<dt>c</dl>').root, 'dl')[0]!.children.map((c) => c.tag)).toEqual(['dt', 'dd', 'dt'])
+    expect(collect(parseHtml('<select><option>a<option>b</select>').root, 'select')[0]!.children.map((c) => c.tag)).toEqual(['option', 'option'])
+  })
+
+  it('a page with every end tag parses as before, with no issues', () => {
+    const { root, issues } = parseHtml('<table><tr><td>a</td><td>b</td></tr></table><ul><li>x</li><li>y</li></ul>')
+    expect(collect(root, 'td').length).toBe(2)
+    expect(collect(root, 'li').length).toBe(2)
+    expect(issues).toEqual([])
+  })
+})

@@ -11,15 +11,17 @@ import { UNTRUSTED_TOOL_TAG, UNTRUSTED_WEB_TAG } from './injection_scan.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { noMatchMessage, queryJson } from './json_query.js'
 import { displaySafeJson } from './paths.js'
-import { guardJsonRows } from './read_commands.js'
+import { guardJsonRows, matchedLineText } from './read_commands.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
 import { extractTranscriptText } from './read_inspect.js'
+import { limitQueriedArray } from './read_structured_data.js'
+import { parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { stripAnsiEscapes } from './render/ansi.js'
 import { redactSecrets } from './secret_redact.js'
 import { AMBIGUOUS_HEADING_LIMIT } from './read_section.js'
 import { extractSection } from './section_reader.js'
-import { clipLongMatchLine } from './tool_filters/helpers.js'
+import { clipLongMatchLine, clipPlainLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
 import { fenceIfScanMatched, fenceJsonStrings, fenceUntrusted } from './untrusted_fence.js'
 import { countNoun, decodeSource, isWindows } from './util.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -42,6 +44,8 @@ export interface RecallFilterOpts {
 interface RecallRow {
   n: number | null
   text: string
+  /** True when --grep already cut this row around its match, so the final cut leaves it alone. */
+  cut?: true
 }
 
 /** Parse a `--lines A-B` (or single `A`) spec into a 1-based inclusive range. */
@@ -144,7 +148,8 @@ export function _applyFiltersAndPrint(
     for (const i of [...wanted].sort((a, b) => a - b)) {
       if (ctx > 0 && previous >= 0 && i - previous > 1) next.push({ n: null, text: '--' })
       const r = rows[i]!
-      next.push({ n: r.n, text: clipLongMatchLine(r.text, pattern) })
+      const clipped = clipLongMatchLine(r.text, matchedLineText(guarded.ok ? guarded.re : pattern, r.text, pattern))
+      next.push(clipped === r.text ? r : { n: r.n, text: clipped, cut: true })
       previous = i
     }
     if (cap !== undefined && hits.length > cap) {
@@ -194,6 +199,20 @@ export function _applyFiltersAndPrint(
   } else if (opts.tail !== undefined) {
     result = lines.slice(Math.max(0, lines.length - tailN))
     noteLineCap('last', 'tail', result.length, lines.length)
+  }
+
+  // A window counts rows, so one stored row of 60 KB came back whole. Cut each row to the grep row length unless the caller asked for exact lines (--lines) or everything (--full, returned above).
+  if (opts.lines === undefined) {
+    let cutRows = 0
+    result = result.map((r) => {
+      if (r.n === null || r.cut === true) return r
+      const text = clipPlainLine(r.text)
+      if (text === r.text) return r
+      cutRows++
+      return { n: r.n, text }
+    })
+    const cutNotice = cutRows > 0 || result.some((r) => r.cut === true) ? '[token-goat: a row over ' + GREP_MAX_LINE_CHARS + ' chars was cut; --full prints every row whole, --lines N-M prints the rows asked for whole]' : undefined
+    if (cutNotice !== undefined) capNotice = capNotice === undefined ? cutNotice : capNotice + '\n' + cutNotice
   }
 
   return emit(render(result))
@@ -280,6 +299,7 @@ export function cmdBashOutput(
     }
   }
 
+  if (entry.exitUnknown === true) process.stderr.write('[tg: exit status unknown, may be partial]\n')
   _applyFiltersAndPrint(entry.output, opts, true, UNTRUSTED_TOOL_TAG)
 }
 
@@ -301,7 +321,7 @@ export function cmdWebOutput(
 function extractJsonFromMcpOutput(text: string): unknown {
   const trimmed = text.trim()
   try {
-    return JSON.parse(trimmed)
+    return parseJsonKeepingLargeIntegers(trimmed)
   } catch {
     const cleaned = trimmed
       .replace(/^\[token-goat:[^\]]+\]\r?\n?/i, '')
@@ -309,12 +329,12 @@ function extractJsonFromMcpOutput(text: string): unknown {
       .replace(/\r?\n?<\/untrusted-tool-output>$/i, '')
       .trim()
     try {
-      return JSON.parse(cleaned)
+      return parseJsonKeepingLargeIntegers(cleaned)
     } catch {
       const blockMatch = /```(?:json)?\r?\n([\s\S]*?)```/.exec(trimmed)
       if (blockMatch && blockMatch[1]) {
         try {
-          return JSON.parse(blockMatch[1].trim())
+          return parseJsonKeepingLargeIntegers(blockMatch[1].trim())
         } catch {
           // ignore fallback
         }
@@ -360,6 +380,7 @@ export function cmdMcpOutput(
     if (opts.head !== undefined) {
       head = requireNonNegativeInt('--head', opts.head)
     }
+    const tail = opts.tail !== undefined ? requireNonNegativeInt('--tail', opts.tail) : undefined
     const queryResult = queryJson(data, opts.jsonQuery)
 
     const { head: _omittedHead, ...restOpts } = opts
@@ -367,6 +388,17 @@ export function cmdMcpOutput(
 
     if (!queryResult.fanned) {
       const val = queryResult.items[0]
+      // One array under --head/--tail is cut to that many items, as `json-query` does, instead of printed whole.
+      const cut = limitQueriedArray(val, head, tail)
+      if (cut !== undefined) {
+        if (opts.json === true) {
+          const capped = guardJsonRows(cut.items.map((v) => fenceJsonStrings(v, fenceToolFieldIfMatched)))
+          out(displaySafeJson({ items: capped.items, truncated: true, totalCount: cut.total }, 0))
+        } else {
+          _applyFiltersAndPrint([...cut.items.map((item) => displaySafeJson(item, 0)), cut.notice].join('\n'), printOpts, true, UNTRUSTED_TOOL_TAG)
+        }
+        return
+      }
       if (opts.json === true) {
         out(displaySafeJson(fenceJsonStrings(val, fenceToolFieldIfMatched), 0))
         return

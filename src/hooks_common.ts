@@ -21,6 +21,21 @@ export function getToolInput(event: HookEvent): Record<string, unknown> {
   return event.toolInput
 }
 
+/** The folder a search names: `path`, else Copilot CLI's plural `paths` (a string, or a list of strings joined by a newline so two lists of folders never share a key); undefined when none is named. */
+export function searchFolderArgument(toolInput: Record<string, unknown>): string | undefined {
+  const named = searchFolderList(toolInput)
+  return named.length > 0 ? named.join('\n') : undefined
+}
+
+/** Every folder a search names, in order: `path`, else `paths` as a string or a list of strings. */
+export function searchFolderList(toolInput: Record<string, unknown>): string[] {
+  const single = toolInput['path']
+  if (typeof single === 'string') return [single]
+  const plural = toolInput['paths']
+  if (typeof plural === 'string') return [plural]
+  return Array.isArray(plural) ? plural.filter((p): p is string => typeof p === 'string') : []
+}
+
 /** Extract the edited/read file path from the tool input. Checks `file_path` first (Read/Edit/Write and most other tools), then falls back to `notebook_path` (NotebookEdit's actual tool-input key) when `file_path` is absent. Returns the string value when present and non-empty, otherwise `undefined`. A non-string value (malformed payload) is treated as absent rather than coerced. A relative path is resolved against the payload's `cwd` ({@link resolveEventPath}). */
 export function getFilePath(event: HookEvent): string | undefined {
   const value = event.toolInput['file_path']
@@ -34,10 +49,10 @@ export function isReadEvent(event: HookEvent): boolean {
   return event.toolName === 'Read' || event.toolName === 'view'
 }
 
-/** The file a read event names: `file_path`, or for `view` the `path` key that preReadHandler reads. */
+/** The file a read event names: `file_path`, else the `path` key Copilot CLI's reads carry, whichever name the event arrives under. */
 export function getReadTarget(event: HookEvent): string | undefined {
   const fromFilePath = getFilePath(event)
-  if (fromFilePath !== undefined || event.toolName !== 'view') return fromFilePath
+  if (fromFilePath !== undefined) return fromFilePath
   const viewPath = event.toolInput['path']
   return typeof viewPath === 'string' && viewPath !== '' ? resolveEventPath(event, viewPath) : undefined
 }
@@ -87,8 +102,8 @@ export function extractToolResponseField(raw: Record<string, unknown>, keys: rea
   return ''
 }
 
-/** Nested paths probed after the flat key walk fails, in order. Claude Code's `Read` result is `{type: 'text', file: {filePath, content, numLines, startLine, totalLines}}` -- CAPTURE, 13,324 of 13,324 object-shaped Read results in the recorded session corpus. Neither `type` nor `file` appears in any key list, and the body lives one level down at `file.content`, so a flat walk resolved nothing and every Read-shaped consumer read the empty string. That is why `read:served_elide` never fired on the wire. */
-const NESTED_TOOL_RESPONSE_PATHS: readonly (readonly string[])[] = [['file', 'content']]
+/** Nested paths probed after the flat key walk fails, in order: `file.content` and `task.output`. Claude Code's `Read` result is `{type: 'text', file: {filePath, content, numLines, startLine, totalLines}}` -- CAPTURE, 13,324 of 13,324 object-shaped Read results in the recorded session corpus. Neither `type` nor `file` appears in any key list, and the body lives one level down at `file.content`, so a flat walk resolved nothing and every Read-shaped consumer read the empty string. That is why `read:served_elide` never fired on the wire. A TaskOutput poll keeps its text under `task.output`, so a rewrite is written back in that shape. */
+const NESTED_TOOL_RESPONSE_PATHS: readonly (readonly string[])[] = [['file', 'content'], ['task', 'output']]
 
 /** Read the string at `path` in `resp`; '' when the path does not land on a string. */
 function readAtPath(resp: Record<string, unknown>, path: readonly string[]): string {
@@ -236,9 +251,9 @@ export function withPreservedBlocks(output: HookOutput, blocks: readonly Record<
   return { ...output, updatedBlocks: [{ type: 'text', text: output.updatedOutput }, ...blocks] }
 }
 
-/** Whether the host has no field that replaces a tool result, so a rewriteOutput never reaches the model. VS Code is the one: its PostToolUse reads only `additionalContext` and a block (see bridges/vscode_hooks.ts). A handler that holds something it must deliver (an evidence receipt) sends it as context there instead of folding it into a rewrite. */
+/** Whether the host has no field that replaces a tool result, so a rewriteOutput never reaches the model. VS Code reads only `additionalContext` and a block (see bridges/vscode_hooks.ts); Codex refuses a reply carrying an unknown key such as `updatedToolOutput` (https://developers.openai.com/codex/hooks). A handler that holds something it must deliver (an evidence receipt) sends it as context there instead of folding it into a rewrite. */
 export function dropsResultRewrite(): boolean {
-  return detectHarness() === 'vscode'
+  return /^(?:vscode|codex|grok|kimi|openclaw)$/.test(detectHarness())
 }
 
 /** Build a `pass` output — let the tool call proceed unchanged. */

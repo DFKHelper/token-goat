@@ -426,7 +426,7 @@ export function buildInjection(projectHash: string, root?: string, statusOf?: An
     const render = (shown: string[], skipped: number): string => {
       const parts = [header];
       if (shown.length > 0) parts.push(fenceUntrustedFileContent(shown.join('\n')));
-      if (skipped > 0) parts.push(`- (+${countNoun(skipped, 'more memory entry', 'more memory entries')} omitted)`);
+      if (skipped > 0) parts.push(`- (+${countNoun(skipped, 'more memory entry', 'more memory entries')} omitted; \`token-goat note list\` shows all)`);
       return parts.join('\n');
     };
 

@@ -127,7 +127,8 @@ export function cmdPack(
   // Per pattern: the flattened result equals expandGlobs over the list; a miss can then be named.
   const perPattern = patternList.map((pattern) => ({ pattern, files: expandGlobs(root, [pattern]) }))
   const expandedList = perPattern.flatMap((entry) => entry.files)
-  if (patternList.length > 0 && expandedList.length === 0) {
+  // A literal path expands to itself whether or not it exists, so "matched" is judged on disk, before anything is written.
+  if (patternList.length > 0 && !expandedList.some((file) => fs.existsSync(file))) {
     throw new CliError(`no files matched: ${patternList.join(' ')}`)
   }
   for (const entry of perPattern) {
@@ -231,6 +232,7 @@ export function cmdTokens(
   let entries = [...result.entries]
   if (opts.asc === true) entries.reverse()
   const eligibleCount = entries.length
+  const allEntries = entries
   if (opts.top !== undefined) entries = entries.slice(0, requireNonNegativeInt('--top', opts.top))
   const truncated = entries.length < eligibleCount
   if (opts.json === true) {
@@ -245,15 +247,22 @@ export function cmdTokens(
       if (!dirs.has(dir)) dirs.set(dir, [])
       dirs.get(dir)!.push(e)
     }
+    // A directory total covers every matched file in it, not only the rows --top lets through.
+    const dirTotals = new Map<string, number>()
+    for (const e of allEntries) {
+      const dir = path.dirname(e.rel_path)
+      dirTotals.set(dir, (dirTotals.get(dir) ?? 0) + e.tokens)
+    }
     const lines: string[] = []
     for (const [dir, dirEntries] of dirs) {
-      const dirTokens = dirEntries.reduce((s, e) => s + e.tokens, 0)
+      const dirTokens = dirTotals.get(dir) ?? 0
       const pct = result.total_tokens > 0 ? Math.round((dirTokens / result.total_tokens) * 100) : 0
       lines.push(`${displaySafeText(dir)}/ (${dirTokens} tokens, ${pct}%)`)
       for (const e of dirEntries) {
         lines.push(`  ${displaySafeText(path.basename(e.rel_path)).padEnd(30)}  ${String(e.tokens).padStart(8)} tokens`)
       }
     }
+    if (truncated) lines.push(`...and ${countNoun(eligibleCount - entries.length, 'file')} not shown (raise --top to see them).`)
     out(lines.join('\n'))
     return
   }

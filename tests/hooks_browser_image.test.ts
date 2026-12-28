@@ -12,7 +12,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 import { postBrowserImageHandler } from '../src/hooks_browser_image.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, loadConfig, saveConfig } from '../src/config.js'
-import { lastTabContextMatches, markCompacted } from '../src/session.js'
+import { markCompacted } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import { savedTokensFromBytes, summarize } from '../src/stats.js'
 import { makeHookEvent } from './helpers/hook-event.js'
@@ -274,75 +274,6 @@ describe('postBrowserImageHandler', () => {
     })
     const result = await postBrowserImageHandler(event)
     expect(result.hookType).toBe('pass')
-  })
-
-  describe('Tab Context dedup', () => {
-    // Big enough (comfortably over the default min_net_savings_bytes=100 floor once the ~34-byte placeholder notice is subtracted) so the dedup rewrite clears the shared net-benefit gate (tool_filters/base.ts::isRewriteWorthwhile). The above-floor (rewritten) side is the identical-repeat test below, and the below-floor (untouched) side has its own small-list test further down.
-    const tabContextText =
-      '\n\nTab Context:\n- Available tabs:\n' +
-      Array.from({ length: 6 }, (_, i) => `  • tabId ${i + 1}: "Tab number ${i + 1}" (https://example.com/page-${i + 1})`).join('\n')
-
-    it('passes a first-seen Tab Context block through verbatim and records it', async () => {
-      const result = await postBrowserImageHandler(imageEvent(largeJpegB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }]))
-      expect(result.hookType).toBe('rewriteOutput')
-      if (result.hookType === 'rewriteOutput') {
-        expect(result.updatedOutput).toContain('Tab Context:')
-      }
-      expect(lastTabContextMatches(tabContextText)).toBe(true)
-    })
-
-    it('shortens an identical Tab Context repeat to a placeholder', async () => {
-      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }]))
-      const result = await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }]))
-      expect(result.hookType).toBe('rewriteOutput')
-      if (result.hookType === 'rewriteOutput') {
-        expect(result.updatedOutput).not.toContain('Available tabs')
-        expect(result.updatedOutput).toContain('(tabs unchanged since last check)')
-      }
-    })
-
-    it('sends a Tab Context block again after a compaction has dropped the earlier one from context, once the state is saved and read back', async () => {
-      const sid = 'sid-tab-context-compacted'
-      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }], sid))
-      saveSessionState(sid)
-      markCompacted(Date.now() + 1000)
-      saveSessionState(sid)
-      clearModuleCaches()
-      loadSessionState(sid)
-      const again = await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }], sid))
-      expect(again.hookType).toBe('pass')
-    })
-
-    it('updates the cache for a changed Tab Context without forcing a rewrite it does not need', async () => {
-      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }]))
-      const changed = '\n\nTab Context:\n- Available tabs:\n  • tabId 2: "Other Tab" (https://example.com/)'
-      const result = await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: changed }]))
-      // Below-threshold image + a non-repeat Tab Context (first-seen-or-changed passes through verbatim, which is a no-op) means nothing actually needs rewriting this call.
-      expect(result.hookType).toBe('pass')
-      expect(lastTabContextMatches(changed)).toBe(true)
-    })
-
-    it('leaves a below-floor repeated Tab Context untouched -- the placeholder would not clear the net-savings floor', async () => {
-      // A tiny one-tab list: shrinking it to the ~34-byte placeholder saves too few bytes to clear the default min_net_savings_bytes=100 floor.
-      const tinyTabContext = '\n\nTab Context:\n- Available tabs:\n  • tabId 1: "New Tab" (chrome://newtab/)'
-      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tinyTabContext }]))
-      const result = await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tinyTabContext }]))
-      expect(result.hookType).toBe('pass')
-    })
-
-    // Proves the shared net-benefit gate (tool_filters/base.ts::isRewriteWorthwhile, resolveMinNetSavingsBytes) is actually wired into this path: cranking the same config key/env var bash_runner already used (TOKEN_GOAT_BASH_MIN_NET_SAVINGS_BYTES) to an impossible floor flips an otherwise-rewritable repeat back to a pass-through.
-    it('leaves an otherwise-shortenable repeated Tab Context untouched when TOKEN_GOAT_BASH_MIN_NET_SAVINGS_BYTES is set impossibly high', async () => {
-      const prevFloor = process.env['TOKEN_GOAT_BASH_MIN_NET_SAVINGS_BYTES']
-      process.env['TOKEN_GOAT_BASH_MIN_NET_SAVINGS_BYTES'] = '10000000'
-      try {
-        await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }]))
-        const result = await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }]))
-        expect(result.hookType).toBe('pass')
-      } finally {
-        if (prevFloor === undefined) delete process.env['TOKEN_GOAT_BASH_MIN_NET_SAVINGS_BYTES']
-        else process.env['TOKEN_GOAT_BASH_MIN_NET_SAVINGS_BYTES'] = prevFloor
-      }
-    })
   })
 
   it('image_shrink.enabled=false disables the whole hook', async () => {

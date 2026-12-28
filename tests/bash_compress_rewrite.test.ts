@@ -552,12 +552,37 @@ describe('rewrite ↔ recall interaction', () => {
     const compressedOutput = 'Compiling foo v0.1.0\n' + 'x'.repeat(800) + '\n'
     await postBashHandler(postEvent(wrapped, compressedOutput, process.cwd()))
 
-    // A later run of the ORIGINAL command must find the cached output and recall it — proving the post-hook keyed on `cargo build`, not the wrapper.
+    // A later run of the ORIGINAL command must find the cached output and recall it — proving the post-hook keyed on `cargo build`, not the wrapper. With compression off nothing can wrap the run, so the hint is what is left.
+    process.env['TOKEN_GOAT_BASH_COMPRESS'] = '0'
     const result = preBashHandler(preEvent({ command: original }, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
     }
+  })
+
+  // HAND-DERIVED. A repeated recognized command used to get the recall hint alone, so the second run arrived raw; it is wrapped now, and the hint stays for a run that cannot be wrapped.
+  it('wraps a repeated recognized command instead of only hinting, and still hints when wrapping is off', async () => {
+    gitSeam.canned = cannedGit()
+    await postBashHandler(postEvent("token-goat compress -f generic -c 'cargo build'", 'Compiling foo v0.1.0\n' + 'x'.repeat(800) + '\n', process.cwd()))
+    const repeat = preBashHandler(preEvent({ command: 'cargo build' }, process.cwd()))
+    expect(repeat.hookType).toBe('rewriteInput')
+    process.env['TOKEN_GOAT_BASH_COMPRESS'] = '0'
+    expect(preBashHandler(preEvent({ command: 'cargo build' }, process.cwd())).hookType).toBe('context')
+  })
+
+  // HAND-DERIVED. The monitoring recall hint (a cached `node scripts/*.mjs` run) is also followed by a raw run, so it wraps first as well.
+  it('wraps a repeated monitoring command before falling back to its recall hint', async () => {
+    gitSeam.canned = cannedGit()
+    const cmd = 'npx next build'
+    await postBashHandler(postEvent(cmd, 'test result: ok. 3 passed\n' + 'y'.repeat(800) + '\n', process.cwd()))
+    process.env['TOKEN_GOAT_BASH_COMPRESS'] = '0'
+    const hinted = preBashHandler(preEvent({ command: cmd }, process.cwd()))
+    expect(hinted.hookType).toBe('context')
+    delete process.env['TOKEN_GOAT_BASH_COMPRESS']
+    invalidateConfigCache()
+    const again = preBashHandler(preEvent({ command: cmd }, process.cwd()))
+    expect(again.hookType).not.toBe('context')
   })
 })
 
@@ -607,7 +632,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
     expect(parsed.hookSpecificOutput?.hookEventName).toBe('PreToolUse')
     expect(parsed.hookSpecificOutput?.permissionDecision).toBeUndefined()
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f go --timeout 600 -c 'go build ./...'",
+      "token-goat compress -f go --timeout 7200 -c 'go build ./...'",
     )
   })
 
@@ -648,7 +673,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f vitest --timeout 600 -c 'npx vitest run'",
+      "token-goat compress -f vitest --timeout 7200 -c 'npx vitest run'",
     )
   })
 
@@ -664,7 +689,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f pytest --timeout 600 -c 'python -m pytest tests/'",
+      "token-goat compress -f pytest --timeout 7200 -c 'python -m pytest tests/'",
     )
   })
 
@@ -690,7 +715,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f pip --timeout 600 -c 'pip install requests'",
+      "token-goat compress -f pip --timeout 7200 -c 'pip install requests'",
     )
   })
 
@@ -706,7 +731,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f eslint --timeout 600 -c 'eslint src/'",
+      "token-goat compress -f eslint --timeout 7200 -c 'eslint src/'",
     )
   })
 
@@ -722,7 +747,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f git-diff --timeout 600 -c 'git diff HEAD'",
+      "token-goat compress -f git-diff --timeout 7200 -c 'git diff HEAD'",
     )
   })
 
@@ -738,7 +763,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f make --timeout 600 -c 'make all'",
+      "token-goat compress -f make --timeout 7200 -c 'make all'",
     )
   })
 
@@ -754,7 +779,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f cargo --timeout 600 -c 'cargo build --release'",
+      "token-goat compress -f cargo --timeout 7200 -c 'cargo build --release'",
     )
   })
 
@@ -770,7 +795,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f docker --timeout 600 -c 'docker build .'",
+      "token-goat compress -f docker --timeout 7200 -c 'docker build .'",
     )
   })
 
@@ -786,7 +811,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f gh-run-log --timeout 600 -c 'gh run view 1234 --log'",
+      "token-goat compress -f gh-run-log --timeout 7200 -c 'gh run view 1234 --log'",
     )
   })
 
@@ -802,7 +827,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f terraform --timeout 600 -c 'terraform plan'",
+      "token-goat compress -f terraform --timeout 7200 -c 'terraform plan'",
     )
   })
 
@@ -818,7 +843,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f aider --timeout 600 -c 'aider --model claude-3-5-sonnet'",
+      "token-goat compress -f aider --timeout 7200 -c 'aider --model claude-3-5-sonnet'",
     )
   })
 
@@ -834,7 +859,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f rg --timeout 600 -c 'rg -C 3 TODO src/'",
+      "token-goat compress -f rg --timeout 7200 -c 'rg -C 3 TODO src/'",
     )
   })
 
@@ -851,7 +876,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f python --timeout 600 -c 'python3 train.py'",
+      "token-goat compress -f python --timeout 7200 -c 'python3 train.py'",
     )
   })
 
@@ -867,7 +892,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f psql --timeout 600 -c 'psql -U postgres'",
+      "token-goat compress -f psql --timeout 7200 -c 'psql -U postgres'",
     )
   })
 
@@ -883,7 +908,7 @@ describe('compression rewrite (built-bundle e2e)', () => {
       hookSpecificOutput?: { updatedInput?: { command?: string } }
     }
     expect(parsed.hookSpecificOutput?.updatedInput?.command).toBe(
-      "token-goat compress -f playwright --timeout 600 -c 'playwright test'",
+      "token-goat compress -f playwright --timeout 7200 -c 'playwright test'",
     )
   })
 

@@ -14,8 +14,9 @@ import {
   pathName,
   pathStem,
   positionalArgs,
-  compressTestOutput,
+  truncateMiddle,
   clipGrepLines,
+  clipPlainLine,
   capLongLines,
 } from './helpers.js'
 import { stripAnsiEscapes } from '../render/ansi.js'
@@ -24,6 +25,8 @@ import { stripAnsiEscapes } from '../render/ansi.js'
 
 const _GREP_COMPRESS_THRESHOLD = 30
 const _GREP_MAX_FILE_LINES = 20
+const _GREP_KEEP_HIT_LINES = 20
+const _GREP_HIT_LINE_CHARS = 240
 // limit: diagnostic lines shown per search. revisit-when: a needed error line is elided
 const _GREP_MAX_DIAGNOSTIC_LINES = 10
 // Failure diagnostics (denied, cannot open, fatal) that are listed ahead of routine notices under the cap.
@@ -207,11 +210,14 @@ export class GrepFilter extends ToolFilter {
     if (unattributed) {
       outLines.push(`  (unattributed lines: ${unattributed})`)
     }
-    outLines.push(
-      `[token-goat: grep output compressed from ${nonEmpty.length} lines` +
-        ` to ${outLines.length} — disable via TOKEN_GOAT_BASH_COMPRESS]`,
-    )
-    const result = outLines.join('\n')
+    const footer = (n: number): string => `[token-goat: grep output compressed from ${nonEmpty.length} lines to ${n} — disable via TOKEN_GOAT_BASH_COMPRESS]`
+    // The first match lines ride beside the counts so the model need not ask again; each is cut to a window around the match.
+    const hitLines = matchLines.slice(0, _GREP_KEEP_HIT_LINES).map((l) => clipPlainLine(clipGrepLines(l, argv, _GREP_HIT_LINE_CHARS), _GREP_HIT_LINE_CHARS))
+    const withHits = [...outLines, `[token-goat: first ${hitLines.length} of ${matchLines.length} match lines; the full copy is stored and named on the last line]`, ...hitLines]
+    const plain = [...outLines, footer(outLines.length + 1)].join('\n')
+    const rich = [...withHits, footer(withHits.length + 1)].join('\n')
+    // Never longer than what it replaces: the hits ride along only while they fit, and a summary that would outgrow the input yields the input.
+    const result = rich.length <= text.length ? rich : plain.length <= text.length ? plain : text.trimEnd()
     return this.finalize([result])
   }
 }
@@ -880,12 +886,14 @@ export class CurlFilter extends ToolFilter {
     let droppedProgress = 0
 
     if (binary === 'wget') {
+      // A quiet wget prints no chatter, so a line that looks like it is downloaded text (wget -qO- url).
+      const quiet = argv.some((a) => a === '--quiet' || /^-[A-Za-z0-9]*q/.test(a))
       for (const line of lines) {
         if (_WGET_SAVED_RE.test(line) || _WGET_HTTP_STATUS_RE.test(line)) {
           kept.push(line)
           continue
         }
-        if (_WGET_NOISE_RE.test(line)) {
+        if (!quiet && _WGET_NOISE_RE.test(line)) {
           droppedMeta++
           continue
         }
@@ -939,7 +947,8 @@ export class CurlFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- RsyncFilter — file-synchronisation output ---------------------------------------------------------------------------
 
-const _RSYNC_FILE_PROGRESS_RE = /^\s+[\d,]+\s+\d+%\s/
+const _RSYNC_LIST_ROW_RE = /^[-dlcbpsD][-rwxsStTlL]{9}\s/
+const _RSYNC_FILE_PROGRESS_RE =/^\s+[\d,]+\s+\d+%\s/
 const _RSYNC_SUMMARY_RE =
   /^(sent|received|total size|Number of files|Number of created|Number of deleted|Number of regular|speedup)/
 const _RSYNC_ERROR_RE =
@@ -1011,7 +1020,8 @@ export class RsyncFilter extends ToolFilter {
         continue
       }
       const stripped = line.trim()
-      if (!keepPaths && stripped && stripped.includes('/') && !stripped.startsWith('[')) {
+      // A --list-only row is a mode string, a size, a yyyy/mm/dd date and the name: the date holds slashes, so the row would read as a path line.
+      if (!keepPaths && stripped && stripped.includes('/') && !stripped.startsWith('[') && !_RSYNC_LIST_ROW_RE.test(line)) {
         droppedFiles++
         continue
       }
@@ -1156,8 +1166,8 @@ export class DiffFilter extends ToolFilter {
 
     const hasUnified = lines.slice(0, 20).some(l => _DIFF_HUNK_RE.test(l))
     if (hasUnified) return this._compressUnified(lines, ctx.maxLines)
-    // truncateMiddle (called inside compressTestOutput) returns maxLines + 1 lines (head + marker + tail), so passing the raw shipping cap here would still overrun it by one and get re-truncated by base.ts step 8, silently dropping this branch's own elision marker along with the count it discloses. Pass cap minus one.
-    return compressTestOutput(lines, ctx.maxLines === undefined ? 300 : Math.min(300, ctx.maxLines) - 1)
+    // truncateMiddle returns maxLines + 1 lines (head + marker + tail), so passing the raw shipping cap here would still overrun it by one and get re-truncated by base.ts step 8, silently dropping this branch's own elision marker along with the count it discloses. Pass cap minus one.
+    return truncateMiddle(lines, ctx.maxLines === undefined ? 300 : Math.min(300, ctx.maxLines) - 1).join('\n')
   }
 
   private _compressUnified(lines: string[], maxLines?: number): string {
@@ -1387,7 +1397,7 @@ export class FfmpegFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- BinaryInspectFilter — xxd/hexdump/od/hd output ---------------------------------------------------------------------------
 
-const _BIN_INSPECT_PASSTHROUGH = 4
+const _BIN_INSPECT_PASSTHROUGH = 64
 
 const _MAGIC_MAP: Array<[string, string]> = [
   ['89504e47', 'PNG image'],
@@ -1471,6 +1481,37 @@ const _PS_DEV_SUBSTRINGS = [
   'pnpm', 'yarn', 'bun', 'deno', 'git', 'ssh',
 ]
 
+const _PS_COLUMN_NAMES = new Set([
+  'PID', 'PPID', 'PGID', 'WINPID', 'USER', 'UID', 'COMMAND', 'CMD', 'TTY', 'STAT', 'STIME', 'START', 'TIME', 'TIME+',
+  '%CPU', '%MEM', 'VSZ', 'RSS', 'VIRT', 'SHR', 'PRI', 'ADDR', 'WCHAN', 'ARGS',
+])
+
+/** Index of the column-header line, or -1: only the first line after top's summary block counts, and only when it reads as a header. */
+function _psHeaderIndex(lines: string[]): number {
+  for (let i = 0; i < lines.length; i++) {
+    const stripped = (lines[i] ?? '').trim()
+    if (!stripped) continue
+    const lower = stripped.toLowerCase()
+    if (_PS_TOP_PREFIXES.some(pfx => lower.startsWith(pfx))) continue
+    return _psLooksLikeHeader(stripped) ? i : -1
+  }
+  return -1
+}
+
+function _psLooksLikeHeader(stripped: string): boolean {
+  if (stripped.toUpperCase().startsWith('IMAGE NAME')) return true
+  const tokens = stripped.split(/\s+/)
+  const known = new Set(tokens.map(t => t.toUpperCase()).filter(t => _PS_COLUMN_NAMES.has(t)))
+  if (known.size < 2) return false
+  const pidCol = tokens.findIndex(t => t.toUpperCase() === 'PID')
+  return pidCol === -1 || !/^\d+$/.test(tokens[pidCol] ?? '')
+}
+
+function _psHasUserColumn(headerUpper: string, headerTokens: string[]): boolean {
+  if (headerUpper.includes('USER NAME')) return true
+  return headerTokens.some(t => ['USER', 'UID', 'USERNAME', 'LOGNAME'].includes(t.toUpperCase()))
+}
+
 function _psKeepLine(
   line: string,
   opts: {
@@ -1533,23 +1574,14 @@ export class PsFilter extends ToolFilter {
     const lines = stdout.split(/\r?\n/)
     if (lines.length <= _PS_MIN_LINES) return stdout
 
-    let colHeaderIdx = -1
-    for (let i = 0; i < lines.length; i++) {
-      const stripped = (lines[i] ?? '').trim()
-      if (!stripped) continue
-      const lower = stripped.toLowerCase()
-      if (_PS_TOP_PREFIXES.some(pfx => lower.startsWith(pfx))) continue
-      const upper = stripped.toUpperCase()
-      if ([..._PS_HEADER_KEYWORDS.values()].some(kw => upper.includes(kw))) {
-        colHeaderIdx = i
-        break
-      }
-    }
+    const colHeaderIdx = _psHeaderIndex(lines)
     if (colHeaderIdx === -1) return stdout
 
     const headerUpper = (lines[colHeaderIdx] ?? '').toUpperCase()
     const isTasklist = headerUpper.includes('IMAGE NAME')
     const headerTokens = (lines[colHeaderIdx] ?? '').split(/\s+/).filter(Boolean)
+    // A system process is only known by its owner: with no user column no row can be called one.
+    if (!_psHasUserColumn(headerUpper, headerTokens)) return stdout
     const cpuCol = headerTokens.findIndex(t => t.toUpperCase() === '%CPU')
     const memCol = headerTokens.findIndex(t => t.toUpperCase() === '%MEM')
     const cmdStart = (() => {

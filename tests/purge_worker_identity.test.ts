@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runPurge } from '../src/cli_install.js'
 import { dataDir } from '../src/constants.js'
 import * as ResidentProcess from '../src/resident_process.js'
+import type * as WorkerLifecycle from '../src/worker_lifecycle.js'
 import { workerPidPath } from '../src/worker_lifecycle.js'
 import { STAND_IN_LAUNCHER, workerCommandLine } from './helpers/worker_identity.js'
 import { spyOnWrite } from './setup/spy-stdio.js'
@@ -20,7 +21,22 @@ vi.mock('../src/resident_process.js', async (importOriginal) => {
   return { ...actual, queryProcessCommandLine: () => probe.answer }
 })
 
-const ENV_KEYS = ['TOKEN_GOAT_HOME', 'XDG_DATA_HOME', 'LOCALAPPDATA'] as const
+// The stop itself is replaced: the real one runs taskkill or signals a pid. What this file pins is that runPurge asks for it first and judges the outcome by the same liveness check as before.
+const stopper = vi.hoisted(() => ({ calls: 0, onStop: (): void => undefined }))
+
+vi.mock('../src/worker_lifecycle.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof WorkerLifecycle>()
+  return {
+    ...actual,
+    stopWorkerAndStraysDetailed: async () => {
+      stopper.calls += 1
+      stopper.onStop()
+      return { stopped: true, leftRunning: null, residents: { survivors: [] } }
+    },
+  }
+})
+
+const ENV_KEYS =['TOKEN_GOAT_HOME', 'XDG_DATA_HOME', 'LOCALAPPDATA'] as const
 const WORKER_PID = 424242
 
 let root: string
@@ -37,6 +53,8 @@ beforeEach(async () => {
   constants._resetDataDirCacheForTesting()
   probe.alive = true
   probe.answer = { status: 'gone' }
+  stopper.calls = 0
+  stopper.onStop = (): void => undefined
   // Stubbed before the first call: only the existence probe of WORKER_PID answers, and every other signal is refused.
   vi.spyOn(process, 'kill').mockImplementation((pid: number, signal?: string | number) => {
     if (pid === WORKER_PID && signal === 0 && probe.alive) return true
@@ -80,6 +98,27 @@ describe('uninstall --purge while the worker pid cannot be identified', () => {
     probe.answer = { status: 'found', commandLine: workerCommandLine(STAND_IN_LAUNCHER, dataDir()) }
     expect(await runPurge()).toBe(1)
     expect(fs.existsSync(workerPidPath(dataDir()))).toBe(true)
+    expect(stderr.join('')).toContain('worker stop')
+  })
+})
+
+describe('uninstall --purge stops this install worker first', () => {
+  it('purges when the stop ends the worker, and removes the pid file with it', async () => {
+    ResidentProcess.ensureInstallId(dataDir())
+    probe.answer = { status: 'found', commandLine: workerCommandLine(STAND_IN_LAUNCHER, dataDir()) }
+    stopper.onStop = (): void => {
+      probe.alive = false
+      fs.rmSync(workerPidPath(dataDir()), { force: true })
+    }
+    expect(await runPurge()).toBe(0)
+    expect(stopper.calls).toBe(1)
+  })
+
+  it('still refuses, naming `worker stop`, when the worker stays alive after the stop', async () => {
+    ResidentProcess.ensureInstallId(dataDir())
+    probe.answer = { status: 'found', commandLine: workerCommandLine(STAND_IN_LAUNCHER, dataDir()) }
+    expect(await runPurge()).toBe(1)
+    expect(stopper.calls).toBe(1)
     expect(stderr.join('')).toContain('worker stop')
   })
 })

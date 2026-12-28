@@ -609,8 +609,13 @@ export function tokenGoatInvocation(segment: string): string[] | null {
 export function isTokenGoatOwnCommand(cmd: string): boolean {
   const forSplit = cmd.replace(/\s2>(?:&1|\/dev\/null)/g, '')
   if (hasBareBackgroundOrNewline(forSplit)) return false
-  const first = splitShellSegments(forSplit)[0]
-  return first !== undefined && tokenGoatInvocation(stripOutputPipeline(first)) !== null
+  const segments = splitShellSegments(forSplit)
+  const first = segments[0]
+  if (first === undefined) return false
+  if (tokenGoatInvocation(stripOutputPipeline(first)) !== null) return true
+  // One own segment among only plain companions (`cd d && token-goat read f`) is still our own command; any other neighbour is compressed as before.
+  const plain = (s: string): boolean => !/[>`$]/.test(s) && /^\s*(?:(?:date|echo|cd|pwd|true)(?:\s|$)|[A-Za-z_]\w*=\S*\s*$)/.test(s)
+  return segments.some((s) => tokenGoatInvocation(stripOutputPipeline(s)) !== null) && segments.every((s) => plain(s) || tokenGoatInvocation(stripOutputPipeline(s)) !== null)
 }
 
 /** True when the first pipeline stage of `cmd` recalls a cached output, with or without `--full`, `--grep`, `--section`, `--head` or `--tail`. What it prints is text the model asked to have back, so withholding any of it behind a recall pointer names the very id the model just recalled and the text never arrives. */

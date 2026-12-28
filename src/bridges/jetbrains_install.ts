@@ -6,7 +6,7 @@ import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings 
 import { recordCreatedBy, removeCreatedBackups, removeCreatedIfEmpty } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 import { isDeepStrictEqual } from 'node:util';
-import { bundledCliPath, mergeUserKeys } from './mcp_servers_json.js';
+import { bundledCliPath, managedServerEntry, mergeUserKeys } from './mcp_servers_json.js';
 import { installNodePath } from '../process_util.js';
 import { stripBom } from '../jsonc_text.js';
 import { echoedValue } from '../hint_suggestion_guard.js'
@@ -97,6 +97,14 @@ function isJetbrainsManagedServer(value: unknown): boolean {
     !Array.isArray(env) &&
     (env as Record<string, unknown>)['TOKEN_GOAT_HARNESS_OVERRIDE'] === 'jetbrains'
   );
+}
+
+/** The command and bundle path of the token-goat entry in a JetBrains `mcp.json`, or null when the file holds none or cannot be read. */
+export function jetbrainsManagedEntry(mcpPath: string): { command: string; bundlePath: string } | null {
+  const entry = managedServerEntry(mcpPath, 'JetBrains', 'mcpServers', isJetbrainsManagedServer);
+  if (entry === null) return null;
+  const command = entry['command'];
+  return { command: typeof command === 'string' ? command : '', bundlePath: (entry['args'] as string[])[0] ?? '' };
 }
 
 function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsInstallResult {

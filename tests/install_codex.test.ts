@@ -226,7 +226,7 @@ describe('installCodex', () => {
       expect(matchers).toContain('apply_patch')
       expect(matchers).toContain('web_search')
       // FORMAT-DERIVED: Codex's v1 wait_agent tool carries the subagent report back and its hook tool name is the flattened namespace plus name (codex-rs/core/src/tools/registry.rs:943-952, tools/mod.rs:47-59), so the same group names it beside the spawn_agent hook name of registry.rs:943-946.
-      expect(matchers).toContain('spawn_agent|multi_agent_v1wait_agent')
+      expect(matchers).toContain('spawn_agent|collaborationspawn_agent|multi_agent_v1wait_agent|collaborationwait_agent')
       for (const command of commandsFor(config, event)) {
         expect(command).toContain('token-goat-shim')
       }
@@ -354,6 +354,18 @@ describe('installCodex', () => {
 
     // installCodex must never reach the config.toml write when the file existed but failed to parse -- the corrupt-but-recoverable file must be left exactly as the user left it, not silently clobbered.
     expect(fs.readFileSync(p, 'utf8')).toBe(corrupt)
+  })
+
+  it('names the typo in one line and never prints the lines around it, which may hold a secret', () => {
+    const p = codexConfigPath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    // HAND-DERIVED: a made-up key beside an unterminated array, which smol-toml quotes with the lines around it.
+    fs.writeFileSync(p, 'api_key = "sk-FAKE-codex-secret-0001"\nhooks = [\napi_key2 = "sk-FAKE-codex-secret-0002"\n')
+    let message = ''
+    try { installCodex() } catch (e) { message = (e as Error).message }
+    expect(message).toContain('invalid TOML')
+    expect(message).not.toContain('sk-FAKE')
+    expect(message).not.toContain('\n')
   })
 
   it('uses the absolute Node binary path (process.execPath) and bakes the running token-goat entry as a trailing arg, not a bare `node`, in every generated hook command', () => {
@@ -568,6 +580,22 @@ describe('isCodexInstalled / uninstallCodex', () => {
     const oldHash = computeCodexHookHash('pre_tool_use', preCmd, 'view_image|Bash')
     expect(Object.values(state).some((v) => v.trusted_hash === oldHash)).toBe(false)
 
+    expect(isCodexInstalled()).toBe(true)
+  })
+
+  it('a config holding the older spawn/wait matcher is reported not installed, and the normal install replaces that group', () => {
+    installCodex()
+    const configP = codexConfigPath()
+    const oldMatcher = 'spawn_agent|multi_agent_v1wait_agent'
+    const current = 'spawn_agent|collaborationspawn_agent|multi_agent_v1wait_agent|collaborationwait_agent'
+    const text = fs.readFileSync(configP, 'utf8')
+    expect(text, 'the install did not write the current matcher').toContain(current)
+    fs.writeFileSync(configP, text.replaceAll(current, oldMatcher))
+    expect(isCodexInstalled(), 'an older matcher was not reported as outdated').toBe(false)
+    installCodex()
+    const matchers = (readConfig().hooks?.['PreToolUse'] ?? []).map((g) => g.matcher)
+    expect(matchers).toContain(current)
+    expect(matchers).not.toContain(oldMatcher)
     expect(isCodexInstalled()).toBe(true)
   })
 

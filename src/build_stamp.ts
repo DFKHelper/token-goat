@@ -9,6 +9,9 @@ import { BUILD_STAMP, VERSION } from './version.js'
 
 export const BUILD_INFO_FILE = 'build-info.json'
 
+/** The only text a stamp or version may hold: it lands in a session note and a doctor row, so a hand-edited file must not carry sentences there. */
+const STAMP_TEXT = /^[A-Za-z0-9._+-]{1,64}$/
+
 export interface BuildInfo {
   version: string
   stamp: string
@@ -24,7 +27,7 @@ function bundleDir(): string {
 export function readBuildInfo(dir: string = bundleDir()): BuildInfo | null {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, BUILD_INFO_FILE), 'utf8')) as Partial<BuildInfo> | null
-    if (raw === null || typeof raw !== 'object' || typeof raw.stamp !== 'string' || raw.stamp === '' || typeof raw.version !== 'string') return null
+    if (raw === null || typeof raw !== 'object' || typeof raw.stamp !== 'string' || typeof raw.version !== 'string' || !STAMP_TEXT.test(raw.stamp) || !STAMP_TEXT.test(raw.version)) return null
     return { version: raw.version, stamp: raw.stamp, ...(typeof raw.builtAt === 'string' ? { builtAt: raw.builtAt } : {}) }
   } catch {
     return null

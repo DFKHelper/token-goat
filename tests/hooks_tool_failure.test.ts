@@ -184,6 +184,36 @@ describe('postToolUseFailureHandler', () => {
   })
 })
 
+describe('the repeat ledger is per agent and per missing file (w276 case 2)', () => {
+  // FORMAT-DERIVED: the error text is the classifier's own path_not_found row (src/tool_error_class.ts, `File does not exist.`); Claude Code's text does not name the path, so only toolInput tells two missing files apart.
+  const MISSING = 'File does not exist. Note: your current working directory is /work.'
+  function missing(session: string, file: string, agentId?: string): HookEvent {
+    return { ...failureEvent(session, 'Read', MISSING), toolInput: { file_path: file }, agentId }
+  }
+
+  it('two different missing files are not one repeated error', () => {
+    const session = uniqueSession()
+    expect(postToolUseFailureHandler(missing(session, '/work/a.ts')).hookType).toBe('pass')
+    expect(postToolUseFailureHandler(missing(session, '/work/b.ts')).hookType).toBe('pass')
+  })
+
+  it('the same missing file twice by one agent is told so', () => {
+    const session = uniqueSession()
+    expect(postToolUseFailureHandler(missing(session, '/work/a.ts', 'agent-1')).hookType).toBe('pass')
+    expect(postToolUseFailureHandler(missing(session, '/work/a.ts', 'agent-1')).hookType).toBe('context')
+  })
+
+  it('a second agent making the same failing call for the first time is not told it repeated', () => {
+    const session = uniqueSession()
+    expect(postToolUseFailureHandler(missing(session, '/work/a.ts', 'agent-1')).hookType).toBe('pass')
+    expect(postToolUseFailureHandler(missing(session, '/work/a.ts', 'agent-2')).hookType).toBe('pass')
+  })
+
+  it('failureSignature names the path of a missing-file failure', () => {
+    expect(failureSignature('Read', MISSING, '/work/a.ts')).not.toBe(failureSignature('Read', MISSING, '/work/b.ts'))
+  })
+})
+
 describe('diagnoseEditFailure', () => {
   it('returns null for non-edit tools', () => {
     const event = failureEvent('sess-1', 'Read', 'Multiple matches found')

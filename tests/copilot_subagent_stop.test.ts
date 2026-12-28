@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { installCopilotHooksFile, HOOKS_SCRIPT_FILE } from '../src/bridges/copilot_cli_install.js'
 import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
 import { BUNDLE } from './helpers/bundle.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
 
 /** A long subagent report reaches the parent in full on Copilot CLI unless it is rewritten where Copilot honors a rewrite. Copilot's subagentStop hook carries the subagent's answer as `response` and takes `modifiedResponse` in reply, and that replaces the answer in the parent's task result and in the model request built from it. token-goat forwarded neither: the shim dropped `response`, so the subagent_stop handlers saw an empty report, and it answered every subagentStop with `{"decision":"allow"}`. PROVENANCE: CAPTURE. The payloads are tests/fixtures/copilot_cli_1_0_88/C4a-013-subagentStop.json, C4c-011-subagentStop.json and C4a-014-postToolUse-task.json (from %TEMP%/tg-captures/C4a/raw/013-subagentStop.json, C4c/raw/011-subagentStop.json and C4a/raw/014-postToolUse-task.json, Copilot CLI 1.0.88). C4a's marker hook answered subagentStop with `{"modifiedResponse": "TGCAP-C4-SSTOP-MR-7a3b#N ..."}` (C4a/responses/subagentStop.json), and C4a-014 shows the parent's task toolResult holding exactly that text, not the subagent's answer. C4c returned nothing and its task result (C4c-012) is the answer unchanged. The long report that replaces the captured `response` in the compaction cases is HAND-DERIVED: a fenced block long enough to collapse plus prose above the min_bytes floor, the shape the post-tool report tests in tests/hooks_agent_spawn.test.ts use. */
 
@@ -57,6 +58,12 @@ function longReport(): string {
 }
 
 /** C4a-013 with a fresh session id (so no other case's cache or ledger is shared) and, when given, a different `response`. */
+/** A real Copilot child runs its own hook events under its own session id, so by its stop a record with no edit is stored under that id. */
+function storeChildRecord(id: string): void {
+  loadSessionState(id)
+  saveSessionState(id)
+}
+
 function stopPayload(proj: string, response?: string): Record<string, unknown> {
   const payload = copilotCapture('C4a-013-subagentStop', { proj })
   payload['sessionId'] = `subagent-stop-${Math.random().toString(36).slice(2)}`
@@ -119,6 +126,7 @@ describe('Copilot CLI evidence receipt through the installed shim and the built 
   it('maps agentId and response, so the rewrite carries the receipt for a claimed change on a clean tree, and the parent task result is then left alone', () => {
     const proj = cleanRepo()
     const stop = stopPayload(proj, 'I fixed the parser bug in widget.ts.')
+    storeChildRecord(stop['agentId'] as string)
     const out = runInstalledShim('subagentStop', stop, proj)
     expect(Object.keys(out)).toEqual(['modifiedResponse'])
     const text = out['modifiedResponse'] as string
@@ -133,7 +141,9 @@ describe('Copilot CLI evidence receipt through the installed shim and the built 
   it('keeps both the compaction and the clean-tree verdict when a long report claims a change, and still answers with nothing but the rewrite', () => {
     const proj = cleanRepo()
     const claim = 'I fixed the parser bug in widget.ts.'
-    const out = runInstalledShim('subagentStop', stopPayload(proj, `${claim}\n${longReport()}`), proj)
+    const stop = stopPayload(proj, `${claim}\n${longReport()}`)
+    storeChildRecord(stop['agentId'] as string)
+    const out = runInstalledShim('subagentStop', stop, proj)
     expect(Object.keys(out)).toEqual(['modifiedResponse'])
     const text = out['modifiedResponse'] as string
     expect(text).toContain('mcp-output')

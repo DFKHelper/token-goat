@@ -295,6 +295,17 @@ describe('the receipt through the real hook registry', () => {
     expect(JSON.stringify(later)).toContain('exit 1')
   })
 
+  // CAPTURE: current Codex models name the wait tool `collaborationwait_agent` in hook payloads (findings report P30 bug 7); its result carries the same status map.
+  it('codex: collaborationwait_agent delivers the receipt like multi_agent_v1wait_agent', async () => {
+    const sid = newSession()
+    inSession(`${sid}:agent:thread-c`, () => recordVerificationRun('npm test', 3, T0 + 1000))
+    await runHook(buildEvent('subagent_stop', stopPayload(sid, 'Done.', { agent_id: 'thread-c' })))
+    const status = { 'thread-c': { completed: 'Done.' } }
+    const out = await runHook(buildEvent('post_tool_use', { tool_name: 'collaborationwait_agent', tool_input: { targets: ['thread-c'] }, session_id: sid, tool_response: JSON.stringify({ status, timed_out: false }) }))
+    expect(out.hookType).toBe('context')
+    expect(JSON.stringify(out)).toContain('exit 3')
+  })
+
   it('codex: a wait_agent result with nothing finished, or a clean agent, adds nothing', async () => {
     const sid = newSession()
     expect((await waitResult(sid, { 'thread-a': 'running' })).hookType).toBe('pass')
@@ -538,8 +549,9 @@ describe('the receipt through the real hook registry', () => {
     const receiptRows = (): number => (readGlobalDb().prepare("SELECT count(*) c FROM stats WHERE kind='agent_receipt'").get() as { c: number }).c
     const before = receiptRows()
     const sid = newSession()
-    inSession(`${sid}:agent:sub1`, () => recordVerificationRun('npm test', 1, T0 + 1000))
-    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, longReport)))
+    const child = newSession()
+    inSession(child, () => recordVerificationRun('npm test', 1, T0 + 1000))
+    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, longReport, { agent_id: child })))
     expect(out.hookType).toBe('rewriteOutput')
     const text = JSON.stringify(out)
     expect(text).toContain('cached for later recall')
@@ -551,10 +563,11 @@ describe('the receipt through the real hook registry', () => {
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     await freshRegistry()
     const sid = newSession()
-    inSession(`${sid}:agent:sub1`, () => recordVerificationRun('npm test', 1, T0 + 1000))
+    const child = newSession()
+    inSession(child, () => recordVerificationRun('npm test', 1, T0 + 1000))
     // HAND-DERIVED: prose the compaction leaves alone keeps the rewritten report above agent_report.min_bytes (8000, src/config_defaults.ts), the size from which the post-tool pass would otherwise compact it again.
     const bulky = `${'A paragraph of findings that no rewrite shortens. '.repeat(200)}\n\n${longReport}`
-    const rewritten = await runHook(buildEvent('subagent_stop', stopPayload(sid, bulky)))
+    const rewritten = await runHook(buildEvent('subagent_stop', stopPayload(sid, bulky, { agent_id: child })))
     if (rewritten.hookType !== 'rewriteOutput') throw new Error('the subagentStop rewrite was expected to fire')
     expect(rewritten.updatedOutput).toContain('last check failed')
     expect(rewritten.updatedOutput.length).toBeGreaterThan(8000)
@@ -573,10 +586,11 @@ describe('the receipt through the real hook registry', () => {
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     await freshRegistry()
     const sid = newSession()
-    inSession(`${sid}:agent:sub1`, () => recordVerificationRun('npm test', 1, T0 + 1000))
+    const child = newSession()
+    inSession(child, () => recordVerificationRun('npm test', 1, T0 + 1000))
     const receiptRows = (): number => (readGlobalDb().prepare("SELECT count(*) c FROM stats WHERE kind='agent_receipt'").get() as { c: number }).c
     const before = receiptRows()
-    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, report)))
+    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, report, { agent_id: child })))
     expect(out.hookType).toBe('rewriteOutput')
     expect(JSON.stringify(out)).toContain('last check failed')
     expect(receiptRows()).toBe(before + 1)
@@ -587,13 +601,14 @@ describe('the receipt through the real hook registry', () => {
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     await freshRegistry()
     const sid = newSession()
-    inSession(`${sid}:agent:sub1`, () => recordVerificationRun('npm test', 1, T0 + 1000))
+    const child = newSession()
+    inSession(child, () => recordVerificationRun('npm test', 1, T0 + 1000))
     // FORMAT-DERIVED: the AWS access key id shape (AKIA plus 16 upper-case alphanumerics) that tests/hooks_agent_spawn.test.ts also uses as its secret.
     const secret = 'AKIAABCDEFGHIJKLMNOP'
     const leaky = `Checked the loader. The key ${secret} is in the fixture.`
     const redacted = redactSecrets(leaky).text
     expect(redacted).not.toContain(secret)
-    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, leaky)))
+    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, leaky, { agent_id: child })))
     if (out.hookType !== 'rewriteOutput') throw new Error('the subagentStop rewrite was expected to fire')
     expect(out.updatedOutput.startsWith(redacted + '\n\n')).toBe(true)
     expect(out.updatedOutput).not.toContain(secret)
@@ -606,9 +621,30 @@ describe('the receipt through the real hook registry', () => {
     const sid = newSession()
     inSession(sid, () => recordVerificationRun('npm test', 1, T0 + 1000))
     expect((await runHook(buildEvent('subagent_stop', stopPayload(sid, 'Looked at the loader; it reads the file once.')))).hookType).toBe('pass')
-    // The git-status branch needs no per-agent record, so a claim of work on a clean tree is still caught.
+    // The child has no stored state under its own id, so "recorded no edit" would be a guess: the claim goes unflagged (P29 bug 1; this row used to expect the line).
     const claim = await runHook(buildEvent('subagent_stop', stopPayload(sid, 'I fixed the parser bug.')))
-    expect(JSON.stringify(claim)).toContain('recorded no edit')
+    expect(JSON.stringify(claim)).not.toContain('recorded no edit')
+  })
+
+  // CAPTURE: tests/fixtures/copilot_cli_1_0_88 C4a-013 (subagentStop agentId) and C4a-006 (the child's prompt event runs under its own sessionId): the child's state key is its agentId.
+  it('on Copilot CLI a child with its own record and no edit is still flagged for a change claim on a clean tree', async () => {
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+    await freshRegistry()
+    const sid = newSession()
+    const child = newSession()
+    inSession(child, () => recordVerificationRun('npm test', 0, T0 + 1000))
+    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, 'I fixed the parser bug.', { agent_id: child })))
+    expect(JSON.stringify(out)).toContain('recorded no edit')
+  })
+
+  it('on Copilot CLI a child that recorded an edit under its own id is not told it edited nothing', async () => {
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+    await freshRegistry()
+    const sid = newSession()
+    const child = newSession()
+    inSession(child, () => recordFileEdit('C:/proj/src/parser.ts'))
+    const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, 'I fixed the parser bug.', { agent_id: child })))
+    expect(JSON.stringify(out)).not.toContain('recorded no edit')
   })
 
   it('on Copilot CLI a clean subagent report is left alone', async () => {

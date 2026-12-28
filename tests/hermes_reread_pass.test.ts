@@ -346,9 +346,58 @@ describe('a Hermes Grep on a fully read doc answers as it does on Claude Code (h
     }
     const hermes = answerFor(true)
     const claude = answerFor(false)
-    expect(claude.hookType).toBe('deny')
+    // A Grep is a different question from a Read: the repeat-read rule never refuses it (w276 case 1).
+    expect(claude.hookType).not.toBe('deny')
     expect(hermes.hookType).toBe(claude.hookType)
     expect(asHook(hermes.sid, () => wasHintShown(hermesRereadPathKey(file)))).toBe(false)
+  })
+})
+
+describe('a Grep of a file read earlier goes through; a second whole Read does not (w276 case 1)', () => {
+  afterEach(() => {
+    saveConfig(defaultConfig())
+    invalidateConfigCache()
+  })
+
+  // HAND-DERIVED: the Claude Code Read and Grep inputs are { file_path } and { path, pattern } as the Hermes rows above build them, with no _tg_harness tag.
+  function searchAfterRead(name: string, body: string, kind: 'Grep' | 'Read'): ReturnType<typeof preReadHandler> {
+    const { root, file } = project(name, body)
+    const sid = newSession()
+    const raw = { cwd: root }
+    const read: HookEvent = { ...readEvent(sid, root, file), raw }
+    asHook(sid, () => preReadHandler(read))
+    asHook(sid, () => postReadHandler({ ...readResult(sid, root, file, body), raw: { ...raw, tool_response: { content: body, total_lines: body.split('\n').length } } }))
+    for (let i = 1; i <= 5; i++) {
+      const other = path.join(root, `other-${i}.ts`)
+      fs.writeFileSync(other, `export const other${i} = ${i}\n`)
+      asHook(sid, () => preReadHandler({ ...readEvent(sid, root, other), raw }))
+      asHook(sid, () => postReadHandler({ ...readResult(sid, root, other, `export const other${i} = ${i}\n`), raw: { ...raw, tool_response: { content: 'x\n', total_lines: 2 } } }))
+    }
+    const again: HookEvent = kind === 'Grep'
+      ? { eventName: 'pre_tool_use', toolName: 'Grep', toolInput: { path: file, pattern: 'line 3' }, sessionId: sid, agentId: undefined, raw }
+      : { ...read, raw }
+    return asHook(sid, () => preReadHandler(again))
+  }
+  const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n') + '\n'
+
+  it('a Grep of a whole-read .improve-state file is not refused', () => {
+    expect(searchAfterRead('.improve-state-w276.json', body, 'Grep').hookType).not.toBe('deny')
+  })
+  it('a Grep of a whole-read source file is not refused', () => {
+    expect(searchAfterRead('grep-src.ts', body, 'Grep').hookType).not.toBe('deny')
+  })
+  it('a Grep of a whole-read .md is not refused with hints.reread_deny off either', () => {
+    const cfg = defaultConfig()
+    cfg.hints.reread_deny = false
+    saveConfig(cfg)
+    invalidateConfigCache()
+    expect(searchAfterRead('grep-off.md', body, 'Grep').hookType).not.toBe('deny')
+  })
+  it('a second whole Read of the unchanged .md is still refused', () => {
+    expect(searchAfterRead('reread.md', body, 'Read').hookType).toBe('deny')
+  })
+  it('a second whole Read of the unchanged .improve-state file is still refused', () => {
+    expect(searchAfterRead('.improve-state-w276b.json', body, 'Read').hookType).toBe('deny')
   })
 })
 

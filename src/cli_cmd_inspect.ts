@@ -107,7 +107,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
               ...(opts.signature === true ? { sig: true } : {}),
             }),
           // `symbol` searches one name; there is no comma form that would search several.
-          { noun: 'spec', mergeable: false },
+          { noun: 'spec', mergeable: false, json: opts.json === true },
         ),
       )
     })
@@ -166,7 +166,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
           more,
           () => execute(spec),
           // Whether the comma form the note names would actually run depends on the specs themselves, not on the command: `read` merges `::` specs and nothing else.
-          { noun: 'spec', mergeable: readSpecsMergeable([spec, ...more]) },
+          { noun: 'spec', mergeable: readSpecsMergeable([spec, ...more]), json: opts.json === true },
         )
       }),
     )
@@ -280,7 +280,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
               spec,
               more,
               () => execute(spec),
-              { noun: 'spec', mergeable: namedSpecsMergeable([spec, ...more]) },
+              { noun: 'spec', mergeable: namedSpecsMergeable([spec, ...more]), json: opts.json === true },
             )
           }, onStdoutPayload)
     })
@@ -334,6 +334,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
                 ...(opts.forceRefresh === true ? { forceRefresh: true } : {}),
                 ...(opts.stats === true ? { stats: true } : {}),
               }),
+              { json: opts.json === true },
             ),
           ),
       )

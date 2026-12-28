@@ -208,6 +208,12 @@ describe('tabs and breaks between runs', () => {
     expect(await docxText(f)).toBe('Name:\tValue')
   })
 
+  // Provenance: HAND-DERIVED from ECMA-376 part 1 section 17.3.3.18 (`w:noBreakHyphen`, non-breaking hyphen character): an empty element between text runs, so a phone number split around it lost its hyphen.
+  it('prints a hyphen for a non-breaking hyphen between two runs', async () => {
+    const f = writeDocx('no-break-hyphen.docx', '<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>')
+    expect(await docxText(f)).toBe('555-1234')
+  })
+
   // Provenance: CAPTURE. `<w:p><w:r><w:br w:type="page"/></w:r></w:p>` is how Microsoft Macintosh Word writes a manual page break (three of them in a license draft on this machine); a tab-stop definition `<w:tab w:val="left" w:pos="720"/>` is what `w:tabs` holds in the same file's paragraph properties. Neither is a character: the page break must not become a paragraph of its own and the tab stop must not become a tab.
   it('does not turn a page break or a tab-stop definition into text', async () => {
     const f = writeDocx('page-break.docx',
