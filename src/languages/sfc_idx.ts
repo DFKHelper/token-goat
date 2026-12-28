@@ -1,4 +1,4 @@
-/** Single-File-Component extractor for Vue (`.vue`), Svelte (`.svelte`), and Astro (`.astro`). None of these three have a maintained tree-sitter grammar as an npm dependency in this project, so this is a pure-regex adapter -- the same convention every other non-tree-sitter language here follows (see terraform_idx.ts, html.ts). The three formats share enough structure (a script-ish block of top-level JS/TS declarations + a markup region that may reference other components) that they share block-extraction and declaration-extraction helpers below, parameterized per format. Symbol kinds emitted (shared across all three formats for consistency -- see task discussion, "your call, but be consistent and document the choice"): `vue_component` / `svelte_component` / `astro_component` -- one per file, the whole-file span, named after the file's basename without extension. This is what makes `token-goat symbol MyComponent` findable at all for these files. `sfc_script_function` / `sfc_script_const` / `sfc_script_class` -- top-level declarations found directly in the script block (Vue/Svelte) or frontmatter fence (Astro). Shared kind names across all three formats rather than per-format kinds, since the declarations mean the same thing regardless of which SFC format they're declared in. Refs (not symbols): a `RefEntry` per template-level custom-element/component-tag reference (PascalCase for all three; additionally kebab-case-with-a-hyphen for Vue/Svelte, which both support that authoring convention). Plain lowercase HTML tags with no hyphen are never treated as component references. Known simplifications (documented, not accidental -- proportionate scope per the task): - Block extraction (`<script>`/`<template>`/`<style>`) is a non-greedy regex match to the FIRST matching close tag, not a real tag-depth counter. A `<template>` containing a nested, literal `<template>`/`</template>` pair (rare -- scoped-slot templates use `<template v-slot>`, not a second top-level `<template>` element) would mis-detect the block boundary. Mirrors the level of block-extraction simplicity already accepted elsewhere in this codebase (e.g. `maskHtmlNoise`'s `<script>` body regex). - Top-level declaration detection uses a brace counter to know when it's back at depth 0, not a real parser. The script is run through `blankJsStringLiterals` first, so braces inside single- AND multi-line string/template-literal spans are correctly ignored. What remains unhandled is a brace inside a regular-expression literal (`/[{]/`), and a stray backtick inside one, which would open a template span that runs on; both are rare enough to be out of proportionate scope, and either can only ever under- or over-count depth inside a script block, never touch ref extraction or the whole-file component symbol. */
+/** Single-File-Component extractor for Vue (`.vue`), Svelte (`.svelte`), and Astro (`.astro`). None of these three have a maintained tree-sitter grammar as an npm dependency in this project, so this is a pure-regex adapter -- the same convention every other non-tree-sitter language here follows (see terraform_idx.ts, html.ts). The three formats share enough structure (a script-ish block of top-level JS/TS declarations + a markup region that may reference other components) that they share block-extraction and declaration-extraction helpers below, parameterized per format. Symbol kinds emitted (shared across all three formats for consistency -- see task discussion, "your call, but be consistent and document the choice"): `vue_component` / `svelte_component` / `astro_component` -- one per file, the whole-file span, named after the file's basename without extension. This is what makes `token-goat symbol MyComponent` findable at all for these files. `sfc_script_function` / `sfc_script_const` / `sfc_script_class` -- top-level declarations found directly in the script block (Vue/Svelte) or frontmatter fence (Astro). Shared kind names across all three formats rather than per-format kinds, since the declarations mean the same thing regardless of which SFC format they're declared in. Refs (not symbols): a `RefEntry` per template-level custom-element/component-tag reference (PascalCase for all three; additionally kebab-case-with-a-hyphen for Vue/Svelte, which both support that authoring convention). Plain lowercase HTML tags with no hyphen are never treated as component references. Known simplifications (documented, not accidental -- proportionate scope per the task): - Block extraction (`<script>`/`<template>`/`<style>`) is a non-greedy regex match to the FIRST matching close tag, not a real tag-depth counter. A `<template>` containing a nested, literal `<template>`/`</template>` pair (rare -- scoped-slot templates use `<template v-slot>`, not a second top-level `<template>` element) would mis-detect the block boundary. Mirrors the level of block-extraction simplicity already accepted elsewhere in this codebase (e.g. `maskHtmlNoise`'s `<script>` body regex). - Top-level declaration detection uses a brace counter to know when it's back at depth 0, not a real parser. The script is run through `blankJsStringLiterals` first, so braces inside single- AND multi-line string/template-literal spans are correctly ignored. A regex literal is copied through whole, so a quote, backtick or comment opener inside one opens nothing. What remains unhandled is a brace inside a regular-expression literal (`/[{]/`), which is rare enough to be out of proportionate scope, and can only ever under- or over-count depth inside a script block, never touch ref extraction or the whole-file component symbol. */
 
 import * as path from 'node:path'
 
@@ -8,7 +8,9 @@ import {
   lineTextAt,
   makeLineSymbol,
   offsetToLine,
+  regexLiteralEnd,
   scanQuotedStringEnd,
+  startsRegexLiteral,
   stripJsComments,
   stripXmlComments,
 } from './common.js'
@@ -50,14 +52,30 @@ function blankJsStringLiterals(content: string): string {
   let out = ''
   let i = 0
   const n = content.length
+  let lastSig = -1
+  let regexGiveUpUntil = -1
   while (i < n) {
     const ch = content[i]
+    // A regex literal is copied whole, so a quote or backtick inside it opens no string; a start with no close on its line gives up for that line, which keeps the scan linear.
+    if (ch === '/' && i >= regexGiveUpUntil && startsRegexLiteral(content, lastSig)) {
+      const end = regexLiteralEnd(content, i)
+      if (end > 0) {
+        out += content.slice(i, end)
+        lastSig = end - 1
+        i = end
+        continue
+      }
+      const eol = content.indexOf('\n', i)
+      regexGiveUpUntil = eol < 0 ? n : eol
+    }
     if (ch === '"' || ch === "'" || ch === '`') {
       const j = scanQuotedStringEnd(content, i)
       out += content[i] + content.slice(i + 1, j).replace(/[^\n]/g, ' ')
+      lastSig = j - 1
       i = j
       continue
     }
+    if (!/\s/.test(ch ?? '')) lastSig = i
     out += ch
     i++
   }

@@ -554,3 +554,42 @@ describe('a template literal hole holding a regex literal or a comment', () => {
     expect(extractVue(content, 'Long.vue').symbols.length).toBeGreaterThan(0)
   })
 })
+
+// HAND-DERIVED from the ECMAScript lexical grammar: a `/` after `(`, `=`, `,` or a keyword such as `return` opens a regex literal that runs to its closing `/`, so a quote, a backtick or a slash and star inside it is pattern text, while a `/` after an operand divides.
+describe('a regex literal in the component script', () => {
+  const literals: Array<[string, string]> = [
+    ['a backtick', "const clean = text.replace(/`/g, '')"],
+    ['a single quote', "const clean = text.replace(/'/g, '')"],
+    ['a slash and star in a class', 'const hit = /[/*]/.test(text)'],
+    ['an escaped slash then a star', 'const hit = /a\\/*b/.test(text)'],
+    ['a backtick after return', 'function keep(text) {\n  return /`+/.test(text)\n}'],
+  ]
+  for (const [label, line] of literals) {
+    it.each([
+      ['T.vue', extractVue, '<script>\n', '\n</script>\n'],
+      ['T.svelte', extractSvelte, '<script>\n', '\n</script>\n'],
+      ['T.astro', extractAstro, '---\n', '\n---\n<div/>\n'],
+    ] as const)(`keeps the declarations after a regex holding ${label} (%s)`, (file, extract, open, close) => {
+      const content = `${open}${line}\nfunction afterPattern() {\n  return 1\n}\nconst afterConst = 2${close}`
+      const names = extract(content, file).symbols.map((s) => s.name)
+      expect(names, `${file}: ${names.join(', ')}`).toEqual(expect.arrayContaining(['afterPattern', 'afterConst']))
+    })
+  }
+
+  it.each([
+    ['T.vue', extractVue, '<script>\n', '\n</script>\n'],
+    ['T.svelte', extractSvelte, '<script>\n', '\n</script>\n'],
+    ['T.astro', extractAstro, '---\n', '\n---\n<div/>\n'],
+  ] as const)('still reads a division as a division, not a pattern (%s)', (file, extract, open, close) => {
+    const content = `${open}const half = total / 2\nconst q = "/"\nconst ratio = half / 4 / 8\nfunction afterDivision() {\n  return 1\n}${close}`
+    const names = extract(content, file).symbols.map((s) => s.name)
+    expect(names, `${file}: ${names.join(', ')}`).toEqual(expect.arrayContaining(['half', 'q', 'ratio', 'afterDivision']))
+  })
+
+  it('scans a long run of regex starts that never close, with a quote after each, in one pass', () => {
+    // A rescan from every start would be quadratic on this 400 KB line; finishing at all is the proof.
+    const line = `const s = [${"(/'".repeat(100000)}]`
+    const content = `<script>\n${line}\nfunction afterRuns() {\n  return 1\n}\n</script>\n`
+    expect(extractVue(content, 'Runs.vue').symbols.length).toBeGreaterThan(0)
+  })
+})
