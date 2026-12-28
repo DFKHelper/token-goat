@@ -208,11 +208,13 @@ function _compressGitLogFull(stdout: string, stderr: string): string {
 
 /** Compress -p/--patch log: truncate large diff sections per commit. */
 // Caps the diff/patch portion of a single commit block (header lines kept in full, diff lines truncated past `maxLines`). Factored out of _compressGitLogPatch so the oneline+patch combo in _compressGitLogEnhanced can apply the identical per-commit truncation to blocks split on the oneline commit-header boundary instead of the verbose "commit <hash>" boundary.
-function _capPatchLinesInBlock(block: string, maxLines: number): string {
+function _capPatchLinesInBlock(block: string, minLines: number, lineShare?: number): string {
   const lines = block.split('\n')
   const diffStart = lines.findIndex((ln) => _GIT_DIFF_FILE_RE.test(ln))
   if (diffStart === -1) return block
   const headerLines = lines.slice(0, diffStart)
+  // With few commits shown, the whole line budget is shared among them: a commit's patch may take its share less its header, and never less than `minLines`.
+  const maxLines = lineShare === undefined ? minLines : Math.max(minLines, lineShare - headerLines.length)
   let diffLines = lines.slice(diffStart)
   if (diffLines.length > maxLines) {
     // The budget is spent on both ends of the patch rather than all on its front. A commit's patch runs file by file, so a head-only cap showed the first file and dropped every later one outright: on a commit touching a dozen files, the one the reader was looking for was usually not the alphabetically first. The split is weighted towards the head, since a hunk's opening carries the file header that says what is being changed.
@@ -253,7 +255,7 @@ function _collapseCommitBody(block: string): string {
 function _compressGitLogCapped(
   stdout: string,
   stderr: string,
-  capBlock: (block: string) => string,
+  capBlock: (block: string, lineShare?: number) => string,
   maxLines?: number,
 ): string {
   const blocks = splitBlocks(stdout, _GIT_LOG_COMMIT_RE)
@@ -261,7 +263,8 @@ function _compressGitLogCapped(
   const prelude = !_GIT_LOG_COMMIT_RE.test(blocks[0]!) ? blocks[0]! : ''
   const commits = blocks.filter((b) => _GIT_LOG_COMMIT_RE.test(b))
 
-  let outBlocks = commits.map(capBlock)
+  const lineShare = maxLines === undefined ? undefined : Math.floor(maxLines / commits.length)
+  let outBlocks = commits.map((b) => capBlock(b, lineShare))
 
   // The per-commit stat/patch cap above bounds only the stat/patch portion of each block; a multi-paragraph commit message body is untouched and can alone push a stat-shaped log past the line cap the caller is about to ship into, at which point the generic tail truncation picks survivors by prose keyword match rather than by git structure. Collapse each commit's message body to its header summary before that happens, but only when the cap would otherwise be blown -- a log that already fits ships byte-identical to today.
   if (maxLines !== undefined) {
@@ -276,7 +279,7 @@ function _compressGitLogCapped(
 
 function _compressGitLogPatch(stdout: string, stderr: string, maxLines?: number): string {
   const MAX_PATCH_LINES = 30
-  return _compressGitLogCapped(stdout, stderr, (block) => _capPatchLinesInBlock(block, MAX_PATCH_LINES), maxLines)
+  return _compressGitLogCapped(stdout, stderr, (block, share) => _capPatchLinesInBlock(block, MAX_PATCH_LINES, share), maxLines)
 }
 
 /** Compress --stat log: limit file list per commit block. */
@@ -351,9 +354,9 @@ function _compressGitLogEnhanced(
       // `--oneline` combined with `--stat`/`-p` interleaves each commit's one-line header with its own stat/patch body. This branch used to run before isStat/isPatch were ever consulted and capped by raw non-empty LINE count -- so a multi-line stat/patch body inflated the apparent commit count, tearing a kept commit's body off mid-way and making the "+N more commits" figure count stat/patch lines instead of commits. Cap by commit BLOCK (header + full body) instead, and apply the same per-commit stat/patch truncation the non-oneline isStat/isPatch paths already use below.
       const MAX_STAT_FILES = 20
       const MAX_PATCH_LINES = 30
-      blocks = splitBlocks(stdout, _GIT_LOG_ONELINE_RE)
-        .filter((b) => b.trim())
-        .map((b) => (isPatch ? _capPatchLinesInBlock(b, MAX_PATCH_LINES) : _capStatLinesInBlock(b, MAX_STAT_FILES)))
+      const shown = splitBlocks(stdout, _GIT_LOG_ONELINE_RE).filter((b) => b.trim())
+      const lineShare = maxLines === undefined ? undefined : Math.floor(maxLines / Math.max(1, Math.min(shown.length, ONELINE_CAP)))
+      blocks = shown.map((b) => (isPatch ? _capPatchLinesInBlock(b, MAX_PATCH_LINES, lineShare) : _capStatLinesInBlock(b, MAX_STAT_FILES)))
     } else {
       // One-line mode only when every line is a commit line or a graph connector; a custom `--format` or a `--left-right` marker matches neither, and filtering would print no commits at all.
       const allOneline = stdout
@@ -554,7 +557,14 @@ function _trimHunkTrailingContext(hunkLines: string[], maxTrail = 2): [string[],
   const trailingContext = hunkLines.slice(lastChanged + 1).filter((ln) => ln.startsWith(' '))
   const nTrim = Math.max(0, trailingContext.length - maxTrail)
   if (nTrim === 0) return [hunkLines, 0]
+  // A note as long as the lines it replaces saves nothing and loses the lines, so they stay.
+  const droppedChars = hunkLines.slice(lastChanged + 1 + maxTrail).reduce((sum, ln) => sum + ln.length + 1, 0)
+  if (droppedChars <= _trimNote(nTrim).length + 1) return [hunkLines, 0]
   return [hunkLines.slice(0, lastChanged + 1 + maxTrail), nTrim]
+}
+
+function _trimNote(nTrimmed: number): string {
+  return `[token-goat: ${countNoun(nTrimmed, 'trailing context line')} trimmed]`
 }
 
 // Normalise one source line for the whitespace-only comparison: leading indentation is kept exactly, trailing whitespace and CR are dropped, text inside quotes is kept exactly, and outside quotes whitespace touching a non-word character vanishes while any other run collapses to one space (so `int x` never equals `intx`).
@@ -747,7 +757,7 @@ function _compressGitDiffBody(stdout: string, stderr: string, maxHunksPerFile = 
         if (nTrimmed > 0) {
           compressedHunks.push(
             trimmedLines.join('\n') +
-              `\n[token-goat: ${countNoun(nTrimmed, 'trailing context line')} trimmed]`,
+              '\n' + _trimNote(nTrimmed),
           )
         } else {
           compressedHunks.push(hunk)
