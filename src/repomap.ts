@@ -65,8 +65,8 @@ export async function listTrackedFilesAsync(cwd: string = process.cwd(), opts: {
 }
 
 /** The tracked files under `cwd` for a command that cannot go on without a real answer. A listing git did not finish throws a {@link CliError}, so it is never read as "no tracked files" (which sends `index --walk` to a directory walk and tells `arch` the project is empty); a git that ran and found nothing still returns an empty list. */
-export function requireTrackedFiles(cwd: string = process.cwd()): string[] {
-  const tracked = listTrackedFiles(cwd)
+export function requireTrackedFiles(cwd: string = process.cwd(), opts: { includeUntracked?: boolean } = {}): string[] {
+  const tracked = listTrackedFiles(cwd, undefined, opts)
   if (tracked.timedOut) throw new CliError(`git did not answer in time while listing the tracked files under ${cwd}. Try again once git responds.`)
   return tracked.files
 }

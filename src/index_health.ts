@@ -1,10 +1,11 @@
 /** Shared "this project has zero indexed files" diagnosis, reused by doctor's Symbols check (cli_doctor_index.ts's checkSymbolCount) and by every query command that can dead-end on an empty index (symbol/semantic/refs/types/callers/brief/dead/call-chain). A zero-result query against an unindexed project reads exactly like a genuine "not found" answer -- this module is the one place that tells the two apart and phrases the fix, so the wording never drifts between call sites (see the CLAUDE.md task note this shipped under). */
 import * as fs from 'fs'
+import * as path from 'path'
 import { getReadDb } from './db.js'
 import { projectScopeClause } from './sql_path.js'
 import { foreignStampCurrent } from './stamp_authority.js'
 import { detectWalkMode } from './walk_mode.js'
-import { echoedValue, fencedCommand } from './hint_suggestion_guard.js'
+import { echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { getProjectFileEntries } from './index_reader.js'
 import type { FileIndexEntry } from './parser_types.js'
 import { isParseSkipEligible, treeSitterCoreAvailable } from './parser.js'
@@ -137,7 +138,13 @@ export function isIndexEmptyForProject(dbPath: string, rootDir?: string): boolea
 
 /** The suggested reindex command for an empty project, git-aware: a non-git scratch folder makes plain `token-goat index .` refuse ("no tracked files found... Pass --walk or --force-walk"), so the empty-index message must not suggest a command that fails in its most common trigger case. detectWalkMode (text_commands.ts) is the existing cheap fs-only git-detection check -- reused here instead of shelling out to git on this failure path. */
 export function suggestedIndexCommand(rootDir: string): string {
-  return detectWalkMode(rootDir) === 'git' ? 'token-goat index .' : 'token-goat index . --walk'
+  const command = isCurrentFolder(rootDir) ? 'token-goat index .' : 'token-goat index ' + quotedArg(rootDir.replace(/\\/g, '/'))
+  return detectWalkMode(rootDir) === 'git' ? command : command + ' --walk'
+}
+
+/** Whether `dir` is the folder the command runs from, so the printed command says `.` only when `.` is that project; a root named from another folder gets its path. */
+function isCurrentFolder(dir: string): boolean {
+  return foldPath(normalizePath(path.resolve(dir))) === foldPath(normalizePath(path.resolve(process.cwd())))
 }
 
 /** The exact doctor wording (checkSymbolCount's warn message) for an empty index, with the git-aware suggested command spliced in. Shared verbatim so every query command's empty-index hint and doctor's own Symbols warning never drift apart. */

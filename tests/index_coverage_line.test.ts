@@ -55,7 +55,8 @@ function indexFiles(names: string[]): void {
   for (const n of names) indexFileSync(path.join(root, n), globalDbPath())
 }
 
-const PARTIAL = 'indexed 2 of 4 files in this project, 2 not indexed; an empty result does not cover them. Run `token-goat index .` to add them'
+// The command names the project's root, since the test runs from another folder; HAND-DERIVED from the fixture root.
+const partial = (): string => `indexed 2 of 4 files in this project, 2 not indexed; an empty result does not cover them. Run \`token-goat index "${root.replace(/\\/g, '/')}"\` to add them`
 const COMPLETE = 'indexed 4 of 4 files in this project'
 
 describe('semantic no-match result', () => {
@@ -63,7 +64,7 @@ describe('semantic no-match result', () => {
     indexFiles(['a.ts', 'b.ts'])
     const { text, code } = await runSemantic('zzqx nonexistent concept', { json: false, projectRoot: root })
     expect(code).toBe(1)
-    expect(text).toContain(PARTIAL)
+    expect(text).toContain(partial())
   })
 
   it('names complete coverage without a gap clause', async () => {
@@ -79,7 +80,7 @@ describe('search miss', () => {
     indexFiles(['a.ts', 'b.ts'])
     const { text } = await runParallelSearch({ query: 'zzqxNoSuchName', channels: ['symbol'], projectRoot: root, json: false })
     expect(text).toContain('No results found')
-    expect(text).toContain(PARTIAL)
+    expect(text).toContain(partial())
   })
 
   it('names complete coverage', async () => {
@@ -102,7 +103,7 @@ describe('refs with no references', () => {
     const { code, stderr } = capture(() => runRefs({ spec: 'fn_a', projectRoot: root }))
     expect(code).toBe(1)
     expect(stderr).toContain('No references found for')
-    expect(stderr).toContain(PARTIAL)
+    expect(stderr).toContain(partial())
   })
 
   it('names complete coverage', () => {

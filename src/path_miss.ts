@@ -44,6 +44,9 @@ const SHELL_PREFIX = /^(?:(?:[\w.+-]+|line \d+): )+/
 
 const NO_SUCH_FILE = /:\s*No such file or directory\s*$/
 
+/** The words sed puts before the path in `sed: can't read x: No such file or directory`. */
+const CANT_READ = /^can't read /
+
 /** The paths a failed Bash command reported as missing, in the order they were reported. */
 export function missingPathsFromStderr(errorText: string): string[] {
   const found: string[] = []
@@ -55,7 +58,7 @@ export function missingPathsFromStderr(errorText: string): string[] {
       target = pattern.exec(line)?.[1]
       if (target !== undefined) break
     }
-    if (target === undefined && NO_SUCH_FILE.test(line)) target = line.replace(NO_SUCH_FILE, '').replace(SHELL_PREFIX, '')
+    if (target === undefined && NO_SUCH_FILE.test(line)) target = line.replace(NO_SUCH_FILE, '').replace(SHELL_PREFIX, '').replace(CANT_READ, '')
     if (target !== undefined && target !== '' && target.length <= MAX_PATH_CHARS && !found.includes(target)) found.push(target)
   }
   return found

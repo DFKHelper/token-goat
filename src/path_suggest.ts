@@ -73,6 +73,48 @@ function scopeFor(cwd: string, rootDir: string | null): Scope {
   return { root: indexed && rootDir !== null ? rootDir : cwd, indexed, skipDirs: cfg.indexing.skip_dirs, blockedRoots: cfg.worker.blocked_roots }
 }
 
+/** `abs` with its nearest existing directory resolved through links and short names, and the rest kept as written: the missing path itself cannot be resolved. */
+function resolvedThroughExisting(abs: string): string {
+  const tail: string[] = []
+  let dir = path.resolve(abs)
+  while (!existsSync(dir)) {
+    const up = path.dirname(dir)
+    if (up === dir) return abs
+    tail.unshift(path.basename(dir))
+    dir = up
+  }
+  return path.join(realCwd(dir), ...tail)
+}
+
+/** Whether `abs` lies outside `root`, by its spelling and by its nearest existing directory resolved through links and short names, so a working directory spelled through a link does not make its own project foreign. Case-folded where the filesystem folds. */
+function isOutsideRoot(abs: string, root: string): boolean {
+  const outside = (a: string, r: string): boolean => {
+    const rel = path.relative(foldPath(path.resolve(r)), foldPath(path.resolve(a)))
+    return rel.startsWith('..') || path.isAbsolute(rel)
+  }
+  return outside(abs, root) && outside(resolvedThroughExisting(abs), realCwd(path.resolve(root)))
+}
+
+/** The scope of the project the missing file itself lies in, found from its nearest existing directory, when that is a real project other than the one the lookup runs in; null otherwise, and always null when the lookup has no project of its own. Its index is read like any other, and every file it offers passes the same {@link permitted} rules against that project's root. */
+function foreignScope(missingAbs: string, home: Scope): Scope | null {
+  if (!home.indexed) return null
+  const root = foreignProjectRoot(missingAbs, home.root)
+  return root === null ? null : { ...home, root }
+}
+
+/** The root of the real project `missingAbs` lies in, found from its nearest existing directory, when that is another project than the one rooted at `homeRoot`; null when the file lies inside `homeRoot`, or in no project. */
+export function foreignProjectRoot(missingAbs: string, homeRoot: string): string | null {
+  if (!isOutsideRoot(missingAbs, homeRoot)) return null
+  let dir = path.dirname(path.resolve(missingAbs))
+  while (!existsSync(dir)) {
+    const up = path.dirname(dir)
+    if (up === dir) return null
+    dir = up
+  }
+  const project = findProject(dir)
+  return project === null || samePath(project.root, homeRoot) ? null : project.root
+}
+
 /** Whether `abs` may be offered: inside the scope (links resolved), not a credential file name, not under a vendored or generated tree, a configured `skip_dirs` directory or an excluded project root. */
 function permitted(abs: string, scope: Scope): boolean {
   if (isSecretFileName(abs)) return false
@@ -207,10 +249,14 @@ function caseCorrected(abs: string, scope: Scope): string | null {
 /** At most {@link MAX_PATH_SUGGESTIONS} existing paths `missing` may have been meant to name, relative to `cwd` where they sit under it. `rootDir` is the project root the lookup resolved, or null when there is none; every path returned lies inside it, or inside `cwd` when it is not a real project, and the index is read (once) only for a real project. A spelling variant that exists decides the answer alone; otherwise the same-name, near-name and case-only rungs add to it in that order. */
 export function suggestPaths(missing: string, cwd: string, rootDir: string | null): string[] {
   if (missing === '' || missing.length > MAX_PATH_CHARS || /[\r\n\0]/.test(missing)) return []
-  const scope = scopeFor(cwd, rootDir)
+  const home = scopeFor(cwd, rootDir)
   const missingAbs = path.resolve(cwd, missing)
+  const outside = isOutsideRoot(missingAbs, home.root)
+  const foreign = outside ? foreignScope(missingAbs, home) : null
+  const scope = foreign ?? home
+  const shown = (abs: string): string => (outside ? abs.replace(/\\/g, '/') : displayPath(abs, cwd))
   const variants = spellingVariants(missing).map((spelling) => path.resolve(cwd, spelling)).filter((abs) => !samePath(abs, missingAbs) && permitted(abs, scope) && existsSync(abs))
-  if (variants.length > 0) return [...new Set(variants)].slice(0, MAX_PATH_SUGGESTIONS).map((abs) => displayPath(abs, cwd))
+  if (variants.length > 0) return [...new Set(variants)].slice(0, MAX_PATH_SUGGESTIONS).map(shown)
 
   const stripped = path.resolve(cwd, withoutDecoration(missing))
   const found: string[] = []
@@ -218,6 +264,8 @@ export function suggestPaths(missing: string, cwd: string, rootDir: string | nul
     for (const abs of list) if (!samePath(abs, missingAbs) && !found.some((seen) => samePath(seen, abs))) found.push(abs)
   }
   let files: IndexedFile[] | null = null
+  // Another project's index may be stale or absent, so what sits beside the missing file is offered before any indexed name.
+  if (foreign !== null) add(nearNameFiles(stripped, scope.root, null, scope))
   if (scope.indexed) {
     try {
       files = indexedFileList(scope.root)
@@ -229,5 +277,5 @@ export function suggestPaths(missing: string, cwd: string, rootDir: string | nul
   const corrected = caseCorrected(stripped, scope)
   add(nearNameFiles(stripped, scope.root, files, scope))
   if (corrected !== null) add([corrected])
-  return found.slice(0, MAX_PATH_SUGGESTIONS).map((abs) => displayPath(abs, cwd))
+  return found.slice(0, MAX_PATH_SUGGESTIONS).map(shown)
 }
