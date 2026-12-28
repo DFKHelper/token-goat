@@ -195,6 +195,50 @@ describe('WebSearch caching/dedup hooks (real runHook dispatch)', () => {
     expect(pre.hookType).toBe('deny')
   })
 
+  // Provenance: FORMAT-DERIVED from the Claude Code 2.1.45 bundle, the WebSearch tool's own result: {query, results, durationSeconds} with no isError; a failed search carries one string in results that starts with `Web search error:`, a good one carries an object entry holding the hits.
+  const failedSearch = (text: string): Record<string, unknown> => ({ query, results: [text], durationSeconds: 0.4 })
+  const goodSearch = (...entries: unknown[]): Record<string, unknown> => ({ query, results: entries, durationSeconds: 1.2 })
+  const hits = { tool_use_id: 'srvtoolu_01', content: [{ title: 'React 20', url: 'https://react.dev/blog' }] }
+
+  it.each(['Web search error: unavailable', 'Web search error: too_many_requests'])(
+    'lets the repeat of a failed search run, as the host reports it (%s)',
+    async (text) => {
+      await runHook(buildEvent('post_tool_use', postPayload(failedSearch(text))))
+      const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
+      expect(pre.hookType).toBe('pass')
+    },
+  )
+
+  it('lets the repeat run when the response carries a non-empty error field', async () => {
+    await runHook(buildEvent('post_tool_use', postPayload({ ...goodSearch('some text'), error: 'quota exceeded' })))
+    const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
+    expect(pre.hookType).toBe('pass')
+  })
+
+  it('still refuses the repeat of a search that returned results', async () => {
+    await runHook(buildEvent('post_tool_use', postPayload(goodSearch('Here is what I found.', hits))))
+    const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
+    expect(pre.hookType).toBe('deny')
+  })
+
+  it('still refuses the repeat when the results hold an object and a string that starts with the error words', async () => {
+    await runHook(buildEvent('post_tool_use', postPayload(goodSearch('Web search error: shown as an example', hits))))
+    const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
+    expect(pre.hookType).toBe('deny')
+  })
+
+  it('still refuses the repeat when the result text only mentions the error words later in a sentence', async () => {
+    await runHook(buildEvent('post_tool_use', postPayload(goodSearch('The docs show the text Web search error: unavailable when it fails.'))))
+    const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
+    expect(pre.hookType).toBe('deny')
+  })
+
+  it('still refuses the repeat when the error field is empty', async () => {
+    await runHook(buildEvent('post_tool_use', postPayload({ ...goodSearch('A plain answer.'), error: '' })))
+    const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
+    expect(pre.hookType).toBe('deny')
+  })
+
   it('ignores a non-WebSearch tool entirely', async () => {
     const pre = await runHook(
       buildEvent('pre_tool_use', { tool_name: 'WebFetch', tool_input: { url: 'https://x.com' }, session_id: sessionId }),
