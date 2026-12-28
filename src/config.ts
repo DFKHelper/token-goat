@@ -515,7 +515,8 @@ export function loadConfig(projectRoot?: string): Config {
   let firstRead!: ReturnType<typeof readConfigText>
   for (let attempt = 0; attempt < 2; attempt++) {
     firstRead = readConfigText(p)
-    if (firstRead.readError === null) break
+    // Only the first failed read of a spell retries: while the previous load was unread too, a hook would pay the wait on every call.
+    if (firstRead.readError === null || _configUnread) break
     // Inline wait: a helper here would join the pre-dispatch closure the population guard counts.
     if (attempt === 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CONFIG_READ_RETRY_MS)
   }

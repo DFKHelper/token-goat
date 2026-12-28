@@ -14,7 +14,7 @@ import { parserStampCurrent } from './stamp_authority.js'
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
 
-import { configProjectRootFor, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
+import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
@@ -111,6 +111,8 @@ let activeLockStorm: {
 } | null = null
 // Set when drainOnce requeues a path for a transient retry; only a later poll drains it.
 let retryPendingAfterDrain = false
+// Data directories whose worker log already names the current unread spell of config.toml.
+const configUnreadLogged = new Set<string>()
 // limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
@@ -907,7 +909,14 @@ export function drainOnce(
 ): number {
   // A config.toml that exists but cannot be read must not switch off the user's exclusions: leave the queue as it is and try again next cycle.
   try { loadConfig() } catch { /* a throwing loader is handled where the config is used */ }
-  if (isConfigUnread()) return 0
+  if (isConfigUnread()) {
+    if (!configUnreadLogged.has(dir)) {
+      configUnreadLogged.add(dir)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} config.toml cannot be read (${getLastConfigParseError() ?? 'unknown error'}); the dirty queue is left alone until it can be\n`)
+    }
+    return 0
+  }
+  configUnreadLogged.delete(dir)
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
   const dbPath = path.join(dir, 'global.db')
