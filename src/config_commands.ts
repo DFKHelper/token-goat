@@ -15,7 +15,7 @@ import { redactSecrets } from './secret_redact.js'
 import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
 import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
-import { listBlobs } from './disk_cache.js'
+import { collectNewestBlobs } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource } from './util.js'
@@ -897,38 +897,34 @@ export function cmdHistory(opts: { limit?: string; json?: boolean }): void {
     }
   }
 
-  const bashItems = listBlobs(BASH_OUTPUT_SUBDIR)
-    .filter((b) => !isMcpWriteMarker(b.value))
-    .map(({ id, mtime, value }) => {
-      if (typeof value !== 'object' || value === null) return null
-      const v = value as Record<string, unknown>
-      return {
-        type: 'bash' as const,
-        id,
-        storedAt: typeof v['storedAt'] === 'number' ? v['storedAt'] : mtime,
-        summary: typeof v['command'] === 'string' ? v['command'] : '',
-      }
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
-
-  const webItems = listBlobs(WEB_OUTPUT_SUBDIR)
-    .map(({ id, mtime, value }) => {
-      if (typeof value !== 'object' || value === null) return null
-      const v = value as Record<string, unknown>
-      return {
-        type: 'web' as const,
-        id,
-        storedAt: mtime,
-        summary: typeof v['url'] === 'string' ? v['url'] : '',
-      }
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
+  // Each folder is walked newest file first and stops one row past the limit, so the newest `limit` rows overall are found without parsing every stored file. A command-hash pointer (no command) is skipped, not shown as a blank row.
+  const bashItems = collectNewestBlobs(BASH_OUTPUT_SUBDIR, limit + 1, ({ id, mtime, value }) => {
+    if (isMcpWriteMarker(value) || typeof value !== 'object') return null
+    const v = value as Record<string, unknown>
+    if (typeof v['command'] !== 'string') return null
+    return {
+      type: 'bash' as const,
+      id,
+      storedAt: typeof v['storedAt'] === 'number' ? v['storedAt'] : mtime,
+      summary: v['command'],
+    }
+  })
+  const webItems = collectNewestBlobs(WEB_OUTPUT_SUBDIR, limit + 1, ({ id, mtime, value }) => {
+    if (typeof value !== 'object') return null
+    const v = value as Record<string, unknown>
+    return {
+      type: 'web' as const,
+      id,
+      storedAt: mtime,
+      summary: typeof v['url'] === 'string' ? v['url'] : '',
+    }
+  })
 
   const allItems = [...bashItems, ...webItems].sort((a, b) => b.storedAt - a.storedAt)
   const items = allItems.slice(0, limit)
-  // The --json payload is a bare array, so there is no in-band field to carry a truncation flag without breaking consumers; stderr is the only channel available. Emitted before the --json branch below so both output modes disclose, not just the human-readable one.
+  // The --json payload is a bare array, so there is no in-band field to carry a truncation flag without breaking consumers; stderr is the only channel available. Emitted before the --json branch below so both output modes disclose, not just the human-readable one. No total is known, since the walk stops early.
   if (items.length < allItems.length) {
-    process.stderr.write(`Showing ${items.length} of ${allItems.length} entries (raise --limit to see the rest).\n`)
+    process.stderr.write(`Showing ${items.length} entries; more are cached (raise --limit to see the rest).\n`)
   }
 
   if (opts.json === true) {

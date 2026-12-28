@@ -73,10 +73,11 @@ interface Case {
 }
 
 const CASES: readonly Case[] = [
-  { command: 'bash-history', args: ['bash-history'], flag: '--limit', disclosure: { kind: 'stderr-count' } },
+  // bash-history and history stop their walk one row past the limit, so they know a remainder exists but not its size.
+  { command: 'bash-history', args: ['bash-history'], flag: '--limit', disclosure: { kind: 'stderr-more' } },
   { command: 'web-history', args: ['web-history'], flag: '--limit', disclosure: { kind: 'stderr-count' } },
   { command: 'mcp-history', args: ['mcp-history'], flag: '--limit', disclosure: { kind: 'stderr-count' } },
-  { command: 'history', args: ['history'], flag: '--limit', disclosure: { kind: 'stderr-count' } },
+  { command: 'history', args: ['history'], flag: '--limit', disclosure: { kind: 'stderr-more' } },
   { command: 'hot', args: ['hot'], flag: '--limit', disclosure: { kind: 'envelope', totalField: 'totalCount' } },
   { command: 'recall', args: ['recall'], flag: '--limit', disclosure: { kind: 'stderr-more' } },
 ]

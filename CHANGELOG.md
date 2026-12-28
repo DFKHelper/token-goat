@@ -362,6 +362,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Fixed
 
 - `compact-doc` now refuses a document that has no headings, writes no sidecar and says why with exit 1, where before it stored an empty compact and reported it built; a document with at least one heading builds as before.
+- `history` and `bash-history` now open only the cached files they need to fill the rows, no longer list pointer files as blank rows, and say that more entries exist instead of giving a total when the list is cut.
 - `fetch-image` now names the default file from the image bytes (`.png`, `.jpg`, and so on) when the server sent `application/octet-stream` or no content type, where before the file was saved as `.bin`; a known image type still decides the name, and `--out` is untouched.
 - The Copilot CLI `settings.json` reader now accepts a file saved with a UTF-8 byte order mark, where before it read the file as empty, so the custom skill directories and disabled MCP servers in it were ignored; token-goat never rewrites that file here.
 - The compaction manifest and `resume` now list the newest web fetches first, so the row cap and the character budget drop the oldest page and not the last one fetched; two fetches of one address under different prompts are still two rows.

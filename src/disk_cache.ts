@@ -182,6 +182,39 @@ export function blobFileProblem(subdir: string, id: string): 'unreadable' | 'unp
   }
 }
 
+/** Load blobs of `subdir` newest file first, one at a time, and stop once `want` rows are accepted. `pick` returns the row for a blob or null to skip it (a pointer, a marker), and a skipped blob does not count toward `want`, so older rows are still reached. Costs one stat per file and one parse per file visited, never a parse of every file. Missing dir or any top-level error returns what was collected. */
+export function collectNewestBlobs<T>(
+  subdir: string,
+  want: number,
+  pick: (blob: { id: string; mtime: number; value: unknown }) => T | null,
+): T[] {
+  const out: T[] = []
+  const dir = blobDir(subdir)
+  try {
+    if (!fs.existsSync(dir)) return out
+    const files: Array<{ id: string; mtime: number }> = []
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.json')) continue
+      let mtime = 0
+      try { mtime = fs.statSync(path.join(dir, file)).mtimeMs } catch {
+        // fail-soft: leave mtime at 0
+      }
+      files.push({ id: file.slice(0, -5), mtime })
+    }
+    files.sort((a, b) => b.mtime - a.mtime || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    for (const { id, mtime } of files) {
+      if (out.length >= want) break
+      const value = loadBlob(subdir, id)
+      if (value === null) continue
+      const row = pick({ id, mtime, value })
+      if (row !== null) out.push(row)
+    }
+  } catch {
+    return out
+  }
+  return out
+}
+
 /** List every blob in `subdir`, mirroring the pruneBlobs dir scan. Returns `{ id, mtime, value }` sorted by none (caller decides). Missing dir or any top-level error returns []. Entries whose file cannot be stat-ed get mtime 0; entries whose blob cannot be loaded are skipped. */
 export function listBlobs(subdir: string): Array<{ id: string; mtime: number; value: unknown }> {
   const dir = blobDir(subdir)
