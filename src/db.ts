@@ -677,7 +677,7 @@ export class NewerSchemaError extends Error {}
 function newerSchemaError(storedVersion: number): Error {
   return new NewerSchemaError(
     `db: index schema version ${storedVersion} is newer than this token-goat build supports (expected ${SCHEMA_VERSION}). ` +
-      `Update token-goat, or delete the stale index database and let it rebuild.`,
+      `Update token-goat in this install, or run the newer build that wrote it. The file is newer than this build, not out of date: it holds the notes and stats of every project, which a rebuilt index does not bring back. If you must start over, move the file aside and keep it.`,
   )
 }
 

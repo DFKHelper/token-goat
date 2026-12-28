@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- An index database written by a newer token-goat build is no longer called stale, and the error no longer tells you to delete it: it says to update this install or run the newer build, and that moving the file aside loses the notes and stats of every project.
+- The line `doctor --repair` prints after moving a damaged database aside now says that notes, stats and the indexes of other projects stay in the moved file.
 - The worker now embeds a file once while an embed of the same bytes is already waiting or running, so repeated sweeps no longer stack up model runs for it; an edit (a different content hash) is still embedded after the first run, and a failed embed is forgotten so the next request retries it.
 - A reconcile sweep now queues at most 50 unchanged files that owe only an embedding, so it no longer re-queues the whole embedding backlog each time; the report line says how many were left for a later sweep, and such a sweep is not counted as complete until none are left. Files that are new, changed or deleted are never limited, and `token-goat index` still embeds everything.
 - `bash-output`, `web-output` and `mcp-output` now print the text the recall index still holds when the file behind an id has been removed, saying that the exit code and colours are gone and that secrets are masked, instead of refusing; an id that never existed is still refused with exit code 1, and `prune-cache --max-age-hours 0` now also removes that held text.

@@ -311,7 +311,7 @@ export async function runDoctorRepair(opts?: {
       try {
         recreateDb(dbPath)
         rebuiltDb = true
-        repairs.push(`Moved the malformed global.db aside to ${displaySafeText(quarantined.quarantinePath)} and created a fresh one`)
+        repairs.push(`Moved the malformed global.db aside to ${displaySafeText(quarantined.quarantinePath)} and created a fresh one; notes, stats and the indexes of other projects stay in the moved file and are not in the fresh one`)
       } catch (e) {
         errors.push(`Moved the malformed global.db aside to ${displaySafeText(quarantined.quarantinePath)} but could not create a fresh one (${extractErrorMessage(e)}); run: token-goat index`)
       }
