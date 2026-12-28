@@ -51,10 +51,16 @@ function hooksConfig(dir: string): { hooks: Record<string, unknown> } {
 }
 
 /** Runs the installed shim the way the harness runs it: `node <shim> <event> <token-goat entry>`, payload on stdin, pointed at the built bundle. */
+let shimCalls = 0
+
 function runInstalledShim(hooksDir: string, event: string, payload: unknown, cwd: string): Record<string, unknown> {
+  // Each call is a distinct host event, so it carries its own timestamp: replaying one captured stamp is what two installed copies of one event look like, and the second would be answered with nothing.
+  const stamped = typeof payload === 'object' && payload !== null && typeof (payload as Record<string, unknown>)['timestamp'] === 'number'
+    ? { ...(payload as Record<string, unknown>), timestamp: Date.now() * 1000 + ++shimCalls }
+    : payload
   const res = spawnSync(process.execPath, [path.join(hooksDir, HOOKS_SCRIPT_FILE), event, BUNDLE], {
     cwd,
-    input: JSON.stringify(payload),
+    input: JSON.stringify(stamped),
     encoding: 'utf8',
     timeout: 60000,
     env: { ...process.env },

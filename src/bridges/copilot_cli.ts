@@ -488,6 +488,11 @@ async function main() {
   if (typeof (payload && payload.response) === 'string' && payload.response !== '') {
     canonical.last_assistant_message = payload.response
   }
+  // Copilot CLI's number of milliseconds: the key vscode_duplicate.ts tells one event from the next by.
+  const stamp = payload && payload.timestamp
+  if ((typeof stamp === 'number' && Number.isFinite(stamp)) || (typeof stamp === 'string' && stamp !== '')) {
+    canonical.timestamp = stamp
+  }
   let originalToolArgs = {}
   if (toolName) {
     originalToolArgs = parseMaybeJsonObject(payload && payload.toolArgs)
