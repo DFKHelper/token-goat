@@ -448,7 +448,7 @@ export async function cmdDocxText(
   opts: { head?: string; tail?: string; grep?: string; section?: string; maxMatches?: string; full?: boolean; lines?: string },
 ): Promise<void> {
   assertReadAllowed(file)
-  const text = redactSecrets(await docxText(file, { markdownHeadings: true })).text
+  const text = redactSecrets(await docxText(file, { markdownHeadings: true, noteLeftOut: true })).text
   const printed = _applyFiltersAndPrint(text, opts, true, UNTRUSTED_FILE_TAG)
   recordDocStat('docx_text', file, printed)
 }

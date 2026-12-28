@@ -78,8 +78,51 @@ function inlineRunSeparators(xml: string): string {
   return xml.replace(/<w:tab\s*\/>/g, '<w:t>\t</w:t>').replace(/<w:noBreakHyphen\s*\/>/g, '<w:t>-</w:t>').replace(/<w:(?:br|cr)(?:\s[^/>]*)?\/>/g, '<w:t>\n</w:t>')
 }
 
+// Wingdings code points Word's Symbol dialog offers for ticks and boxes (ECMA-376 Part 1, 17.3.3.30 `w:sym`, `w:char` is the code point, 0xF000 added for a symbol font): 0xFC tick, 0xFB cross, 0xFE box with tick, 0xFD box with cross, 0xA8 empty box. Other symbols stay unprinted.
+const WINGDINGS_MARKS: Record<number, string> = { 0xfc: '\u2713', 0xfb: '\u2717', 0xfe: '\u2611', 0xfd: '\u2612', 0xa8: '\u2610' }
+
+/** A check box and a Wingdings mark are not text either: a legacy form-field check box is a `<w:checkBox>` inside a `fldChar`'s `ffData` (ECMA-376 Part 1, 17.16.5.7; ticked when `w:checked` is present and not off, else by `w:default`), and a tick or cross is an empty `<w:sym w:font="Wingdings" w:char="F0FC"/>`. Each becomes a `<w:t>` run holding its glyph before the parse, as inlineRunSeparators does for a tab. */
+function inlineCheckMarks(xml: string): string {
+  const isOn = (v: string | undefined): boolean => v === undefined || /^(?:1|true|on)$/i.test(v)
+  return xml
+    .replace(/<w:fldChar\b[^>]*>\s*<w:ffData>(?:(?!<\/w:ffData>)[\s\S])*?<w:checkBox>([\s\S]*?)<\/w:checkBox>[\s\S]*?<\/w:ffData>\s*<\/w:fldChar>/g, (_all, box: string) => {
+      const checked = /<w:checked(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
+      const dflt = /<w:default(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
+      const on = checked !== null ? isOn(checked[1]) : dflt !== null && isOn(dflt[1])
+      return `<w:t>${on ? '\u2611' : '\u2610'}</w:t>`
+    })
+    .replace(/<w:sym\b[^>]*\bw:font="Wingdings\d?"[^>]*\bw:char="([0-9A-Fa-f]{4})"[^>]*\/>/g, (all, hex: string) => {
+      const mark = WINGDINGS_MARKS[parseInt(hex, 16) & 0xff]
+      return mark === undefined ? all : `<w:t>${mark}</w:t>`
+    })
+}
+
+/** What a .docx holds that docxText does not print: charts and SmartArt by count, and the header, footer, footnote, endnote and comment parts that carry text. Empty when there is none, so a plain document gets no closing line. */
+function leftOutParts(entries: Record<string, Uint8Array>, budget: OoxmlPartBudget): string[] {
+  const keys = Object.keys(entries)
+  const names = keys.map((n) => n.toLowerCase())
+  const holdsText = (pattern: RegExp): boolean =>
+    keys.some((key) => {
+      if (!pattern.test(key.toLowerCase())) return false
+      const xml = decodeZipEntry(entries, key, budget)
+      return xml !== null && /<w:t(?:\s[^>]*)?>\s*[^<\s]/.test(xml)
+    })
+  const out: string[] = []
+  const charts = names.filter((n) => /^word\/charts\/chart\d*\.xml$/.test(n)).length
+  if (charts > 0) out.push(charts === 1 ? '1 chart' : `${charts} charts`)
+  if (names.some((n) => /^word\/diagrams\/data\d*\.xml$/.test(n))) out.push('SmartArt')
+  if (holdsText(/^word\/header\d*\.xml$/)) out.push('headers')
+  if (holdsText(/^word\/footer\d*\.xml$/)) out.push('footers')
+  if (holdsText(/^word\/footnotes\.xml$/)) out.push('footnotes')
+  if (holdsText(/^word\/endnotes\.xml$/)) out.push('endnotes')
+  if (holdsText(/^word\/comments\.xml$/)) out.push('comments')
+  return out
+}
+
 interface DocxBody {
   parsed: unknown
+  /** Parts of the file that hold content the text output leaves out (charts, SmartArt, headers, footers, footnotes, endnotes, comments). */
+  leftOut: () => string[]
   /** Heading level of a paragraph style id (null: not a heading), through the document's own styles when it has them. */
   headingLevel: (styleVal: string | undefined) => number | null
 }
@@ -114,7 +157,7 @@ async function loadDocumentBody(filePath: string): Promise<DocxBody> {
   const mainPart = await mainPartName(entries, budget)
   const xml = decodeZipEntry(entries, mainPart, budget)
   if (xml === null) throw new NotAnOfficeDocumentError(`no word/document.xml found in ${filePath} (not a valid .docx?)`)
-  const parsed = await parseOoxmlPart(inlineMathRuns(inlineRunSeparators(xml), '<w:r><w:t xml:space="preserve">', '</w:t></w:r>'))
+  const parsed = await parseOoxmlPart(inlineMathRuns(inlineCheckMarks(inlineRunSeparators(xml)), '<w:r><w:t xml:space="preserve">', '</w:t></w:r>'))
   dropAlternateContentFallbacks(parsed)
   const stylesXml = decodeZipEntry(entries, 'word/styles.xml', budget)
   const levels = stylesXml !== null ? headingLevelsByStyleId(await parseOoxmlPart(stylesXml)) : new Map<string, number | null>()
@@ -122,7 +165,7 @@ async function loadDocumentBody(filePath: string): Promise<DocxBody> {
     if (styleVal === undefined) return null
     return levels.has(styleVal) ? (levels.get(styleVal) ?? null) : headingLevelOfId(styleVal)
   }
-  return { parsed, headingLevel }
+  return { parsed, headingLevel, leftOut: () => leftOutParts(entries, budget) }
 }
 
 export async function docxOutline(filePath: string): Promise<DocxHeading[]> {
@@ -139,8 +182,8 @@ export async function docxOutline(filePath: string): Promise<DocxHeading[]> {
 }
 
 /** `markdownHeadings` prefixes each Heading N / Title paragraph with N `#`s (the same levels docxOutline reports) so a `--section` filter can find it; the embedding extractor leaves it off and keeps the plain lines. */
-export async function docxText(filePath: string, opts: { markdownHeadings?: boolean } = {}): Promise<string> {
-  const { parsed, headingLevel } = await loadDocumentBody(filePath)
+export async function docxText(filePath: string, opts: { markdownHeadings?: boolean; noteLeftOut?: boolean } = {}): Promise<string> {
+  const { parsed, headingLevel, leftOut } = await loadDocumentBody(filePath)
   const paragraphs = collectElements(parsed, 'w:p')
   const lines = paragraphs
     .map((p) => {
@@ -149,6 +192,9 @@ export async function docxText(filePath: string, opts: { markdownHeadings?: bool
       return level !== null && text.trim().length > 0 ? `${'#'.repeat(level)} ${text.trim()}` : text
     })
     .filter((t) => t.trim().length > 0)
+  // The closing line is for a person or model reading the output; the embedding extractor leaves `noteLeftOut` off so it never enters the search index.
+  const missing = opts.noteLeftOut === true ? leftOut() : []
+  if (missing.length > 0) lines.push(`[Left out of this text: ${missing.join(', ')}]`)
   return lines.join('\n\n')
 }
 

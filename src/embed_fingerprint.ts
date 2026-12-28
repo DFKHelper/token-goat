@@ -5,10 +5,10 @@ export const EMBED_FINGERPRINT = '5889152ba4165c0d'
 
 // Per-kind digests, each over the global sources above plus that extraction kind's own. Keyed by the kind embedKindForPath() in src/embed_stamp.ts resolves a file to, which is what ensureEmbeddingProvenance scopes a re-embed by. A change to one document extractor moves one entry here, so only that format's already-embedded files are re-embedded; before this was per-kind, an edit to pdf_extract.ts re-embedded every file on the machine -- 243,238 chunks across 17,876 files on one real index.
 export const EMBED_KIND_FINGERPRINTS: ReadonlyMap<string, string> = new Map([
-  ['docx', '253112c4c5da2a1d'],
+  ['docx', '2f487df6926e17c8'],
   ['markdown', '55309ab6d60333cc'],
   ['pdf', '955ce12530afb95d'],
-  ['pptx', 'f4c1e5ff6ee7ea43'],
+  ['pptx', '346fc63388213496'],
   ['xlsx', 'aa8da984ac7b581d'],
 ])
 
