@@ -423,11 +423,38 @@ registerReset(() => {
   // inFlightEmbeddings has to go with them. A call that arrived while the cap was full returns a promise whose only way to settle is the closure sitting in embedSlotWaiters, so dropping that array orphans the promise for good: its `.finally` never runs, its map entry never clears, and pendingEmbeddings() -- which waits on exactly those values -- never resolves. Clearing the map is what makes the "clean slate" above true rather than only true for the counter.
   inFlightEmbeddings.clear()
   inFlightEmbedTails.clear()
+  runningEmbedLabels.clear()
   lastLoggedDownloadFailure.clear()
 })
 
 /** The recorded model-download failure each data dir last logged, by its timestamp. Every embed queued before the hold took effect fails with the same recorded failure, and logging each one buried the single line that says why under dozens of copies. */
 const lastLoggedDownloadFailure = new Map<string, number>()
+
+/** The embeds that hold a slot and have started, keyed by folded path, each with the log-safe label a retirement names. Queued embeds are not in it: a retirement throws away only what was running. */
+const runningEmbedLabels = new Map<string, string>()
+
+/** The most files a retirement log line names; the count is always given in full. */
+const RETIRE_LOG_EMBED_NAMES = 4
+
+/** A path for a log line: relative to its project when it lies inside it, with control characters and line breaks made visible and the length capped, so a hostile file name cannot forge a second log line. */
+export function embedLogLabel(absPath: string, configRoot: string): string {
+  const rel = path.relative(configRoot, absPath)
+  const shown = rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? path.basename(absPath) : rel
+  const flat = Array.from(shown.split(path.sep).join('/'), (ch) => {
+    const code = ch.codePointAt(0) ?? 0
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ? '?' : ch
+  }).join('')
+  return flat.length > 120 ? `${flat.slice(0, 117)}...` : flat
+}
+
+/** What a retirement for processor load throws away: how many embeds were running and the files of the first few. */
+export function describeRunningEmbeds(): string {
+  const labels = [...runningEmbedLabels.values()]
+  if (labels.length === 0) return '0 embeds in progress'
+  const named = labels.slice(0, RETIRE_LOG_EMBED_NAMES).join(', ')
+  const more = labels.length > RETIRE_LOG_EMBED_NAMES ? `, and ${labels.length - RETIRE_LOG_EMBED_NAMES} more` : ''
+  return `${labels.length} ${labels.length === 1 ? 'embed' : 'embeds'} in progress: ${named}${more}`
+}
 
 /** Run {@link indexFileEmbeddings} for `absPath`, serialized against any other in-flight embed call for the same path (see {@link inFlightEmbeddings}) AND capped globally across all files by {@link acquireEmbedSlot}/{@link makeReleaseEmbedSlot}. Errors are swallowed (mirrors the `.catch(() => undefined)` the direct call used before this wrapper existed) so one failed embed never breaks the chain for the next caller. `configRoot` is the file's own project ({@link embedPolicyResolver}), applied at dispatch rather than here because a queued call dispatches after this function has returned. */
 function embedFileSerialized(absPath: string, dbPath: string, sha: string, configRoot: string): Promise<unknown> {
@@ -467,8 +494,13 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
       })
     }
     // indexFileEmbeddings reads `indexing.embeddings_enabled` with no root to pass, as its first synchronous statement, so the file's project has to be the one loadConfig() resolves for that stretch.
-    const result = withConfigProjectRoot(configRoot, () => indexFileEmbeddings(absPath, dbPath, sha, onEmbedError))
-    const release = makeReleaseEmbedSlot()
+    runningEmbedLabels.set(key, embedLogLabel(absPath, configRoot))
+    const result = withConfigProjectRoot(configRoot, () => indexFileEmbeddings(absPath, dbPath, sha, onEmbedError, waitForEmbedBudget))
+    const releaseSlot = makeReleaseEmbedSlot()
+    const release = (): void => {
+      runningEmbedLabels.delete(key)
+      releaseSlot()
+    }
     result.then(release, release)
     return result
   }
@@ -1477,7 +1509,7 @@ export async function runWorkerLoop(
   }
   const retireWithCooldown = (reason: 'lock-storm' | 'cpu-saturation', backoffMs: number): void => {
     if (!retirementLogged) {
-      appendWorkerErrorLog(dir, `${new Date().toISOString()} worker retiring after ${reason}; cooldown ${backoffMs}ms\n`)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} worker retiring after ${reason}; cooldown ${backoffMs}ms; ${describeRunningEmbeds()}\n`)
       retirementLogged = true
     }
     try {

@@ -170,10 +170,22 @@ function getExtractor(modelName: string): Promise<FeatureExtractor> {
   return extractorPromise
 }
 
+/** Asked before each model call; resolves false when the caller is stopping or refused for good, which ends the embed with {@link EmbedPausedError}. */
+export type EmbedPause = () => Promise<boolean>
+
+/** Thrown by {@link embedTexts} when its pause refuses. Nothing was written, so the file stays owed. */
+export class EmbedPausedError extends Error {
+  constructor() {
+    super('embedding paused before it finished')
+    this.name = 'EmbedPausedError'
+  }
+}
+
 /** Embed a batch of texts to fixed-dimension semantic vectors. Uses the pinned bge-small-en-v1.5 checkpoint on ONNX Runtime (384-dimensional output); which build runs it is embed_runtime.ts's decision. @param texts - Strings to embed. Empty array returns empty array. @param modelName - HuggingFace model identifier (default: bge-small-en-v1.5). @returns List of embedding vectors, one per input string. @throws Error if transformer is not available or dimension mismatch occurs. */
 export async function embedTexts(
   texts: string[],
   modelName: string = DEFAULT_MODEL,
+  pause?: EmbedPause,
 ): Promise<number[][]> {
   if (!isAvailable()) {
     throw new Error(
@@ -192,6 +204,11 @@ export async function embedTexts(
 
   try {
     for (const text of texts) {
+      // Only the worker passes a pause: one turn for the event loop, so edits are picked up and the heartbeat is written, then the processor budget. No database transaction is open here (upsertChunks writes after the last vector), so resting costs no lock.
+      if (pause !== undefined) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (!(await pause())) throw new EmbedPausedError()
+      }
       const embedding = await extractor(text, {
         pooling: 'mean',
         normalize: true,
@@ -529,6 +546,7 @@ export async function upsertChunks(
   db: SqliteDatabase,
   chunks: Chunk[],
   expectedSha?: string,
+  pause?: EmbedPause,
 ): Promise<EmbedOutcome> {
   if (chunks.length === 0) {
     return 'embedded'
@@ -555,7 +573,14 @@ export async function upsertChunks(
 
   // Embed all chunk texts.
   const texts = chunks.map((c) => c.text)
-  const embeddings = await embedTexts(texts)
+  let embeddings: number[][]
+  try {
+    embeddings = await embedTexts(texts, undefined, pause)
+  } catch (err) {
+    // A refused pause wrote nothing and the prior rows are untouched: report it as not done, so the caller leaves the file unstamped and owed, without logging a failure.
+    if (err instanceof EmbedPausedError) return 'stale'
+    throw err
+  }
 
   // Insert chunks into the database.
   const chunkInsertStmt = db.prepare(`
@@ -610,6 +635,7 @@ export async function indexFile(
   content: string,
   boundaries: ChunkBoundary[] = [],
   expectedSha?: string,
+  pause?: EmbedPause,
 ): Promise<EmbedOutcome> {
   // Before any text is cut, for the reason upsertChunks asks it before the model runs.
   if (chunkingOwnedByAnotherBuild(db)) return 'stale'
@@ -622,7 +648,7 @@ export async function indexFile(
       if (countTokens !== undefined) chunks = chunkFile(filePath, content, undefined, undefined, boundaries, countTokens)
     }
     // upsertChunks deletes the file's prior chunks/vectors as part of the same transaction as the new insert, so a failed insert can't leave them deleted-but-not-replaced. It returns 'unavailable' when the optional embedding deps are absent so the caller can avoid falsely stamping the file as embedded.
-    return upsertChunks(db, chunks, expectedSha)
+    return upsertChunks(db, chunks, expectedSha, pause)
   }
   // An empty file has nothing to embed regardless of whether the optional deps are present, so it is a genuinely terminal 'embedded' state (a bare embed_sha), never 'unavailable'.
   deleteFileEmbeddings(db, filePath)

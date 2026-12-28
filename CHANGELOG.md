@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The background worker now gives the processor budget and the rest of its work a turn before every chunk of a large file, not only when the file starts, so a big backlog no longer runs a whole file flat out until the worker is retired for processor load; a file the worker is told to stop on is left unembedded and tried again later, with nothing half written, and the foreground `index` and `semantic` commands embed as before. The note a retirement for processor load writes to `worker-errors.log` now says how many embeds were running and names the first four files. Chunks already finished when a worker is retired are not kept for the next one. Upgrading reindexes, since embedding code changed.
 - `doctor --repair` without `--fast` now checks every page of `global.db` at any size, after one line saying that this can take minutes on a large file, so a damaged page the light check skips is found and the file is moved aside; `--fast`, plain `doctor` and the repair an upgrade runs keep the light check for a large file.
 - A command that fails on a damaged database now ends its error with `run: token-goat doctor --repair`; a lock error or a missing table does not get that line.
 - An index database written by a newer token-goat build is no longer called stale, and the error no longer tells you to delete it: it says to update this install or run the newer build, and that moving the file aside loses the notes and stats of every project.

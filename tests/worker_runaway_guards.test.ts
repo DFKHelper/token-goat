@@ -416,6 +416,8 @@ describe('CPU saturation retirement integration', () => {
       expect(sleepDelays, 'CPU saturation takes the bounded yield/rest delay instead of the normal poll interval').toContain(4)
       expect(readWorkerCooldown(dir)?.reason, 'sustained CPU saturation writes a persistent cooldown').toBe('cpu-saturation')
       expect(fs.existsSync(workerPidPath(dir)), 'CPU runaway retirement removes the worker pid file').toBe(false)
+      const retiringLine = fs.readFileSync(path.join(dir, 'worker-errors.log'), 'utf8').split('\n').find((line) => line.includes('worker retiring after'))
+      expect(retiringLine, 'the retirement line names how many embeds it threw away').toMatch(/retiring after cpu-saturation; cooldown \d+ms; 0 embeds in progress$/)
     } finally {
       for (const name of envNames) {
         const value = oldEnv[name]
