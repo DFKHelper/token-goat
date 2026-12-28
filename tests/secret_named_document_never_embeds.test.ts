@@ -9,6 +9,7 @@ import type * as DocEmbedExtract from '../src/doc_embed_extract.js'
 
 import { closeAllDbs, getDb } from '../src/db.js'
 import { DEFAULT_DIM, setPipelineFnForTesting } from '../src/embeddings.js'
+import { fingerprintContent } from '../src/fingerprint.js'
 import { indexFileEmbeddings } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 
@@ -59,24 +60,27 @@ function chunkRowsFor(name: string): number {
   return row.n
 }
 
-/** Write a `.pdf` plus the files row the parse side leaves; embedIndexFile skips a sha mismatch. */
-function parsedDocument(name: string, sha: string): string {
+/** Write a `.pdf` plus the files row the parse side leaves, stamped with the real hash of its bytes: since cb0ac7154 indexFileEmbeddings returns on a document whose hash on disk differs from its queued sha. */
+function parsedDocument(name: string): { file: string; sha: string } {
   const file = path.join(DIR, name)
-  fs.writeFileSync(file, '%PDF-1.4 stub')
+  const bytes = Buffer.from('%PDF-1.4 stub')
+  fs.writeFileSync(file, bytes)
+  const sha = fingerprintContent(bytes)
   getDb(DB).prepare('INSERT INTO files (path, sha) VALUES (?, ?)').run(normalizePath(file), sha)
-  return file
+  return { file, sha }
 }
 
 describe('a document the secret-name rule matches gets no chunks', () => {
   // HAND-DERIVED: names read off the rule in src/secret_file_names.ts (credentials, .env. prefixes).
   it.each(['credentials.pdf', '.env.report.pdf'])('%s is never embedded', async (name) => {
-    const sha = `sha-${name}`
-    await indexFileEmbeddings(parsedDocument(name, sha), DB, sha)
+    const { file, sha } = parsedDocument(name)
+    await indexFileEmbeddings(file, DB, sha)
     expect(chunkRowsFor(name)).toBe(0)
   })
 
   it('an ordinary document with the same text still gets chunks', async () => {
-    await indexFileEmbeddings(parsedDocument('quarterly-report.pdf', 'sha-quarterly'), DB, 'sha-quarterly')
+    const { file, sha } = parsedDocument('quarterly-report.pdf')
+    await indexFileEmbeddings(file, DB, sha)
     expect(chunkRowsFor('quarterly-report.pdf')).toBeGreaterThan(0)
   })
 })

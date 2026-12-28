@@ -22,7 +22,7 @@ const probe = fileURLToPath(new URL('./helpers/git-spawn-probe.cjs', import.meta
 /** The environment of a hook process. Its NODE_OPTIONS keeps what this run inherited: tests/setup/isolate-home.ts puts the permission-source filter there, and a hook process without it reads the machine policy through reg.exe, which on a loaded Windows machine ends as a timeout and turns a deny into a pass. */
 function hookEnv(): NodeJS.ProcessEnv {
   const nodeOptions = [process.env['NODE_OPTIONS'], `--require "${probe}"`].filter(Boolean).join(' ')
-  return { ...process.env, TOKEN_GOAT_HOME: tgHome, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase, NODE_OPTIONS: nodeOptions, GIT_SPAWN_PROBE_CLEAN_REPO: '1', GIT_SPAWN_PROBE_OUT: gitLog }
+  return { ...process.env, TOKEN_GOAT_HOME: tgHome, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase, TOKEN_GOAT_BASH_COMPRESS: '0', NODE_OPTIONS: nodeOptions, GIT_SPAWN_PROBE_CLEAN_REPO: '1', GIT_SPAWN_PROBE_OUT: gitLog }
 }
 
 /** Run the built bundle in a fresh process with the shared isolated home. */

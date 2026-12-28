@@ -127,7 +127,8 @@ describe('busy servers', () => {
     const slow = rawRequest(
       distEndpoint(sb, 0),
       readServerKey(sb.dataDir) as Buffer,
-      { kind: 'cli', argv: ['json-query', 'big.json', 'big'], env: sb.env, cwd: sb.proj },
+      // 05fc89fc0 caps a printed value at the overflow guard; the guard is off here so the whole 4 MB still has to leave the server.
+      { kind: 'cli', argv: ['json-query', 'big.json', 'big'], env: { ...sb.env, TOKEN_GOAT_OVERFLOW_GUARD: 'false' }, cwd: sb.proj },
       { stallAfterBytes: 64 * 1024, onStalled: markStalled },
     )
     await slow.dispatched
@@ -154,8 +155,11 @@ describe('busy servers', () => {
     slow.resume()
     const reply = await slow.reply
     expect(reply.ok).toBe(true)
-    // The answer drained whole once its caller read it: every key is there.
-    expect('stdout' in reply ? Object.keys(JSON.parse(reply.stdout) as object).length : undefined).toBe(keys)
+    // The answer drained whole once its caller read it: every key is there. A text result over 30,000 bytes opens with one `[token-goat: N lines, M bytes]` line (withLargeResultHeader); the JSON after it parses only if the answer arrived whole.
+    const stdout = 'stdout' in reply ? reply.stdout : ''
+    const body = stdout.slice(stdout.indexOf('\n') + 1)
+    expect(stdout.startsWith('[token-goat: ')).toBe(true)
+    expect(Object.keys(JSON.parse(body) as object).length).toBe(keys)
     await expectServedBySlot(sb, { 0: 2 })
   })
 })

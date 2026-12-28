@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getBashOutput } from '../src/bash_output_cache.js'
+import { invalidateConfigCache } from '../src/config.js'
 import { stripUnsafeSuggestions } from '../src/hint_suggestion_guard.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
@@ -45,9 +46,16 @@ beforeEach(() => {
   seam.canned = git
 })
 
+/** Compression off for the rows that pin the recall hint and the rerun delta: with it on, the pre hook wraps a repeated build instead of recalling it and the post hook shortens an unwrapped one, so those two are what remains only where the wrap is refused. Undone by afterEach. */
+function withoutCompression(): void {
+  vi.stubEnv('TOKEN_GOAT_BASH_COMPRESS', '0')
+  invalidateConfigCache()
+}
+
 afterEach(() => {
   seam.canned = null
   vi.unstubAllEnvs()
+  invalidateConfigCache()
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
 
@@ -121,6 +129,7 @@ function onlyCachedId(sid: string): string {
 
 describe('a cached Bash result is keyed on the directory the command ran in', () => {
   it('the pre hook does not offer one package build as the cached output of the same build in another', async () => {
+    withoutCompression()
     clearModuleCaches()
     const { root, pkgA, pkgB } = layout()
     const sid = newSession()
@@ -137,6 +146,7 @@ describe('a cached Bash result is keyed on the directory the command ran in', ()
   })
 
   it('the post hook does not take the same build in another package for a rerun of the first', async () => {
+    withoutCompression()
     clearModuleCaches()
     const { root } = layout()
     const sid = newSession()
@@ -285,6 +295,7 @@ describe('a cd to a home-relative directory is keyed where the shell lands', () 
   })
 
   it('a build behind `cd ~/pkgA` is recalled as the same build run in pkgA', async () => {
+    withoutCompression()
     clearModuleCaches()
     const { root, pkgA, pkgB } = layout()
     homeAt(root)

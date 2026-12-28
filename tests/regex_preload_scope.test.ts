@@ -82,10 +82,11 @@ describe('the suite listing', () => {
     expect(listed).not.toContain('tests/parse_fixture_helper.test.ts')
   })
 
-  it('lists no file that names a parser entry point in its text, bar the five read by hand', () => {
-    // A file the import scan cannot link to the parser (a specifier built at run time) but that names an entry point is the case the scan would get wrong. These five were each read and only quote the names: three scan source text (index_text_emitters_honor_read_deny, read 2026-11-22, holds one planted source line and imports no src module), one holds log-line strings, one imports adapters directly (src/languages/*), which never touch the parser's slot. A new listed file that names one fails here until someone reads it.
+  it('lists no file that names a parser entry point in its text, bar the six read by hand', () => {
+    // A file the import scan cannot link to the parser (a specifier built at run time) but that names an entry point is the case the scan would get wrong. These six were each read and only quote the names: one is a table of seam keys (critical_path_seam_coverage, read 2026-12-28, imports no src module), three scan source text (index_text_emitters_honor_read_deny, read 2026-11-22, holds one planted source line and imports no src module), one holds log-line strings, one imports adapters directly (src/languages/*), which never touch the parser's slot. A new listed file that names one fails here until someone reads it.
     const entry = /\b(?:indexFileSync|parseContent|loadRegexExtractors|extractSymbolsFromContent)\b/
     const readByHand = new Set([
+      'tests/guards/critical_path_seam_coverage.test.ts',
       'tests/guards/index_text_emitters_honor_read_deny.test.ts',
       'tests/guards/parser_fingerprint_covers_extraction_sources.test.ts',
       'tests/guards/read_commands_confinement_bypass.test.ts',

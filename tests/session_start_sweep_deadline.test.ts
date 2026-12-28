@@ -112,7 +112,7 @@ describe('the listing deadline at session start', () => {
   it('does the handed-over sweep in the worker, which then stands in for the next session', async () => {
     git.answer = (args) => (args[0] === 'ls-files' ? KILLED : ok(`${projectDir}\n`))
     await contextOf()
-    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\nb.ts\n') : ok(`${projectDir}\n`))
+    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\0b.ts\0') : ok(`${projectDir}\n`))
     git.lsFilesCalls = []
     expect(await drainReconcileRequestsAsync(_testDataDir)).toBe(1)
     expect(git.lsFilesCalls.length).toBe(1)
@@ -137,7 +137,7 @@ describe('a project whose listing missed the deadline', () => {
     expect(requested()).toEqual([projectDir])
 
     markListingSlow(root, _testDbPath, Date.now() - SLOW_LISTING_MEMORY_MS - 1000)
-    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\nb.ts\n') : ok(`${projectDir}\n`))
+    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\0b.ts\0') : ok(`${projectDir}\n`))
     await contextOf()
     expect(git.lsFilesCalls.length).toBe(2)
     expect(listingKnownSlow(root, _testDbPath)).toBe(false)
@@ -146,7 +146,7 @@ describe('a project whose listing missed the deadline', () => {
   it('lists for itself when the worker request cannot be recorded', async () => {
     markListingSlow(root, _testDbPath)
     fs.mkdirSync(reconcileRequestPathFor(_testDataDir), { recursive: true })
-    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\nb.ts\n') : ok(`${projectDir}\n`))
+    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\0b.ts\0') : ok(`${projectDir}\n`))
     await contextOf()
     expect(git.lsFilesCalls.length).toBe(1)
   })
@@ -154,7 +154,7 @@ describe('a project whose listing missed the deadline', () => {
 
 describe('a complete sweep standing in for the next one', () => {
   it('skips the listing inside the window and sweeps again after it', async () => {
-    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\nb.ts\n') : ok(`${projectDir}\n`))
+    git.answer = (args) => (args[0] === 'ls-files' ? ok('a.ts\0b.ts\0') : ok(`${projectDir}\n`))
     const first = await contextOf()
     expect(first).toMatch(/changed outside this session/)
     expect(git.lsFilesCalls.length).toBe(1)
@@ -170,7 +170,7 @@ describe('a complete sweep standing in for the next one', () => {
   })
 
   it('is not recorded by a budget-truncated sweep, an unfinished listing, an empty listing or a dry run', () => {
-    git.answer = () => ok('a.ts\nb.ts\n')
+    git.answer = () => ok('a.ts\0b.ts\0')
     const truncated = reconcileProject({ cwd: projectDir, dbPath: _testDbPath, budgetMs: 0 })
     expect(truncated.budgetExhausted).toBe(true)
     expect(sweptRecently(root, _testDbPath)).toBe(false)
@@ -183,7 +183,7 @@ describe('a complete sweep standing in for the next one', () => {
     reconcileProject({ cwd: projectDir, dbPath: _testDbPath })
     expect(sweptRecently(root, _testDbPath)).toBe(false)
 
-    git.answer = () => ok('a.ts\nb.ts\n')
+    git.answer = () => ok('a.ts\0b.ts\0')
     reconcileProject({ cwd: projectDir, dbPath: _testDbPath, dryRun: true })
     expect(sweptRecently(root, _testDbPath)).toBe(false)
 
@@ -209,7 +209,7 @@ describe('a complete sweep standing in for the next one', () => {
     const refusing = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-sweep-refused-')))
     try {
       fs.writeFileSync(path.join(refusing, 'a.ts'), 'export const a = 1\n')
-      git.answer = () => ok('a.ts\n')
+      git.answer = () => ok('a.ts\0')
       const result = reconcileProject({ cwd: refusing, dbPath: _testDbPath })
       expect(result.added.length, 'the fixture found no drift, so the refusal proves nothing').toBe(1)
       expect(result.enqueued, 'the queue takes nothing under the OS temp dir').toBe(0)

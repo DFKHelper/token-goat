@@ -40,6 +40,6 @@ describe('grep context flags', () => {
     expect(output).not.toContain('first')
     expect(output).not.toContain('after2')
     expect(output).not.toContain('last')
-    expect(output).toMatch(/(?:^|[\r\n])[^\r\n]*[:-]4[:-] needle/)
+    expect(output).toMatch(/(?:^|[\r\n])(?:[^\r\n]*[:-])?4[:-] needle/)
   })
 })

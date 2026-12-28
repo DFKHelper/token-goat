@@ -26,6 +26,9 @@ describe('map optional directory argument', () => {
 
     expect(positional.code).toBe(0)
     expect(globalCwd.code).toBe(0)
-    expect(positional.output).toBe(globalCwd.output)
+    // The empty-index hint names the directory that was asked for (9c613eda3): a quoted path for the positional form, a dot under --cwd. Everything else must match.
+    const hint = /run `token-goat index [^`]*`/
+    expect(positional.output).toMatch(/run `token-goat index "[^"`]*src"`/)
+    expect(positional.output.replace(hint, 'HINT')).toBe(globalCwd.output.replace(hint, 'HINT'))
   })
 })
