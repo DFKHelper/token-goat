@@ -505,6 +505,9 @@ function runMigrations(conn: SqliteDatabase, fromVersion: number, toVersion: num
 /** How long {@link enableWalWithRetry} keeps trying before giving up, matched to `busy_timeout`. */
 const WAL_SWITCH_DEADLINE_MS = 15_000
 
+/** A full disk or a failed -shm grow is not contention: waiting the whole window will not clear it, so the WAL switch gives up at once and the caller falls back. Tested inline, since a helper here joins the pre-dispatch closure the population guard counts. */
+const DISK_FULL_SQLITE_CODE_RE =/^SQLITE_(?:FULL|IOERR_SHMSIZE|IOERR_SHMMAP|IOERR_TRUNCATE)/
+
 /** Put a connection into WAL mode, waiting out other processes rather than failing on the first refusal. Converting a database's journal mode needs exclusive access, and SQLite answers `SQLITE_BUSY` for that conversion **without consulting the busy handler** -- the wait `busy_timeout` configures applies to ordinary lock contention, not to this. So on a database that does not exist yet, where every process racing to create it runs this conversion, `busy_timeout` cannot help and the losers throw immediately. Reproduced with six processes indexing one new database under load: one threw `database is locked` from this very pragma and dropped the file it was indexing, while the run still exited 0. That is the same silent-file-loss the deferred-`BEGIN` fix in `writeParseResult` removed, arriving by a second and entirely separate route -- which is why the comment that used to sit here, saying moving `busy_timeout` first was mere hardening because it "did not change it", was reporting a real remaining failure as a non-event. A process that loses the race has nothing to fix and nothing to report: whoever won is doing the conversion it wanted done. So each attempt re-reads the mode, and finding `wal` is success no matter who set it. Only a deadline passing with the database still not in WAL is an error, and it carries the last refusal so a genuine permission or filesystem problem is not reported as contention. `budgetMs` exists so the giving-up branch can be reached in a test without spending the real fifteen seconds to get there. Production callers pass nothing and get that full budget. `stopOn`, when given, ends the wait at the first refusal it matches. Only a caller that has somewhere else to go passes it: getDb with the read-only fallback on, which would otherwise spend the whole budget on a refusal no waiting cures (measured: 15.3 s per open against a write-denied index, three opens for one `semantic`). */
 export function enableWalWithRetry(conn: Pick<SqliteDatabase, 'pragma'>, budgetMs: number = WAL_SWITCH_DEADLINE_MS, stopOn?: (e: unknown) => boolean): void {
   const deadline = Date.now() + budgetMs
@@ -516,7 +519,7 @@ export function enableWalWithRetry(conn: Pick<SqliteDatabase, 'pragma'>, budgetM
       lastError = new Error(`got: ${String(mode)}`)
     } catch (e) {
       lastError = e
-      if (isDamagedDatabaseError(e) || stopOn?.(e) === true) throw walSwitchError(e)
+      if (isDamagedDatabaseError(e) || DISK_FULL_SQLITE_CODE_RE.test(String((e as { code?: unknown } | null)?.code)) || stopOn?.(e) === true) throw walSwitchError(e)
     }
     // Another process may already have finished the conversion while this one was being refused, in which case there is nothing left to do and no reason to keep waiting.
     try {
@@ -746,7 +749,7 @@ export function isReadOnlyDb(dbPath: string): boolean {
   return _readOnlyConnections.has(connectionKey(dbPath).key)
 }
 
-const WRITE_ACCESS_SQLITE_CODE_RE = /^SQLITE_(?:CANTOPEN|READONLY|PERM|IOERR_ACCESS|IOERR_SHMOPEN)/
+const WRITE_ACCESS_SQLITE_CODE_RE = /^SQLITE_(?:CANTOPEN|READONLY|PERM|IOERR_ACCESS|IOERR_SHMOPEN|IOERR_SHMSIZE|IOERR_SHMMAP|IOERR_TRUNCATE|FULL)/
 const WRITE_ACCESS_FS_CODES = new Set(['EACCES', 'EPERM', 'EROFS'])
 
 /** Does `e` say this process may not write the database or create its -wal/-shm files, as opposed to contention, corruption or a schema it cannot read? Follows `cause`, which is how {@link walSwitchError} carries SQLite's code. */
