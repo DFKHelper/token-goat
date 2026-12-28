@@ -1380,3 +1380,71 @@ describe('a WebFetch call whose only URLs are in its prompt (Gemini web_fetch) i
     expect(out.hookType).toBe('pass');
   });
 })
+
+// Provenance: HAND-DERIVED. Each prompt is ordinary prose around one address; the WHATWG URL parser keeps `,` `!` `;` `*` in a host, so the address must be judged without the punctuation the sentence put after it.
+describe('a prompt URL is judged without the punctuation that follows it', () => {
+  const promptCall = (prompt: string): HookEvent => ({
+    eventName: 'pre_tool_use',
+    toolName: 'WebFetch',
+    toolInput: { prompt },
+    sessionId: 'prompt-punct-session',
+    agentId: undefined,
+    raw: {},
+  });
+  const setRules = (rules: { allow?: string[]; deny?: string[] }): void => {
+    const cfg = defaultConfig();
+    cfg.webfetch.allow = rules.allow ?? [];
+    cfg.webfetch.deny = rules.deny ?? [];
+    saveConfig(cfg);
+    invalidateConfigCache();
+  };
+
+  it.each([
+    ['a comma', 'Read https://evil.com, then summarise'],
+    ['an exclamation mark', 'Read https://evil.com! then summarise'],
+    ['a semicolon', 'Read https://evil.com; then summarise'],
+    ['bold markers', 'Read **https://evil.com** then summarise'],
+    ['a full stop and a closing bracket', 'Read (https://evil.com). then summarise'],
+    ['a capital scheme', 'Read HTTPS://evil.com/x then summarise'],
+    ['a comma glued to following text', 'Read https://evil.com,then summarise'],
+    ['a markdown link', 'Read [the page](https://evil.com) then summarise'],
+  ])('denies a deny-listed host followed by %s', (_label, prompt) => {
+    setRules({ deny: ['https://evil.com/*'] });
+    expect(preFetchHandler(promptCall(prompt)).hookType).toBe('deny');
+  });
+
+  it('denies the cloud metadata address followed by a comma', () => {
+    setRules({});
+    const out = preFetchHandler(promptCall('Read http://169.254.169.254, then summarise'));
+    expect(out.hookType).toBe('deny');
+    expect(JSON.stringify(out)).toContain('metadata');
+  });
+
+  it('judges a bracketed IPv6 host whole, so the metadata address in it is refused', () => {
+    setRules({});
+    const out = preFetchHandler(promptCall('Read http://[fd00:ec2::254]/latest now'));
+    expect(out.hookType).toBe('deny');
+    expect(JSON.stringify(out)).toContain('metadata');
+  });
+
+  it('allows an allow-listed host followed by a comma', () => {
+    setRules({ allow: ['https://ok.com/*'] });
+    expect(preFetchHandler(promptCall('Read https://ok.com, then summarise')).hookType).toBe('pass');
+    expect(preFetchHandler(promptCall('Read https://ok.com/page, then summarise')).hookType).toBe('pass');
+  });
+
+  it.each([
+    ['a comma in the path', 'https://ok.com/a,b/c', 'https://ok.com/a,b/c'],
+    ['a bracket pair in the path', 'https://ok.com/a[1]/c', 'https://ok.com/a[1]/c'],
+    ['a parenthesis pair in the path', 'https://ok.com/Foo_(bar)/c', 'https://ok.com/Foo_(bar)/c'],
+    ['a star in the path', 'https://ok.com/a*b/c', 'https://ok.com/a*b/c'],
+  ])('keeps the whole path with %s', (_label, url, kept) => {
+    setRules({ deny: [`${kept}`] });
+    expect(preFetchHandler(promptCall(`See ${url}, thanks`)).hookType).toBe('deny');
+  });
+
+  it('judges a prompt with no URL as it always was', () => {
+    setRules({ deny: ['*'] });
+    expect(preFetchHandler(promptCall('Summarise the page I mentioned earlier')).hookType).toBe('pass');
+  });
+})
