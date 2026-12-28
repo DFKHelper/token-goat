@@ -22,6 +22,7 @@ import { recordKnownRootThrottled } from './known_roots.js'
 import { LARGE_SYMBOL_LINE_THRESHOLD } from './hints/file_type_handler.js'
 import { getDb, isReadOnlyDb } from './db.js'
 import { fileIsAbsent, fingerprintFile } from './fingerprint.js'
+import { deliveredOutputBytes } from './delivery_cap.js'
 import { decodeSource, runGit, PER_FILE_COUNTERFACTUAL_CEILING, foldCaseForContainment, countNoun, requirePositiveStrictInt } from './util.js'
 import { renderContextWindow, renderSingleFileHits } from './util_context.js'
 import { emit, emitErr } from './emit.js'
@@ -949,7 +950,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
       case 'files': {
         const files = fetchPrFiles(opts.pr, repo)
         // pr-slice carries a live entry in stats.ts's KIND_TO_SOURCE/COMMAND_KINDS registry (pr_slice), but nothing here ever called recordStat -- the pr-slice bucket in `token-goat stats --full` stayed permanently zero regardless of real usage, the same class of registry/producer desync previously fixed for map_lookup/changed_lookup/csv_query/brief_view/gdrive_sections (see project_runchanged_missing_stat memory). "Full source" is the raw fetched GH API payload (what a manual `gh pr view --json files` dump would be) vs the formatted/ guarded slice actually emitted, mirroring recordReadStat's convention elsewhere in this file.
-        const fullSourceBytes = Buffer.byteLength(JSON.stringify(files), 'utf8')
+        const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(JSON.stringify(files), 'utf8'))
         const filesCut = listMayBeCut(files.length, PR_FILES_LIST_ROWS)
         if (opts.json === true) {
           const capped = guardJsonRows(files)
@@ -975,7 +976,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // A committed-then-reverted secret is a well known way one leaks: it survives in the diff even though the file on disk was cleaned up. Redact before fencing/formatting, mirroring hooks_websearch.ts's "redact once, reuse everywhere" discipline.
         const fileDiff = redactSecrets(rawFileDiff).text
         // "Full source" is the whole multi-file PR diff fetched before slicing down to one file's hunk -- see the `files` case above for the same recordStat rationale.
-        const fullSourceBytes = Buffer.byteLength(diffText, 'utf8')
+        const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(diffText, 'utf8'))
         if (opts.json === true) {
           const jsonText = displaySafeJson({ path: parsed.path, diff: fenceGithubFieldIfMatched(fileDiff) }, 0)
           emit(jsonText)
@@ -989,7 +990,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
       case 'comments': {
         const rawComments = fetchPrComments(opts.pr, repo)
         // See the `files` case above for the same recordStat rationale.
-        const fullSourceBytes = Buffer.byteLength(JSON.stringify(rawComments), 'utf8')
+        const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(JSON.stringify(rawComments), 'utf8'))
         // Review comments are authored by anyone with review access; redact body/diffHunk before formatting or fencing, same reasoning as the diff case above.
         const comments = rawComments.map((c) => ({
           ...c,
@@ -1019,7 +1020,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
       case 'description': {
         const rawDesc = fetchPrDescription(opts.pr, repo)
         // See the `files` case above for the same recordStat rationale.
-        const fullSourceBytes = Buffer.byteLength(JSON.stringify(rawDesc), 'utf8')
+        const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(JSON.stringify(rawDesc), 'utf8'))
         // Title/body are PR-author-controlled; redact before formatting or fencing, same reasoning as the diff and comments cases above.
         const desc = {
           ...rawDesc,

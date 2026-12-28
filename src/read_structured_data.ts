@@ -36,7 +36,7 @@ import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
 import { fenceFieldIfMatched, fenceFileFieldIfMatched, fenceJsonStrings } from './untrusted_fence.js'
-import { extractErrorMessage, requireNonNegativeStrictInt } from './util.js'
+import { extractErrorMessage, PER_FILE_COUNTERFACTUAL_CEILING, requireNonNegativeStrictInt } from './util.js'
 import {
   formatXmlOutline,
   outlineXml,
@@ -439,7 +439,7 @@ function runQueryCommandPinned(
   try {
     const result = queryJson(data, opts.path)
     const key = queriedKey(opts.path)
-    const fullSourceBytes = opts.file === '-' ? Buffer.byteLength(text) : sumFileSizes([opts.file])
+    const fullSourceBytes = opts.file === '-' ? Math.min(Buffer.byteLength(text), PER_FILE_COUNTERFACTUAL_CEILING) : sumFileSizes([opts.file])
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
     if (!result.fanned) {
@@ -738,7 +738,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
   try {
     const result = queryXml(text, queryPath, { ...(opts.xpath !== undefined ? { xpath: opts.xpath } : {}) })
     const pathSecret = xmlPathSecretName(queryPath)
-    const fullSourceBytes = opts.file === '-' ? Buffer.byteLength(text) : sumFileSizes([opts.file])
+    const fullSourceBytes = opts.file === '-' ? Math.min(Buffer.byteLength(text), PER_FILE_COUNTERFACTUAL_CEILING) : sumFileSizes([opts.file])
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
     if (result.attributeValues !== undefined) {

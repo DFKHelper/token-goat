@@ -51,8 +51,10 @@ import {
   compileGrepMatcher,
   escapeRegExp,
   extractErrorMessage,
+  PER_FILE_COUNTERFACTUAL_CEILING,
   requireNonNegativeStrictInt,
 } from './util.js'
+import { deliveredOutputBytes } from './delivery_cap.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { fenceFileFieldIfMatched, fenceJsonStrings } from './untrusted_fence.js'
 import { ZipInputTooLargeError, ZipOutputTooLargeError } from './zip_bounds.js'
@@ -242,6 +244,11 @@ export interface SqliteQueryCliOptions {
   json?: boolean
 }
 
+// The cut-free answer is the baseline a booking compares with: what the host would have shown of it, never more than one file's ceiling.
+function cutAnswerBytes(text: string): number {
+  return Math.min(deliveredOutputBytes(Buffer.byteLength(text, 'utf8')), PER_FILE_COUNTERFACTUAL_CEILING)
+}
+
 export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
   return withSettingsRead(() => runSqliteQueryPinned(opts))
 }
@@ -297,12 +304,12 @@ function runSqliteQueryPinned(opts: SqliteQueryCliOptions): number {
         totalCount,
         rowCapped: result.rowCapped,
       }, 0)
-      recordReadStat('sqlite_query', Buffer.byteLength(baselineJsonText, 'utf8'), jsonText, opts.file)
+      recordReadStat('sqlite_query', cutAnswerBytes(baselineJsonText), jsonText, opts.file)
     } else {
       const text = guardAndFenceFileText(formatSqliteQueryTable({ ...result, rows }, { headTruncated }), 'sqlite-query')
       emit(text)
       const baselineText = formatSqliteQueryTable({ ...result, rows: result.rows }, { headTruncated: false })
-      recordReadStat('sqlite_query', Buffer.byteLength(baselineText, 'utf8'), text, opts.file)
+      recordReadStat('sqlite_query', cutAnswerBytes(baselineText), text, opts.file)
     }
     return 0
   } catch (e) {
