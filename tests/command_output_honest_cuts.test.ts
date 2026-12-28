@@ -10,7 +10,7 @@ import { invalidateConfigCache } from '../src/config.js'
 import { globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
-import { runRead } from '../src/read_commands.js'
+import { guardText, runGrep, runRead } from '../src/read_commands.js'
 import { runLog } from '../src/read_git.js'
 import { runRefs } from '../src/read_refs.js'
 import { runSection } from '../src/read_section.js'
@@ -91,7 +91,7 @@ describe('log counts past its limit', () => {
     for (let i = 0; i < n; i++) {
       fs.writeFileSync(file, `export function history(): number {\n  return ${i}\n}\n`)
       git('add', '-A')
-      git('commit', '-m', `commit ${i}`)
+      git('commit', '-m', `change number ${i}`)
     }
     indexFileSync(file, globalDbPath())
     return file
@@ -109,7 +109,7 @@ describe('log counts past its limit', () => {
       expect(runLog({ spec: `${file}::history`, projectRoot: root, maxCount: 3 })).toBe(0)
     })
     expect(text).toContain('--max-count')
-    expect(text).not.toContain('commit 0')
+    expect(text).not.toContain('change number 0')
   })
 
   it('says nothing when the history is exactly as long as the limit', () => {
@@ -125,7 +125,7 @@ describe('log counts past its limit', () => {
       expect(runLog({ spec: `${file}::history`, projectRoot: root, maxCount: 3 })).toBe(0)
     })
     expect(text).not.toContain('--max-count')
-    expect(text).toContain('commit 0')
+    expect(text).toContain('change number 0')
   })
 })
 
@@ -167,5 +167,65 @@ describe('a cut section names the next window as a command that runs', () => {
     expect(next.code).toBe(0)
     expect(next.text).toContain(`line number ${last + 1} of the long section body`)
     expect(next.text).not.toContain(`line number ${last} of the long section body`)
+  })
+})
+
+describe('a text result over 30,000 bytes opens with its size and windows', () => {
+  // HAND-DERIVED: 1,500 lines of 40 bytes each is about 60,000 bytes, and 100 lines of 40 bytes is 4,000.
+  const rows = (n: number): string => Array.from({ length: n }, (_, i) => `row ${String(i).padStart(5, '0')} ${'x'.repeat(30)}`).join('\n') + '\n'
+  const resume = { headerLines: 0, firstLine: 1, lastLine: 1500, command: (s: number, e: number) => `token-goat read "f.md@${s}-${e}"` }
+
+  it('adds one header line with the line total and runnable windows, and cuts nothing', () => {
+    setBudget(1_000_000)
+    const body = rows(1500)
+    const out = guardText(body, 'heading', resume)
+    const [head, ...rest] = out.split('\n')
+    expect(head).toContain('1500 lines')
+    expect(head).toMatch(/token-goat read "f\.md@1-\d+"; token-goat read "f\.md@\d+-\d+"/)
+    expect(rest.join('\n')).toBe(body)
+  })
+
+  it('leaves a result at or under the limit byte for byte', () => {
+    setBudget(1_000_000)
+    const body = rows(100)
+    expect(guardText(body, 'heading', resume)).toBe(body)
+  })
+})
+
+describe('grep over one file prints the path once', () => {
+  // HAND-DERIVED: the file has seven lines and NEEDLE on lines 3 and 5, so with two lines of context the windows 1-5 and 3-7 overlap on lines 3-5.
+  const body = ['l1', 'l2', 'NEEDLE a', 'l4', 'NEEDLE b', 'l6', 'l7'].join('\n') + '\n'
+
+  it('prints the path, then each source line once, where the windows overlap', () => {
+    const file = path.join(root, 'one.txt')
+    fs.writeFileSync(file, body)
+    const out = captureStdout(() => { expect(runGrep({ pattern: 'NEEDLE', path: file, context: 2 })).toBe(0) })
+    const lines = out.trimEnd().split('\n')
+    expect(lines.slice(1)).toEqual(['1- l1', '2- l2', '3: NEEDLE a', '4- l4', '5: NEEDLE b', '6- l6', '7- l7'])
+    expect(lines[0]).toContain('one.txt')
+    expect(lines[0]).not.toMatch(/:\d+/)
+  })
+
+  it('prints the path once and a plain N: text row without context', () => {
+    const file = path.join(root, 'two.txt')
+    fs.writeFileSync(file, body)
+    const out = captureStdout(() => { expect(runGrep({ pattern: 'NEEDLE', path: file })).toBe(0) })
+    expect(out.trimEnd().split('\n').slice(1)).toEqual(['3: NEEDLE a', '5: NEEDLE b'])
+  })
+
+  it('keeps the file:line: form for several files', () => {
+    fs.writeFileSync(path.join(root, 'a.txt'), body)
+    fs.writeFileSync(path.join(root, 'b.txt'), body)
+    const out = captureStdout(() => { expect(runGrep({ pattern: 'NEEDLE', path: [path.join(root, 'a.txt'), path.join(root, 'b.txt')] })).toBe(0) })
+    expect(out).toMatch(/a\.txt:3: NEEDLE a/)
+    expect(out).toMatch(/b\.txt:5: NEEDLE b/)
+  })
+
+  it('leaves --json as it was', () => {
+    const file = path.join(root, 'three.txt')
+    fs.writeFileSync(file, body)
+    const out = captureStdout(() => { expect(runGrep({ pattern: 'NEEDLE', path: file, json: true })).toBe(0) })
+    const doc = JSON.parse(out) as { items: Array<{ line: number; text: string }> }
+    expect(doc.items.map((h) => [h.line, h.text])).toEqual([[3, 'NEEDLE a'], [5, 'NEEDLE b']])
   })
 })

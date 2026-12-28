@@ -3179,7 +3179,7 @@ describe('read_commands', () => {
 
       const { text } = run('huge.ts')
 
-      const header = text.split('\n')[0] ?? ''
+      const header = text.split('\n').find((l) => !l.startsWith('[token-goat: ')) ?? ''
       expect(header).toContain('5000 of 130000 symbols')
       // The bare capped count on its own is the exact wording that used to be a lie.
       expect(header).not.toMatch(/\(5000 symbols/)
@@ -4333,10 +4333,9 @@ describe('read_commands', () => {
       fs.writeFileSync(f, 'line1\nline2\nmatchhere\nline4\nline5')
       const { stdout } = capture(() => { runGrep({ pattern: 'matchhere', path: f, context: 1 }) })
       const lines = stdout.trim().split('\n')
-      expect(lines).toHaveLength(3)
-      expect(lines[0]).toContain('-2- line2')
-      expect(lines[1]).toContain(':3: matchhere')
-      expect(lines[2]).toContain('-4- line4')
+      expect(lines).toHaveLength(4)
+      expect(lines[0]).toContain('context-plain.txt')
+      expect(lines.slice(1)).toEqual(['2- line2', '3: matchhere', '4- line4'])
     })
 
     it('omits the context field entirely when -C is not given (no regression in JSON shape)', () => {

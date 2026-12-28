@@ -51,3 +51,28 @@ export function renderContextWindow(
       : `${indent}${shown}-${c.line}- ${c.text}`,
   )
 }
+
+/** One match of a single-file `grep`: its line, text, tag and optional `-C` window. */
+export interface SingleFileHit {
+  line: number
+  text: string
+  suffix: string
+  context?: readonly SourceContextLine[]
+}
+
+/** Render a single-file `grep` as the path once, then `N: text` for a match and `N- text` for a context line, each source line once in line order even where windows overlap (a match wins over the same line as context). */
+export function renderSingleFileHits(displayFile: string, hits: readonly SingleFileHit[]): string[] {
+  const rows = new Map<number, { text: string; match: boolean }>()
+  for (const hit of hits) {
+    for (const c of hit.context ?? []) {
+      if (c.line !== hit.line && !rows.has(c.line)) rows.set(c.line, { text: c.text, match: false })
+    }
+    rows.set(hit.line, { text: `${hit.text}${hit.suffix}`, match: true })
+  }
+  const out = [displaySafeText(displayFile)]
+  for (const line of [...rows.keys()].sort((a, b) => a - b)) {
+    const row = rows.get(line) as { text: string; match: boolean }
+    out.push(`${line}${row.match ? ':' : '-'} ${row.text}`)
+  }
+  return out
+}
