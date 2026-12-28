@@ -83,7 +83,7 @@ function buildSubagentBriefing(projectRoot: string | null): string {
         for (const [, id] of [...outputs].reverse()) {
           const entry = getBashOutput(id)
           if (entry === null) continue
-          live.push('`token-goat bash-output ' + id + '`' + describeCachedOutput(entry))
+          live.push('`token-goat bash-output ' + id + ' --full`' + describeCachedOutput(entry))
           if (live.length === CACHED_IDS_LISTED) break
         }
         if (live.length > 0) cacheIdsBlock = '\n\nCached outputs this session: ' + live.join(', ')

@@ -89,7 +89,7 @@ describe('WebSearch caching/dedup hooks (real runHook dispatch)', () => {
     const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
     expect(pre.hookType).toBe('deny')
     if (pre.hookType === 'deny') {
-      const m = /token-goat bash-output (mcp_[0-9a-f]{16})/.exec(pre.message)
+      const m = /`token-goat bash-output (mcp_[0-9a-f]{16}) --full`/.exec(pre.message)
       expect(m).not.toBeNull()
       expect(pre.message).toContain('already ran this session')
       const entry = getBashOutput(m![1] as string)

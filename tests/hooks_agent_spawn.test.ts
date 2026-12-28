@@ -255,7 +255,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
       expect(result.hookType).toBe('rewriteInput')
       if (result.hookType === 'rewriteInput') {
         const updatedPrompt = result.updatedInput['prompt'] as string
-        expect(updatedPrompt).toContain('token-goat bash-output ' + ids['a2'])
+        expect(updatedPrompt).toContain('`token-goat bash-output ' + ids['a2'] + ' --full`')
         expect(updatedPrompt).not.toContain('token-goat bash-output ' + ids['b'])
       }
     } finally {

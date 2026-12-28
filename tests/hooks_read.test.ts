@@ -48,7 +48,7 @@ import { normalizePath } from '../src/paths.js'
 import { foldPath } from '../src/path_containment.js'
 import { hasReadRangeDenials } from '../src/read_range_evasion.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordFileEdit, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
+import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordFileEdit, recordCliRead, recordFileLineRange, recordFileServedOutput, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
 import { hasImageProbe, normalizeImageProbePath, recordImageProbe, loadSessionState, saveSessionState, sessionSidecarPath, SESSIONS_SUBDIR } from '../src/session_store.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { storeCompact, setSkillOutputsDirForTesting, contentHash } from '../src/skill_cache.js'
@@ -3175,6 +3175,19 @@ content here` },
     if (result.hookType === 'deny') {
       expect(result.message).toContain('already read this session')
     }
+  })
+
+  // Provenance: HAND-DERIVED. A bare `bash-output <id>` prints the head and tail of a long entry; the recall printed beside a re-read deny must name `--full`, the option text of the bash-output command in cli_cmd_diagnostics.ts.
+  it('names the recall command with --full beside a markdown re-read deny', () => {
+    pinProtectRecentReadsToZero()
+    const p = path.join(os.tmpdir(), `tg-read-${process.pid}-${Math.random().toString(36).slice(2)}.md`)
+    fs.writeFileSync(p, '# Small\ncontent')
+    tmpFiles.push(p)
+    recordFileRead(normalizePath(p))
+    recordFileServedOutput(normalizePath(p), 'abc123def4567890')
+    const result = preReadHandler(readEvent(p))
+    expect(result.hookType).toBe('deny')
+    if (result.hookType === 'deny') expect(result.message).toContain('Recall earlier content with `token-goat bash-output abc123def4567890 --full`.')
   })
 
   it('denies 2nd read of a .rst file with no snapshot (falls through to the markdown re-read denial), without the edit-anyway hint (the prior read already satisfied Read/Edit\'s precondition, so a plain Edit works fine)', () => {

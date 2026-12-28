@@ -329,7 +329,7 @@ export function handleSvg(filePath: string, content: string, contentLengthHint?:
     groupIds.length > 0 ? `Layer/Group IDs: ${groupIds.join(', ')}` : '',
   ].filter(Boolean).join('\n')
 
-  const [labelPattern, labelGlob] = quotedArgs('<text>', filePath)
+  const [labelPattern, labelPath] = quotedArgs('<text>', filePath)
   return {
     shouldBlock: true,
     message: [
@@ -337,7 +337,7 @@ export function handleSvg(filePath: string, content: string, contentLengthHint?:
       preview ? fenceListed(preview) : '',
       `Inspect structure: token-goat xml-outline ${quotedArg(filePath)}`,
       `Query elements with XPath: ${groupQuery}`,
-      `Search text labels: token-goat grep ${labelPattern} --glob ${labelGlob}`,
+      `Search text labels: token-goat grep ${labelPattern} ${labelPath}`,
     ].filter(Boolean).join('\n'),
   }
 }

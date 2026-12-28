@@ -273,7 +273,7 @@ function priorOutputRecallHint(normalized: string): string {
   const ids = getFileServedOutputs(normalized)
   if (ids.length === 0) return ''
   const latestId = ids[ids.length - 1]
-  return ' Recall earlier content with `token-goat bash-output ' + latestId + '`.'
+  return ' Recall earlier content with `token-goat bash-output ' + latestId + ' --full`.'
 }
 
 /** Source/style/data files eligible for diff-on-reread when serve_diff_on_reread is enabled: the `diffable` column of src/language_specs.ts. */
@@ -1516,7 +1516,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition is already satisfied -- a plain Edit works fine without token-goat replace/write-file.
         const alreadyServedMessage =
           'Every line of this file this read would return was already served in this session, byte for byte. ' +
-          'Recall it with `token-goat bash-output ' + alreadyServed.id + '`, or pull just the part you need with ' +
+          'Recall it with `token-goat bash-output ' + alreadyServed.id + ' --full`, or pull just the part you need with ' +
           realSymbolReadHint(normalized, shown) + '.' +
           ' Do not attempt to re-read this file with shifted or different line ranges.'
         // A ranged read locked its range above, and that lock stays a deny on Hermes; only a whole-file re-read is a read-dedup refusal.

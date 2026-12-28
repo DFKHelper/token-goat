@@ -110,7 +110,7 @@ function preMcpHandler(event: HookEvent): HookOutput {
   return denyOutput(
     'Identical read-only MCP call already cached this session. Use `token-goat bash-output ' +
       id +
-      '` to recall the result (add `--grep PATTERN`, `--tail N`, or `--head N` to slice) instead of repeating the call.',
+      ' --full` to recall the result (swap `--full` for `--grep PATTERN`, `--tail N`, or `--head N` to slice) instead of repeating the call.',
   )
 }
 

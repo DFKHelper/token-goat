@@ -62,7 +62,7 @@ describe('preReadHandler denies a Read whose exact bytes were already served', (
     if (out.hookType === 'deny') {
       expect(out.message).toContain(PROOF)
       // The withheld text has to stay reachable, or this deletes content instead of deduplicating it.
-      expect(out.message).toContain('token-goat bash-output ')
+      expect(out.message).toMatch(/`token-goat bash-output [0-9a-f]+ --full`/)
     }
   })
 
