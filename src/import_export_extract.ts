@@ -113,15 +113,22 @@ function skipLiteral(text: string, i: number, lastSig: number): number {
   return i
 }
 
+/** True when the character at `i` sits in JSX text: after the `>` of a tag on the same line, with no `<`, `{`, `}`, `(`, `)`, `=` or `;` between. */
+function inJsxText(text: string, i: number): boolean {
+  const prefix = text.slice(text.lastIndexOf('\n', i - 1) + 1, i)
+  return /(?:<\/?[A-Za-z][^<>]*|<)>[^<>{}()=;]*$/.test(prefix)
+}
+
 /** `text` with every comment and the inside of every string, template and regular expression literal replaced by spaces (newlines and offsets kept), so a name written in one is never read as code. */
-function blankCommentsAndLiterals(text: string): string {
+function blankCommentsAndLiterals(text: string, jsx: boolean, keepLiterals = false): string {
   const blank = (s: string): string => s.replace(/[^\n]/g, ' ')
   let out = ''
   let lastSig = -1
   let i = 0
   while (i < text.length) {
     const ch = text[i]!
-    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+    const jsxText = jsx && (ch === '`' || ch === '/') && ((ch === '/' && text[i - 1] === '<') || inJsxText(text, i))
+    if (ch === '/' && !jsxText && (text[i + 1] === '/' || (text[i + 1] === '*' && text.indexOf('*/', i + 2) !== -1))) {
       let end = text.length
       if (text[i + 1] === '/') {
         const nl = text.indexOf('\n', i)
@@ -134,11 +141,13 @@ function blankCommentsAndLiterals(text: string): string {
       i = end
       continue
     }
-    const lit = skipLiteral(text, i, lastSig)
-    if (lit > i) {
+    const lit = jsxText ? i : skipLiteral(text, i, lastSig)
+    const unclosedTemplate = ch === '`' && lit > i && !(lit - i >= 2 && text[lit - 1] === '`')
+    if (lit > i && !unclosedTemplate) {
       const body = text.slice(i, lit)
       const quoted = ch !== '/'
-      out += quoted && body.length >= 2 && body.endsWith(ch) ? ch + blank(body.slice(1, -1)) + ch : blank(body)
+      if (keepLiterals) out += body
+      else out += quoted && body.length >= 2 && body.endsWith(ch) ? ch + blank(body.slice(1, -1)) + ch : blank(body)
       lastSig = lit - 1
       i = lit
       continue
@@ -311,15 +320,17 @@ export function extractExportNames(text: string, ext: string): string[] {
     const namedRe = /\bexport\s+(?:type\s+)?\{([^}]*)\}/g
     let m: RegExpExecArray | null
     // Comments and literals are blanked first (offsets kept), so a name written inside one adds no export.
-    const code = blankCommentsAndLiterals(text)
+    const jsx = /^\.[jt]sx$/.test(ext.toLowerCase())
+    const code = blankCommentsAndLiterals(text, jsx)
+    const commentFree = blankCommentsAndLiterals(text, jsx, true)
     while ((m = declRe.exec(code)) !== null) push(m[1])
     while ((m = varRe.exec(code)) !== null) for (const n of exportedDeclaratorNames(code, m.index + m[0].length)) push(n)
     while ((m = starRe.exec(code)) !== null) push(m[1])
     while ((m = defaultRe.exec(code)) !== null) push(m[1])
     while ((m = namedRe.exec(code)) !== null) {
-      // The list is read from the original text at the same offsets, since a quoted export name (`as "name"`) is blanked in `code`.
+      // The list is read from the comment-free text at the same offsets, since a quoted export name (`as "name"`) is blanked in `code`.
       const listEnd = m.index + m[0].length - 1
-      for (const part of text.slice(listEnd - (m[1] ?? '').length, listEnd).split(',')) push(part.replace(/^\s*type\s+(?=[^\s,])/, ''))
+      for (const part of commentFree.slice(listEnd - (m[1] ?? '').length, listEnd).split(',')) push(part.replace(/^\s*type\s+(?=[^\s,])/, ''))
     }
   } else if (e === '.py') {
     for (const line of lines) {
