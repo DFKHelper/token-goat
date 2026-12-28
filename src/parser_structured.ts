@@ -578,6 +578,16 @@ function nextContentLineOpensBrace(lines: readonly string[], i: number): boolean
   return false
 }
 
+/** Net count of opened round and square brackets on a line (negative when it closes more than it opens). */
+function bracketDepthDelta(line: string): number {
+  let delta = 0
+  for (const ch of line) {
+    if (ch === '(' || ch === '[') delta++
+    else if (ch === ')' || ch === ']') delta--
+  }
+  return delta
+}
+
 /** Index of the line holding the closing brace of the rule whose opening brace sits at braceCol of line startIdx, or startIdx itself when the block never closes so an unterminated rule is not stretched to the end of the file. */
 function ruleEndIdx(blanked: readonly string[], startIdx: number, braceCol: number): number {
   let depth = 0
@@ -643,11 +653,33 @@ export function extractCssSymbols(content: string, filePath: string): SymbolEntr
     pending = []
   }
 
+  let atRuleScanFailed = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (line === undefined) continue
     // blanked[i] keeps the line's length up to any SCSS `//` comment, so this cuts the same comment off the unblanked text.
     const trimmed = (lineComments ? line.slice(0, (blanked[i] ?? '').length) : line).trim()
+
+    // An at-rule head that spans lines (`@mixin foo($a,` then `$b) {`) is one head: skip through the line that ends it, so its tail is never read as a selector. Only a head with an open bracket or a trailing comma continues; it ends at the first line that closes the brackets and holds `{` or `;`, or at a `}`, and each line is passed once.
+    if (trimmed.startsWith('@') && !trimmed.includes('{') && !trimmed.includes(';') && !trimmed.includes('}')) {
+      let depth = bracketDepthDelta(blanked[i] ?? '')
+      if (!atRuleScanFailed && (depth > 0 || trimmed.endsWith(','))) {
+        let j = i + 1
+        for (; j < lines.length; j++) {
+          const next = blanked[j] ?? ''
+          depth += bracketDepthDelta(next)
+          if (next.includes('}')) break
+          if (depth <= 0 && (next.includes('{') || next.includes(';'))) break
+        }
+        if (j < lines.length) {
+          pending = []
+          i = (blanked[j] ?? '').includes('}') ? j - 1 : j
+          continue
+        }
+        // No line ended the head before the file's end, so a later head would reach the same end: stop looking, which keeps the scan linear.
+        atRuleScanFailed = true
+      }
+    }
 
     // A line that became empty ONLY because stripCstyleComments blanked a `/* ... */` comment sitting on its own line (e.g. `/* primary button */` between selector fragments of a multi-line comma-separated list) must be a no-op, not a break in accumulation -- treating it like a genuinely blank line would silently drop every fragment gathered in `pending` so far (see the discard fallback at the bottom of the loop). A line that was already blank in the raw source still falls through to that discard below, unchanged.
     if (trimmed.length === 0 && (rawLines[i]?.trim().length ?? 0) > 0) {

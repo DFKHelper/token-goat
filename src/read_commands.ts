@@ -86,6 +86,7 @@ import {
   resolveSymbolSpec,
   runLineRange,
   runLineRegion,
+  soleDefinitionSpec,
 } from './read_spec.js'
 import {
   formatStatsSuffix,
@@ -683,6 +684,19 @@ export interface ReadOptions {
   noticeSink?: Set<string>
 }
 
+/** Serves the one C or C++ definition of a name given without a file (`sizeHint`, `Widget::sizeHint`) when the rest of its rows are body-less declarations, with a note naming the declaration; null when the name does not fit that shape, so the caller's own miss text stands. */
+function serveSoleDefinition(opts: ReadOptions, name: string, qualifier: string | undefined): { text: string; code: number } | null {
+  const hit = soleDefinitionSpec(name, qualifier, resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() }))
+  if (hit === null) return null
+  const served = runRead({ ...opts, spec: hit.spec })
+  if (served.code !== 0) return null
+  if (opts.json === true) {
+    emitErr(hit.note)
+    return served
+  }
+  return { text: `# ${hit.note}\n${served.text}`, code: 0 }
+}
+
 /** Handle ``token-goat read "file::symbol"`` and ``token-goat read "file@N-M"``. */
 export function runRead(opts: ReadOptions): { text: string; code: number } {
   const range = parseLineRange(opts.spec)
@@ -710,6 +724,8 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
     if (text === null) {
       // A bare name (no `::` at all, as opposed to a `file::` with an empty symbol) that isn't a readable file is very likely a symbol name passed without its `file::` prefix -- "Could not read" would wrongly frame that as a filesystem problem.
       if (findSpecSeparator(opts.spec) === -1) {
+        const sole = serveSoleDefinition(opts, file, undefined)
+        if (sole !== null) return sole
         return { text: formatBareNameSpecError('read', file, opts.projectRoot), code: 1 }
       }
       return { text: couldNotReadError(file).message, code: 1 }
@@ -741,6 +757,11 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
     const lineSpec = parseColonLineRange(symbol)
     if (lineSpec !== null) {
       return runLineRange({ file, start: lineSpec.start, end: lineSpec.end }, opts)
+    }
+    // `Widget::sizeHint` with no file names a class, not a path: its one definition beside the header's declarations is the answer.
+    if (!/[.@]/.test(symbol) && !fileExists(resolveSpecPath(file, opts.projectRoot ?? process.cwd()))) {
+      const sole = serveSoleDefinition(opts, symbol, file.split(/::|\./).pop())
+      if (sole !== null) return sole
     }
     const messages = [`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`]
     messages.push(...formatCrossFileLead('read', symbol, file, opts.projectRoot))

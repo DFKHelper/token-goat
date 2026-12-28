@@ -1,5 +1,6 @@
 /** Call-site reference extraction via tree-sitter AST traversal. */
 
+import { cFunctionName } from './parser_treesitter.js'
 import type { TsNode } from './parser_ts_types.js'
 import type { Language, RefEntry } from './parser_types.js'
 
@@ -277,18 +278,6 @@ function scopeName(node: TsNode, language: Language): string | null {
       return cFunctionName(node)
     }
     return node.childForFieldName('name')?.text ?? null
-  }
-  return null
-}
-
-/** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
-function cFunctionName(node: TsNode): string | null {
-  let cur: TsNode | null = node.childForFieldName('declarator')
-  // Bound the walk so a malformed/unexpected tree can never loop forever.
-  for (let i = 0; cur !== null && i < 16; i++) {
-    if (cur.type === 'identifier' || cur.type === 'field_identifier') return cur.text
-    if (cur.type === 'qualified_identifier') return lastSegment(cur.text)
-    cur = cur.childForFieldName('declarator')
   }
   return null
 }
@@ -780,6 +769,10 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
     })
   }
 
+  // An explicit list of nodes, not recursion, so a deep expression cannot overflow the call stack; a node's exit entry comes off after its last descendant, so scope pops keep the recursive order.
+  type Pending = { node: TsNode; enclosing: string | null; rubyScoped: boolean } | { exit: true; enclosing: string | null; rubyScoped: boolean }
+  const pending: Pending[] = []
+
   const visit = (node: TsNode): void => {
     const enclosing = scopeName(node, language)
     if (enclosing !== null && enclosing !== '') stack.push(enclosing)
@@ -804,10 +797,9 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
       for (const idNode of rustMacroCalls(node)) record(idNode.text, idNode)
     }
 
-    for (const child of node.namedChildren) visit(child)
-
-    if (rubyScoped) rubyScopes.pop()
-    if (enclosing !== null && enclosing !== '') stack.pop()
+    pending.push({ exit: true, enclosing, rubyScoped })
+    const children = node.namedChildren
+    for (let i = children.length - 1; i >= 0; i--) pending.push({ node: children[i]!, enclosing: null, rubyScoped: false })
   }
 
   // Ruby: bind the locals a node declares, and record an identifier that is a bare method call (not a local) as a call-site reference.
@@ -825,6 +817,12 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
     else if (role === 'use' && !RUBY_IMPLICIT_PARAM.test(node.text) && !rubyIsLocal(rubyScopes, node.text)) record(node.text, node)
   }
 
-  visit(root)
+  pending.push({ node: root, enclosing: null, rubyScoped: false })
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    if ('exit' in item) {
+      if (item.rubyScoped) rubyScopes.pop()
+      if (item.enclosing !== null && item.enclosing !== '') stack.pop()
+    } else visit(item.node)
+  }
   return out
 }

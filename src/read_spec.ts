@@ -333,6 +333,45 @@ export function findParentName(entry: SymbolEntry, fileSymbols: SymbolEntry[]): 
   return null
 }
 
+/** A C or C++ function row whose stored text is a prototype: it ends in `;` and holds no `{` or `= default`. No stored column says it, so the body is the fact; other languages (a TypeScript overload, an interface method) are never judged by it. */
+export function isCDeclarationRow(row: Pick<SymbolEntry, 'filePath' | 'kind' | 'body'>): boolean {
+  if (row.kind !== 'function') return false
+  const lang = detectLanguage(row.filePath)
+  if (lang !== 'c' && lang !== 'cpp') return false
+  const body = row.body.trim()
+  return body.endsWith(';') && !body.includes('{') && !/=\s*default\b/.test(body)
+}
+
+/** The one defining row of a name that has body-less C or C++ declarations beside it, or null when any row is of another kind or language, no declaration exists, or the definitions are not exactly one. `qualifier` narrows to the rows of that class. */
+export function soleCDefinition(name: string, qualifier: string | undefined, rootDir: string): { definition: SymbolEntry; declared: SymbolEntry[] } | null {
+  const seen = new Set<string>()
+  const rows = querySymbols({ name, rootDir, limit: FIND_SCAN_LIMIT }).filter((r) => {
+    const key = `${r.filePath}|${r.lineStart}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return qualifier === undefined || r.parent === qualifier
+  })
+  const isCRow = (r: SymbolEntry): boolean => r.kind === 'function' && ['c', 'cpp'].includes(detectLanguage(r.filePath) ?? '')
+  if (rows.length < 2 || !rows.every(isCRow)) return null
+  const declared = rows.filter(isCDeclarationRow)
+  const definitions = rows.filter((r) => !isCDeclarationRow(r))
+  return declared.length > 0 && definitions.length === 1 ? { definition: definitions[0]!, declared } : null
+}
+
+/** One short note naming where the declarations beside a definition sit. */
+export function declaredAtNote(rootDir: string, declared: readonly SymbolEntry[]): string {
+  const first = declared[0]!
+  const more = declared.length > 1 ? ` (+${declared.length - 1} more)` : ''
+  return displaySafeText(`declared at ${toDisplayPath(rootDir, first.filePath)}:${first.lineStart}${more}`)
+}
+
+/** The `file::name@line` spec and note that answer a bare `name` or `Class::name` whose only definition sits beside C or C++ declarations, else null. */
+export function soleDefinitionSpec(name: string, qualifier: string | undefined, rootDir: string): { spec: string; note: string } | null {
+  const hit = soleCDefinition(name, qualifier, rootDir)
+  if (hit === null) return null
+  return { spec: `${toDisplayPath(rootDir, hit.definition.filePath)}::${hit.definition.name}@${hit.definition.lineStart}`, note: declaredAtNote(rootDir, hit.declared) }
+}
+
 /** The spelling that picks each candidate out of an ambiguous `symbol`: `Parent.symbol` when the parent tells them apart, with `@line` added when it does not (or when there is no parent and the file holds several). Every returned qualifier resolves to exactly its own definition. */
 export function ambiguityPicks(symbol: string, candidates: SymbolEntry[]): { candidate: SymbolEntry; qualifier: string }[] {
   const fileSymCache = new Map<string, SymbolEntry[]>()

@@ -10,6 +10,11 @@ export interface TsNode {
   readonly text: string
   readonly startPosition: TsPoint
   readonly endPosition: TsPoint
+  // UTF-16 offsets into the parsed string (checked against a node after a non-Latin comment and an emoji); absent on a stub node.
+  readonly startIndex?: number
+  readonly endIndex?: number
+  // True when this node or a descendant is an ERROR or MISSING node; absent on a stub node.
+  readonly hasError?: boolean
   readonly namedChildren: TsNode[]
   readonly parent: TsNode | null
   readonly previousNamedSibling: TsNode | null

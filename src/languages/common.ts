@@ -239,6 +239,8 @@ export function stripJsComments(content: string): string {
   let out = ''
   let i = 0
   const n = content.length
+  let lastSig = -1
+  let regexGiveUpUntil = -1
   while (i < n) {
     const ch = content[i]
     if (ch === '/' && content[i + 1] === '/') {
@@ -256,12 +258,26 @@ export function stripJsComments(content: string): string {
       i = end
       continue
     }
+    // A regex literal is copied whole, so a quote, backtick or comment opener inside it starts nothing; a start with no close on its line gives up for that line, which keeps the scan linear.
+    if (ch === '/' && i >= regexGiveUpUntil && startsRegexLiteral(content, lastSig)) {
+      const end = regexLiteralEnd(content, i)
+      if (end > 0) {
+        out += content.slice(i, end)
+        lastSig = end - 1
+        i = end
+        continue
+      }
+      const eol = content.indexOf('\n', i)
+      regexGiveUpUntil = eol < 0 ? n : eol
+    }
     if (ch === '"' || ch === "'" || ch === '`') {
       const j = scanQuotedStringEnd(content, i)
       out += content.slice(i, j)
+      lastSig = j - 1
       i = j
       continue
     }
+    if (!/\s/.test(ch ?? '')) lastSig = i
     out += ch
     i++
   }
