@@ -170,9 +170,9 @@ describe('reading a file past the size limit', () => {
   })
 
   it('stops a folder at the total limit, naming each file past it', async () => {
-    const nine = 9 * 1024 * 1024
-    await sparse(path.join(tmp, 'a.txt'), nine)
-    await sparse(path.join(tmp, 'b.txt'), nine)
+    const part = 300 * 1024
+    await sparse(path.join(tmp, 'a.txt'), part)
+    await sparse(path.join(tmp, 'b.txt'), part)
     const out = await analyzeFolderPayload({ fsPath: tmp } as never)
     expect(out).toContain('These are 1 documents')
     expect(out).toMatch(/Left out because of their size: b\.txt/)
