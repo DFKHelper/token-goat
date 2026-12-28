@@ -82,46 +82,162 @@ export function unzipBounded(
   // fflate's low-level `Unzip` streaming class parses forward from local file headers and never validates the end-of-central-directory record the way `unzipSync` does, so garbage input that contains no recognizable local file header silently yields zero entries instead of throwing. Reuse `unzipSync`'s own well-formedness check (its `filter` never returns true, so it never decompresses anything) to keep "malformed archive" behavior identical to before.
   mod.unzipSync(data, { filter: () => false })
 
-  const results: Record<string, Uint8Array> = {}
-  let firstError: Error | undefined
-  let totalDecompressed = 0
+  const state: ExtractState = { results: {}, totalDecompressed: 0, firstError: undefined }
+  const onFile = extractionHandler(opts, state)
+  const directory = readCentralDirectory(data)
+  if (directory === null) pushWholeArchive(mod, data, onFile, state)
+  else pushDirectoryEntries(mod, data, directory, opts, onFile, state)
+  if (state.firstError !== undefined) throw state.firstError
+  return state.results
+}
 
-  const unzip = new mod.Unzip((file) => {
-    if (firstError !== undefined || !opts.shouldExtract(file.name)) return
-    if (typeof file.originalSize === 'number' && totalDecompressed + file.originalSize > opts.limitBytes) {
-      firstError = new ZipOutputTooLargeError(file.name, opts.limitBytes, totalDecompressed + file.originalSize)
+interface ExtractState {
+  results: Record<string, Uint8Array>
+  totalDecompressed: number
+  firstError: Error | undefined
+}
+
+/** The per-entry callback both reading paths hand to fflate: the declared-size check, then the running total of bytes really produced. */
+function extractionHandler(opts: { limitBytes: number; shouldExtract: (name: string) => boolean }, state: ExtractState): (file: UnzipStreamFile) => void {
+  return (file) => {
+    if (state.firstError !== undefined || !opts.shouldExtract(file.name)) return
+    if (typeof file.originalSize === 'number' && state.totalDecompressed + file.originalSize > opts.limitBytes) {
+      state.firstError = new ZipOutputTooLargeError(file.name, opts.limitBytes, state.totalDecompressed + file.originalSize)
       return
     }
     const chunks: Uint8Array[] = []
     let entryTotal = 0
     file.ondata = (err, chunk, final) => {
-      if (firstError !== undefined) return
+      if (state.firstError !== undefined) return
       if (err) {
-        firstError = err instanceof Error ? err : new Error(String(err))
+        state.firstError = err instanceof Error ? err : new Error(String(err))
         return
       }
       entryTotal += chunk.length
-      totalDecompressed += chunk.length
-      if (totalDecompressed > opts.limitBytes) {
-        firstError = new ZipOutputTooLargeError(file.name, opts.limitBytes, totalDecompressed)
+      state.totalDecompressed += chunk.length
+      if (state.totalDecompressed > opts.limitBytes) {
+        state.firstError = new ZipOutputTooLargeError(file.name, opts.limitBytes, state.totalDecompressed)
         return
       }
       chunks.push(chunk)
-      if (final) results[file.name] = concatChunks(chunks, entryTotal)
+      if (final) state.results[file.name] = concatChunks(chunks, entryTotal)
     }
     file.start()
-  })
-  unzip.register(mod.UnzipInflate)
+  }
+}
 
+/** Feeds `bytes` to `unzip` in slices of STREAM_CHUNK_BYTES, stopping at the first error. `final` marks the last slice as the end of the input. */
+function pushSliced(unzip: UnzipStreamHandle, bytes: Uint8Array, final: boolean, state: ExtractState): void {
   let offset = 0
   for (;;) {
-    const end = Math.min(offset + STREAM_CHUNK_BYTES, data.length)
-    const isFinal = end >= data.length
-    unzip.push(data.subarray(offset, end), isFinal)
+    const end = Math.min(offset + STREAM_CHUNK_BYTES, bytes.length)
+    const isFinal = end >= bytes.length
+    unzip.push(bytes.subarray(offset, end), final && isFinal)
     offset = end
-    if (firstError !== undefined || isFinal) break
+    if (state.firstError !== undefined || isFinal) return
   }
+}
 
-  if (firstError !== undefined) throw firstError
-  return results
+/** The scanning path, for an archive with no usable central directory: fflate walks the local headers from the front and finds the end of an entry that carries no size by looking for the next zip signature, so an entry that holds another archive can be cut short. */
+function pushWholeArchive(mod: ZipStreamModule, data: Uint8Array, onFile: (file: UnzipStreamFile) => void, state: ExtractState): void {
+  const unzip = new mod.Unzip(onFile)
+  unzip.register(mod.UnzipInflate)
+  pushSliced(unzip, data, true, state)
+}
+
+interface DirectoryRow {
+  localOffset: number
+  compressedSize: number
+  uncompressedSize: number
+}
+
+const LOCAL_HEADER_BYTES = 30
+const CENTRAL_ROW_BYTES = 46
+const ZIP64_MARKER = 0xffffffff
+
+/** The central directory's rows, or null when the archive needs the scanning path (zip64 values, or no end record). Throws for a directory that cannot be right: a row that is not a row, or one whose bytes run past the file. Sizes are only ever used to find where an entry's bytes end; what really comes out is still counted against the limit. */
+function readCentralDirectory(data: Uint8Array): DirectoryRow[] | null {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  let eocd = -1
+  for (let i = data.length - 22; i >= Math.max(0, data.length - 22 - 0xffff); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) return null
+  const count = view.getUint16(eocd + 10, true)
+  const directorySize = view.getUint32(eocd + 12, true)
+  const directoryOffset = view.getUint32(eocd + 16, true)
+  if (count === 0xffff || directorySize === ZIP64_MARKER || directoryOffset === ZIP64_MARKER) return null
+  if (directoryOffset + directorySize > eocd) throw new Error('zip central directory lies outside the file')
+  const rows: DirectoryRow[] = []
+  let pos = directoryOffset
+  for (let n = 0; n < count; n++) {
+    if (pos + CENTRAL_ROW_BYTES > eocd || view.getUint32(pos, true) !== 0x02014b50) throw new Error('zip central directory row is malformed')
+    const row = {
+      compressedSize: view.getUint32(pos + 20, true),
+      uncompressedSize: view.getUint32(pos + 24, true),
+      localOffset: view.getUint32(pos + 42, true),
+    }
+    if (row.compressedSize === ZIP64_MARKER || row.uncompressedSize === ZIP64_MARKER || row.localOffset === ZIP64_MARKER) return null
+    rows.push(row)
+    pos += CENTRAL_ROW_BYTES + view.getUint16(pos + 28, true) + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true)
+  }
+  return rows
+}
+
+/** An entry name the way fflate reads it from a local header: UTF-8 when bit 11 of the flags is set, Latin-1 otherwise. */
+function localEntryName(header: Uint8Array, flags: number, nameLength: number): string {
+  const nameBytes = header.subarray(LOCAL_HEADER_BYTES, LOCAL_HEADER_BYTES + nameLength)
+  if ((flags & 0x800) !== 0) return new TextDecoder('utf-8').decode(nameBytes)
+  let name = ''
+  for (const byte of nameBytes) name += String.fromCharCode(byte)
+  return name
+}
+
+/** Reads each entry the directory lists, giving fflate a copy of its local header with the sizes filled in from the directory and the data-descriptor flag cleared, so fflate reads exactly that many bytes rather than looking for the next signature. Refuses two entries whose bytes overlap, a row that points outside the file, and a size that runs past the end. */
+function pushDirectoryEntries(
+  mod: ZipStreamModule,
+  data: Uint8Array,
+  rows: readonly DirectoryRow[],
+  opts: { shouldExtract: (name: string) => boolean },
+  onFile: (file: UnzipStreamFile) => void,
+  state: ExtractState,
+): void {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  const spans = rows.map((row) => {
+    if (row.localOffset + LOCAL_HEADER_BYTES > data.length || view.getUint32(row.localOffset, true) !== 0x04034b50) {
+      throw new Error('zip central directory points outside the file')
+    }
+    const headerEnd = row.localOffset + LOCAL_HEADER_BYTES + view.getUint16(row.localOffset + 26, true) + view.getUint16(row.localOffset + 28, true)
+    const dataEnd = headerEnd + row.compressedSize
+    if (dataEnd > data.length) throw new Error('zip entry runs past the end of the file')
+    return { row, headerEnd, dataEnd }
+  })
+  const byOffset = [...spans].sort((a, b) => a.row.localOffset - b.row.localOffset)
+  for (let i = 1; i < byOffset.length; i++) {
+    if (byOffset[i]!.row.localOffset < byOffset[i - 1]!.dataEnd) throw new Error('zip entries overlap')
+  }
+  for (const { row, headerEnd, dataEnd } of spans) {
+    if (state.firstError !== undefined) return
+    const header = new Uint8Array(data.subarray(row.localOffset, headerEnd))
+    const headerView = new DataView(header.buffer)
+    const flags = headerView.getUint16(6, true)
+    const name = localEntryName(header, flags, headerView.getUint16(26, true))
+    if (!opts.shouldExtract(name)) continue
+    if (row.compressedSize === 0) {
+      // fflate reports an entry only once a byte follows its header, and this one has none.
+      if (row.uncompressedSize !== 0) throw new Error('zip entry has no data but a size')
+      state.results[name] = new Uint8Array(0)
+      continue
+    }
+    headerView.setUint16(6, flags & ~0x8, true)
+    headerView.setUint32(18, row.compressedSize, true)
+    headerView.setUint32(22, row.uncompressedSize, true)
+    const unzip = new mod.Unzip(onFile)
+    unzip.register(mod.UnzipInflate)
+    unzip.push(header, false)
+    pushSliced(unzip, data.subarray(headerEnd, dataEnd), true, state)
+  }
 }

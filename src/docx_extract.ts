@@ -1,7 +1,7 @@
 /** Word (.docx) narrow-slice reader. Body text lives at `word/document.xml`, a `w:document > w:body` tree of paragraphs (`w:p`), each holding runs (`w:r`) of text (`w:t`). A paragraph is a heading when its `w:pPr.w:pStyle.@_w:val` matches `HeadingN`/`Heading N`/`Title` (the exact style ID Word writes depends on the template, so both forms are checked). */
 
 import { displaySafeText } from './paths.js'
-import { collectElements, collectParagraphTexts, collectTextRuns, decodeZipEntry, dropAlternateContentFallbacks, inlineMathRuns, NotAnOfficeDocumentError, ooxmlPartBudget, parseOoxmlPart, readOoxmlZip } from './ooxml_extract.js'
+import { collectElements, collectParagraphTexts, collectTextRuns, decodeZipEntry, dropAlternateContentFallbacks, inlineMathRuns, NotAnOfficeDocumentError, ooxmlPartBudget, type OoxmlPartBudget, parseOoxmlPart, readOoxmlZip } from './ooxml_extract.js'
 
 interface ParagraphLike {
   'w:pPr'?: { 'w:pStyle'?: { '@_w:val'?: string } }
@@ -84,10 +84,35 @@ interface DocxBody {
   headingLevel: (styleVal: string | undefined) => number | null
 }
 
+/** The package's main part: the target of the officeDocument relationship in `_rels/.rels` (ECMA-376 Part 2, 9.1.1) when that part exists, else today's `word/document.xml`. Some producers name it `word/document2.xml` or `word/main.xml`. A `.rels` that does not parse is no reason to refuse a document that has the usual part. */
+async function mainPartName(entries: Record<string, Uint8Array>, budget: OoxmlPartBudget): Promise<string> {
+  const usual = 'word/document.xml'
+  const relsXml = decodeZipEntry(entries, '_rels/.rels', budget)
+  if (relsXml === null) return usual
+  let root: unknown
+  try {
+    root = await parseOoxmlPart(relsXml)
+  } catch {
+    return usual
+  }
+  const relationships = (root as Record<string, unknown> | null)?.['Relationships']
+  const list = (relationships as Record<string, unknown> | null | undefined)?.['Relationship']
+  for (const rel of Array.isArray(list) ? list : list === undefined ? [] : [list]) {
+    const node = rel as Record<string, unknown> | null
+    const type = node?.['@_Type']
+    const target = node?.['@_Target']
+    if (typeof type !== 'string' || typeof target !== 'string' || !type.endsWith('/officeDocument')) continue
+    const part = target.replace(/^\//, '').replace(/^\.\//, '')
+    if (entries[part] !== undefined) return part
+  }
+  return usual
+}
+
 async function loadDocumentBody(filePath: string): Promise<DocxBody> {
   const entries = await readOoxmlZip(filePath, '.docx')
   const budget = ooxmlPartBudget()
-  const xml = decodeZipEntry(entries, 'word/document.xml', budget)
+  const mainPart = await mainPartName(entries, budget)
+  const xml = decodeZipEntry(entries, mainPart, budget)
   if (xml === null) throw new NotAnOfficeDocumentError(`no word/document.xml found in ${filePath} (not a valid .docx?)`)
   const parsed = await parseOoxmlPart(inlineMathRuns(inlineRunSeparators(xml), '<w:r><w:t xml:space="preserve">', '</w:t></w:r>'))
   dropAlternateContentFallbacks(parsed)

@@ -80,3 +80,42 @@ export function withCorruptDeflateStream(zip: Uint8Array, entryName: string): Ui
   copy[streamStart] = 0x07
   return copy
 }
+
+export interface StreamedZipEntry {
+  name: string
+  data: Uint8Array
+  /** 0 stores the bytes, 8 deflates them (level 0, so a payload that is itself an archive keeps its signatures in the stream). Default 8. */
+  method?: 0 | 8
+  /** Replaces what the central directory says, to build a directory that lies. */
+  central?: { compressedSize?: number; uncompressedSize?: number; localOffset?: number }
+}
+
+/** HAND-DERIVED from the zip format, APPNOTE.TXT 4.3.9 and 4.4.4: an archive written the way Python's zipfile and Info-ZIP write to a stream. Bit 3 is set, the local header holds zero sizes, and a data descriptor after each entry gives the real sizes, which the central directory repeats. Nothing in the local header says where an entry ends. */
+export function buildStreamedZip(entries: readonly StreamedZipEntry[]): Uint8Array {
+  const locals: Buffer[] = []
+  const centrals: Buffer[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const method = entry.method ?? 8
+    const raw = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength)
+    const body = method === 8 ? zlib.deflateRawSync(raw, { level: 0 }) : raw
+    const nameBytes = Buffer.from(entry.name, 'utf-8')
+    const local = Buffer.concat([
+      u32(0x04034b50), u16(20), u16(8), u16(method), u16(0), u16(0), u32(0), u32(0), u32(0), u16(nameBytes.length), u16(0), nameBytes,
+      body,
+      u32(0x08074b50), u32(0), u32(body.length), u32(raw.length),
+    ])
+    centrals.push(
+      Buffer.concat([
+        u32(0x02014b50), u16(20), u16(20), u16(8), u16(method), u16(0), u16(0), u32(0),
+        u32(entry.central?.compressedSize ?? body.length), u32(entry.central?.uncompressedSize ?? raw.length),
+        u16(nameBytes.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(entry.central?.localOffset ?? offset), nameBytes,
+      ]),
+    )
+    locals.push(local)
+    offset += local.length
+  }
+  const directory = Buffer.concat(centrals)
+  const eocd = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length), u32(directory.length), u32(offset), u16(0)])
+  return new Uint8Array(Buffer.concat([...locals, directory, eocd]))
+}

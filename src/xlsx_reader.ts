@@ -338,9 +338,24 @@ function makeWorksheet(name: string, data: SheetData): ExcelWorksheet {
   }
 }
 
+/** A part name as OPC compares it: ECMA-376 Part 2, 6.2.2.3, makes names case-insensitive, and some producers write a backslash for the folder separator. */
+function partKey(name: string): string {
+  return name.replaceAll('\\', '/').replace(/^\//, '').toLowerCase()
+}
+
+/** The archive's parts under their {@link partKey} names; when two names fold to one, the first stays. */
+function foldPartNames(entries: Record<string, Uint8Array>): Record<string, Uint8Array> {
+  const out: Record<string, Uint8Array> = Object.create(null) as Record<string, Uint8Array>
+  for (const [name, bytes] of Object.entries(entries)) {
+    const key = partKey(name)
+    if (out[key] === undefined) out[key] = bytes
+  }
+  return out
+}
+
 /** Reads a .xlsx file into the workbook shape `xlsx_extract.ts` consumes. The zip is opened through `readOoxmlZip`, which already carries the input size cap, the not-a-file guard, and the message shapes that stop a bare filename echoing the reader's home directory back at the caller -- rather than a second zip reader repeating all three. `deadline` defaults to a fresh `ooxmlWorkDeadline` so a caller that reads one workbook does not have to open a clock itself, but every caller that already has one for this document (xlsx_extract.ts's `loadWorkbook` sites) passes it down: two clocks over one document is twice the bound, which is the same class of defect as the loop below having had none. */
 export async function readXlsxWorkbook(filePath: string, deadline: number = ooxmlWorkDeadline()): Promise<ExcelWorkbook> {
-  const entries = await readOoxmlZip(filePath, '.xlsx')
+  const entries = foldPartNames(await readOoxmlZip(filePath, '.xlsx'))
   // Opened once here, for this document, and threaded through every decode below: the sheet loop's cost is set by how many `<sheet>` elements the workbook part declares, which no per-part or per-archive cap bounds.
   const budget = ooxmlPartBudget()
 
@@ -359,7 +374,7 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
   const relsXml = decodeZipEntry(entries, 'xl/_rels/workbook.xml.rels', budget)
   const rels = parseWorkbookRels(relsXml === null ? null : await parsePart(relsXml))
 
-  const sharedXml = decodeZipEntry(entries, 'xl/sharedStrings.xml', budget)
+  const sharedXml = decodeZipEntry(entries, 'xl/sharedstrings.xml', budget)
   const shared = sharedXml === null ? [] : parseSharedStrings(await parsePart(sharedXml))
 
   const stylesXml = decodeZipEntry(entries, 'xl/styles.xml', budget)
@@ -380,7 +395,7 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
     }
     // Before the parse, not after it: the parse is what the clock is here to bound, and a workbook declaring thousands of sheets otherwise spends the whole 60 s budget's worth of work and more before anything looks at a clock at all.
     assertOoxmlWithinDeadline(deadline, 'Narrow the read to specific sheets with xlsx-head, or use a smaller workbook.')
-    const sheetXml = partPath === undefined ? null : decodeZipEntry(entries, partPath, budget)
+    const sheetXml = partPath === undefined ? null : decodeZipEntry(entries, partKey(partPath), budget)
     const data: SheetData =
       sheetXml === null
         ? { cells: new Map(), rowCount: 0, columnCount: 0, populatedRows: 0 }
