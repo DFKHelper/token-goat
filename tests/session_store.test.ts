@@ -130,19 +130,8 @@ describe('save/load round-trip', () => {
     expect(exportSessionState().scheduledPromptCounts).toEqual([['session-a', 25]])
   })
 
-  it('persists and restores lastTabContext across a save/load round-trip (regression: coerce() and mergeSessionState() both omitted lastTabContext entirely, so it never survived the disk round-trip even though exportSessionState/importSessionState carry it in-process -- silently making hooks_browser_image.ts\'s cross-process Tab Context dedup inert)', () => {
-    importSessionState({ ...empty(), lastTabContextDigest: 'abc123def4567890' })
-    saveSessionState('sid-tabcontext')
-
-    importSessionState(empty())
-    expect(exportSessionState().lastTabContextDigest).toBeUndefined()
-
-    loadSessionState('sid-tabcontext')
-    expect(exportSessionState().lastTabContextDigest).toBe('abc123def4567890')
-  })
-
   it('persists and restores seenImageHashes across a save/load round-trip, so screenshot dedup survives between hook processes', () => {
-    // Same six touch points lastTabContext needed, and the test above records what happens when two of them are missed: the feature works inside one process, every test passes, and the thing it exists for -- recognising a repeat sent by the NEXT hook process -- never happens once.
+    // Several touch points need the field (coerce, merge, export, import, reset): miss two and the feature works inside one process, every test passes, and the thing it exists for -- recognising a repeat sent by the NEXT hook process -- never happens once.
     importSessionState({ ...empty(), seenImageHashes: ['aaa', 'bbb'] })
     saveSessionState('sid-seenimages')
 
@@ -154,7 +143,7 @@ describe('save/load round-trip', () => {
   })
 
   it('unions seenImageHashes from two concurrent writers instead of letting the later save clobber the earlier', () => {
-    // Unlike lastTabContext this is an accumulating collection: two hook processes can each see a screenshot the other never did, and picking one writer's list would forget the other's.
+    // This is an accumulating collection, not a last-seen scalar: two hook processes can each see a screenshot the other never did, and picking one writer's list would forget the other's.
     importSessionState({ ...empty(), seenImageHashes: ['aaa'] })
     saveSessionState('sid-seenimages-merge')
 

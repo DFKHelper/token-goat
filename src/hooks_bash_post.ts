@@ -8,7 +8,7 @@ import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
 import { type HookOutput } from './types.js'
 import { sweepStaleRepairScripts } from './bash_backslash_repair.js'
 import { mayBeVerificationCommand } from './hooks_verification.js'
-import { getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
+import { clearWholeReadFolded, cliReadFileStamp, markWholeReadFolded,getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
 import { recordImageProbe } from './session_store.js'
 import { resolveIndexPath, toDisplayPath, displaySafePath, displaySafeText, dirAtIndexKey, hostPathOfIndexKey, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { decodeSource } from './encoding.js'
@@ -245,7 +245,11 @@ async function maybeCollapseIdenticalRead(
   const filePath = pureFileReadPath(cmd, shell)
   if (filePath === null) return null
   const originalBytes = Buffer.byteLength(output, 'utf-8')
-  if (originalBytes < Math.max(cacheMinBytes, IDENTICAL_READ_MIN_BODY_BYTES)) return null
+  if (originalBytes < Math.max(cacheMinBytes, IDENTICAL_READ_MIN_BODY_BYTES)) {
+    // A short whole `cat` is delivered whole, so an earlier fold of the file no longer says lines are withheld.
+    if (!persisted && extractCatFile(cmd, shell) !== null) clearWholeReadFolded(resolveIndexPath(filePath, runDir ?? process.cwd()))
+    return null
+  }
 
   // Session-scoped, deliberately. The blob cache behind storeBashOutput is on disk and outlives the session, but this rewrite's whole claim is that the model already holds these bytes -- which is only true if the earlier read happened in THIS conversation. Keying on the session's own per-file index (serialized per session id, and cleared on compaction) rather than on the blob cache alone is what makes the claim true: a first read in a fresh session finds nothing here and passes through whole, even when an identical body from yesterday is still sitting in the blob cache.
   //
@@ -301,6 +305,11 @@ async function maybeCollapseIdenticalRead(
     if (storedId !== null) recordBashOutput(sessionKey, storedId, originalBytes)
     // A persisted result reached the model as a 2 KB preview, so none of it counts as served: a later overlapping read withheld against it would point at lines the model never saw, and a recall of a body this size is persisted and previewed all over again.
     if (!persisted && storedId !== null) recordFileServedOutput(fileKey, storedId)
+    // A whole `cat` folded to its tree or skeleton withheld lines, so it is not a full read; one that arrived whole is, whatever an earlier fold said. The elision rewrite withholds only lines already shown, so it leaves the booking alone.
+    if (!persisted && extractCatFile(cmd, shell) !== null) {
+      if (rewrite === null) clearWholeReadFolded(fileKey)
+      else if (rewrite.kind !== 'bash_compress:served-elide') markWholeReadFolded(fileKey)
+    }
     if (rewrite === null) return null
     // Priced against the delivered size for the same reason the containment pointer below is: the harness truncates a Bash result before the model sees it, so collapsing an oversized body spares at most the delivered slice.
     return emitRewrite(rewrite.text, rewrite.reason, { kind: rewrite.kind, originalBytes: deliveredOutputBytes(originalBytes), ...(rewrite.detail === undefined ? {} : { detail: rewrite.detail }) })
@@ -890,7 +899,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const { isCappedOutput } = await import('./overflow_guard.js')
       // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
       const deliveredWhole = !persisted && !isCappedOutput(output)
-      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd))
+      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
       if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)

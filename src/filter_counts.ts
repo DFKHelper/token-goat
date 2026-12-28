@@ -184,7 +184,6 @@ const IMAGE_HOOK_ENTRIES = [
   ...inFile('src/image_shrink.ts', [['Read-tool image shrink', 'loadingHiddenRuleCheck(preReadImageHandler)']]),
   ...inFile('src/hooks_browser_image.ts', [
     ['browser/MCP screenshot image shrink', 'shrinkImageBlock('],
-    ['browser tab-context dedup', 'dedupTabContext('],
   ]),
   ...inFile('src/hooks_screenshot.ts', [['screenshot-without-destination deny', 'hasDestinationPath(']]),
 ]
@@ -226,7 +225,7 @@ export const WEB_SEARCH_HOOK_COUNT = WEB_SEARCH_HOOK_ENTRIES.length
 /** Agent-spawn hooks: scoped-spawn deny, duplicate-spawn advisory, briefing injection, unrestricted-spawn advisory, report compaction (src/hooks_agent_spawn.ts). */
 export const AGENT_SPAWN_HOOK_COUNT = AGENT_SPAWN_HOOK_ENTRIES.length
 
-/** Image hooks: Read-tool shrink, browser screenshot shrink, tab-context dedup, screenshot destination deny (src/image_shrink.ts, src/hooks_browser_image.ts, src/hooks_screenshot.ts). */
+/** Image hooks: Read-tool shrink, browser screenshot shrink, screenshot destination deny (src/image_shrink.ts, src/hooks_browser_image.ts, src/hooks_screenshot.ts). */
 export const IMAGE_HOOK_COUNT = IMAGE_HOOK_ENTRIES.length
 
 // --- Total ---

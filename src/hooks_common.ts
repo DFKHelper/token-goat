@@ -49,10 +49,10 @@ export function isReadEvent(event: HookEvent): boolean {
   return event.toolName === 'Read' || event.toolName === 'view'
 }
 
-/** The file a read event names: `file_path`, or for `view` the `path` key that preReadHandler reads. */
+/** The file a read event names: `file_path`, else the `path` key Copilot CLI's reads carry, whichever name the event arrives under. */
 export function getReadTarget(event: HookEvent): string | undefined {
   const fromFilePath = getFilePath(event)
-  if (fromFilePath !== undefined || event.toolName !== 'view') return fromFilePath
+  if (fromFilePath !== undefined) return fromFilePath
   const viewPath = event.toolInput['path']
   return typeof viewPath === 'string' && viewPath !== '' ? resolveEventPath(event, viewPath) : undefined
 }

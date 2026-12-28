@@ -187,13 +187,6 @@ const SESSION_FIELD_COVERAGE: ReadonlyMap<string, FieldCoverage> = new Map([
     },
   ],
   [
-    'lastTabContextDigest',
-    {
-      coverage: 'hash-keyed-not-raw-text',
-      reason: 'Doc comment on the field itself: "Fingerprint of the last Tab Context block, never the block itself."',
-    },
-  ],
-  [
     'seenImageHashes',
     {
       coverage: 'hash-keyed-not-raw-text',

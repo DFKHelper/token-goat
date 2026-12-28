@@ -168,8 +168,6 @@ let _grepQueries = new Map<string, number>()
 // `[pattern, path]` signature -> match count, for Glob dedup-hint recall (an identical Glob repeated later in the session, above hints.glob_dedup_min_matches). Mirrors _grepQueries.
 let _globQueries = new Map<string, number>()
 
-// Last-seen "Tab Context:" block text from a browser-automation MCP tool result this session, for hooks_browser_image.ts's dedup: an identical repeat gets shortened to a placeholder instead of resending the full open-tab list.
-let _lastTabContext: string | null = null // fingerprint of the block, never the block; see setLastTabContext
 let _seenImageHashes: string[] = []
 // Whether this process recorded a screenshot since it loaded: its list order is then the newest-last order to keep when it merges with disk.
 export const seenImageMark = { recordedHere: false }
@@ -643,10 +641,9 @@ export function markCompacted(now: number = Date.now()): void {
   _cliReads = new Set()
   // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat.
   _webFetches = new Map()
-  // The same for screenshot and Tab Context records: a block shown before compaction is out of context.
+  // The same for screenshot records: a block shown before compaction is out of context.
   _seenImageHashes = []
   seenImageMark.recordedHere = false
-  _lastTabContext = null
 }
 
 /** Case-fold-aware lookup of a file's session entry -- resolves `filePath` through {@link resolveFilesKey} the same way `recordFileRead`/`wasFileReadThisSession` do, so a caller that only has a differently-cased path than the one first recorded (case-insensitive filesystems) still finds the existing entry instead of missing it. Use this instead of a direct `getSessionFiles().get(filePath)` for any single-entry lookup. */
@@ -840,16 +837,6 @@ export function getGlobMatchCount(signature: string): number | null {
   return _globQueries.get(signature) ?? null
 }
 
-/** Record the most recent "Tab Context:" block seen this session, for hooks_browser_image.ts's dedup. A fingerprint is stored, never the block itself. The only question ever asked of this value is whether the next block is identical to it ({@link lastTabContextMatches}), and a fingerprint answers that exactly. The block does not: it is a list of the tabs open in the user's browser, titles and full URLs, and session state is written to disk, so keeping the text would put whatever a URL happens to carry -- a session token, a signed link, a password-reset parameter -- into a file on disk that nothing ever reads back for its content. */
-export function setLastTabContext(text: string): void {
-  _lastTabContext = shortFingerprint(text)
-}
-
-/** Whether `text` is the same "Tab Context:" block already seen this session. */
-export function lastTabContextMatches(text: string): boolean {
-  return _lastTabContext !== null && _lastTabContext === shortFingerprint(text)
-}
-
 /** One verification command (test, lint, typecheck, build) as the host reported it. `exitCode` is null when the host does not report a status for a call that ran. */
 export interface VerificationRun {
   readonly command: string
@@ -1006,6 +993,12 @@ export function statIdentity(absPath: string): { size: number; mtimeMs: number }
   } catch {
     return undefined
   }
+}
+
+/** The suffix that ties a `token-goat read|section` booking key to the file version it read: empty when no file is named or it cannot be stat'd, so an edit since the run changes the key and the run is not called a repeat. */
+export function cliReadFileStamp(filePath: string | null): string {
+  const id = filePath === null ? undefined : statIdentity(filePath)
+  return id === undefined ? '' : '@' + id.size + ':' + id.mtimeMs
 }
 
 /** Record that inclusive line range [start, end] of `filePath` was served via a sed line-range read this session. Deduplicates identical ranges and caps retained ranges per file. Also stamps the file's current identity (size + mtimeMs) onto its session entry, so a later repeated read of the same range can be denied even when no content snapshot exists to diff against (see `rangeFileIdentity`). */
@@ -1287,8 +1280,6 @@ export interface SerializedSession {
   grepQueries?: Array<[string, number]>
   globQueries?: Array<[string, number]>
   outstandingAgentSpawns?: Array<[string, number]>
-  /** Fingerprint of the last "Tab Context:" block, never the block itself. See `setLastTabContext`. */
-  lastTabContextDigest?: string
   /** Fingerprints of screenshots already shown this session, oldest first. See `_seenImageHashes`. */
   seenImageHashes?: string[]
   /** Verification commands run this session, newest last. See `recordVerificationRun`. */
@@ -1321,7 +1312,6 @@ export function exportSessionState(): SerializedSession {
     grepQueries: Array.from(_grepQueries.entries()),
     globQueries: Array.from(_globQueries.entries()),
     outstandingAgentSpawns: _outstandingAgentSpawns.map((e) => [e.prompt, e.ts]),
-    ...(_lastTabContext !== null ? { lastTabContextDigest: _lastTabContext } : {}),
     ...(_seenImageHashes.length > 0 ? { seenImageHashes: [..._seenImageHashes] } : {}),
     ...(_verificationRuns.length > 0 ? { verificationRuns: [..._verificationRuns] } : {}),
     ...(_compactedAt > 0 ? { compactedAt: _compactedAt } : {}),
@@ -1362,7 +1352,6 @@ export function importSessionState(s: SerializedSession): void {
   _globQueries = new Map(s.globQueries ?? [])
   _outstandingAgentSpawns = (s.outstandingAgentSpawns ?? []).map(([prompt, ts]) => ({ prompt, ts }))
   _outstandingAgentSpawnsAtLoad = [..._outstandingAgentSpawns]
-  _lastTabContext = s.lastTabContextDigest ?? null
   _seenImageHashes = [...(s.seenImageHashes ?? [])]
   seenImageMark.recordedHere = false
   _verificationRuns = [...(s.verificationRuns ?? [])]
@@ -1400,7 +1389,6 @@ registerReset(() => {
   _globQueries = new Map()
   _outstandingAgentSpawns = []
   _outstandingAgentSpawnsAtLoad = []
-  _lastTabContext = null
   _seenImageHashes = []
   seenImageMark.recordedHere = false
   _verificationRuns = []
