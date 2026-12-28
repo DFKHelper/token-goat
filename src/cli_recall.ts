@@ -1,7 +1,7 @@
 /** CLI handler for `token-goat recall`. Unified full-text search across every bash-output, web-output, and mcp-output cache entry, so an agent that doesn't remember which cache type holds a prior result can search once instead of trying `bash-history` / `web-history` / `mcp-history` in turn. Ranking and storage live in recall_index.ts; this module is presentation only. */
 
 import { listRecentRecall, searchRecall, RECALL_COMMAND, RECALL_DEFAULT_LIMIT, type RecallCacheType, type RecallHit } from './recall_index.js'
-import { pad } from './util.js'
+import { pad, safeSlice } from './util.js'
 import { UNTRUSTED_WEB_TAG, UNTRUSTED_TOOL_TAG } from './injection_scan.js'
 import { fenceIfScanMatched, fenceUntrusted } from './untrusted_fence.js'
 import { displaySafeJson } from './paths.js'
@@ -41,7 +41,7 @@ function printHits(query: string | undefined, hits: readonly RecallHit[]): void 
   }
   const body = hits
     .map((hit) => {
-      const label = hit.label.length > 80 ? hit.label.slice(0, 77) + '...' : hit.label
+      const label = hit.label.length > 80 ? safeSlice(hit.label, 77) + '...' : hit.label
       // Only print the recall command when its blob is actually still on disk -- the blob prunes on its own age/count/bytes budget independently of this row, so a pointer printed unconditionally can (and, on the live index, routinely did) name a command that 404s.
       const pointer = hit.blobPresent ? `  (token-goat ${RECALL_COMMAND[hit.cacheType]} ${hit.id})` : '  (blob expired -- content below is all that remains)'
       return (

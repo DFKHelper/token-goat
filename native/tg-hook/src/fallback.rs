@@ -164,6 +164,8 @@ trait Host {
     fn record(&self, write: Box<dyn FnOnce() + Send>, deadline: Option<Instant>, wait: out::RecordWait, answer: Answer) -> bool;
     /// Writes one line to stderr, bounded by the call's deadline.
     fn diagnostic(&self, _text: &str) {}
+    /// Clears the notice events from before `began` after a route served, bounded by the call's deadline.
+    fn clear_notice(&self, dir: &str, began: &str, deadline: Option<Instant>);
 }
 
 struct Live;
@@ -192,6 +194,11 @@ impl Host for Live {
 
     fn diagnostic(&self, text: &str) {
         let _ = out::stderr_diagnostic(text.as_bytes());
+    }
+
+    fn clear_notice(&self, dir: &str, began: &str, deadline: Option<Instant>) {
+        let (dir, began) = (dir.to_string(), began.to_string());
+        out::record_bounded(move || notice::clear(&dir, &began), deadline);
     }
 }
 
@@ -233,8 +240,9 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
             // A server answered while the call waited for a lane: served as it is, with no route failure recorded.
             Ok(capture::Routed::Answered(code)) => return Ended::Served(code),
             Ok(capture::Routed::Ran(done)) => {
-                if let Some(dir) = data_dir.clone() {
-                    out::record_bounded(move || notice::clear(&dir, &began), opts.deadline);
+                // With no notice there is nothing to clear, and clearing takes a lock file.
+                if let Some(dir) = data_dir.as_deref().filter(|dir| Path::new(dir).join(notice::FILE_NAME).exists()) {
+                    host.clear_notice(dir, &began, opts.deadline);
                 }
                 return Ended::Served(finish(done));
             }
@@ -296,6 +304,7 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
         }
         return Ended::SafeAnswered;
     }
+    // Ruling 401-F: when every route failed or timed out, even a write or shell call gets the safe answer, never busy, because our own failure must not block the user's work.
     record_notes(safe_answer_notes(pending_notes(None)), data_dir.clone(), opts.deadline, host, Answer::Safe);
     Ended::SafeAnswered
 }
@@ -516,6 +525,7 @@ mod tests {
         records: std::cell::RefCell<Vec<(&'static str, &'static str)>>,
         stderr: std::cell::RefCell<Vec<String>>,
         stdins: std::cell::RefCell<Vec<&'static str>>,
+        cleared: std::cell::RefCell<Vec<String>>,
     }
 
     impl Host for Scripted {
@@ -548,6 +558,10 @@ mod tests {
         fn diagnostic(&self, text: &str) {
             self.stderr.borrow_mut().push(text.to_string());
         }
+
+        fn clear_notice(&self, dir: &str, _: &str, _: Option<Instant>) {
+            self.cleared.borrow_mut().push(dir.to_string());
+        }
     }
 
     /// What `run_with` recorded, and how it ended, when its routes end as `routes` say; the pointer names a node and a shim, so a second route follows the first.
@@ -572,7 +586,14 @@ mod tests {
     /// Like `drive_input`, also returning each line the call wrote to stderr.
     fn drive_input_stderr(name: &str, harness: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> (CallOutcome, Vec<String>) {
         let (root, dir) = pointer_dir(name, true);
-        let host = Scripted { dir: dir.clone(), routes: std::cell::RefCell::new(routes.into()), records: Default::default(), stderr: Default::default(), stdins: Default::default() };
+        let host = Scripted {
+            dir: dir.clone(),
+            routes: std::cell::RefCell::new(routes.into()),
+            records: Default::default(),
+            stderr: Default::default(),
+            stdins: Default::default(),
+            cleared: Default::default(),
+        };
         let opts = Opts::for_call(harness, "PreToolUse", Instant::now(), None);
         let ended = run_with(&[OsString::from("tg-missing-bin")], input, "test", &opts, &host);
         let noted = noted_routes(&dir);
@@ -814,11 +835,58 @@ mod tests {
     /// The stdin each route was given when `input` was the call's stdin and the routes ended as `routes` say.
     fn stdins_given(name: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> Vec<&'static str> {
         let (root, dir) = pointer_dir(name, true);
-        let host = Scripted { dir, routes: std::cell::RefCell::new(routes.into()), records: Default::default(), stderr: Default::default(), stdins: Default::default() };
+        let host = Scripted { dir, routes: std::cell::RefCell::new(routes.into()), records: Default::default(), stderr: Default::default(), stdins: Default::default(), cleared: Default::default() };
         let opts = Opts::for_call("copilot_cli", "SessionStart", Instant::now(), None);
         let _ = run_with(&[OsString::from("tg-missing-bin")], input, "test", &opts, &host);
         let _ = std::fs::remove_dir_all(&root);
         host.stdins.take()
+    }
+
+    /// The data folders `run_with` asked to clear a notice in, when a route served the call and the folder did or did not hold `hook-broken.json`.
+    fn cleared_in(name: &str, with_notice: bool) -> (Vec<String>, String) {
+        let (root, dir) = pointer_dir(name, true);
+        if with_notice {
+            std::fs::write(root.join(notice::FILE_NAME), "{}").unwrap();
+        }
+        let host = Scripted {
+            dir: dir.clone(),
+            routes: std::cell::RefCell::new(vec![Ok(Outcome { code: 0 })].into()),
+            records: Default::default(),
+            stderr: Default::default(),
+            stdins: Default::default(),
+            cleared: Default::default(),
+        };
+        let opts = Opts::for_call("codex", "PreToolUse", Instant::now(), None);
+        let ended = run_with(&[OsString::from("tg-missing-bin")], Input::Untouched, "test", &opts, &host);
+        assert!(matches!(ended, Ended::Served(0)));
+        let _ = std::fs::remove_dir_all(&root);
+        (host.cleared.take(), dir)
+    }
+
+    /// HAND-DERIVED: a route that served with no notice in the data folder asks for nothing to clear, so no lock file is made.
+    #[test]
+    fn a_served_call_leaves_a_missing_notice_alone() {
+        let (cleared, _) = cleared_in("no-notice", false);
+        assert!(cleared.is_empty(), "no hook-broken.json is there, yet the call asked to clear it in {cleared:?}");
+    }
+
+    /// HAND-DERIVED: a route that served with a notice in the data folder still clears it.
+    #[test]
+    fn a_served_call_clears_a_notice_that_is_there() {
+        let (cleared, dir) = cleared_in("with-notice", true);
+        assert_eq!(cleared, [dir], "a notice was there and the call did not clear it");
+    }
+
+    /// HAND-DERIVED: ruling 401-F, when every route timed out a write call keeps the safe answer and is never answered busy, whichever host sent it.
+    #[test]
+    fn every_route_timing_out_gives_a_write_call_the_safe_answer_and_never_busy() {
+        let timed_out = || vec![Err(capture::Failure::Timeout(Duration::from_millis(5))), Err(capture::Failure::Timeout(Duration::from_millis(5)))];
+        for (harness, payload) in [("copilot_cli", write_payload("copilot_cli")), ("claudecode", write_payload("claudecode"))] {
+            let (records, ended, _, (busy, lane)) = drive_call("all-timed-out-write", harness, &payload, timed_out());
+            assert!(matches!(ended, Ended::SafeAnswered), "{harness}");
+            assert_eq!(records, [("safe answer first", "deadline")], "{harness}: a write call whose routes all timed out must get the safe answer");
+            assert_eq!((busy, lane), (0, 0), "{harness}: our own timeout must never answer busy and block the user's work");
+        }
     }
 
     /// HAND-DERIVED: a first route that could not start leaves stdin unread, so the second route inherits it whole.

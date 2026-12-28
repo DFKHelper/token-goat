@@ -16,7 +16,7 @@ import { getOutstandingAgentSpawns, getSessionBashOutputs, markHintShown, record
 import { getBashOutput } from './bash_output_cache.js'
 import { estimateTokens } from './compact.js'
 import { sliceToEstimatedTokens } from './overflow_guard.js'
-import { toKB } from './util.js'
+import { safeSlice, toKB } from './util.js'
 import { mcpHash, mcpOutputId, storeMcpOutput } from './mcp_cache.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { redactSecrets } from './secret_redact.js'
@@ -52,7 +52,7 @@ function describeCachedOutput(entry: { command: string; output: string; storedAt
   const ageMin = Math.max(0, Math.round((Date.now() - entry.storedAt) / 60_000))
   const age = ageMin < 60 ? `${ageMin}m` : ageMin < 60 * 48 ? `${Math.round(ageMin / 60)}h` : `${Math.round(ageMin / 1440)}d`
   const flat = neutralizeSpokenMarkers(entry.command.replace(/\s+/g, ' ').trim())
-  const preview = flat.length > CACHED_COMMAND_PREVIEW_CHARS ? flat.slice(0, CACHED_COMMAND_PREVIEW_CHARS) + '...' : flat
+  const preview = flat.length > CACHED_COMMAND_PREVIEW_CHARS ? safeSlice(flat, CACHED_COMMAND_PREVIEW_CHARS) + '...' : flat
   return ` (~${toKB(Buffer.byteLength(entry.output, 'utf8'))}KB, ${age} ago, ${'`'}${preview.replace(/`/g, "'")}${'`'})`
 }
 
@@ -156,7 +156,7 @@ function findDuplicateOutstandingPrompt(prompt: string): string | null {
 
 /** Truncate `text` to `max` chars for embedding in the advisory warning, appending an ellipsis when cut. */
 function truncateForWarning(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) + '...' : text
+  return text.length > max ? safeSlice(text, max) + '...' : text
 }
 
 /** The directory a spawn briefing's project map walks, or null to leave the map out. On VS Code it is the workspace folder the payload names and nothing else: with no folder open VS Code sends no cwd and starts the hook in the home directory, so process.cwd() there would walk $HOME ahead of the approval prompt. Every other harness keeps process.cwd(), as before. */
