@@ -7,6 +7,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - The native hook client now looks at each hook server for at most 40 ms before it asks the next one, as the Node client does, then asks them again in order for the rest of its third of a second; before, two servers that were each busy in long work used up that time and a free third server was never asked, so the hook started Node. A call still goes to one server only, and a missing, outdated or refusing server still ends the search as before.
+- The hook latency the server records now counts the time a hook call spent waiting on busy servers before its request was sent, in both the native and the Node hook client; before, a call that waited on a held server reported only the time up to the start of that wait.
+- When a native hook call is waiting for its turn and a server loses its request, the busy notice for a guarded call is now recorded with the call's own time limit instead of 2 ms, so it is no longer cut off; the answer printed is the same as before.
 - `section "file::A,B,C"` and `section "f::A,f::B"` now read and mask the file once for the whole call instead of twice per heading, with the same output.
 - `semantic "a" "b" --json` now keeps the answers of the queries that worked when one query fails with a plain-text database error, and names the failed query with its message, where it died on a JSON parse error.
 - `refs NAME` now keeps its type check when another indexed project defines the same name, so a call on an unrelated type is no longer listed as a reference.

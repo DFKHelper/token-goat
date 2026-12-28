@@ -32,7 +32,7 @@ type Ask = { kind: 'ask'; slot: number; firing: number | undefined }
 type CallEvent = Ask | { kind: 'req'; slot: number }
 interface TimerEntry { id: number; delay: number; owner: Watch | undefined; handle: unknown; fired: boolean; ran: Promise<void>; run: () => void }
 interface Watch { timers: TimerEntry[]; cleared: Set<unknown>; firing: number | undefined; done: boolean; firedAfterDone: number[]; install: () => void; restore: () => void }
-interface Run { log: CallEvent[]; watch: Watch; firstRequest: Promise<void>; asked: (slot: number) => Promise<'asked'>; call: (hedgeMs?: number) => Promise<ServerReply | 'lost' | undefined>; release: () => void; close: () => Promise<void> }
+interface Run { log: CallEvent[]; watch: Watch; firstRequest: Promise<void>; asked: (slot: number) => Promise<'asked'>; call: (hedgeMs?: number, elapsedClock?: () => number) => Promise<ServerReply | 'lost' | undefined>; bodies: string[]; release: () => void; close: () => Promise<void> }
 
 // Shipping HEDGE_MS (not exported); hedgeOf fails loudly on a drift.
 const REAL_HEDGE_MS = 40
@@ -40,6 +40,7 @@ const NEVER_HEDGE_MS = 90_000
 const HELD_HANDSHAKE_MS = 91_000
 const REPLY_0: ServerReply = { ok: true, stdout: 'from slot 0\n', status: 0 }
 const REPLY_1: ServerReply = { ok: true, stdout: 'from slot 1\n', status: 0 }
+const HOOK_REQUEST: ServerRequest = { kind: 'hook', event: 'pre_tool_use', input: '{}', elapsedMs: 0, env: {}, cwd: os.tmpdir() }
 const REQUEST: ServerRequest = { kind: 'cli', argv: ['symbol', 'hedge'], env: {}, cwd: os.tmpdir() }
 const realSetTimeout = globalThis.setTimeout
 const realClearTimeout = globalThis.clearTimeout
@@ -157,6 +158,7 @@ async function startRun(behaviors: Behavior[]): Promise<Run> {
   const key = ipc.ensureServerKey(dataDir())
   const endpoints = [0, 1, 2].map((slot) => ipc.endpointFor(slot))
   const log: CallEvent[] = []
+  const bodies: string[] = []
   const watch = watchTimers()
   const askedWaiters = new Map<number, () => void>()
   seam.onAsk = (endpoint) => {
@@ -191,6 +193,7 @@ async function startRun(behaviors: Behavior[]): Promise<Run> {
           }
           if (msg['t'] !== 'req') return
           log.push({ kind: 'req', slot })
+          bodies.push(String(msg['body']))
           markFirst()
           if (behavior === 'hang-up') {
             socket.destroy()
@@ -219,9 +222,11 @@ async function startRun(behaviors: Behavior[]): Promise<Run> {
     firstRequest,
     // Resolves on the slot's connect, so a case can race a settle against a hand-on without a timer.
     asked: (slot) => new Promise<'asked'>((resolve) => { askedWaiters.set(slot, () => resolve('asked')) }),
-    call: (hedgeMs) => {
+    bodies,
+    call: (hedgeMs, elapsedClock) => {
       watch.install()
-      const result = scope.run(watch, () => callServer(REQUEST, { autostart: false, handshakeMs: HELD_HANDSHAKE_MS, ...(hedgeMs === undefined ? {} : { hedgeMs }) }))
+      const request: ServerRequest = elapsedClock === undefined ? REQUEST : HOOK_REQUEST
+      const result = scope.run(watch, () => callServer(request, { autostart: false, handshakeMs: HELD_HANDSHAKE_MS, ...(hedgeMs === undefined ? {} : { hedgeMs }), ...(elapsedClock === undefined ? {} : { elapsedClock }) }))
       settled = result.then(() => { watch.done = true }, () => { watch.done = true })
       return result
     },
@@ -290,5 +295,35 @@ describe('callServer hedge on real timers', () => {
     expect(await result, 'the held reply did not settle the call').toEqual(REPLY_0)
     expect(pendingDelays(run.watch), 'a timer is still pending after the held reply settled the call').toEqual([])
     expect(asksOf(run.log).map((ask) => ask.slot), 'the call asked a slot beyond the claimed one').toEqual([0])
+  })
+})
+
+describe('callServer stamps the elapsed time of the caller when the request is sent', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+
+  afterEach(async () => {
+    for (const run of runs.splice(0)) await run.close()
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  })
+
+  // HAND-DERIVED: the clock counts the connects made so far, so a stamp taken at the send sees both asked slots and one taken before the search sees none.
+  it('a call that waited on a held slot reports that wait', async () => {
+    const run = await startRun(['silent', 'answer', 'silent'])
+    const clock = (): number => asksOf(run.log).length
+    await run.call(undefined, clock)
+    const sent = run.bodies.map((b) => JSON.parse(b) as { elapsedMs: number })
+    expect(sent.map((b) => b.elapsedMs), 'the stamp was taken before the held slot was waited on').toEqual([2])
+  })
+
+  // HAND-DERIVED: a free first slot is the only one asked, so the stamp counts one connect.
+  it('a call served at once reports what it did before', async () => {
+    const run = await startRun(['answer', 'silent', 'silent'])
+    const clock = (): number => asksOf(run.log).length
+    await run.call(undefined, clock)
+    expect(run.bodies.map((b) => (JSON.parse(b) as { elapsedMs: number }).elapsedMs)).toEqual([1])
   })
 })

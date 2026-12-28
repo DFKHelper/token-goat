@@ -68,7 +68,7 @@ export function responseTimeoutFor(request: ServerRequest): number {
 let leftPendingConnect = false
 
 /** One attempt against one slot. Resolves exactly once. With `race`, an attempt that loses the claim, or is cancelled before its challenge arrives, hangs up without dispatching and resolves `busy`. */
-function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs: number, dir?: string, race?: Race): Promise<Outcome> {
+function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs: number, dir?: string, race?: Race, elapsedClock?: () => number): Promise<Outcome> {
   return new Promise((resolve) => {
     const socket = net.connect(endpointFor(slot, dir))
     const nc = nonce()
@@ -118,7 +118,8 @@ function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs:
           ns = typeof msg['ns'] === 'string' ? msg['ns'] : ''
           // The server proves it holds the key before anything about the request leaves this process.
           if (ns === '' || msg['v'] !== PROTOCOL_VERSION || !macMatches(mac(key, 'S', nc, ns), msg['mac'])) return finish({ kind: 'refused' })
-          const body = JSON.stringify(request)
+          // The caller's elapsed time is read here, once the slot has answered, so the wait on a held slot before it is counted.
+          const body = JSON.stringify(elapsedClock !== undefined && request.kind === 'hook' ? { ...request, elapsedMs: elapsedClock() } : request)
           const frame = encodeFrame({ t: 'req', mac: mac(key, 'C', nc, ns, body), body })
           // The server hangs up on a frame this long before reading any of it, which after dispatch would read as a lost request and fail it open unrun.
           if (!frameFits(frame)) return finish({ kind: 'oversize' })
@@ -175,7 +176,7 @@ export function serverEnabled(): boolean {
 }
 
 /** Send `request` to the first free server. `undefined` means nothing was dispatched and the caller should do the work itself; `'lost'` means a server took the request and then failed to answer. Slot 0 is asked first; a slot that has not answered within {@link HEDGE_MS} keeps being waited on while the next slot is asked beside it, and the first server to answer the handshake takes the request. A server in synchronous work answers the handshake the moment that work ends, so waiting on every held slot at once is a bounded wait for whichever frees first, and no slot is newly asked once {@link FIND_BUDGET_MS} has passed. A slot that answers busy or refuses moves the call on to the next slot at once, and an absent slot (no endpoint or nothing listening) settles the call at once with `undefined` and cancels the slots still waiting, starting that slot in the background first when `autostart` is set; a stale answer or an oversize request also settles at once with `undefined`. */
-export async function callServer(request: ServerRequest, opts: { autostart?: boolean; handshakeMs?: number; hedgeMs?: number } = {}): Promise<ServerReply | 'lost' | undefined> {
+export async function callServer(request: ServerRequest, opts: { autostart?: boolean; handshakeMs?: number; hedgeMs?: number; elapsedClock?: () => number } = {}): Promise<ServerReply | 'lost' | undefined> {
   if (!serverEnabled()) return undefined
   const autostart = opts.autostart !== false
   const key = readServerKey()
@@ -221,7 +222,7 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
       const slot = next++
       pending++
       // Each slot gets the whole handshake allowance from when it is asked, as it did when slots were asked one after another; asking the next slot at most {@link HEDGE_MS} later is what keeps the total inside the budget.
-      void attempt(slot, key, request, handshakeMs, undefined, race).then((outcome) => {
+      void attempt(slot, key, request, handshakeMs, undefined, race, opts.elapsedClock).then((outcome) => {
         pending--
         if (outcome.kind === 'served') return settle(outcome.reply)
         if (outcome.kind === 'lost') return settle('lost')
@@ -254,7 +255,7 @@ export async function relayViaServer(event: string, input: string | object, harn
       cwd: process.cwd(),
     }
     if (harnessWaitMs !== undefined) request.harnessWaitMs = harnessWaitMs
-    const reply = await callServer(request)
+    const reply = await callServer(request, { elapsedClock: () => performance.now() })
     if (reply === undefined) return undefined
     if (reply === 'lost' || !reply.ok || !('stdout' in reply)) return '{}'
     return reply.stdout
