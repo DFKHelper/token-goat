@@ -250,6 +250,7 @@ $ token-goat waste
 # token-goat waste
 Transcript: C:\Users\you\.claude\projects\C--Projects-example\a1b2c3d4-....jsonl
 Total tokens: 18420
+Counted: the results the tools returned plus the input the model wrote for each call (a Write or Edit body included); `api-request-blob` copies are skipped.
 
 ## Tokens by tool
   Read: 9120 tok
