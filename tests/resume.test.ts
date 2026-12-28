@@ -412,6 +412,25 @@ describe('buildResumePacket — Skills section', () => {
     expect(packet).not.toContain('points at nothing')
   })
 
+  // HAND-DERIVED: twelve fetches against the packet's window of eight; the newest eight are 4..11 and the newest prints first.
+  it('prints the newest fetches first and drops the oldest past the window', async () => {
+    const sessionId = 'sid-web-newest-first'
+    clearModuleCaches()
+    for (let i = 0; i < 12; i++) {
+      const url = `https://example.com/page-${String(i).padStart(2, '0')}`
+      recordWebFetch(url, '', storeWebOutputOrThrow(url, `body ${i}`, `k-${i}`))
+    }
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, exportSessionState() as unknown as Record<string, unknown>)).toBe(true)
+    clearModuleCaches()
+
+    const packet = await buildResumePacket(sessionId)
+    expect(packet).not.toBeNull()
+    expect(packet).toContain('page-11')
+    expect(packet).not.toContain('page-03')
+    expect(packet!.indexOf('page-11')).toBeLessThan(packet!.indexOf('page-10'))
+    expect(packet!.indexOf('page-05')).toBeLessThan(packet!.indexOf('page-04'))
+  })
+
   it('collapses a session whose every fetch expired to one line with no cacheId', async () => {
     const sessionId = 'sid-web-all-dead'
     clearModuleCaches()
@@ -421,7 +440,7 @@ describe('buildResumePacket — Skills section', () => {
 
     const packet = await buildResumePacket(sessionId)
     expect(packet).not.toBeNull()
-    expect(packet).toContain('- 2 fetched pages, cache expired: https://example.com/a, https://example.com/b')
+    expect(packet).toContain('- 2 fetched pages, cache expired: https://example.com/b, https://example.com/a')
     expect(packet).not.toContain('cacheId:')
     expect(packet).not.toContain('p-a')
   })

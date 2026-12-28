@@ -203,7 +203,7 @@ describe('buildManifest', () => {
     recordWebFetch('https://example.com/b', 'p-b', 'deadbeef10000003')
     const manifest = buildManifest()
     expect(manifest).toContain('### Web URLs fetched')
-    expect(manifest).toContain('- 2 fetched pages, cache expired: https://example.com/a, https://example.com/b')
+    expect(manifest).toContain('- 2 fetched pages, cache expired: https://example.com/b, https://example.com/a')
     expect(manifest).not.toContain('cacheId:')
   })
 

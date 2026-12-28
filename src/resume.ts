@@ -143,6 +143,7 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
   const webFetches = Array.isArray(raw['webFetches']) ? (raw['webFetches'] as Array<unknown>) : []
   const webEntries = webFetches
     .slice(-MAX_RESUME_WEB_FETCHES)
+    .reverse()
     .filter((e): e is [string, string] => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string')
   const webRows = renderWebFetchRows(webEntries)
   if (webRows.length > 0) {
