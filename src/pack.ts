@@ -1154,9 +1154,10 @@ const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v
 export function unquoteGitPath(quoted: string): string {
   const bytes: number[] = []
   for (let i = 0; i < quoted.length; i++) {
-    const ch = quoted.charAt(i)
-    if (ch !== '\\') {
-      bytes.push(...Buffer.from(ch, 'utf8'))
+    const cp = quoted.codePointAt(i) as number
+    if (cp !== 92) {
+      bytes.push(...Buffer.from(String.fromCodePoint(cp), 'utf8'))
+      if (cp > 0xffff) i += 1
       continue
     }
     const next = quoted.charAt(i + 1)
