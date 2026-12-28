@@ -17,7 +17,7 @@ import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
 import { resolveProjectRoot } from '../project.js';
-import { getEmbeddingCoverage } from '../index_health.js';
+import { EMBED_COVERAGE_WARN_FRACTION, getEmbeddingCoverage } from '../index_health.js';
 import { redactReadText } from '../fence_cap.js';
 import { sourceLines } from '../source_lines.js';
 import { indexedSourceText } from '../indexed_source.js';
@@ -225,7 +225,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
 function embeddingCoverageNote(rootDir: string | undefined): string | undefined {
   try {
     const { indexedFiles, embeddedFiles } = getEmbeddingCoverage(globalDbPath(), rootDir);
-    if (indexedFiles > 0 && embeddedFiles < indexedFiles) {
+    if (indexedFiles > 0 && embeddedFiles / indexedFiles < EMBED_COVERAGE_WARN_FRACTION) {
       return `only ${embeddedFiles} of ${countNoun(indexedFiles, 'indexed file')} have embeddings, so these hits cover part of the project; run \`token-goat doctor\` for why`;
     }
   } catch {

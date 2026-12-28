@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { globalDbPath } from '../src/constants.js'
-import { closeAllDbs } from '../src/db.js'
+import { closeAllDbs, getDb } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { executeParallelSearch } from '../src/search/parallel_search.js'
 import type * as PreflightModule from '../src/embed_preflight.js'
@@ -54,5 +54,16 @@ describe('search from a subfolder', () => {
     vi.spyOn(process, 'cwd').mockReturnValue(here)
     const summary = await executeParallelSearch({ query: 'quetzalcoatl', limit: 5, channels: ['semantic'] })
     expect(summary.notes?.map((n) => n.note).join('\n')).toContain('only 0 of 2 indexed files have embeddings')
+  })
+
+  // HAND-DERIVED: one of two files holding a chunk is 50% coverage, above the doctor's 25% floor (EMBED_COVERAGE_WARN_FRACTION); a file that never embeds by design must not make the search warn.
+  it('stays quiet about coverage when the embedded share clears the doctor floor', async () => {
+    const { root, here } = monorepo()
+    vi.spyOn(process, 'cwd').mockReturnValue(here)
+    const db = getDb(globalDbPath())
+    const first = (db.prepare('SELECT path FROM files WHERE path LIKE ? ORDER BY path LIMIT 1').get(`%/${path.basename(root)}/%`) as { path: string }).path
+    db.prepare('INSERT INTO chunks (file_path, start_line, end_line, text, kind) VALUES (?, ?, ?, ?, ?)').run(first, 1, 2, 'body', 'symbol')
+    const summary = await executeParallelSearch({ query: 'quetzalcoatl', limit: 5, channels: ['semantic'] })
+    expect(summary.notes?.map((n) => n.note).join('\n') ?? '').not.toContain('have embeddings')
   })
 })

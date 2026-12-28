@@ -250,7 +250,7 @@ export function cmdBudget(
 }
 
 // A passing run still counts: a pass count, a runner's own summary or a bare PASS/ok line is a result; anything else is not.
-const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|^(?:ok|PASS)\b/im
+const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|\b\d+ examples?, 0 failures\b|\bTests run: \d+, Failures: 0, Errors: 0\b|\bBUILD SUCCESS\b|\b\d+ runs?, \d+ assertions?, 0 failures, 0 errors\b|\bExecuted \d+ tests?, with 0 failures\b|^(?:ok|PASS)\b/im
 
 function holdsTestResult(text: string, result: FailureResult): boolean {
   return getFailureCount(result) > 0 || result.statsLine !== '' || PASS_RESULT.test(text)
