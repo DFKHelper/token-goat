@@ -95,6 +95,8 @@ export interface FileEntry {
   readonly lastReadAt: number
   /** Unix-ms timestamp of the most recent whole-file (unranged) read, or undefined if every read of this file so far carried an explicit offset/limit/view-range slice. A ranged read never means the model has seen the whole file, so the whole-file "unchanged since last read" denies must check this instead of `lastReadAt`, which a slice bumps too (see `wasFileFullyReadThisSession`). */
   readonly lastFullReadAt?: number
+  /** Unix-ms when {@link forgetFileReads} dropped this file's read marks. A merge ignores whole-read marks, read counts and bookings at or before it, so a saved copy older than the forget cannot bring them back. */
+  readonly readsForgottenAt?: number
   /** Number of whole-file (unranged) reads this session, as opposed to `readCount`, which also counts offset/limit/view-range slices. The count-based "you've re-read this whole file N times" denies must gate on this, not `readCount`: a file touched only via a handful of narrow slices has never actually been re-read in full and must not trip a deny meant for repeated whole-file reads. */
   readonly fullReadCount?: number
   /** Repeats of a cut-short whole Read served since its first delivery, for this version and epoch. */
@@ -1152,6 +1154,7 @@ export function forgetFileReads(filePath: string): void {
   const { lastFullReadAt: _full, wasTruncated: _truncated, truncatedRepeats: _repeats, wholeReadFolded: _folded, openBooking: _open, earlierBookings: _earlier, ...rest } = current
   _files.set(key, {
     ...rest,
+    readsForgottenAt: Date.now(),
     readCount: 0,
     ...(current.fullReadCount !== undefined ? { fullReadCount: 0 } : {}),
     failedTakebacks: {

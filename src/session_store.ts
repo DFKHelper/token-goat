@@ -234,6 +234,7 @@ function asFileEntry(raw: unknown): FileEntry | null {
   // Preserve the whole-file-read markers so a re-read's "unchanged since last read" denies survive a save -> load round-trip; without this a process boundary (every hook is a fresh process) silently drops them and a ranged-only read looks indistinguishable from a full one on the very next process, or vice versa.
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
+  if (typeof o['readsForgottenAt'] === 'number') entry = { ...entry, readsForgottenAt: o['readsForgottenAt'] }
   const repeats = parseTruncatedRepeats(o['truncatedRepeats'])
   if (repeats !== undefined) entry = { ...entry, truncatedRepeats: repeats }
   const booking = parseOpenBooking(o['openBooking'])
@@ -520,8 +521,20 @@ function mergedTruncatedRepeats(a: FileEntry, b: FileEntry): TruncatedRepeats | 
   return (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? ra : rb
 }
 
-/** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag. */
-function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
+/** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag, except the read marks a later forgetFileReads dropped. */
+function mergeFileEntry(rawA: FileEntry, rawB: FileEntry): FileEntry {
+  // limit: a read booked in the same millisecond as the forget is forgotten with it. revisit-when: a read is seen to vanish right after a refused Edit.
+  const forgottenAt = Math.max(rawA.readsForgottenAt ?? 0, rawB.readsForgottenAt ?? 0)
+  // A side last read at or before the forget keeps none of the read marks the forget dropped.
+  const sides: FileEntry[] = [rawA, rawB]
+  if (forgottenAt > 0) {
+    for (const [i, e] of sides.entries()) {
+      if (e.lastReadAt > forgottenAt) continue
+      const { lastFullReadAt: _full, wasTruncated: _truncated, truncatedRepeats: _repeats, wholeReadFolded: _folded, openBooking: _open, earlierBookings: _earlier, ...rest } = e
+      sides[i] = { ...rest, readCount: 0, ...(e.fullReadCount !== undefined ? { fullReadCount: 0 } : {}) }
+    }
+  }
+  const [a, b] = sides as [FileEntry, FileEntry]
   const newest = a.lastReadAt >= b.lastReadAt ? a : b
   // readCount is reconciled, not maxed: b (this process's own in-memory view) may have started from a stale disk snapshot and incremented independently of whatever other concurrent processes already wrote into a (the freshest disk read, taken under the save lock in saveSessionState). Math.max(a, b) silently drops a concurrent process's distinct increment whenever the two counters happen to coincide. Instead, add only the reads this process genuinely made since its own load (b.readCount minus its baseline at hydration time) on top of the freshest disk count, so two processes that each record one real read from the same starting point sum to two instead of collapsing to one.
   const baseline = filesReadCountAtLoad().get(b.path) ?? 0
@@ -536,6 +549,7 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
     wasEdited: a.wasEdited || b.wasEdited,
     sizeBytes: newest.sizeBytes,
   }
+  if (forgottenAt > 0) merged = { ...merged, readsForgottenAt: forgottenAt }
   if (newest.rangeFileIdentity) merged = { ...merged, rangeFileIdentity: newest.rangeFileIdentity }
   const markdownHint = [a.markdownHeadingHint, b.markdownHeadingHint]
     .filter((hint) => hint !== undefined)
@@ -739,7 +753,12 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const clearedServedFiles = new Set(consumedFileServedOutputKeys())
   const diskRanges = rawDiskRanges.filter(([path]) => !clearedRangeFiles.has(path))
   const diskServed = rawDiskServed.filter(([path]) => !clearedServedFiles.has(path))
-  const fileLineRanges = mergeLineRanges(diskRanges, memRanges)
+  // A forget saved by another process is not in this process's tombstones: where the disk copy holds a forget this copy never saw, this copy's ranges, served ids and range identities of that file predate it and are dropped (they carry no stamp to compare), as the epoch filter above drops a side that missed a compaction.
+  const memEntryForgotten = new Map(mem.files.map((e) => [foldPath(e.path), e.readsForgottenAt ?? 0]))
+  const forgottenOnDisk = new Set(disk.files.filter((e) => (e.readsForgottenAt ?? 0) > (memEntryForgotten.get(foldPath(e.path)) ?? 0)).map((e) => foldPath(e.path)))
+  const memRangesKept = memRanges.filter(([path]) => !forgottenOnDisk.has(path))
+  const memServedKept = memServed.filter(([path]) => !forgottenOnDisk.has(path))
+  const fileLineRanges = mergeLineRanges(diskRanges, memRangesKept)
   const diskRangeEvasion = (disk.compactedAt ?? 0) === compactedAt ? (disk.readRangeEvasion ?? []) : []
   const memRangeEvasion = (mem.compactedAt ?? 0) === compactedAt ? (mem.readRangeEvasion ?? []) : []
   // A file's range identity goes and comes with its ranges: the same epoch filter and cleared-file tombstones, this process's stamp over disk's, and none kept for a file left without ranges. Tasks merge by id: a row only on disk survives (another hook process added it), and a shared id keeps the copy with the larger `updated` stamp, ties going to mem. A removal travels as a `deleted` tombstone row, so only a snapshot or an explicit delete can take a row away.
@@ -752,7 +771,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const mergedTasks = taskById.size > 0 ? [...taskById.values()].slice(-MAX_STORED_TASKS) : undefined
   const rangedFiles = new Set(fileLineRanges.map(([path]) => path))
   const rawDiskIdentities = (disk.compactedAt ?? 0) === compactedAt ? (disk.fileLineRangeIdentities ?? []) : []
-  const memIdentities = (mem.compactedAt ?? 0) === compactedAt ? (mem.fileLineRangeIdentities ?? []) : []
+  const memIdentities = ((mem.compactedAt ?? 0) === compactedAt ? (mem.fileLineRangeIdentities ?? []) : []).filter(([path]) => !forgottenOnDisk.has(path))
   // Union, except a hint_once entry is one trigger per scope: this process's when it changed it, else disk's, so a superseded trigger is not resurrected from disk.
   const hintsByScope = new Map(disk.hintsShown.map((k) => [k.replace(HINT_ONCE_ENTRY, '$1'), k]))
   for (const k of mem.hintsShown) {
@@ -770,7 +789,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     fileLineRanges,
     readRangeEvasion: mergeReadRangeEvasion(diskRangeEvasion, memRangeEvasion),
     ...(fileLineRangeIdentities.length > 0 ? { fileLineRangeIdentities } : {}),
-    fileServedOutputs: mergeServedOutputs(diskServed, memServed),
+    fileServedOutputs: mergeServedOutputs(diskServed, memServedKept),
     ...(compactedAt > 0 ? { compactedAt } : {}),
     // Same epoch filter as the line ranges above: a CLI read recorded before the winning compaction is not in the model's context any more, so merging it back would resurrect the "you already ran this" note the compaction just cleared.
     cliReads: Array.from(new Set([...(rawDiskCliReads), ...(memCliReads)])),
