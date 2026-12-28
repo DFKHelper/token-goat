@@ -171,6 +171,65 @@ describe('cli_doctor_guidance', () => {
     })
   })
 
+  // FORMAT-DERIVED: the marker pairs are copied from the other hosts' installers (src/bridges/vscode_install.ts, visualstudio_install.ts, kimi_install.ts, aider_install.ts), each of which writes a full gate between them.
+  const otherHostBlocks: [string, string, string][] = [
+    ['VS Code', '<!-- token-goat-vscode-begin -->', '<!-- token-goat-vscode-end -->'],
+    ['Visual Studio', '<!-- token-goat-visualstudio-begin -->', '<!-- token-goat-visualstudio-end -->'],
+    ['Kimi', '<!-- token-goat-kimi-begin -->', '<!-- token-goat-kimi-end -->'],
+    ['Aider', '<!-- token-goat-aider-begin -->', '<!-- token-goat-aider-end -->'],
+  ]
+
+  describe('another host wrote the gate', () => {
+    it.each(otherHostBlocks)('%s block in a project instruction file is a gate: doctor says ok and --fix writes nothing', (_host, begin, end) => {
+      const rel = path.join('.github', 'copilot-instructions.md')
+      fs.mkdirSync(path.join(project, '.github'))
+      fs.writeFileSync(path.join(project, rel), `# Team rules\n\n${begin}\nGate body\n${end}\n`)
+      const before = listTree(project)
+      expect(checkInstructionGates(project).status).toBe('ok')
+      expect(repairInstructionGates(project)).toEqual({ repairs: [], errors: [] })
+      expect(listTree(project)).toEqual(before)
+    })
+
+    it.each(otherHostBlocks)('%s block in a user-level instruction file is an active global gate', (_host, begin, end) => {
+      const p = writeGlobal('.copilot/copilot-instructions.md', `${begin}\nGate body\n${end}\n`)
+      expect(findActiveGlobalGates()).toEqual([p])
+    })
+
+    it('a begin marker of another host without its end marker is still not a gate', () => {
+      fs.mkdirSync(path.join(project, '.github'))
+      fs.writeFileSync(path.join(project, '.github', 'copilot-instructions.md'), '<!-- token-goat-vscode-begin -->\nTruncated\n')
+      expect(checkInstructionGates(project).status).toBe('warn')
+    })
+
+    it('a file holding the other host block and the block doctor added loses the one doctor added, and nothing else changes', () => {
+      const file = path.join(project, '.github', 'copilot-instructions.md')
+      fs.mkdirSync(path.dirname(file))
+      fs.writeFileSync(file, '# Team rules\n\nKeep tests fast.\n')
+      expect(repairInstructionGates(project).repairs).toHaveLength(1)
+      expect(fs.readFileSync(file, 'utf8')).toContain(INSTRUCTION_GATE_BEGIN)
+      const withDoctorBlock = fs.readFileSync(file, 'utf8')
+      const vscodeBlock = '<!-- token-goat-vscode-begin -->\nVS Code gate body\n<!-- token-goat-vscode-end -->'
+      fs.writeFileSync(file, `${withDoctorBlock}\n${vscodeBlock}\n`)
+
+      const res = repairInstructionGates(project)
+
+      expect(res.errors).toEqual([])
+      expect(res.repairs).toHaveLength(1)
+      expect(res.repairs[0]).toContain('Removed')
+      expect(fs.readFileSync(file, 'utf8')).toBe(`# Team rules\n\nKeep tests fast.\n\n${vscodeBlock}\n`)
+      expect(listTree(project)).toEqual(['.github', '.github/copilot-instructions.md'])
+    })
+
+    it('a generic block that doctor did not write is left alone beside another host block', () => {
+      const file = path.join(project, '.github', 'copilot-instructions.md')
+      fs.mkdirSync(path.dirname(file))
+      const content = `${INSTRUCTION_GATE_BEGIN}\nHand edited gate\n${INSTRUCTION_GATE_END}\n\n<!-- token-goat-vscode-begin -->\nVS Code gate body\n<!-- token-goat-vscode-end -->\n`
+      fs.writeFileSync(file, content)
+      expect(repairInstructionGates(project)).toEqual({ repairs: [], errors: [] })
+      expect(fs.readFileSync(file, 'utf8')).toBe(content)
+    })
+  })
+
   describe('checkHarnessCacheEfficiency', () => {
     it('warns when only IDE harnesses are detected', () => {
       fs.mkdirSync(path.join(project, '.vscode'))

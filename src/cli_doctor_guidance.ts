@@ -4,17 +4,37 @@ import type { DoctorResult } from './doctor_result.js'
 import { recordCreatedBy } from './bridges/created_configs.js'
 import { buildGuidanceBlock } from './bridges/guidance_block.js'
 import { assertProjectScopeTarget, withInstallScope } from './bridges/project_scope_guard.js'
-import { upsertDelimitedBlock } from './util.js'
+import { stripDelimitedBlock, upsertDelimitedBlock } from './util.js'
 import { loadConfig } from './config.js'
 import { claudeMdPath, isInstalled } from './install.js'
 import { codexAgentsPath, isCodexInstalled } from './bridges/codex_install.js'
 import { copilotCliInstructionsPath, isCopilotCliInstalled } from './bridges/copilot_cli_install.js'
+import { SIBLING_GATE_MARKERS, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from './bridges/visualstudio_install.js'
+import { KIMI_GUIDANCE_BEGIN, KIMI_GUIDANCE_END } from './bridges/kimi_install.js'
+import { AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END } from './bridges/aider_install.js'
 
 export const INSTRUCTION_GATE_BEGIN = '<!-- token-goat-begin -->'
 export const INSTRUCTION_GATE_END = '<!-- token-goat-end -->'
 
 export const CODEX_GATE_BEGIN = '<!-- token-goat-codex-begin -->'
 export const CODEX_GATE_END = '<!-- token-goat-codex-end -->'
+
+/** Every begin and end pair an installer of ours writes a routing gate between, in any file: a gate by any host's block is the gate, so doctor neither reports it missing nor adds a second one beside it. A guard test requires each marker literal in src to be listed here. */
+const GATE_MARKER_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  [INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END],
+  [CODEX_GATE_BEGIN, CODEX_GATE_END],
+  ...SIBLING_GATE_MARKERS,
+  [VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END],
+  [KIMI_GUIDANCE_BEGIN, KIMI_GUIDANCE_END],
+  [AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END],
+]
+
+export const ALL_GATE_MARKERS: ReadonlyArray<readonly [string, string]> = GATE_MARKER_PAIRS.filter((pair, i) => GATE_MARKER_PAIRS.findIndex((q) => q[0] === pair[0]) === i)
+
+/** Whether `content` holds a complete block under any marker pair; a begin marker without its end is a truncated or hand-damaged block, not a gate. */
+function textHasGate(content: string, markers: readonly (readonly [string, string])[] = ALL_GATE_MARKERS): boolean {
+  return markers.some(([begin, end]) => content.includes(begin) && content.includes(end))
+}
 
 export interface InstructionGateCandidate {
   readonly filename: string
@@ -39,7 +59,7 @@ export function findInstructionGateCandidates(rootDir: string = process.cwd()): 
   if (claudeMdExists) {
     try {
       const content = fs.readFileSync(claudeMdPath, 'utf8')
-      claudeMdHasGate = content.includes(INSTRUCTION_GATE_BEGIN) && content.includes(INSTRUCTION_GATE_END)
+      claudeMdHasGate = textHasGate(content)
     } catch {
       // ignore
     }
@@ -63,7 +83,7 @@ export function findInstructionGateCandidates(rootDir: string = process.cwd()): 
   if (agentsMdExists) {
     try {
       const content = fs.readFileSync(agentsMdPath, 'utf8')
-      agentsMdHasGate = (content.includes(CODEX_GATE_BEGIN) && content.includes(CODEX_GATE_END)) || (content.includes(INSTRUCTION_GATE_BEGIN) && content.includes(INSTRUCTION_GATE_END))
+      agentsMdHasGate = textHasGate(content)
     } catch {
       // ignore
     }
@@ -87,7 +107,7 @@ export function findInstructionGateCandidates(rootDir: string = process.cwd()): 
   if (copilotInstructionsExists) {
     try {
       const content = fs.readFileSync(copilotInstructionsPath, 'utf8')
-      copilotInstructionsHasGate = content.includes(INSTRUCTION_GATE_BEGIN) && content.includes(INSTRUCTION_GATE_END)
+      copilotInstructionsHasGate = textHasGate(content)
     } catch {
       // ignore
     }
@@ -107,25 +127,20 @@ export function findInstructionGateCandidates(rootDir: string = process.cwd()): 
   return candidates
 }
 
-/** Whether `fullPath` holds a complete token-goat block under any of the given marker pairs. A begin marker without its end is a truncated or hand-damaged block, not a gate. */
-function fileHasGate(fullPath: string, markers: readonly (readonly [string, string])[]): boolean {
+/** Whether `fullPath` holds a complete token-goat block under any marker pair. */
+function fileHasGate(fullPath: string): boolean {
   let content: string
   try {
     content = fs.readFileSync(fullPath, 'utf8')
   } catch {
     return false
   }
-  return markers.some(([begin, end]) => content.includes(begin) && content.includes(end))
+  return textHasGate(content)
 }
 
 /** The user-level instruction files `token-goat install` writes its gate into, which each harness loads in every project: `~/.claude/CLAUDE.md` (or under CLAUDE_CONFIG_DIR), `~/.codex/AGENTS.md` (or under CODEX_HOME), and Copilot CLI's `~/.copilot/copilot-instructions.md` (or under COPILOT_HOME). Returns the ones that carry a complete gate. */
 export function findActiveGlobalGates(): string[] {
-  const globals: { fullPath: string; markers: readonly (readonly [string, string])[] }[] = [
-    { fullPath: claudeMdPath(), markers: [[INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END]] },
-    { fullPath: codexAgentsPath(), markers: [[CODEX_GATE_BEGIN, CODEX_GATE_END], [INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END]] },
-    { fullPath: copilotCliInstructionsPath(), markers: [[INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END]] },
-  ]
-  return globals.filter((g) => fileHasGate(g.fullPath, g.markers)).map((g) => g.fullPath)
+  return [claudeMdPath(), codexAgentsPath(), copilotCliInstructionsPath()].filter((p) => fileHasGate(p))
 }
 
 /** Check whether project instructions files contain the token-goat routing gate. */
@@ -176,19 +191,41 @@ function realPathOrSelf(p: string): string {
   }
 }
 
+/** The routing gate block `doctor --fix` writes for a candidate, byte for byte. */
+function doctorGateBlock(c: InstructionGateCandidate, gdrive: boolean): string {
+  return buildGuidanceBlock({ beginMarker: c.beginMarker, endMarker: c.endMarker, fallbackToolClause: c.fallbackToolClause, gdrive })
+}
+
+/** Strips the block `doctor --fix` wrote into a file that also holds another host's gate. Only a block identical to what doctor writes goes: a hand-edited one, or one an installer of ours wrote with different text, stays. Returns whether it removed one. */
+function removeOwnDuplicateGate(c: InstructionGateCandidate, gdrive: boolean, rootDir: string): boolean {
+  const content = fs.readFileSync(c.fullPath, 'utf8').replace(/\r\n/g, '\n')
+  const begin = content.indexOf(c.beginMarker)
+  if (begin < 0) return false
+  const endAt = content.indexOf(c.endMarker, begin)
+  if (endAt < 0 || content.slice(begin, endAt + c.endMarker.length) !== doctorGateBlock(c, gdrive).replace(/\r\n/g, '\n')) return false
+  if (!textHasGate(content, ALL_GATE_MARKERS.filter(([b]) => b !== c.beginMarker))) return false
+  assertProjectScopeTarget(c.fullPath, rootDir)
+  return stripDelimitedBlock(c.fullPath, c.beginMarker, c.endMarker)
+}
+
 function repairInstructionGatesScoped(rootDir: string): { repairs: string[]; errors: string[] } {
   const repairs: string[] = []
   const errors: string[] = []
   const candidates = findInstructionGateCandidates(rootDir)
+  const gdrive = loadConfig(rootDir).gdrive?.enabled ?? true
+  for (const c of candidates) {
+    try {
+      if (c.exists && removeOwnDuplicateGate(c, gdrive, rootDir)) repairs.push(`Removed the duplicate token-goat routing gate doctor added to ${c.relativePath}, which already carries another host's gate`)
+    } catch (e) {
+      errors.push(`Failed to remove the duplicate routing gate from ${c.relativePath}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
   if (candidates.some((c) => c.hasGate) || findActiveGlobalGates().length > 0) return { repairs, errors }
   const existingUngated = candidates.filter((c) => c.exists)
 
   const fallback = candidates[0]
   if (!fallback) return { repairs, errors }
   const targets = existingUngated.length > 0 ? existingUngated : [fallback]
-
-  const cfg = loadConfig(rootDir)
-  const gdrive = cfg.gdrive?.enabled ?? true
 
   const done = new Set<string>()
   for (const target of targets) {

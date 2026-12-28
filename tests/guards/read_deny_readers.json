@@ -185,9 +185,9 @@
     "reason": "count only: the file bytes are hashed and only the digest is shown"
   },
   "cli_doctor_guidance.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "own state: token-goat install, hook and host config files that doctor checks"
+    "reason": "own state: token-goat install, hook and host config files that doctor checks; the fifth read compares an instruction file's gate block with the text doctor wrote and prints none of it"
   },
   "cli_doctor_index.ts": {
     "reads": 5,
