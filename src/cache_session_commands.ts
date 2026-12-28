@@ -8,7 +8,7 @@ import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
 import { isInstalled } from './install.js'
 import { cleanupStaleDownloads } from './webfetch.js'
 import { buildResumePacket } from './resume.js'
-import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, loadSessionCache, getEffectiveAutoTriggerWindow } from './compact.js'
+import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
 import { buildManifest } from './manifest.js'
 import { loadSessionState } from './session_store.js'
 import { resolveSessionTranscript } from './session_read.js'
@@ -362,7 +362,7 @@ export function cmdCompactHint(opts: { sessionId?: string; trigger?: string; jso
   if (sessionId !== null) process.stdout.write(`Session: ${sessionId}\n`)
   process.stdout.write(`Manifest: ${manifestTokens} tokens, ${countNoun(events, 'event')}\n`)
   if (opts.trigger === 'auto') {
-    const limit = Math.round(getEffectiveAutoTriggerWindow())
+    const limit = Math.round(getEffectiveAutoTriggerWindow(transcriptPath !== null ? measurePromptTokens(transcriptPath) : null))
     const remaining = Math.max(0, Math.round(limit - pressure.fillFraction * limit))
     process.stdout.write(`Auto-compact at ${limit.toLocaleString()} tokens; ~${remaining.toLocaleString()} remaining\n`)
   }

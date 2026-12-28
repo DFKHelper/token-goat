@@ -15,6 +15,8 @@ import { readTranscriptTail } from './resident_context.js'
 // --------------------------------------------------------------------------- Constants ---------------------------------------------------------------------------
 
 export const CONTEXT_AUTOCOMPACT_TOKENS = 660_000
+const CLAUDE_CODE_LARGE_WINDOW_TOKENS = 1_000_000
+const CLAUDE_CODE_COMPACT_HEADROOM_TOKENS = 35_000
 export const CATALOG_TOKENS = 10_800
 export const CONTEXT_TIER_WARM = 0.5
 export const CONTEXT_TIER_HOT = 0.7
@@ -184,7 +186,20 @@ export function measurePromptTokens(transcriptPath: string): number | null {
 
 /** Return the estimated context fill fraction and pressure tier. */
 // Effective auto-compact window, scaled by the harness-tuned (or user-overridden) multiplier: different harnesses reach their own real auto-compact point at very different token counts, so CONTEXT_AUTOCOMPACT_TOKENS (Claude Code's own figure) needs scaling before it means anything for other harnesses.
-export function getEffectiveAutoTriggerWindow(): number {
+export function getEffectiveAutoTriggerWindow(measuredPromptTokens?: number | null): number {
+  const ca = loadConfig().compact_assist
+  const isConfigDefault = !isAutoTriggerMultiplierExplicit()
+  // Claude Code compacts about 35,000 tokens before its window is full: 375 real automatic compactions came at 162,392 to 223,041 (median 165,317), never near the 1,320,000 the multiplier gives. A measured prompt above the configured window means the 1,000,000-token window is in use. Only a measured prompt moves the window; without one the old figure stands.
+  const harness = ca.harness === 'auto' ? detectHarness() : ca.harness
+  if (harness === 'claudecode' && isConfigDefault && measuredPromptTokens !== undefined && measuredPromptTokens !== null) {
+    const configured = loadConfig().context.model_window_tokens
+    return (measuredPromptTokens > configured ? CLAUDE_CODE_LARGE_WINDOW_TOKENS : configured) - CLAUDE_CODE_COMPACT_HEADROOM_TOKENS
+  }
+  return getLegacyAutoTriggerWindow()
+}
+
+/** The 660,000 base scaled by the harness multiplier: the window before pressure was judged against the real one. The manifest budget still caps against it, so a Claude Code manifest keeps the size it had. */
+export function getLegacyAutoTriggerWindow(): number {
   const ca = loadConfig().compact_assist
   const isConfigDefault = !isAutoTriggerMultiplierExplicit()
   const multiplier = getAutoTriggerMultiplier(
@@ -195,16 +210,14 @@ export function getEffectiveAutoTriggerWindow(): number {
   return CONTEXT_AUTOCOMPACT_TOKENS * multiplier
 }
 
-export function getContextPressure(cache?: SessionCacheObject, transcriptPath?: string): ContextPressure {
+export function getContextPressure(cache?: SessionCacheObject, transcriptPath?: string, opts?: { legacyWindow?: boolean }): ContextPressure {
   try {
-    const window = getEffectiveAutoTriggerWindow()
+    const measuredForWindow = transcriptPath ? measurePromptTokens(transcriptPath) : null
+    const window = opts?.legacyWindow === true ? getLegacyAutoTriggerWindow() : getEffectiveAutoTriggerWindow(measuredForWindow)
     // A real measurement from the harness's own transcript IS the total: it already reflects every compaction and every loaded skill/catalog, so nothing is added or subtracted on top of it. Only fall back to the fabricated estimate below when no measurement is available at all (no transcript path given, file unreadable, no usage record in the tail window) -- that keeps non-Claude-Code harnesses and cache-only unit tests working.
-    if (transcriptPath) {
-      const measured = measurePromptTokens(transcriptPath)
-      if (measured !== null) {
-        const fill = measured / window
-        return { fillFraction: fill, tier: tierForFraction(fill) }
-      }
+    if (measuredForWindow !== null) {
+      const fill = measuredForWindow / window
+      return { fillFraction: fill, tier: tierForFraction(fill) }
     }
     if (!cache) {
       return { fillFraction: 0.0, tier: 'cool' }

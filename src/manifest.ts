@@ -217,7 +217,8 @@ function adaptiveCharBonus(sessionId: string | undefined, cwd: string | undefine
   if (!cwd) return { chars: 0, gitUnread: false }
   const cache = loadSessionCache(sessionId ?? '') ?? {}
   const ageSecs = cache.created_ts !== undefined ? Math.max(0, Date.now() / 1000 - cache.created_ts) : 0
-  const contextPressure = getContextPressure(cache, transcriptPath)
+  // The legacy window keeps the budget cap where it was on Claude Code: judging against the real window would reach hot and critical there and shrink the manifest.
+  const contextPressure = getContextPressure(cache, transcriptPath, { legacyWindow: true })
   const { pendingDiff, uncommitted } = gitDirtySignals(cwd)
   const gitUnread = pendingDiff === 'timed-out' || uncommitted === 'timed-out'
   const hasPendingDiff = pendingDiff === 'dirty'
