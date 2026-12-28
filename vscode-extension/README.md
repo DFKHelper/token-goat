@@ -34,7 +34,7 @@ In Copilot Chat, type `@token-goat` and pick one, or open the Command Palette
   what's inside without extracting it.
 - **Find Recurring Issues Across This Folder** — right-click a folder of
   exported tickets; the extension bundles up to 20 text files into one
-  compressed "what keeps coming up?" question.
+  compressed "what keeps coming up?" question and says how many more it left out.
 - **Turn This Resolved Ticket into a KB Article** (`/kb`) — one click turns a
   resolved thread into a problem/cause/fix draft.
 - **Make My Text Friendlier / Shorter / More Formal** (`/friendlier`,
@@ -59,7 +59,9 @@ Right-click inside a code editor, use the icon in the editor title bar, or
   the cursor (configurable via `token-goat.contextLines`).
 - **Send Symbol at Cursor** (`/symbol`) — the full function/class under the
   cursor, resolved through the token-goat index.
-- **Send Whole File** (`/file`) and **Send Git Diff** (`/diff`).
+- **Send Whole File** (`/file`) and **Send Git Diff** (`/diff`); the diff is of
+  the workspace folder that holds the file on screen, or of the first folder
+  when no file is open.
 
 ## Requirements
 

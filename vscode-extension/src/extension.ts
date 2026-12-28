@@ -658,18 +658,16 @@ function extractLogSignal(text: string): string {
 export async function compressErrorsPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   const active = vscode.window.activeTextEditor?.document
-  const file = target?.fsPath ?? active?.uri.fsPath
-  if (!file) throw new Error('Open a log file, or right-click one in the Explorer.')
-  // A log open with unsaved edits is sent as it stands on screen, as Send File does.
+  // The document on screen is sent as it stands, as Send File does: an untitled tab and a comparison view have no file on disk that matches them. A named file is sent from its open editor only when that holds unsaved edits.
   const open = target
     ? [active, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && d.isDirty && sameUri(d.uri, target))
-    : active?.isDirty && !active.isUntitled
-      ? active
-      : undefined
-  const text = open ? open.getText() : await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
+    : active
+  const file = target?.fsPath ?? (open && !open.isUntitled ? open.uri.fsPath : undefined)
+  if (!file && !open) throw new Error('Open a log file, or right-click one in the Explorer.')
+  const text = open ? open.getText() : await readBoundedText(file as string, MAX_TEXT_FILE_BYTES, signal)
   const extracted = extractLogSignal(text)
   const payload = await compressText(extracted, '.log', signal, file)
-  return `Errors and warnings from ${path.basename(file)} (${text.length} → ${extracted.length} characters before compression):\n${payload}`
+  return `Errors and warnings from ${file ? path.basename(file) : 'untitled document'} (${text.length} → ${extracted.length} characters before compression):\n${payload}`
 }
 
 export async function zipListPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
@@ -701,9 +699,10 @@ const BATCH_LIMIT = 20
 
 export async function analyzeFolderPayload(target?: vscode.Uri): Promise<string> {
   if (!target) throw new Error('Right-click a folder in the Explorer first.')
-  const names = (await fs.readdir(target.fsPath, { withFileTypes: true }))
+  const batchable = (await fs.readdir(target.fsPath, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && BATCHABLE.test(entry.name))
-    .slice(0, BATCH_LIMIT)
+  const names = batchable.slice(0, BATCH_LIMIT)
+  const pastLimit = batchable.length - names.length
   if (names.length === 0) throw new Error('That folder has no readable text files (.txt, .log, .csv, .md, …).')
   const parts: string[] = []
   const leftOut: string[] = []
@@ -722,7 +721,8 @@ export async function analyzeFolderPayload(target?: vscode.Uri): Promise<string>
       leftOut.push(`${entry.name} (${error.size} bytes; at most ${MAX_SEND_BYTES} bytes are sent in all)`)
     }
   }
-  const notice = leftOut.length > 0 ? `\nLeft out because of their size: ${leftOut.join(', ')}.` : ''
+  const batchNotice = pastLimit > 0 ? `\n${pastLimit} more text ${pastLimit === 1 ? 'file was' : 'files were'} not sent, because at most ${BATCH_LIMIT} files are sent at once.` : ''
+  const notice = (leftOut.length > 0 ? `\nLeft out because of their size: ${leftOut.join(', ')}.` : '') + batchNotice
   if (leftOut.length > 0) void vscode.window.showWarningMessage(`token-goat left out ${leftOut.length} file(s) that are too large to send: ${leftOut.join(', ')}.`)
   if (parts.length === 0) throw new Error(`Every text file in that folder is too large to send.${notice}`)
   const payload = await compressText(parts.join('\n\n'), '.txt')
@@ -743,11 +743,13 @@ const CANNED_PROMPTS: Record<string, string> = {
   formal: `Rewrite my text below in a formal, professional tone. Keep it clear — formal does not mean long sentences or big words.`,
 }
 
-async function cannedPromptPayload(kind: keyof typeof CANNED_PROMPTS, signal?: AbortSignal): Promise<string> {
+export async function cannedPromptPayload(kind: keyof typeof CANNED_PROMPTS, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   const editor = vscode.window.activeTextEditor
   const selection = editor && !editor.selection.isEmpty ? editor.document.getText(editor.selection) : ''
-  const clipboard = selection ? '' : await vscode.env.clipboard.readText()
+  const clipboardText = selection ? '' : await vscode.env.clipboard.readText()
+  // Blank clipboard text counts as none, so the open file is used.
+  const clipboard = clipboardText.trim() ? clipboardText : ''
   throwIfCancelled(signal)
   const fileText = selection || clipboard ? '' : editor && !editor.document.isUntitled ? editor.document.getText() : ''
   const text = selection || clipboard || fileText
@@ -757,10 +759,12 @@ async function cannedPromptPayload(kind: keyof typeof CANNED_PROMPTS, signal?: A
   return `${CANNED_PROMPTS[kind]}\nCompressed source (${source}):\n${payload}`
 }
 
-async function compressDiffPayload(signal?: AbortSignal): Promise<string> {
+export async function compressDiffPayload(signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   requireTrustedWorkspace('Sending a git diff')
-  const workspace = vscode.workspace.workspaceFolders?.[0]
+  // The folder of the file on screen, so a second root folder is diffed when its file is open; the first folder when no editor is open or its file is in none.
+  const editorUri = vscode.window.activeTextEditor?.document.uri
+  const workspace = (editorUri ? vscode.workspace.getWorkspaceFolder(editorUri) : undefined) ?? vscode.workspace.workspaceFolders?.[0]
   if (!workspace) throw new Error('Open a workspace folder to send its git diff.')
   const diff = await runGitDiffCancellable(workspace.uri.fsPath, signal)
   throwIfCancelled(signal)
