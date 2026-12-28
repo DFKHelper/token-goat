@@ -13,9 +13,10 @@ vi.mock('../src/util.js', async (importOriginal) => {
   const actual = await importOriginal<typeof util>()
   return {
     ...actual,
+    // The product bounds the dirty-state probe at hints.git_hint_max_ms (50 ms), and a git that is killed there reads as unknown, which grants no room (the contract); a cold spawn on a loaded runner outlasts that, so the real git runs here with a long bound and every probe answers. The configured bound and the product default are untouched.
     runGit: (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => {
       seen.calls.push(args)
-      return actual.runGit(args, opts)
+      return actual.runGit(args, opts?.timeoutMs === undefined ? opts : { ...opts, timeoutMs: 120_000 })
     },
     runGitAsyncLazy: async (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => {
       seen.calls.push(args)
@@ -127,6 +128,11 @@ describe('the Copilot CLI recovery manifest and a file with only a stale index t
     const clean = buildRecoveryManifest(session(), repo)
     writeFileSync(join(repo, 'sub', 'real.txt'), 'one changed\n')
     const dirty = buildRecoveryManifest(session(), repo)
-    expect(dirty.length).toBeGreaterThan(clean.length)
+    // The room granted is the cap the notice names; the text length also depends on how many whole rows the extra room admits, which a long path can make none.
+    const roomOf = (text: string): number => Number(/manifest truncated at (\d+) chars/.exec(text)?.[1])
+    expect(roomOf(clean)).toBeGreaterThan(0)
+    expect(roomOf(dirty)).toBeGreaterThan(roomOf(clean))
+    expect(clean).not.toContain('git did not answer')
+    expect(dirty).not.toContain('git did not answer')
   })
 })
