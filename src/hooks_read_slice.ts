@@ -429,7 +429,7 @@ export function buildLineDiff(oldContent: string, newContent: string, label: str
 
 export type SnapshotDiffResult =
   | { readonly kind: 'unchanged'; readonly currentContent: string }
-  | { readonly kind: 'diff'; readonly diff: string; readonly savedBytes: number; readonly currentContent: string }
+  | { readonly kind: 'diff'; readonly diff: string; readonly savedBytes: number; readonly currentContent: string; readonly currentBytes: Buffer }
   | { readonly kind: 'none' }
 
 /** Whether a hook must leave `target` alone: the host denies its Read; a failed check counts as denied. */
@@ -446,7 +446,8 @@ export function loadSnapshotDiff(sessionId: string, normalized: string, basename
     const onDisk = hostPathOfIndexKey(normalized)
     const sz = statSize(onDisk)
     if (sz === null || sz > 256 * 1024) return { kind: 'none' }
-    const currentContent = decodeSource(fs.readFileSync(onDisk))
+    const currentBytes = fs.readFileSync(onDisk)
+    const currentContent = decodeSource(currentBytes)
     // The marker is appended as plain bytes after the cut, so it is looked for in the bytes, before any decoding.
     if (oldSnap.includes(Buffer.from('\n<snapshot truncated at '))) return { kind: 'none' }
     const oldContent = decodeSource(oldSnap)
@@ -457,7 +458,7 @@ export function loadSnapshotDiff(sessionId: string, normalized: string, basename
     // A line the file gained since its snapshot may hold a secret the snapshot never did, and this diff is served to the model.
     const diff = redactSecrets(rawDiff).text
     const savedBytes = Math.max(0, currentContent.length - diff.length)
-    return { kind: 'diff', diff, savedBytes, currentContent }
+    return { kind: 'diff', diff, savedBytes, currentContent, currentBytes }
   } catch {
     return { kind: 'none' }
   }

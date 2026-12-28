@@ -26,6 +26,7 @@ import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, 
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
 import { contextOutput, passOutput, denyOutput } from './hooks_common.js'
+import { store as snapshotStore } from './snapshots.js'
 import { escalateRepeatedFileTypeDeny, fileTypeHost, readFilePrefix, readOverridesFileTypeDeny, readOverridesLargeFileDeny } from './hooks_read_override.js'
 import {
   readRequestedSliceWindow,
@@ -1235,6 +1236,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
                 if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
                 recordActualRead(event, normalized)
                 recordStat('session_hint', 0, 0)
+                snapshotStore(sessionStateKey(event), normalized, snapDiff.currentBytes)
                 return readDedupDeny(diffBody)
               }
             }
@@ -1425,6 +1427,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
         recordActualRead(event, normalized)
         recordStat('diff_hint', diffCredit, savedTokensFromBytes(diffCredit))
+        // The diff the model is about to hold describes the file as it is now: the next Read compares with this version, not the first one, or a switch back to it reads as unchanged.
+        snapshotStore(sessionId, normalized, snapDiff.currentBytes)
         return readDedupDeny(diffBody)
       }
       // Diff is not a good savings — fall through to generic deny block below
