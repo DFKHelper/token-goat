@@ -18,15 +18,17 @@ import { UNTRUSTED_HTML_TAG } from './injection_scan.js'
 import { formatJsonOutline, noMatchMessage, outlineJson, parseJsonPath, queryJson } from './json_query.js'
 import { LargeInteger, largeIntegerFor, parseJsonOrJsonc, writtenNumberFor } from './jsonc_text.js'
 import {
-  extractOperations,
   findOperation,
   formatOperationDetail,
   formatOpenApiOutline,
+  listOperations,
+  openOperation,
   operationLabel,
   parseOpenApiSpec,
+  type OpenApiOperationRow,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { fenceResultCell, guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
+import { capListField, fenceResultCell, guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -1175,7 +1177,12 @@ export interface OpenApiOutlineCliOptions {
   json?: boolean
 }
 
-function loadOpenApiOperations(file: string): ReturnType<typeof extractOperations> | null {
+interface LoadedOpenApi {
+  spec: unknown
+  rows: OpenApiOperationRow[]
+}
+
+function loadOpenApiOperations(file: string): LoadedOpenApi | null {
   const text = readFileText(file)
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(file)))
@@ -1190,15 +1197,21 @@ function loadOpenApiOperations(file: string): ReturnType<typeof extractOperation
     return null
   }
 
-  return extractOperations(spec)
+  return { spec, rows: listOperations(spec) }
 }
 
 export function runOpenApiOutline(opts: OpenApiOutlineCliOptions): number {
-  const operations = loadOpenApiOperations(opts.file)
-  if (operations === null) return 1
+  const loaded = loadOpenApiOperations(opts.file)
+  if (loaded === null) return 1
+  const operations = loaded.rows
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = redactReadJson(operations, 0)
+    // A bare array has no room to say it was cut, so a cut listing becomes the {items, truncated, totalCount} envelope every other capped --json listing uses; an uncut one stays the array it always was. The cap is measured on the text as printed, envelope included.
+    const jsonText = capListField({ items: operations }, 'items', (o) => redactReadJson(o.truncated === true ? o : o.items, 0))
+    if (jsonText.startsWith('{')) {
+      const cut = JSON.parse(jsonText) as { items: unknown[]; totalCount: number }
+      emitErr(`token-goat: openapi-outline --json shows ${cut.items.length} of ${cut.totalCount} operations, the most that fit overflow_guard.max_tokens; open one with openapi-op ${displaySafeText(quotedArg(opts.file))} "METHOD /path".`)
+    }
     emit(jsonText)
     recordReadStat('openapi_outline', fullSourceBytes, jsonText, opts.file)
   } else {
@@ -1216,9 +1229,11 @@ export interface OpenApiOpCliOptions {
 }
 
 export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
-  const operations = loadOpenApiOperations(opts.file)
-  if (operations === null) return 1
-  const match = findOperation(operations, opts.operation)
+  const loaded = loadOpenApiOperations(opts.file)
+  if (loaded === null) return 1
+  const operations = loaded.rows
+  const row = findOperation(operations, opts.operation)
+  const match = row === undefined ? undefined : openOperation(loaded.spec, row)
 
   if (match === undefined) {
     const messages = [`Operation ${echoedValue(opts.operation)} not found in ${echoedValue(opts.file)}`]
