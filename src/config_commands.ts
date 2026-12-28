@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
-import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection } from './config.js'
+import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, readConfigText, configKeyForm, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection } from './config.js'
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtractiveCompact, writeCompact } from './doc_compact.js'
@@ -96,6 +96,11 @@ function mutatePersistedConfig<T>(
     // loadPersistedConfig() falls back to defaults on a parse failure exactly like it does for a missing file, so a save here would replace a corrupt-but-possibly-hand-edited config.toml with defaults plus this one change. Copy the original aside first, and refuse outright when the command asked for that.
     const parseErr = getLastConfigParseError()
     if (parseErr !== null) {
+      // A file that could not be read is unknown, not corrupt: nothing is copied aside or rewritten from defaults.
+      const readError = readConfigText(configPath()).readError
+      if (readError !== null) {
+        throw new CliError(`${displaySafeText(opts.label)}: config.toml (${displaySafeText(configPath())}) could not be read (${displaySafeText(readError)}), so the original could not be copied aside and was not rewritten. Nothing was changed. Close whatever holds it, then run this again.`)
+      }
       const suffix = backupUnparsedConfig()
       const where = suffix === null ? 'the original could not be copied aside' : `the original is backed up next to it as config.toml${suffix}`
       // With no copy to fall back on, a save would destroy the only record of the user's settings.
@@ -126,7 +131,9 @@ function mutatePersistedConfig<T>(
 function saveConfigSafe(cfg: Parameters<typeof saveConfig>[0], explicitKeys: readonly string[] = []): void {
   ensureDirSync(path.dirname(configPath()))
   warnIfSaveDropsComments()
-  saveConfig(cfg, explicitKeys)
+  for (const key of saveConfig(cfg, explicitKeys)) {
+    emitErr(`config.toml: warning: ${displaySafeText(key)} in config.toml is not ${displaySafeText(configKeyForm(key))}, so the loader ignores it; it was kept as written`)
+  }
 }
 
 /** Approximate: a `#` after whitespace also matches inside a quoted value, so this can warn on a file that has no comment. */
