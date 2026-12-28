@@ -8,7 +8,7 @@ import * as path from 'node:path'
 import { parse, stringify } from 'smol-toml'
 
 import {
-  recordCreatedBy, removeCreatedBackups, removeCreatedTree, undoCreatedOnFailure,
+  recordCreatedBy, removeCreatedBackupsKeepingComments, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
 import { codexHomeDir, codexConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
@@ -188,6 +188,17 @@ const MANAGED_BEGIN = '# >>> token-goat codex hooks (managed block; token-goat u
 const MANAGED_BEGIN_NO_EOL = '# >>> token-goat codex hooks (managed block; token-goat uninstall removes it; file had no final newline) >>>'
 const MANAGED_END = '# <<< token-goat codex hooks <<<'
 
+/** The offset of the first line in `text` between `from` and `to` that opens a table (`[a]` or `[[a]]`) whose name is not `hooks` or under it, or undefined when every table there is token-goat's. */
+function firstForeignTableOffset(text: string, from: number, to: number): number | undefined {
+  const header = /^[ \t]*\[\[?([^\]\r\n]*)\]\]?/gm
+  header.lastIndex = from
+  for (let m = header.exec(text); m !== null && m.index < to; m = header.exec(text)) {
+    if (m.index < from) continue
+    if (!/^hooks(?:\s*\.|$)/.test(m[1]!.trim())) return m.index
+  }
+  return undefined
+}
+
 /** `text` without the managed block and the separator newlines install put before it, or undefined when it holds no well-formed block. */
 function removeManagedBlock(text: string): string | undefined {
   for (const begin of [MANAGED_BEGIN_NO_EOL, MANAGED_BEGIN]) {
@@ -202,6 +213,9 @@ function removeManagedBlock(text: string): string | undefined {
       if (text[cut - 1] !== '\n') return undefined
       cut -= text[cut - 2] === '\r' ? 2 : 1
     }
+    // Codex writes its own tables (`[projects."..."]`) before our end marker, so the cut stops at the first table that is not under `hooks`, and what follows it up to the marker stays.
+    const foreign = firstForeignTableOffset(text, start, endMark)
+    if (foreign !== undefined) return text.slice(0, cut) + text.slice(foreign, endMark) + text.slice(end)
     return text.slice(0, cut) + text.slice(end)
   }
   return undefined
@@ -612,8 +626,8 @@ export function uninstallCodex(): boolean {
   }
   removeHookShimPointer([scriptPath, codexLegacyHookScriptPath()])
 
-  // The timestamped backups of this config are token-goat's own litter, so they leave with it.
-  if (!keepBackups) removeCreatedBackups(configPath)
+  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless the oldest holds a comment the file lacks, whichever run lost it.
+  removeCreatedBackupsKeepingComments(configPath, ['#'], keepBackups)
   removeCreatedTree(codexArtifactPaths())
 
   return removedAny

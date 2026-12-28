@@ -55,7 +55,7 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/created_configs.ts": {
-    "reads": 6,
+    "reads": 8,
     "accessors": 0,
     "reason": "own state: the created-configs ledger under the token-goat data directory, host and editor config files the installer or doctor edits, never project files"
   },

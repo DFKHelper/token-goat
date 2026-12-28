@@ -9,6 +9,7 @@ import { parse, stringify } from 'smol-toml'
 import {
   recordCreatedBy,
   removeCreatedBackups,
+  removeCreatedBackupsKeepingComments,
   removeCreatedTree,
   reportRemovalFailure,
   undoCreatedOnFailure,
@@ -366,8 +367,8 @@ export function uninstallKimi(): boolean {
   }
   removeHookShimPointer([kimiHookScriptPath(), kimiLegacyHookScriptPath()])
 
-  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless they hold the user's comments.
-  if (!keepConfigBackups) removeCreatedBackups(configPath)
+  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless the oldest holds a comment the file lacks, whichever run lost it.
+  removeCreatedBackupsKeepingComments(configPath, ['#'], keepConfigBackups)
   removeCreatedTree(kimiArtifactPaths())
 
   return removed

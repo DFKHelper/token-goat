@@ -34,6 +34,7 @@ import {
   recordCreatedConfig,
   recordHookConfig,
   removeCreatedBackups,
+  removeCreatedBackupsKeepingComments,
   removeCreatedIfEmpty,
   removeCreatedTree,
   takeHookConfig,
@@ -624,7 +625,7 @@ export function finishHookUninstall(p: string, settings: { hooks?: Record<string
     if (settings.hooks !== undefined && Object.keys(settings.hooks).length === 0) delete settings.hooks
     write(p, settings)
   }
-  removeCreatedBackups(p)
+  removeCreatedBackupsKeepingComments(p, ['//'])
   return removed
 }
 
