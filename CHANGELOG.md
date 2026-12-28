@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `kubectl logs` output now folds a multi-line JSON object only when its braces close and it parses (a brace inside a JSON string no longer counts), and does so before repeated lines are removed, so the error lines after an object are kept; an object cut off at the end of the log, or a log line that only starts with a brace, is still printed as it is.
 - `pack` now fails with `no files matched` when none of the paths it was given exists, as it already did for a glob with no match, and leaves the output file as it was; a missing path beside one that exists is still skipped with a warning on stderr.
 - `symbol`, `read`, `section`, `skeleton` and `outline` with `--json` now print the note about extra file arguments on stderr, so the JSON on stdout still parses; `exports`, `imports`, `brief`, `section --list` and `refs` still print their note on stdout.
 - `tokens --tree --top N` now totals each directory over every matched file, not only the rows shown, and ends with a line saying how many files are not shown.
