@@ -127,12 +127,21 @@ describe('pi through the real hooks', () => {
     await handlers['session_start']!({}, ctx)
     return { call: async (n, e) => handlers[n]!(e, ctx) }
   }
-  const bash = { toolName: 'bash', input: { command: DOWNLOAD } }
+  // A fresh call object each time: the bridge rewrites input in place, and the model re-issues the original command, not the rewrite.
+  const bash = (): { toolName: string; input: { command: string } } => ({ toolName: 'bash', input: { command: DOWNLOAD } })
   it('a failed download is not booked, so the same download goes through', async () => {
     const { call } = await piSession()
-    expect(blocked(await call('tool_call', bash))).toBe(false)
-    await call('tool_result', { ...bash, isError: true, content: [{ type: 'text', text: 'curl: (22) The requested URL returned error: 404\n\nCommand exited with code 22' }] })
-    expect(blocked(await call('tool_call', bash))).toBe(false)
+    const first = bash()
+    expect(blocked(await call('tool_call', first))).toBe(false)
+    await call('tool_result', { ...first, isError: true, content: [{ type: 'text', text: 'curl: (22) The requested URL returned error: 404\n\nCommand exited with code 22' }] })
+    expect(blocked(await call('tool_call', bash()))).toBe(false)
+  })
+  it('a good download is booked, so the same download again is denied', async () => {
+    const { call } = await piSession()
+    const first = bash()
+    await call('tool_call', first)
+    await call('tool_result', { ...first, isError: false, content: [{ type: 'text', text: '' }] })
+    expect(blocked(await call('tool_call', bash()))).toBe(true)
   })
   it('a failed read is not booked, so the same read goes through; a good read is, and is answered', async () => {
     const failed = await piSession()
@@ -153,12 +162,20 @@ describe('openclaw through the real hooks', () => {
     const ctx = { sessionId: uniq(), cwd: project, workspaceDir: project }
     return { call: async (n, e) => handlers[n]!(e, ctx) }
   }
-  const exec = { toolName: 'exec', params: { command: DOWNLOAD } }
+  const exec = (): { toolName: string; params: { command: string } } => ({ toolName: 'exec', params: { command: DOWNLOAD } })
   it('a failed download is not booked, so the same download goes through', async () => {
     const { call } = await ocSession()
-    expect(blocked(await call('before_tool_call', exec))).toBe(false)
-    await call('after_tool_call', { ...exec, result: { details: { exitCode: 22 } } })
-    expect(blocked(await call('before_tool_call', exec))).toBe(false)
+    const first = exec()
+    expect(blocked(await call('before_tool_call', first))).toBe(false)
+    await call('after_tool_call', { ...first, result: { details: { exitCode: 22 } } })
+    expect(blocked(await call('before_tool_call', exec()))).toBe(false)
+  })
+  it('a good download is booked, so the same download again is denied', async () => {
+    const { call } = await ocSession()
+    const first = exec()
+    await call('before_tool_call', first)
+    await call('after_tool_call', { ...first, result: { details: { exitCode: 0 } } })
+    expect(blocked(await call('before_tool_call', exec()))).toBe(true)
   })
   it('a failed read is not booked, so the same read goes through', async () => {
     const { call } = await ocSession()
