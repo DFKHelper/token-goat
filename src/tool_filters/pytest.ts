@@ -46,11 +46,11 @@ const COV_ROW_RE = /^\S.*\s+\d+\s+\d+\s+\d+%?\s*$/
 const DEFAULT_SLOW_KEPT = 5
 const MAX_SLOW_KEPT = 25
 
-// The row count the command asked for (`--durations=N` or `--durations N`), at most MAX_SLOW_KEPT; 0 means all rows; no number keeps DEFAULT_SLOW_KEPT.
 function leadingSpaces(line: string): number {
   return line.length - line.trimStart().length
 }
 
+// The row count the command asked for (`--durations=N` or `--durations N`), at most MAX_SLOW_KEPT; 0 means all rows; no number keeps DEFAULT_SLOW_KEPT.
 function slowRowCap(argv: string[]): number {
   for (let i = 0; i < argv.length; i++) {
     const m = /^--durations(?:=(\d+))?$/.exec(argv[i] ?? '')

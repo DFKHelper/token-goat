@@ -9,7 +9,7 @@ import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
 import { type HookOutput } from './types.js'
 import { sweepStaleRepairScripts } from './bash_backslash_repair.js'
 import { mayBeVerificationCommand } from './hooks_verification.js'
-import { clearWholeReadFolded, cliReadFileStamp, markWholeReadFolded,getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
+import { clearWholeReadFolded, cliReadFileStamp, markWholeReadFolded,getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, getSessionBashOutputs, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
 import { recordImageProbe } from './session_store.js'
 import { resolveIndexPath, toDisplayPath, displaySafePath, displaySafeText, dirAtIndexKey, hostPathOfIndexKey, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { decodeSource } from './encoding.js'
@@ -1072,11 +1072,13 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const priorEntry = getBashOutput(priorId)
     const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
     if (id === null) return passOutput()
+    // The store is shared by every session, so a prior entry is only a run THIS session saw when it recorded that id itself; token-goat's own commands never get a rerun note.
+    const seenHere = priorEntry !== null && getSessionBashOutputs().some(([, seen]) => seen === priorEntry.id)
     recordBashOutput(simpleHash, id, Buffer.byteLength(output, 'utf-8'))
-    if (priorEntry !== null) {
+    if (priorEntry !== null && seenHere && !isTokenGoatOwnCommand(cmd)) {
       // Item G: a store call just overwrote an already-present cached entry under this exact key -- record it so hooks_compact.ts's SAFE_TO_DISCARD manifest section can name the now-superseded prior run as provably safe to drop from context.
       recordBashRerun(simpleHash)
-      const delta = summarizeOutputDelta(priorEntry.output, output)
+      const delta = summarizeOutputDelta(priorEntry.output, redactSecrets(output).text)
       if (delta !== null) {
         recordStat('session_hint', 0, 0)
         let deltaPointer = delta + ' — full output: token-goat bash-output ' + id + ' --full'
