@@ -233,7 +233,7 @@ describe('the pre-dispatch call graph is real', () => {
       what: 'pre-dispatch functions that touch fs or net',
       items: touching.map((v) => v.key),
       floor: 23, // measured the same way: 26 live, 24 before withFileLock's staleness check and steal moved into their own functions, 16 before call_streak.ts added its sidecar read and write and the loadConfig path's three
-      ceiling: 38, // 35 -> 38: worker_lifecycle.ts::writeWorkerErrorLine, logSize and rotateWorkerErrorLog, reached from session_store.ts's redaction-failure log and exempted in the table above. 33 -> 35: db.ts::linkedWorktreeRaiseRefusal and db.ts::runningPackageRoot, both touch fs and are exempted in the table above. 29 -> 33: measured with src/db_write_marks.ts, whose placeMark, removeMark, readMark, liveWriteMarks and appendCapped touch fs and are exempted in the table above (28 live before them)
+      ceiling: 39, // 38 -> 39: vscode_duplicate.ts::userScopeCopyIsRedundant now reads the project hooks file itself (bounded, after the vscodePathAllowed gate) to see that it still names the shim. 35 -> 38: worker_lifecycle.ts::writeWorkerErrorLine, logSize and rotateWorkerErrorLog, reached from session_store.ts's redaction-failure log and exempted in the table above. 33 -> 35: db.ts::linkedWorktreeRaiseRefusal and db.ts::runningPackageRoot, both touch fs and are exempted in the table above. 29 -> 33: measured with src/db_write_marks.ts, whose placeMark, removeMark, readMark, liveWriteMarks and appendCapped touch fs and are exempted in the table above (28 live before them)
       mustInclude: ['vscode_duplicate.ts::alreadyClaimed', 'bridges/copilot_hooks_owners.ts::readCopilotHooksOwners', 'constants.ts::ensureDataDirPrivate'],
     })
   })

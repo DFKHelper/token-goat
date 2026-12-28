@@ -368,6 +368,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- In VS Code and Copilot CLI the user-scope hooks no longer stand down for a project hooks file that was deleted or no longer holds the token-goat hook, which left the workspace with no hook at all; they still stand down while the project file is there and holds the hook, so only one copy answers.
 - When a read or command output repeats lines already served, the notice now names the exact lines of the earlier output (`bash-output <id> --lines A-B`) instead of sending the model to the whole output, and a repeated line-range read whose lines mostly arrived is no longer refused after they were delivered.
 - A Copilot CLI view the host cut short is no longer counted one line too long, so the repeat is redirected to the lines the host never showed (3-6 after a view of lines 1-2) and not to the line after them; a view that reached the model whole is still refused on the second repeat.
 - An HTML page with a custom element named `constructor` no longer stops `html-query`, `outline` and lint with a TypeError.

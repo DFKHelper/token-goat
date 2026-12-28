@@ -63,7 +63,14 @@ function userScopeCopyIsRedundant(event: HookEvent, harness: 'vscode' | 'copilot
   const hasProjectOwner =
     harness === 'copilot_cli' ? owners.has('copilot') || owners.has('vscode') : owners.has('vscode')
   if (!hasProjectOwner) return false
-  return hasCreatedConfig(path.join(projectHooksDir, 'token-goat.json'))
+  const projectFile = path.join(projectHooksDir, 'token-goat.json')
+  if (!hasCreatedConfig(projectFile)) return false
+  // The owners file and the ledger outlive a deleted or emptied project file, so deferring needs the file itself to exist and still name the shim; the ledger check above means token-goat itself wrote this path, so its size is ours.
+  try {
+    return fs.readFileSync(projectFile, 'utf8').includes('token-goat-shim')
+  } catch {
+    return false
+  }
 }
 
 /** One line on stderr, only when TOKEN_GOAT_LOG is set, saying that this copy stood down. A hook that stands down produces no error and no output, which is exactly what made the repository-file off switch above invisible: the failure and the success look identical from outside. This is the record that tells them apart. stderr, not stdout -- stdout is the hook's wire response -- and `displaySafeText` because a workspace path is attacker-influenced content being written into someone's log. */
