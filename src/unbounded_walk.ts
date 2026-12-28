@@ -286,7 +286,11 @@ function walkScan(
   // Whether the shell sits in a root or the home directory, per `( ... )` group: a subshell starts from its parent's state and its `cd` does not reach the commands after it.
   const atRoot = new Map<number, boolean>([[0, startsAtRoot]])
   const { segments } = scan(command, posix, psEscape, !ctx.powershell)
+  // A `cd` before `||` lands only if it worked: the command right after it runs in the old folder, and the statements after that may be in the new one.
+  let deferred: { group: number; value: boolean } | null = null
   for (const [n, seg] of segments.entries()) {
+    const prior = deferred
+    deferred = null
     if (!atRoot.has(seg.group)) atRoot.set(seg.group, atRoot.get(seg.parentGroup) ?? startsAtRoot)
     const fromRoot = atRoot.get(seg.group)!
     const hit = inspectSegment(seg, ctx, depth, fromRoot, segments[n + 1], segments[n - 1])
@@ -294,6 +298,11 @@ function walkScan(
     // A `cd` piped to or from another command, or sent to the background, runs in its own process and leaves the shell where it was; one followed by `||` leaves what follows to run only after it failed.
     const landed = seg.pipedIn || seg.endOp !== '' ? null : cdLandsAtRoot(seg, fromRoot, ctx)
     if (landed !== null) atRoot.set(seg.group, landed)
+    if (!seg.pipedIn && seg.endOp === '||') {
+      const value = cdLandsAtRoot(seg, fromRoot, ctx)
+      if (value !== null) deferred = { group: seg.group, value }
+    }
+    if (prior !== null) atRoot.set(prior.group, prior.value || (prior.group === seg.group && landed === true))
   }
   return null
 }

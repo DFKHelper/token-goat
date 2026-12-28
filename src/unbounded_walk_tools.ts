@@ -7,7 +7,10 @@ import {
 
 /** A path operand that starts a walk at a root or home, or none (or `.`) after a `cd` to a root. */
 const rootIn = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
-  anyRoot(pos, glob, winOptions) || (fromRoot && pos.some((w) => expandWord(w).some(isRelativeStart)))
+  anyRoot(pos, glob, winOptions) ||
+  (fromRoot && pos.some((w) => expandWord(w).some(isRelativeStart) || globsFirstSegment(w)))
+// An unquoted glob in the first segment (`*`, `[a-z]*/x`) expands to the folders of the folder the command runs in; `src/*` and a quoted `"*"` do not.
+const globsFirstSegment = (w: Word): boolean => !w.quoted && !/^[/~$]/.test(w.text) && /[*?[{]/.test(w.text.split(/[/\\]/)[0]!)
 const rootOperand = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
   rootIn(pos, fromRoot, glob, winOptions) || (fromRoot && pos.length === 0)
 

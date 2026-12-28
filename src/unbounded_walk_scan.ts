@@ -4,6 +4,8 @@
 export interface WalkContext {
   readonly windows: boolean
   readonly powershell: boolean
+  /** The user's home folder by its full path, so `cd` to it is a home start as `cd ~` is; unset when not known. */
+  readonly home?: string
 }
 
 export interface WalkRefusal {

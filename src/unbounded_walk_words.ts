@@ -292,6 +292,16 @@ export function positionals(args: readonly Word[], valued: ReadonlySet<string>, 
 
 const CD_COMMANDS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl'])
 
+// Folds a folder spelling the way `cwdIsRootOrHome` does (slashes forward, no trailing one, lower case on Windows), and on Windows reads Git Bash `/c/...` and WSL `/mnt/c/...` as `c:/...`.
+const foldFolder = (p: string, windows: boolean): string => {
+  const slashed = p.replace(/\\/g, '/').replace(/\/+$/, '')
+  return windows ? slashed.replace(/^\/(?:mnt\/)?([A-Za-z])(?=\/|$)/, '$1:').toLowerCase() : slashed
+}
+
+/** Whether a `cd` target is the home folder by its full path; a folder inside it, or a name that merely starts the same, is not. */
+const isHomeFolder = (target: string, ctx: WalkContext): boolean =>
+  ctx.home !== undefined && ctx.home !== '' && foldFolder(target, ctx.windows) === foldFolder(ctx.home, ctx.windows)
+
 /** Whether a directory-changing command leaves the shell in a filesystem root or the home directory (`wasRoot` is where it started, which `cd ..` keeps), or null when the segment changes no directory. `cd -`, `popd` and anything else that lands somewhere unknown count as not a root, so only a visible root target is refused. */
 export function cdLandsAtRoot(seg: Segment, wasRoot: boolean, ctx: WalkContext): boolean | null {
   const run = runWords(seg.words, ctx)
@@ -306,7 +316,7 @@ export function cdLandsAtRoot(seg: Segment, wasRoot: boolean, ctx: WalkContext):
   const target = /^\/d$/i.test(operands[0]?.text ?? '') && operands[1] !== undefined ? operands[1] : operands[0]
   // A bare `cd` goes home in a POSIX shell, but PowerShell 5.1 only prints the location.
   if (target === undefined) return !ctx.powershell && name !== 'popd' && name !== 'pushd'
-  if (isRoot(target.text)) return true
+  if (isRoot(target.text) || isHomeFolder(target.text, ctx)) return true
   if (!wasRoot) return false
   // From a root a target that resolves lexically back to the start keeps the root, as does one that cannot be resolved.
   return isRelativeStart(target.text) || (!/^[\\/]|^[A-Za-z]:/.test(target.text) && /[$`*?[]/.test(target.text))
