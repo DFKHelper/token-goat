@@ -532,6 +532,80 @@ describe('parseFile', () => {
     expect(result.symbols.map((s) => s.name)).toEqual(['add'])
   })
 
+  // Provenance: HAND-DERIVED from S/p52_probe/a2.h (a Linux-style C header); the words class/new/template are C++ keywords used as C identifiers.
+  it('reads a C header whose comment and identifiers use C++ keywords with the C grammar', async () => {
+    const hFile = write(
+      'kw_comment.h',
+      [
+        '/* a plain C header. This class of helpers is public: use it freely. */',
+        '#ifndef KW_H',
+        '#define KW_H',
+        'typedef struct Node { int v; } Node;',
+        'struct Tree {',
+        '  int depth;',
+        '};',
+        'int tree_depth(struct Tree *new);',
+        'static inline int tree_new(struct Tree *new) {',
+        '  int class = 1;',
+        '  return new->depth + class;',
+        '}',
+        'int after_new(int template) {',
+        '  return template;',
+        '}',
+        'SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)',
+        '{',
+        '  return 0;',
+        '}',
+        'PyAPI_FUNC(PyObject *) PyObject_Repr(PyObject *);',
+        'PyAPI_FUNC(int) PyObject_Print(PyObject *, FILE *, int);',
+        '#endif',
+        '',
+      ].join('\n'),
+    )
+    const result = await parseFile(hFile)
+    const names = result.symbols.filter((s) => s.kind === 'function').map((s) => s.name)
+    expect(names).toEqual(expect.arrayContaining(['tree_depth', 'tree_new', 'after_new', 'PyObject_Repr', 'PyObject_Print']))
+  })
+
+  it('keeps reading a .h file with a real class as C++ even when a comment also names a class', async () => {
+    const hFile = write(
+      'real_class.h',
+      ['// this class of helpers', 'class Widget {', 'public:', '  int area() { return 4; }', '};', ''].join('\n'),
+    )
+    const names = (await parseFile(hFile)).symbols.map((s) => s.name)
+    expect(names).toEqual(expect.arrayContaining(['Widget', 'area']))
+  })
+
+  // Provenance: HAND-DERIVED; the common `extern "C"`-less guard form of a header shared by C and C++, with a C-only macro around the return type.
+  it('keeps the C reading of a C++-looking .h file when the cpp grammar cannot read it', async () => {
+    const hFile = write(
+      'guarded.h',
+      [
+        '#ifdef __cplusplus',
+        'namespace guarded {',
+        '#endif',
+        'PyAPI_FUNC(int) guarded_one(int);',
+        'PyAPI_FUNC(int) guarded_two(int);',
+        'PyAPI_FUNC(int) guarded_three(int);',
+        '#ifdef __cplusplus',
+        '}',
+        '#endif',
+        '',
+      ].join('\n'),
+    )
+    const names = (await parseFile(hFile)).symbols.map((s) => s.name)
+    expect(names).toEqual(expect.arrayContaining(['guarded_one', 'guarded_two', 'guarded_three']))
+  })
+
+  it('does not let a C++ keyword inside a string or a comment route a .h file to C++, and stays linear on a long unclosed comment', async () => {
+    const hFile = write(
+      'str_kw.h',
+      ['const char *doc = "a class of things";', 'PyAPI_FUNC(int) str_macro(int);', 'int new_one(struct T *new);', '/* class Foo { public: ', 'x '.repeat(200000)].join('\n'),
+    )
+    const names = (await parseFile(hFile)).symbols.map((s) => s.name)
+    expect(names).toEqual(expect.arrayContaining(['str_macro', 'new_one']))
+  })
+
   it('indexes bodiless C/C++ function prototypes (kind function) without false-positiving on variables or function-pointer variables', async () => {
     // Header files are almost entirely prototypes -- a `declaration` node, not `function_definition` (which requires a body). Every one of these was silently dropped pre-fix.
     const cFile = write(

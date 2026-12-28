@@ -48,7 +48,7 @@ const COMPILER_ARTIFACT_REF_NAMES: ReadonlySet<string> = new Set(['__name'])
 // --- Tree-sitter grammar loading (optional, cached) -------------------------
 
 // Minimal structural typings for the node-tree-sitter API surface we touch. The packages ship no first-class .d.ts under this resolution, so we model only the members used here rather than pulling `any` through the module.
-import type { Grammar, TsParser, TsParserCtor } from './parser_ts_types.js'
+import type { Grammar, TsNode, TsParser, TsParserCtor } from './parser_ts_types.js'
 export type { Grammar, TsNode, TsParser, TsParserCtor, TsPoint, TsTree } from './parser_ts_types.js'
 
 import {
@@ -155,6 +155,69 @@ export function setTreeSitterCoreForTesting(mod: TsParserCtor | null | undefined
 // `.h` is inherently ambiguous between C and C++ (unlike `.hpp`, which is unambiguous cpp) -- the same extension is used for both languages. None of `class`, `namespace`, `template<`, `::`, or an access-specifier label (`public:`/`private:`/`protected:`) are valid C syntax, so any match is a strong, low-false-positive signal that a `.h` file is genuinely a C++ header. Used to route such files to the cpp grammar instead of the c grammar -- parsing C++-only syntax with tree-sitter-c still "succeeds" (error recovery doesn't throw) but produces ERROR nodes around it, silently dropping or mis-scoping symbols/refs, exactly the same failure mode `useTsx` below guards against.
 const CPP_HEADER_SNIFF_RE = /\bclass\s+\w|\bnamespace\s+\w|\btemplate\s*<|::\s*\w|\b(?:public|private|protected)\s*:/
 
+// `text` with every comment and string literal replaced by one space, in one linear pass; a block comment that never closes blanks the rest, and a string ends at its closing quote or its line end. A word such as "class" in a comment ("type/class unification") must not send a C header to the cpp grammar, which cannot read `API(type) name(args);` and then loses every function in the file.
+function blankCommentsAndStrings(text: string): string {
+  const n = text.length
+  const out: string[] = []
+  let keep = 0
+  let i = 0
+  while (i < n) {
+    const c = text.charCodeAt(i)
+    let end = i
+    if (c === 47) {
+      const d = text.charCodeAt(i + 1)
+      if (d === 47) {
+        const eol = text.indexOf('\n', i)
+        end = eol < 0 ? n : eol
+      } else if (d === 42) {
+        const close = text.indexOf('*/', i + 2)
+        end = close < 0 ? n : close + 2
+      }
+    } else if (c === 34 || c === 39) {
+      let j = i + 1
+      while (j < n) {
+        const e = text.charCodeAt(j)
+        if (e === 92) j += 2
+        else if (e === c) { j++; break }
+        else if (e === 10) break
+        else j++
+      }
+      end = Math.min(j, n)
+    }
+    if (end > i) {
+      out.push(text.slice(keep, i), ' ')
+      keep = end
+      i = end
+    } else {
+      i++
+    }
+  }
+  out.push(text.slice(keep))
+  return out.join('')
+}
+
+/** True for a `.h` file whose code (comments and strings aside) uses C++-only syntax. */
+function isCppHeader(lang: Language, filePath: string | undefined, content: string | undefined): boolean {
+  return (
+    lang === 'c' &&
+    filePath !== undefined &&
+    path.extname(filePath).toLowerCase() === '.h' &&
+    content !== undefined &&
+    CPP_HEADER_SNIFF_RE.test(blankCommentsAndStrings(content))
+  )
+}
+
+// ERROR nodes in a tree, counted iteratively so a deep tree cannot overflow the stack. limit: ERROR nodes only, a MISSING node is not counted (TsNode does not expose it) revisit-when: a header's C++ tree differs from its C tree only in MISSING nodes.
+function countErrorNodes(root: TsNode): number {
+  let count = 0
+  const stack: TsNode[] = [root]
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.type === 'ERROR') count++
+    for (const child of node.namedChildren) stack.push(child)
+  }
+  return count
+}
+
 /** Hard ceiling on the source text stored in `symbols.body`, in characters. `symbols.body` is written once per symbol and mirrored again into the `symbols_fts` full-text index, so an extractor that emits an oversized body costs roughly double on disk and is tokenized by FTS on every reindex. Any extractor bug that makes body size scale with *file* size rather than with *symbol* size therefore inflates the index quadratically, which is what {@link extractJsonSymbols} used to do for minified JSON (see the comment there). A DB bloated that way makes a reindex of the affected file long enough to hold SQLite's single writer lock past db.ts's 15s `busy_timeout`, which surfaces to a concurrent writer (worker daemon vs. CLI/hook) as "database is locked", and stalls `token-goat index` while FTS re-tokenizes gigabytes of duplicated text. This cap is enforced at the single write path ({@link writeParseResult}) rather than in each extractor, so it bounds every current and future language extractor, not just the one that regressed. 128 KB is far above any realistic single function/class body (~32k tokens) while still bounding the pathological case. */
 export const MAX_SYMBOL_BODY_CHARS = SYMBOL_BODY_CHAR_CAP
 
@@ -246,14 +309,8 @@ export function boundRefContext(context: string, col: number): string {
 // precedingDocComment / DocCommentStyle live in doc_comment.ts (shared with languages/common.ts, which parser.ts itself imports from -- defining them here would create an import cycle). See that module's doc comment. Re-exported here so existing importers of `parser.js` keep working.
 export { precedingDocComment, type DocCommentStyle } from './doc_comment.js'
 
-function loadGrammar(lang: Language, filePath?: string, content?: string): Grammar | null {
+function loadGrammar(lang: Language, filePath?: string, useCppHeader = false): Grammar | null {
   const useTsx = lang === 'typescript' && filePath !== undefined && path.extname(filePath).toLowerCase() === '.tsx'
-  const useCppHeader =
-    lang === 'c' &&
-    filePath !== undefined &&
-    path.extname(filePath).toLowerCase() === '.h' &&
-    content !== undefined &&
-    CPP_HEADER_SNIFF_RE.test(content)
   const cacheKey = useTsx ? 'typescript:tsx' : useCppHeader ? 'c:cpp-header' : lang
   const cached = _grammarCache.get(cacheKey)
   if (cached !== undefined) return cached
@@ -400,16 +457,31 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
   try {
     const Ctor = loadParserCtor()
     if (Ctor === null) return null
-    grammar = loadGrammar(language, filePath, content)
+    const cppHeader = isCppHeader(language, filePath, content)
+    grammar = loadGrammar(language, filePath, cppHeader)
     if (grammar === null) return null
-    parser = _parserByGrammar.get(grammar)
-    if (parser === undefined) {
-      parser = new Ctor()
-      parser.setLanguage(grammar)
-      _parserByGrammar.set(grammar, parser)
+    const parserFor = (g: Grammar): TsParser => {
+      let p = _parserByGrammar.get(g)
+      if (p === undefined) {
+        p = new Ctor()
+        p.setLanguage(g)
+        _parserByGrammar.set(g, p)
+      }
+      return p
     }
-    const tree = parser.parse(content)
-    const root = tree.rootNode
+    parser = parserFor(grammar)
+    let root = parser.parse(content).rootNode
+    // A header that passed the C++ test may still be C that the cpp grammar cannot read: parse it with the C grammar as well, only after an error so a clean file is parsed once, and keep the tree with fewer errors (C++ on a tie).
+    if (cppHeader) {
+      const cppErrors = countErrorNodes(root)
+      if (cppErrors > 0) {
+        const cGrammar = loadGrammar('c', filePath)
+        if (cGrammar !== null) {
+          const cRoot = parserFor(cGrammar).parse(content).rootNode
+          if (countErrorNodes(cRoot) < cppErrors) root = cRoot
+        }
+      }
+    }
     let symbols: SymbolEntry[]
     if (language === 'python') {
       symbols = extractPythonSymbols(root, filePath)
