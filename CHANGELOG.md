@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Output that is cut in the middle now stays inside the line limit with its omission notes counted, uses lines left over by the error context to keep more of the end and then the start, and reports the true number of omitted lines; the first and last 10 lines, the lines around error words and the `--- N lines omitted ---` note are as before.
 - The `psql`, `mysql` and `sqlite3` filters now print a table description (`\d`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW INDEX`, `PRAGMA table_info`) and a query plan (`QUERY PLAN`, `EXPLAIN FORMAT=TREE`, `EXPLAIN QUERY PLAN`) whole, where over 20 lines were cut as if they were result rows; a `SELECT` result is still cut to its first rows, also when a value reads like a description title or a column is named `Field` or `Column`.
 - `kubectl logs` output now folds a multi-line JSON object only when its braces close and it parses (a brace inside a JSON string no longer counts), and does so before repeated lines are removed, so the error lines after an object are kept; an object cut off at the end of the log, or a log line that only starts with a brace, is still printed as it is.
 - `pack` now fails with `no files matched` when none of the paths it was given exists, as it already did for a glob with no match, and leaves the output file as it was; a missing path beside one that exists is still skipped with a warning on stderr.
