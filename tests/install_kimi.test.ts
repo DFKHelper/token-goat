@@ -262,6 +262,17 @@ describe('installKimi', () => {
     expect(() => installKimi()).toThrow(KimiConfigParseError)
     expect(fs.readFileSync(kimiConfigPath(), 'utf8')).toBe('this is [not valid = toml')
   })
+
+  it('names the typo in one line and never prints the lines around it, which may hold a secret', () => {
+    fs.mkdirSync(kimiHome(), { recursive: true })
+    // HAND-DERIVED: a made-up key beside an unterminated array, which smol-toml quotes with the lines around it.
+    fs.writeFileSync(kimiConfigPath(), 'api_key = "sk-FAKE-kimi-secret-0001"\nhooks = [\napi_key2 = "sk-FAKE-kimi-secret-0002"\n')
+    let message = ''
+    try { installKimi() } catch (e) { message = (e as Error).message }
+    expect(message).toContain('invalid TOML')
+    expect(message).not.toContain('sk-FAKE')
+    expect(message).not.toContain('\n')
+  })
 })
 
 describe('isKimiInstalled', () => {

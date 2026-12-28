@@ -296,6 +296,11 @@ export function displaySafeText(text: string): string {
   })
 }
 
+/** The first line of a parser's error text, display-safe: the lines after it quote the file, which may hold a secret. */
+export function firstLineDisplaySafe(text: string): string {
+  return displaySafeText(text.split(/\r?\n/, 1)[0] ?? '')
+}
+
 /** Recurse a JSON-shaped value, neutralizing token-goat's spoken markers in every string it holds. */
 function neutralizeJsonLeaves(value: unknown): unknown {
   // `neutralizeOutsideFences`, not the plain neutralizer: one report (`recall --json`) puts an already-fenced snippet in a string value, and that span carries token-goat's own `[token-goat: ...]` preamble. Escaping it would mangle our own voice, which is the defect this function exists to prevent pointed the other way. Outside a fence the two behave identically, so this is the same rule stated once rather than a second rule for one command.

@@ -24,6 +24,7 @@ import { buildGuidanceBlock } from './guidance_block.js'
 import { loadConfig } from '../config.js'
 import { groupHasTokenGoat, findTokenGoatEntryPosition, findAnyTokenGoatEntryPosition } from './matcher_group.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
+import { firstLineDisplaySafe } from '../paths.js'
 
 /** Marker substring identifying a token-goat-authored Codex hook command. */
 const CODEX_COMMAND_MARKER = 'token-goat-shim'
@@ -120,7 +121,7 @@ function readCodexConfig(p: string, opts: { strict?: boolean; command?: 'install
     const parsed = parse(raw)
     return parsed as CodexConfig
   } catch (e) {
-    if (opts.strict === true) throw refuse('exists but contains invalid TOML', extractErrorMessage(e))
+    if (opts.strict === true) throw refuse('exists but contains invalid TOML', firstLineDisplaySafe(extractErrorMessage(e)))
     return {}
   }
 }

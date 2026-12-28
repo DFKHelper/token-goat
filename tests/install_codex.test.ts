@@ -356,6 +356,18 @@ describe('installCodex', () => {
     expect(fs.readFileSync(p, 'utf8')).toBe(corrupt)
   })
 
+  it('names the typo in one line and never prints the lines around it, which may hold a secret', () => {
+    const p = codexConfigPath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    // HAND-DERIVED: a made-up key beside an unterminated array, which smol-toml quotes with the lines around it.
+    fs.writeFileSync(p, 'api_key = "sk-FAKE-codex-secret-0001"\nhooks = [\napi_key2 = "sk-FAKE-codex-secret-0002"\n')
+    let message = ''
+    try { installCodex() } catch (e) { message = (e as Error).message }
+    expect(message).toContain('invalid TOML')
+    expect(message).not.toContain('sk-FAKE')
+    expect(message).not.toContain('\n')
+  })
+
   it('uses the absolute Node binary path (process.execPath) and bakes the running token-goat entry as a trailing arg, not a bare `node`, in every generated hook command', () => {
     installCodex()
     const config = readConfig()

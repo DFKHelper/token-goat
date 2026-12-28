@@ -368,6 +368,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- When a Hermes, Codex or Kimi Code config file fails to parse, the install and doctor message now carries only the first line of the parser's error, with control characters escaped, instead of the lines around the typo, which could hold a secret; the file is still left untouched.
+- A `build-info.json` whose stamp or version is not a short run of letters, digits and `.`, `_`, `+` or `-` is now read as no stamp, so a hand-edited file can no longer put text into the stale-build note or the doctor Build row.
 - `token-goat uninstall --purge` now also removes the workspace evidence file, the skill cache, the write marks and the hook entry and hook broken markers, which it used to leave behind; any other file in the data directory that token-goat does not write is still kept.
 - `token-goat uninstall --purge` now stops this install's own background worker first and refuses only if that worker is still running afterwards; a process that is not confirmed to be this install's worker is never signalled.
 - In VS Code and Copilot CLI the user-scope hooks no longer stand down for a project hooks file that was deleted or no longer holds the token-goat hook, which left the workspace with no hook at all; they still stand down while the project file is there and holds the hook, so only one copy answers.
