@@ -321,9 +321,9 @@ function installBase(configPath: string, config: YamlMap, shimPath: string): { s
 function installConfigText(configPath: string, next: YamlMap, desired: HookTable, base: { stripped: YamlMap; ours: YamlMap }): string {
   const original = fs.existsSync(configPath) ? readConfigText(configPath) : ''
   if (hasComment(original) || holdsUnsafeInteger(original)) {
-    // Earlier token-goat entries come out first, so a changed entry is replaced, not duplicated.
+    // Earlier token-goat entries come out first, so a changed entry is replaced, not duplicated. A plugin name already listed stays where the user has it, so only the hook rows come out.
     const cleared = Object.keys(base.ours).length > 0
-      ? removeHermesEntries(original, base.stripped, asMap(base.ours['hooks']) ?? {}, 'plugins' in base.ours ? PLUGIN_NAME : undefined)
+      ? removeHermesEntries(original, 'plugins' in base.ours ? { ...base.stripped, plugins: next['plugins'] } : base.stripped, asMap(base.ours['hooks']) ?? {}, undefined)
       : original
     const placed = cleared === undefined ? undefined : placeHermesEntries(cleared, next, desired, PLUGIN_NAME)
     if (placed !== undefined) return placed
