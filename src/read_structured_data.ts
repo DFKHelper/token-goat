@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
 import { FAILSAFE_SCHEMA, loadAll as loadAllYaml, type LoadOptions } from 'js-yaml'
 
@@ -237,6 +238,47 @@ function queriedKey(spec: string): string {
   return ''
 }
 
+/** `node` with each number kept as written (1.10, 0.50, 0644) swapped for a string of its digits and a tag, or `node` itself when it holds none; `tag` is `#<nonce>:` and `kept` collects the numbers by the position the tag names. */
+function tagWrittenNumbers(node: unknown, tag: string, kept: LargeInteger[]): unknown {
+  if (node instanceof LargeInteger) {
+    if (largeIntegerFor(node.digits) !== null) return node
+    kept.push(node)
+    return `${node.digits} ${tag}${kept.length - 1}`
+  }
+  if (Array.isArray(node)) {
+    const mapped = node.map((item) => tagWrittenNumbers(item, tag, kept))
+    return mapped.some((item, i) => item !== node[i]) ? mapped : node
+  }
+  if (node !== null && typeof node === 'object') {
+    const entries = Object.entries(node)
+    const mapped = entries.map(([k, v]) => [k, tagWrittenNumbers(v, tag, kept)] as const)
+    return mapped.some(([, v], i) => v !== entries[i]![1]) ? Object.fromEntries(mapped) : node
+  }
+  return node
+}
+
+/** The tree from {@link tagWrittenNumbers} with each tagged string that redaction left as it was put back as its number; a tagged string redaction changed stays the hidden text. */
+function untagWrittenNumbers(node: unknown, tag: string, kept: readonly LargeInteger[]): unknown {
+  if (typeof node === 'string') {
+    const at = node.lastIndexOf(` ${tag}`)
+    if (at === -1) return node
+    const number = kept[Number(node.slice(at + tag.length + 1))]
+    return number !== undefined && node.slice(0, at) === number.digits ? number : node
+  }
+  if (Array.isArray(node)) return node.map((item) => untagWrittenNumbers(item, tag, kept))
+  if (node !== null && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, untagWrittenNumbers(v, tag, kept)]))
+  return node
+}
+
+/** {@link redactReadTree} for a queried value that may hold numbers kept as written: its round trip through JSON text gives such a number back as a plain one (`1.10` as `1.1`), so each is carried through the redaction as a tagged string of its digits, which hides under a secret key like any string, and is restored when nothing was hidden. */
+function redactQueriedTree(value: unknown, key: string): unknown {
+  const tag = `#${randomBytes(6).toString('hex')}:`
+  const kept: LargeInteger[] = []
+  const tagged = tagWrittenNumbers(value, tag, kept)
+  if (kept.length === 0) return redactReadTree(value, key)
+  return untagWrittenNumbers(redactReadTree(tagged, key), tag, kept)
+}
+
 const PRINT_LIMIT_BYTES = 16 * 1024
 
 /** The JSON size of a value with every shared node counted once per reference, and whether any node is shared. */
@@ -308,7 +350,7 @@ function runQueryCommand(
       const isRoot = opts.path === '$' || opts.path === '.'
       const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
       if (!bounded && headCut !== undefined) {
-        const limited = headCut.items.map((item) => redactReadTree(item, key))
+        const limited = headCut.items.map((item) => redactQueriedTree(item, key))
         if (opts.json === true) {
           const capped = guardJsonRows(limited)
           const jsonText = displaySafeJson(
@@ -356,7 +398,7 @@ function runQueryCommand(
       emitErr(formatCommandError(noMatchMessage(opts.path, result)))
       return 1
     }
-    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((item) => redactReadTree(item, key))
+    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((item) => redactQueriedTree(item, key))
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {

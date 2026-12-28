@@ -145,6 +145,68 @@ describe('a filter compares a number kept as written by its value', () => {
   })
 })
 
+describe('a query that lists several values prints each number as written', () => {
+  let root: string
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'tg-yaml-list-'))
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  async function listed(yaml: string, path: string, json = false): Promise<string> {
+    const f = join(root, 'a.yaml')
+    writeFileSync(f, yaml)
+    const out: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      out.push(String(chunk))
+      return true
+    })
+    await run(['node', 'token-goat', 'yaml-query', f, path, ...(json ? ['--json'] : [])])
+    vi.restoreAllMocks()
+    return out.join('').trim()
+  }
+
+  const DOC = 'items:\n  - v: 0.50\n    ver: 1.10\n    n: 3\n  - v: 1.0\n    ver: 2.20\n    n: 4\n'
+
+  it('prints a listed 0.50 and 1.10 as written', async () => {
+    expect((await listed(DOC, 'items[*].v')).split('\n')).toEqual(['0.50', '1.0'])
+    expect((await listed(DOC, 'items[*].ver')).split('\n')).toEqual(['1.10', '2.20'])
+  })
+
+  it('prints a projected number as written', async () => {
+    const text = await listed(DOC, 'items[*].{v, ver}')
+    expect(text).toContain('0.50')
+    expect(text).toContain('1.10')
+    expect(text).not.toContain('1.1,')
+  })
+
+  it('keeps --json valid JSON with the written number where JSON can hold it', async () => {
+    const text = await listed(DOC, 'items[*].ver', true)
+    const parsed = JSON.parse(text) as { items: unknown[] }
+    expect(parsed.items).toEqual([1.1, 2.2])
+    expect(text).toContain('1.10')
+  })
+
+  it('keeps a form JSON has no literal for as a string under --json', async () => {
+    const text = await listed('a: 0644\nb: 0644\nc: [0644, 1]\n', 'c[*]', true)
+    expect((JSON.parse(text) as { items: unknown[] }).items).toEqual(['0644', 1])
+  })
+
+  it('still hides a listed number under a secret name', async () => {
+    const text = await listed('items:\n  - password: 1.10\n  - password: 2.20\n', 'items[*].password')
+    expect(text).not.toContain('1.10')
+    expect(text).not.toContain('2.20')
+    const projected = await listed('items:\n  - password: 1.10\n    x: 1.10\n', 'items[*].{password, x}')
+    expect(projected).toContain('"password":"[REDACTED')
+    expect(projected).toContain('"x":1.10')
+    const nested = await listed('items:\n  - password:\n      a: 1.10\n    y: 0.50\n', 'items[*].{password, y}')
+    expect(nested).not.toContain('1.10')
+    expect(nested).toContain('"y":0.50')
+  })
+})
+
 describe('a miss shows a large whole number by its digits', () => {
   it('lists the digits, not "an object"', () => {
     const data = parseYamlDocumentKeepingIntegers(`items:\n  - id: 12345678901234567890\n`)
