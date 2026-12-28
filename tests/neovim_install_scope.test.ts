@@ -50,6 +50,16 @@ describe('Neovim install goes where Neovim loads the plugin', () => {
     expect(fs.existsSync(neovimUserConfigPath())).toBe(false)
   })
 
+  it('a project-scope uninstall removes the older project file and keeps the user file', () => {
+    installNeovim({ projectRoot: project })
+    const legacy = neovimProjectConfigPath(project)
+    fs.writeFileSync(legacy, `${buildNeovimLuaModule()}\n`)
+    const userBytes = fs.readFileSync(neovimUserConfigPath())
+    expect(uninstallNeovim({ project: true, projectRoot: project })).toBe(true)
+    expect(fs.existsSync(legacy)).toBe(false)
+    expect(fs.readFileSync(neovimUserConfigPath()).equals(userBytes)).toBe(true)
+  })
+
   it('uninstall leaves a project file that is not token-goat is own', () => {
     const legacy = neovimProjectConfigPath(project)
     fs.writeFileSync(legacy, '-- mine\n')
