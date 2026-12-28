@@ -195,6 +195,16 @@ export function commandWord(words: readonly Word[], ctx: { readonly powershell: 
   return typeof run === 'string' ? '' : run[commandIndex(run)]?.text ?? ''
 }
 
+/** Whether the options from `from` are only `-p`, `-v` and `-V` (glued runs too) and one of them looks the name up. */
+function lookupOnly(words: readonly Word[], from: number): boolean {
+  let lookup = false
+  for (let k = from; k < words.length && words[k]!.text.startsWith('-'); k++) {
+    if (!/^-[pvV]+$/.test(words[k]!.text)) return false
+    lookup ||= /[vV]/.test(words[k]!.text)
+  }
+  return lookup
+}
+
 /** The index of the command a segment runs, past the words that only prefix it: assignments, keywords, and wrappers such as `sudo`, `env`, `nice`, `timeout` and `wsl`. */
 export function commandIndex(words: readonly Word[]): number {
   let i = 0
@@ -204,6 +214,8 @@ export function commandIndex(words: readonly Word[]): number {
   while (i < words.length) {
     const text = words[i]!.text
     const { name } = commandName(text)
+    // `command -v NAME` and `-V` only describe a name and run nothing: no word of the segment is a command.
+    if (name === 'command' && text === 'command' && !words[i]!.quoted && lookupOnly(words, i + 1)) return words.length
     if (/^[A-Za-z_]\w*=/.test(text) || SKIPPED_KEYWORDS.has(name)) {
       i++
       if (KEYWORD_OPTIONS.has(name)) skipOptions(KEYWORD_OPTIONS.get(name)!)

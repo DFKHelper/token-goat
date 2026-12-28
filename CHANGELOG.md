@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The search guard now lets three harmless lines pass: `command -v find /` (and `-V`, `-p`), which only looks a name up and runs nothing; `rg foo` whose input is piped or redirected (`cd ~ && ls | rg foo`, `rg foo < list.txt`), which searches that input and not the folder; and a short slash option such as `/s` after a PowerShell call operator (`& $tool /s`). A redirect glued to a quoted target (`rg foo >"out.txt"`) is now read as a redirect, so `cd ~ && rg foo >"out.txt"` is refused as the pattern-only search it is. Still refused: `command find /`, `rg foo` run from the home folder with no pipe or redirect, `rg --files` behind a pipe, and `rg` with a root or home path, which a pipe does not change.
+
 - `install` and the hook repair commands now read their own bundle through the same link-following lookup as every installer, so the check that refuses a git checkout as the hook entry names the real file when token-goat is started through a linked folder; a checkout run in place is still refused unless `--dev` is given, and a new guard test fails when any other source file reads `process.argv[1]` outside a short list with a reason each.
 
 - The search guard now reads the words around a `$(...)`, `<(...)`, `$((...))` or array as one command, so `du -sh $(true) /` is refused as a disk usage of the root, and `tail -n +$((1+1)) file` is no longer refused; a root search inside a live substitution is still refused, and an unclosed bracket is judged as before.

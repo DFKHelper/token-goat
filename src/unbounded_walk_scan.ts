@@ -17,6 +17,8 @@ export interface WalkRefusal {
 export interface Word {
   readonly text: string
   readonly quoted: boolean
+  /** A redirect operator came right before the first quote of this word (`>"out"`): the whole word is the redirect. */
+  readonly redirect?: boolean
 }
 
 export interface Segment {
@@ -36,6 +38,8 @@ export interface Segment {
   readonly subs: string[]
   /** An unquoted `$(` or backtick ended this command: it goes on inside a substitution the scanner cut off. */
   readonly substituted: boolean
+  /** The command is the one an `xargs` runs: its `pipedIn` is the xargs list, not input it reads. */
+  readonly xargsInner?: boolean
 }
 
 export const MAX_NESTING = 3
@@ -192,6 +196,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
   let text = ''
   let has = false
   let quoted = false
+  let redirectWord = false
   let quote: string | null = null
   let subshells = 0
   let piped = false
@@ -201,21 +206,29 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
   const quotedHeredocs: Heredoc[] = []
   const endWord = (): void => {
     if (!has) return
-    words.push({ text, quoted })
+    words.push(redirectWord ? { text, quoted, redirect: true } : { text, quoted })
     text = ''
     has = false
     quoted = false
+    redirectWord = false
+  }
+  // A quote that follows a redirect operator in the same word (`>"out"`) opens its target.
+  const openQuote = (): void => {
+    if (!quoted && /^\d*(>>?|<|<<<|>&|&>|<>)$/.test(text)) redirectWord = true
+    has = true
+    quoted = true
   }
   let cutBySubstitution = false
   let insertAt: number | null = null
   // An open command, process or arithmetic substitution or array keeps the words around it until its closing bracket.
-  const around: { words: Word[]; text: string; has: boolean; quoted: boolean; piped: boolean; subs: string[]; depth: number; at: number }[] = []
+  const around: { words: Word[]; text: string; has: boolean; quoted: boolean; redirectWord: boolean; piped: boolean; subs: string[]; depth: number; at: number }[] = []
   const restoreAround = (): void => {
     const saved = around.pop()!
     words = saved.words
     text = saved.text
     has = saved.has
     quoted = saved.quoted
+    redirectWord = saved.redirectWord
     piped = saved.piped
     subs = saved.subs
     cutBySubstitution = true
@@ -224,10 +237,10 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
   const endSegment = (nextPiped: boolean, endOp: '' | '|' | '&' | '||' = ''): void => {
     endWord()
     if (words.length > 0) {
-      const redirectedIn = words.some((w) => !w.quoted && /^\d*</.test(w.text))
+      const redirectedIn = words.some((w) => (!w.quoted || w.redirect === true) && /^\d*</.test(w.text))
       const stdin: Segment['stdin'] = []
       words.forEach((w, k) => {
-        if (w.quoted) return
+        if (w.quoted && w.redirect !== true) return
         const here =
           w.text === '<<<' ? words[k + 1]?.text : w.text.startsWith('<<<') ? w.text.slice(3) : undefined
         if (here !== undefined) stdin.push({ text: here, literal: false })
@@ -322,15 +335,13 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       ansi = posix && quote === "'"
       raw = ''
       i++
-      has = true
-      quoted = true
+      openQuote()
       continue
     }
     if (ch === '"' || ch === "'") {
       quote = ch
       raw = ''
-      has = true
-      quoted = true
+      openQuote()
       continue
     }
     if (ch === ' ' || ch === '\t' || ch === '\r') {
@@ -380,7 +391,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     if (ch === '(' || ch === ')') {
       if (ch === '(' && has && /[$<>=]$/.test(text)) {
         // `$(`, `<(`, `>(` and `NAME=(` open a nested command or list; the words before it carry on after the bracket closes.
-        const saved = { words, text: /[<>]$/.test(text) ? `${text.slice(0, -1)}$` : text, has, quoted, piped, subs, depth: groups.length + 1, at: segments.length }
+        const saved = { words, text: /[<>]$/.test(text) ? `${text.slice(0, -1)}$` : text, has, quoted, redirectWord, piped, subs, depth: groups.length + 1, at: segments.length }
         around.push(saved)
         piped = false
         words = []
@@ -388,6 +399,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         text = ''
         has = false
         quoted = false
+        redirectWord = false
         cutBySubstitution = false
         groups.push(++groupCount)
         continue
@@ -441,7 +453,7 @@ function withoutRedirects(words: readonly Word[]): Word[] {
       i++
       continue
     }
-    if (!w.quoted && /^\d*[<>&]/.test(w.text) && /[<>]/.test(w.text)) continue
+    if ((!w.quoted || w.redirect === true) && /^\d*[<>&]/.test(w.text) && /[<>]/.test(w.text)) continue
     kept.push(w)
   }
   return kept

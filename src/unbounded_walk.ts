@@ -130,7 +130,7 @@ function inspectXargs(
   if (rest.length === 0) return null
   // A list read from a file is not the lister's output, so no lister can vouch for it.
   if (args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))) return refuse('xargs')
-  const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [] }
+  const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [], xargsInner: true }
   // `xargs xargs xargs ...` recurses once per word, so it stops at the nesting limit like a nested script does.
   const hit = depth < MAX_NESTING ? inspectSegment(inner, ctx, depth + 1, false) : atNestingLimit(rest.map((w) => w.text).join(' '))
   if (hit !== null) return hit
@@ -211,7 +211,7 @@ function inspectSegment(
     && !(ctx.powershell && (seg.group !== 0 || /[.[(]/.test(name) || args.every((w) => w.text === '}')))
     && !(args.length === 0 && seg.endOp === '|'
       && /^([%?]|[A-Z][A-Za-z]+-[A-Z][A-Za-z]+)$/.test(next === undefined ? '' : commandWord(next.words, ctx)))
-  if (headVariable && (args.length === 0 || anyRoot(args)
+  if (headVariable && (args.length === 0 || anyRoot(args, false, ctx.powershell)
     || (root && args.some((w) => isRelativeStart(w.text))))) return refuse('obscured')
   if (script !== null) {
     const hit = sub(script, shellCtx)
@@ -242,7 +242,7 @@ function inspectWalker(
     case 'fdfind':
       return inspectFd(args, fromRoot)
     case 'rg':
-      return inspectRg(args, fromRoot)
+      return inspectRg(args, fromRoot, (seg.pipedIn || seg.redirectedIn) && seg.xargsInner !== true)
     case 'grep':
     case 'egrep':
     case 'fgrep':
