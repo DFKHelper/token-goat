@@ -15,13 +15,14 @@ import { userConfigText } from '../util_config.js'
 import { groupHasTokenGoat } from './matcher_group.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 
-// Qwen Code -> token-goat internal HookEventName (src/types.ts's HOOK_EVENTS). Only these five have a token-goat handler; every other real Qwen Code event (Notification, SessionEnd, PostToolUseFailure, StopFailure, SubagentStart, PermissionRequest, TodoCreated, TodoCompleted) is left unimplemented rather than guessed at, since token-goat's own docs source (QwenLM/qwen-code's hooks.md) was not live-tested against a running install to confirm each event's payload shape.
-const QWEN_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PreCompact', 'UserPromptSubmit', 'SubagentStop'] as const
+// Qwen Code -> token-goat internal HookEventName (src/types.ts's HOOK_EVENTS). Only these six have a token-goat handler (PostToolUseFailure reaches src/hooks_tool_failure.ts; the name is in https://github.com/QwenLM/qwen-code/blob/main/packages/harness/core/src/tools/hook-types.ts); every other real Qwen Code event (Notification, SessionEnd, StopFailure, SubagentStart, PermissionRequest, TodoCreated, TodoCompleted) is left unimplemented rather than guessed at, since token-goat's own docs source (QwenLM/qwen-code's hooks.md) was not live-tested against a running install to confirm each event's payload shape.
+const QWEN_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'UserPromptSubmit', 'SubagentStop'] as const
 type QwenHookEvent = (typeof QWEN_HOOK_EVENTS)[number]
 
 const QWEN_EVENT_ARG: Record<QwenHookEvent, string> = {
   PreToolUse: 'pre_tool_use',
   PostToolUse: 'post_tool_use',
+  PostToolUseFailure: 'post_tool_use_failure',
   PreCompact: 'pre_compact',
   UserPromptSubmit: 'user_prompt_submit',
   SubagentStop: 'subagent_stop',

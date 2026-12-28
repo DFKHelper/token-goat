@@ -26,12 +26,12 @@ const TOOL_TO_TG = {
   glob: "Glob",
   find: "Glob",
   webfetch: "WebFetch",
-  web_search: "WebFetch",
+  web_search: "WebSearch",
   web_fetch: "WebFetch",
 };
 
 // Tools with a pre_tool_use handler whose output shape this hook can act on: deny (block/blockReason), updatedInput (params rewrite), or the Read image-shrink materialization. Edit/Write have no pre handler at all. Glob (OpenClaw's find) DOES have one -- preGlobDedupHandler in hooks_glob.ts; the old claim here that it has none was stale -- but its only output is an advisory contextOutput hint and before_tool_call has no context channel, so calling it would spawn a hook subprocess per find only to drop the answer; it stays excluded for that reason (matching pi.ts/opencode.ts's corrected note).
-const PRE_HOOK_TOOLS = new Set(["Read", "Grep", "Bash", "WebFetch"]);
+const PRE_HOOK_TOOLS = new Set(["Read", "Grep", "Bash", "WebFetch", "WebSearch"]);
 
 // OpenClaw tools whose file path travels under "path" (see the parameter-shapes note above). apply_patch is handled separately: its input is a patch document naming any number of files.
 const PATH_ARG_TOOLS = new Set(["read", "write", "edit"]);
@@ -195,10 +195,24 @@ export default definePluginEntry({
       const derived = callId ? patchPaths.get(callId) : undefined;
       if (callId) patchPaths.delete(callId);
       const base = workspaceFor(api, ctx);
+      const toolInput = toToolInput(event.toolName, event.params, base, derived);
+      // The exit code a shell tool reports in result.details (field names unverified against a live OpenClaw: exitCode, else exit_code), and whether OpenClaw itself marked the call failed (event.error).
+      const details = toolResponse.details && typeof toolResponse.details === "object" ? toolResponse.details : {};
+      const reported = typeof details.exitCode === "number" ? details.exitCode : typeof details.exit_code === "number" ? details.exit_code : undefined;
+      const failed = Boolean(event.error) || (reported !== undefined && reported !== 0);
+      if (tg === "Bash") {
+        const exitCode = reported !== undefined ? reported : event.error ? 1 : undefined;
+        await callHook("post_tool_use", { session_id: sid, tool_name: tg, tool_input: toolInput, cwd: base, tool_response: exitCode === undefined ? toolResponse : { ...toolResponse, exit_code: exitCode } });
+        return;
+      }
+      if (failed) {
+        await callHook("post_tool_use_failure", { session_id: sid, tool_name: tg, tool_input: toolInput, cwd: base, error: typeof event.error === "string" && event.error ? event.error : "tool failed", tool_response: toolResponse });
+        return;
+      }
       await callHook("post_tool_use", {
         session_id: sid,
         tool_name: tg,
-        tool_input: toToolInput(event.toolName, event.params, base, derived),
+        tool_input: toolInput,
         cwd: base,
         tool_response: toolResponse,
       });
