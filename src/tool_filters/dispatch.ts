@@ -83,14 +83,26 @@ export function dispatchArgv(argv: string[], cwd?: string): { argv: string[]; cw
 
 /** Return the first registered filter whose `matches(argv)` is true, or null when none applies (callers should NOT wrap such commands — the subprocess overhead would be pure cost). argv is prefix-stripped first so `sudo time python -m pytest` resolves to the pytest filter. When `cwd` is supplied and `argv` is a package-manager run-script form (`npm test`, `npm run build`, `yarn lint`, `pnpm run build`, `bun run build`), this first tries resolving the aliased script (via the nearest ancestor `package.json`) and dispatching on THAT — so `npm test` backed by `"test": "vitest run"` matches the vitest filter instead of the generic npm one. If resolution isn't applicable/safe or the resolved command matches no filter, this falls through to the unresolved `argv` exactly as before (which still lets the generic npm/pnpm/yarn/bun filter claim it). */
 export function selectFilter(argv: string[], cwd?: string): ToolFilter | null {
-  if (argv.length === 0) return null
+  return selectFilterMatch(argv, cwd)?.filter ?? null
+}
+
+/** The words a filter is chosen on: `cd DIR &&` peeled, then leading assignments and launcher words stripped, so `AWS_PROFILE=dev terraform plan` gives `terraform plan`. A filter reads its subcommand, flags and pattern from the words it is handed, so these -- and never the raw words -- are what it must receive. Prefix-stripping can consume every word (bare `env`, `env -0`); the first word is kept then, so a dedicated env filter can still opt in. Empty only for empty input. */
+export function matchedWords(argv: string[], cwd?: string): { words: string[]; cwd: string | undefined } {
   const { argv: effectiveArgv, cwd: effectiveCwd } = dispatchArgv(argv, cwd)
-  let resolved = stripPrefixes(effectiveArgv)
-  if (resolved.length === 0) {
-    // Prefix-stripping consumed the whole argv (bare `env`, `env -0`); fall back to the first token so a dedicated env filter can still opt in.
-    resolved = effectiveArgv.slice(0, 1)
-    if (resolved.length === 0) return null
-  }
+  const stripped = stripPrefixes(effectiveArgv)
+  return { words: stripped.length > 0 ? stripped : effectiveArgv.slice(0, 1), cwd: effectiveCwd }
+}
+
+/** {@link selectFilter} plus the words the filter was chosen on (see {@link matchedWords}), for a caller that goes on to run the filter and must hand it the same words. */
+export function selectFilterMatch(argv: string[], cwd?: string): { filter: ToolFilter; argv: string[] } | null {
+  if (argv.length === 0) return null
+  const { words: resolved, cwd: effectiveCwd } = matchedWords(argv, cwd)
+  if (resolved.length === 0) return null
+  const filter = firstMatchingFilter(resolved, effectiveCwd)
+  return filter === null ? null : { filter, argv: resolved }
+}
+
+function firstMatchingFilter(resolved: string[], effectiveCwd: string | undefined): ToolFilter | null {
   if (effectiveCwd !== undefined) {
     const scriptArgv = resolvePackageManagerScript(resolved, effectiveCwd)
     if (scriptArgv !== null) {
@@ -166,9 +178,7 @@ export function detectFromCommand(command: string, cwd?: string): { filter: Tool
     return null
   }
   if (hasRedirect(argv)) return null
-  const filter = selectFilter(argv, cwd)
-  if (filter === null) return null
-  return { filter, argv: stripPrefixes(argv) }
+  return selectFilterMatch(argv, cwd)
 }
 
 /** Options for {@link compressOutput}. */
