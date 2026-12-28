@@ -246,3 +246,37 @@ describe('formatCues', () => {
     expect(formatCues(cues)).toBe('[00:00:01] Hello and welcome to the show.')
   })
 })
+
+// Provenance: HAND-DERIVED. A caption line of `<` with no `>` after it is what a damaged file or a stray angle bracket gives; the old tag pattern started a scan to the end of the line from every `<`, so 150,000 of them took about a minute and this size never finished on it. No clock: the row finishes, or the run does not. The reference below is that pattern, copied from before the change, and the fuzz row holds the new reader to its answers.
+describe('a line of angle brackets costs time in proportion to its length', () => {
+  const oldPlain = (line: string): string => line.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  const cue = (text: string): string => `WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n${text}\n`
+
+  it('finishes on a long line of < with no >', () => {
+    const line = '<'.repeat(150_000)
+    expect(parseTranscript(cue(line))[0]?.text).toBe(line)
+  })
+
+  it('finishes on a long line of < in a file with word time tags', () => {
+    const line = '<'.repeat(150_000)
+    const cues = parseTranscript(`WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhello <00:00:00.500>w\n${line}\n\n00:00:01.000 --> 00:00:02.000\nx\n`)
+    expect(cues.map((c) => c.text)).toEqual([`hello w ${line}`, 'x'])
+  })
+
+  it('strips tags as the old pattern did', () => {
+    const tokens = ['<', '>', '<>', 'a', ' ', '<b>', '</i>', '<<', '>>', 'x y', '<00:00:00.100>']
+    let seed = 7
+    const next = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      return seed % n
+    }
+    for (let k = 0; k < 600; k++) {
+      let line = ''
+      for (let t = next(10); t >= 0; t--) line += tokens[next(tokens.length)] as string
+      const plain = parseTranscript(cue(`q${line}`))[0]?.text
+      expect(plain, JSON.stringify(line)).toBe(oldPlain(`q${line}`))
+      const timed = parseTranscript(`WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nz <00:00:00.500>w\nq${line}\n`)[0]?.text
+      expect(timed, JSON.stringify(line)).toBe(oldPlain(`z <00:00:00.500>w q${line}`))
+    }
+  })
+})

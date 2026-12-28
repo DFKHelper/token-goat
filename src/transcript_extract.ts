@@ -48,9 +48,15 @@ function extractSpeaker(text: string): { speaker: string | null; text: string } 
 // An inline word time tag, `<00:00:00.640>`, which only automatic captions carry.
 const WORD_TIME_TAG_RE = /<\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}>/
 
+/** Replaces each `<...>` run with `replacement`. Text after the last `>` holds no tag end, so it is left out of the scan: a `<` with no `>` after it would otherwise walk to the end of the line once per `<`. */
+function replaceTags(text: string, replacement: string): string {
+  const end = text.lastIndexOf('>')
+  return end === -1 ? text : text.slice(0, end + 1).replace(/<[^>]+>/g, replacement) + text.slice(end + 1)
+}
+
 /** A caption line as it reads: tags stripped and spaces collapsed, for comparing it with a line of the cue before. */
 function plainCaptionLine(line: string): string {
-  return line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  return replaceTags(line, '').replace(/\s+/g, ' ').trim()
 }
 
 export function parseTranscript(content: string): TranscriptCue[] {
@@ -85,7 +91,7 @@ export function parseTranscript(content: string): TranscriptCue[] {
         if (before > 0 && own.length === 0) continue
       }
       // Escapes are decoded only after the tag strip, so an escaped `&lt;i&gt;` stays as the author's literal `<i>` text rather than becoming a tag the strip removes.
-      const rawText = decode(textLines.join(' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+      const rawText = decode(replaceTags(textLines.join(' '), ' ').replace(/\s+/g, ' ').trim())
       const firstLineForSpeaker = textLines[0] ?? ''
       // Extract the speaker only once. A `<v Name>` tag on the raw first line already resolves the speaker unambiguously, so the leading-`Name:` prefix heuristic must not run a second time on rawText in that case -- it would otherwise mistake ordinary dialogue text that happens to start with "Word:" (e.g. "Bob said: hello") for a redundant speaker label and strip it.
       const vTagSpeaker = extractSpeaker(firstLineForSpeaker)
