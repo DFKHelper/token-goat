@@ -979,6 +979,8 @@ export async function indexFileEmbeddings(
     stampEmbedSha(db, filePath, sha, secretEmbedSha)
     return
   }
+  // After the terminal verdicts above, which write no vector and are the same under any build: a file that would reach the model is left alone when another build owns the chunking in this index, before a document is extracted or a text cut. It stays unstamped, as a stale embed does.
+  if ((await loadEmbeddings()).chunkingOwnedByAnotherBuild(getDb(dbPath))) return
   if (isEmbeddableDocument(filePath)) {
     // Binary document formats (PDF/DOCX/PPTX/XLSX) need format-specific extraction, not a raw utf8 read of the file's bytes -- must run before the generic read below, which would otherwise reinterpret binary content as garbage text. detectLanguage() returns 'unknown' for these extensions (no Language union member, no code symbols), so none of the ipynb/large-file/salesforce branches above or below apply to them.
     let extracted: string | null

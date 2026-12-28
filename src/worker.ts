@@ -22,7 +22,7 @@ import { sweepCacheRoots } from './disk_cache.js'
 import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
-import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
+import { chunkingOwnedByAnotherBuild, deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
 import { pruneDeletedFiles, removeFileFromIndex, sweepKnownRoots } from './index_prune.js'
 import { getFileEntry } from './index_reader.js'
 import { reclaimIndex, walCheckpointBusyNoWait } from './index_reclaim.js'
@@ -1187,6 +1187,8 @@ export function requeueStaleEmbeddings(dir: string, cursor: string): string | nu
   const rows = db.prepare('SELECT path, sha, embed_sha FROM files WHERE path > ? ORDER BY path LIMIT ?').all(cursor, EMBED_BACKLOG_SCAN) as Array<{ path: string; sha: string; embed_sha: string | null }>
   const shmDropped = new Set(staleShmPathsToRemove(rows.map((row) => row.path), dir))
   const owed: string[] = []
+  // A file owed only an embedding stays owed while another build owns the chunking, and queuing it would run the model on it each cycle for a result upsertChunks throws away. The /dev/shm clean-up above still runs.
+  const embedsRefused = chunkingOwnedByAnotherBuild(db)
   // One per cycle, so a project with every file stamped `disabled:` costs one config read per cycle rather than one per row.
   const embedPolicy = embedPolicyResolver()
   let resumeAfter: string | null = null
@@ -1207,6 +1209,7 @@ export function requeueStaleEmbeddings(dir: string, cursor: string): string | nu
     if (!embedPolicy(row.path).embeddingsEnabled) continue
     // The drain prunes a queued path that is not on disk, and a file on a drive that is only unmounted is not on disk either; deciding that a root is gone is sweepKnownRoots' job, behind its grace period.
     if (fileIsAbsent(row.path)) continue
+    if (embedsRefused) continue
     owed.push(row.path)
     if (owed.length === EMBED_BACKLOG_BATCH) break
   }

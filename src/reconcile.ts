@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import { loadConfig } from './config.js'
 import { dataDir, globalDbPath } from './constants.js'
 import { getDb } from './db.js'
+import { chunkingOwnedByAnotherBuild } from './embeddings.js'
 import { dirtyQueueKey, pendingDirtyPathKeys } from './dirty_queue.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 import { fileIsAbsent, fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
@@ -358,6 +359,9 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     }
     return chunkedSet
   }
+  // Whether another build owns the chunking in this index, asked once and only when a row owing an embedding needs it. Such a build can never pay that debt, so a row whose only debt is an embedding is not queued: the drain would run the model on it again each sweep for a result it must discard.
+  let embedsRefused: boolean | null = null
+  const embedsAreRefused = (): boolean => (embedsRefused ??= chunkingOwnedByAnotherBuild(getDb(dbPath)))
   // The budget starts here, after `git ls-files` and the index reads, because it bounds the examining and nothing earlier: the setup runs whatever the budget says, so charging it only shrinks the scan. When setup alone outran the budget, the sweep examined nothing and saved no resume point, so the next session repeated the same empty sweep and the project was never checked at all.
   const startedAt = Date.now()
 
@@ -420,7 +424,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     }
 
     // Same shape one freshness key over: chunks with no embed_sha are vectors ensureEmbeddingProvenance kept serving after a chunker change (or that a reparse left behind older content), and the content checks below compare bytes that never moved, so without this a file nobody edits keeps its old chunks forever.
-    if (entry.embedSha === '' && chunked().has(folded)) {
+    if (entry.embedSha === '' && chunked().has(folded) && !embedsAreRefused()) {
       // Only this kind of drift is paced: a really added, changed or deleted file is never held back. A file left here is found again by a later sweep, which resumes after the last one queued.
       if (embedStale >= EMBED_BACKLOG_BATCH) {
         embedDeferred++

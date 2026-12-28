@@ -550,6 +550,9 @@ export async function upsertChunks(
     return 'unavailable'
   }
 
+  // Asked before the model runs, not only under the lock below: a build that cannot write these vectors would otherwise run the model on every owed file, again and again, only to throw the result away. The lock still decides, since another build can write its stamp in between.
+  if (chunkingOwnedByAnotherBuild(db)) return 'stale'
+
   // Embed all chunk texts.
   const texts = chunks.map((c) => c.text)
   const embeddings = await embedTexts(texts)
@@ -608,6 +611,8 @@ export async function indexFile(
   boundaries: ChunkBoundary[] = [],
   expectedSha?: string,
 ): Promise<EmbedOutcome> {
+  // Before any text is cut, for the reason upsertChunks asks it before the model runs.
+  if (chunkingOwnedByAnotherBuild(db)) return 'stale'
   let chunks = chunkFile(filePath, content, undefined, undefined, boundaries)
   // Replace, do not append: drop the file's prior chunks (and their vectors) before inserting, so a reindex - or an edit that empties the file - leaves no stale rows behind.
   if (chunks.length > 0) {
@@ -715,6 +720,18 @@ export function ensureEmbeddingProvenance(db: SqliteDatabase, modelName: string 
   reconcileEmbeddingProvenance(db, modelName)
   // Remembered only once the stamp is written. Recorded before the work, one failed write left this connection answering "already checked" for its whole life, and a long-lived worker then ranked this stack's query vectors against the previous stack's stored ones indefinitely.
   _provenanceChecked.add(db)
+}
+
+/** Whether the stamp in `db` records another build's chunking over this stack's own vector space while this build does not own the stamps, so any embed from here would be thrown away as `stale` and the files stay owed. Read-only apart from the authority ask every freshness gate already makes, so a caller asks it before cutting a text or loading the model; upsertChunks asks the same question again under its write lock. A stamp that cannot be read answers false, leaving that decision to the write path. */
+export function chunkingOwnedByAnotherBuild(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): boolean {
+  try {
+    const stored = db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get() as string | undefined
+    if (stored === undefined) return false
+    const current = embeddingProvenance(modelName)
+    return stored !== current && vectorSpaceOf(stored) === vectorSpaceOf(current) && !holdsStampAuthority(db)
+  } catch {
+    return false
+  }
 }
 
 /** The read-and-reset behind {@link ensureEmbeddingProvenance}, without its per-connection memo, so an upsert can re-read the stamp under its own write lock. */
