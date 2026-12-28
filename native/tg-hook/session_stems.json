@@ -1,0 +1,81 @@
+{
+  "provenance": "HAND-DERIVED by an independent Python implementation of the rule (not committed), not read off src/session_store.ts or native/tg-hook; the pi style ids are shaped like pi session file names (timestamp, underscore, uuid), unverified against a captured pi run.",
+  "rule": "A plain id of at most 64 UTF-16 units keeps its sanitized spelling ([A-Za-z0-9_-] kept, every other unit an underscore). A longer id keeps its first 51 units sanitized, then an underscore, then the first 12 hex digits of the SHA-256 of the whole id's UTF-8 bytes.",
+  "rows": [
+    {
+      "id": "plain-id_1",
+      "stem": "plain-id_1",
+      "note": "short id keeps its name"
+    },
+    {
+      "id": "copilot-0123456789abcdef",
+      "stem": "copilot-0123456789abcdef",
+      "note": "Copilot CLI style id keeps its name"
+    },
+    {
+      "id": "0198f3a2-7b1c-7d2e-9a40-123456789abc",
+      "stem": "0198f3a2-7b1c-7d2e-9a40-123456789abc",
+      "note": "Claude Code style uuid keeps its name"
+    },
+    {
+      "id": "a b/c:d.e",
+      "stem": "a_b_c_d_e",
+      "note": "unsafe characters become underscores"
+    },
+    {
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "stem": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "note": "exactly 64 units keeps its name"
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude42",
+      "stem": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa__",
+      "note": "64 units with a pair keeps its name, one underscore per unit"
+    },
+    {
+      "id": "caf\u00e9-\u65e5\u672c",
+      "stem": "caf_-__",
+      "note": "non-ASCII letters become underscores"
+    },
+    {
+      "id": "pi-2026-12-28T10-00-00-000Z_0198f3a2-7b1c-7d2e-9a40-123456789abc",
+      "stem": "pi-2026-12-28T10-00-00-000Z_0198f3a2-7b1c-7d2e-9a40-123456789abc",
+      "note": "a real-shaped pi session id of 64 units keeps its name"
+    },
+    {
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "stem": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_9537c5fdf120",
+      "note": "65 units gets a digest"
+    },
+    {
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "stem": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_efdfd9ee977c",
+      "note": "90 units gets a digest"
+    },
+    {
+      "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp1",
+      "stem": "ppppppppppppppppppppppppppppppppppppppppppppppppppp_e8b5f432020e",
+      "note": "equal beginning, first of two"
+    },
+    {
+      "id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp2",
+      "stem": "ppppppppppppppppppppppppppppppppppppppppppppppppppp_438693aceaf0",
+      "note": "equal beginning, second of two"
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude42bbbbbbbbbbbbbbbbbbbb",
+      "stem": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa__23ad97daeb72",
+      "note": "a pair split by the cut"
+    },
+    {
+      "id": "pi-2026-12-28T10-00-00-000Z_0198f3a2-7b1c-7d2e-9a40-123456789abc-extra",
+      "stem": "pi-2026-12-28T10-00-00-000Z_0198f3a2-7b1c-7d2e-9a40_151bf489ba7a",
+      "note": "an over-long pi style id"
+    },
+    {
+      "id": "caf\u00e9-\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5\u65e5",
+      "stem": "caf_-_______________________________________________04ef4bd14361",
+      "note": "over-long non-ASCII id"
+    }
+  ]
+}

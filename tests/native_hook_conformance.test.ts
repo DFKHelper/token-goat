@@ -585,13 +585,36 @@ describe('frames', () => {
   })
 })
 
+/** The ids and stems session_store.ts, the copilot shim and tg-hook are all tested against (HAND-DERIVED by an independent implementation of the rule). */
+const STEM_TABLE = (JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'tg-hook', 'session_stems.json'), 'utf8')) as { rows: Array<{ id: string; stem: string }> }).rows
+
 describe('begun stamp', () => {
+  it('the copilot shim writes the stem the shared table names for every id', () => {
+    const shimReset = new Function('require', COPILOT_SESSION_START_HELPERS + '\nreturn resetSessionStartOwedFiles')(createRequire(import.meta.url)) as (payload: unknown) => void
+    const savedHome = process.env['TOKEN_GOAT_HOME']
+    const wrong: string[] = []
+    try {
+      STEM_TABLE.forEach((row, i) => {
+        const dir = path.join(scratch, 'begun-table', String(i))
+        process.env['TOKEN_GOAT_HOME'] = dir
+        shimReset({ session_id: row.id })
+        const written = fs.existsSync(path.join(dir, 'sessions')) ? fs.readdirSync(path.join(dir, 'sessions')) : []
+        if (!written.includes(`${row.stem}.session-start`)) wrong.push(`${row.stem}: shim wrote ${written.join(',')}`)
+      })
+    } finally {
+      if (savedHome === undefined) delete process.env['TOKEN_GOAT_HOME']
+      else process.env['TOKEN_GOAT_HOME'] = savedHome
+    }
+    expect(wrong).toEqual([])
+  })
+
   it('names the file resetSessionStartOwedFiles writes, for every payload and home', () => {
     const shimReset = new Function('require', COPILOT_SESSION_START_HELPERS + '\nreturn resetSessionStartOwedFiles')(createRequire(import.meta.url)) as (payload: unknown) => void
     const payloads: unknown[] = [
       { session_id: 'plain-id_1' }, { sessionId: 'copilot-0123456789abcdef' }, { session_id: 'with space/and:colon.dots' }, { session_id: 'x'.repeat(90) },
       { session_id: `a${cp(0x1f642)}b` }, { session_id: 'caf\u00e9-\u65e5\u672c' }, { session_id: 's', sessionId: 'other' }, { session_id: null, sessionId: 'ignored' },
       { session_id: '' }, { session_id: 7 }, { session_id: 'p:agent:q' }, { session_id: 'p', agent_id: 'sub-1' }, { session_id: 'p', agentId: 'sub-1' }, { session_id: 'p', agent_id: '' }, {},
+      ...STEM_TABLE.map((row) => ({ session_id: row.id })),
     ]
     const savedHome = process.env['TOKEN_GOAT_HOME']
     const savedProfile = process.env[HOME_VAR]

@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
-import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile } from './session_store.js'
+import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile, sessionFileStem } from './session_store.js'
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { quotedArg } from './hint_suggestion_guard.js'
@@ -72,7 +72,7 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
 /** Build a recovery context packet for the given session id. Returns null if the session blob is not found. Never throws. */
 export async function buildResumePacket(sessionId: string): Promise<string | null> {
   // A subagent's state key is salted, and its file is spelled by sessionFileStem, which loadBlob does not know.
-  const blob = sessionId.includes(AGENT_SALT_SEPARATOR) ? readSessionStateFile(sessionId) : loadBlob(SESSIONS_SUBDIR, sessionId)
+  const blob = sessionId.includes(AGENT_SALT_SEPARATOR) ? readSessionStateFile(sessionId) : loadBlob(SESSIONS_SUBDIR, sessionFileStem(sessionId))
   if (blob === null || typeof blob !== 'object') return null
   const raw = blob as Record<string, unknown>
   const filesArr = Array.isArray(raw['files']) ? (raw['files'] as Array<Record<string, unknown>>) : []

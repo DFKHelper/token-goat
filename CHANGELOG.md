@@ -387,6 +387,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- pi sessions of one project no longer share one state file, where the id was the whole session file path and its first 64 characters were the same for every session, so a new session's first read was refused as already read; the id is now the session file's own name without `.jsonl`, and a session id longer than 64 characters now ends in a digest of the whole id (in the Node hooks, the Copilot start shim and the native client alike), so two long ids with an equal beginning get two files; an id of 64 characters or fewer keeps its file name, and `resume` and `cache-audit` look a long id up under that new name.
+
 - The MCP tools are now hidden only from a client named `claude-code` or `github-copilot-developer`; Zed, VS Code and Copilot in JetBrains keep them even when they inherited `ANTHROPIC_API_KEY`, `COPILOT_HOME` or a Claude Code terminal's variables, and a client we do not know is still judged by its environment (an explicit harness override, `COPILOT_HOME`, or a variable Claude Code sets), no longer by a bare `ANTHROPIC_API_KEY`.
 - The `semantic` MCP tool, called without `projectRoot` on a folder with no index, now says which folder it searched, as `symbol` and `read` do.
 - On VS Code 1.146 and later, the compaction manifest is now held and delivered once on your next tool call, because VS Code runs the pre-compaction hook and discards what it returns.

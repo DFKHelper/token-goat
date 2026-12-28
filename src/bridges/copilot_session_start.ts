@@ -153,7 +153,7 @@ function stampSessionStartOwedFiles(payload, dropClaim) {
     const rooted = override !== '' && require('node:path').isAbsolute(override) &&
       (process.platform !== 'win32' || !['', '/', String.fromCharCode(92)].includes(require('node:path').parse(override).root))
     const home = rooted ? override : require('node:path').join(require('node:os').homedir(), '.token-goat')
-    const stem = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+    const stem = raw.length <= 64 ? raw.replace(/[^a-zA-Z0-9_-]/g, '_') : raw.slice(0, 51).replace(/[^a-zA-Z0-9_-]/g, '_') + '_' + require('node:crypto').createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 12)
     if (stem === '') return
     // The claim goes, and the settle file is rewritten as a begun stamp: only a begun, unsettled start is owed.
     if (dropClaim) {
