@@ -12,6 +12,7 @@ import { preReadHandler } from '../src/hooks_read.js'
 import { normalizePath } from '../src/paths.js'
 import { escalateRepeatedFileTypeDeny, readOverridesLargeFileDeny } from '../src/hooks_read_override.js'
 import type { HookEvent } from '../src/hook_registry.js'
+import type * as InjectionScan from '../src/injection_scan.js'
 import type { HookOutput } from '../src/types.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
@@ -658,7 +659,7 @@ describe('a window cut inside a multi-line or token secret never prints a part o
     const bytes = fs.readFileSync(file)
     for (const fake of [(): string => { throw new Error('fence failed') }, (): unknown => undefined]) {
       vi.resetModules()
-      vi.doMock('../src/injection_scan.js', () => ({ fenceUntrustedFileContent: fake }))
+      vi.doMock('../src/injection_scan.js', async (importOriginal) => ({ ...(await importOriginal<typeof InjectionScan>()), fenceUntrustedFileContent: fake }))
       try {
         const mod = await import('../src/hooks_read_override.js')
         const event = claudeRead(file)
