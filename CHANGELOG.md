@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `read` and `symbol` with `--sig` now end a Lua, Elixir, Ruby or Julia signature at the end of its header line (outside any bracket pair), so a `{` in the body no longer cuts it short, and in a Rust file a lifetime such as `'a` is no longer read as a quote and a `//` or `/* */` comment or a char literal such as `'{'` no longer ends or hides the header; the signatures of other languages are unchanged.
 - The native hook client now uses the data folder `TOKEN_GOAT_DATA_DIR` names, as the Node client does (the value is trimmed, a relative one is resolved against the working directory, a blank one is ignored), and on Linux it follows the `/dev/shm` working-directory rule as Node does; with the variable unset the folder is chosen as before, and a folder that equals a default folder still counts as the default.
 - `read`, `refs` and `brief` now prefer the exact spelling of a type in a qualified name, so `KeyManager.GetKey` and `keyManager.GetKey` each resolve to their own method instead of both reporting an ambiguity, and a name typed in the wrong case still matches when no spelling is exact (and stays ambiguous when several types match that way);
 - `exports` now prints the kind and line span of the row that is the export, so a method `start` no longer stands in for `export function start()` (with overloads, the first exported one is shown); a name found only in the file's text, such as one in `export { start }`, still takes the first row of that name.

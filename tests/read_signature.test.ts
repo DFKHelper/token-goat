@@ -104,6 +104,28 @@ describe('extractSignature', () => {
       .toBe('const make = (a: number): ((x: number) => number) =>')
   })
 
+  // HAND-DERIVED: each body is a declaration written out by hand in that language's own syntax; the wanted signature is its header line.
+  it('ends a Lua, Elixir, Ruby or Julia signature at the line end, not at the first brace in the body', () => {
+    expect(extractSignature('function Warehouse.new(opts)\n  local self = setmetatable({}, Warehouse)\n  self.items = {}\n  return self\nend', 'function', 'sample.lua'))
+      .toBe('function Warehouse.new(opts)')
+    expect(extractSignature('def put(map, key) do\n  %{map | key => 1}\nend', 'function', 'sample.ex')).toBe('def put(map, key) do')
+    expect(extractSignature('def build(opts)\n  { a: 1 }\nend', 'method', 'sample.rb')).toBe('def build(opts)')
+    expect(extractSignature('function f(x)\n  d = Dict{String,Int}()\nend', 'function', 'sample.jl')).toBe('function f(x)')
+  })
+
+  it('keeps a Lua, Ruby or Elixir parameter list that spans lines and holds a brace', () => {
+    expect(extractSignature('function make(a,\n  b, opts)\n  return {}\nend', 'function', 'sample.lua')).toBe('function make(a,\n  b, opts)')
+    expect(extractSignature('def build(a,\n  b = {})\n  a\nend', 'method', 'sample.rb')).toBe('def build(a,\n  b = {})')
+  })
+
+  it('does not read a Rust lifetime as a quote, and skips comments', () => {
+    expect(extractSignature("pub fn pick<'a>(items: &'a [Item], n: usize) -> &'a Item {\n  &items[n]\n}", 'function', 'lib.rs'))
+      .toBe("pub fn pick<'a>(items: &'a [Item], n: usize) -> &'a Item")
+    expect(extractSignature("fn f(\n  a: u8, // don't\n) -> u8 {\n  1\n}", 'function', 'lib.rs')).toBe("fn f(\n  a: u8, // don't\n) -> u8")
+    expect(extractSignature('fn f(a: u8) /* { */ -> u8 {\n  1\n}', 'function', 'lib.rs')).toBe('fn f(a: u8) /* { */ -> u8')
+    expect(extractSignature("fn q() -> char {\n  '{'\n}", 'function', 'lib.rs')).toBe('fn q() -> char')
+  })
+
   it('works end-to-end via runRead with sig: true', async () => {
     const { runRead } = await import('../src/read_commands.js')
     const res = runRead({ spec: 'src/read_signature.ts::extractSignature', sig: true })
