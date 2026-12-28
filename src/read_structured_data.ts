@@ -28,6 +28,7 @@ import {
   type OpenApiOperation,
   type OpenApiOperationRow,
 } from './openapi_query.js'
+import { decodeDataSource } from './encoding.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { capListField, fenceResultCell, guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
 import { didYouMeanLines, isDotPathSafeKey, rankSimilarNames } from './read_suggest.js'
@@ -70,7 +71,7 @@ export function runCsvQuery(opts: CsvQueryCliOptions): number {
 }
 
 function runCsvQueryPinned(opts: CsvQueryCliOptions): number {
-  const text = readFileText(opts.file)
+  const text = readFileText(opts.file, { decode: decodeDataSource })
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
     return 1
@@ -140,7 +141,7 @@ export function runCsvProfile(opts: CsvProfileCliOptions): number {
 }
 
 function runCsvProfilePinned(opts: CsvProfileCliOptions): number {
-  const text = readFileText(opts.file)
+  const text = readFileText(opts.file, { decode: decodeDataSource })
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
     return 1
@@ -275,7 +276,7 @@ export interface JsonQueryCliOptions {
   json?: boolean
 }
 
-function readQueryInput(file: string): string | null {
+function readQueryInput(file: string, decode?: (bytes: Buffer) => string): string | null {
   if (file === '-') {
     if (process.stdin.isTTY) {
       emitErr(formatCommandError('stdin is a terminal: pipe a document in or pass a file'))
@@ -294,7 +295,7 @@ function readQueryInput(file: string): string | null {
     }
     return text
   }
-  return readFileText(file)
+  return decode === undefined ? readFileText(file) : readFileText(file, { decode })
 }
 
 /** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing; a secret name earlier on the path is returned in its place, since everything below it is hidden (`users[1].password.child` names `password`). The key-anchored redaction patterns need it, since the value alone carries no name. */
@@ -704,7 +705,7 @@ export interface XmlQueryCliOptions {
 }
 
 export function runXmlQuery(opts: XmlQueryCliOptions): number {
-  const text = readQueryInput(opts.file)
+  const text = readQueryInput(opts.file, decodeDataSource)
   if (text === null) {
     if (opts.file !== '-') {
       emitErr(formatCommandError(couldNotReadError(opts.file)))
