@@ -11,6 +11,7 @@ import { dataDir } from '../src/constants.js'
 import { writeSavedProjectMap } from '../src/project_map_briefing.js'
 import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
 import { BUNDLE } from './helpers/bundle.js'
+import { clearModuleCaches } from '../src/reset.js'
 
 /** A subagent's spawn briefing belongs in the subagent's own context, not in the parent's tool-call arguments. Copilot CLI and VS Code each have a hook that puts text there, fired when a subagent starts, and token-goat did not wire it: the briefing rode a rewrite of the parent's `task`/`runSubagent` prompt instead, so every spawn left ~450 tokens of it in the parent's history, paid again on every later request of that conversation. PROVENANCE, Copilot CLI: CAPTURE. The payloads are tests/fixtures/copilot_cli_1_0_88/C4a-005-subagentStart.json and C4a-004-preToolUse-task.json (from %TEMP%/tg-captures/C4a/raw/005-subagentStart.json and 004-preToolUse-task.json, Copilot CLI 1.0.88). The same capture's wire request (C4a/wire/process-1790610880922-88928-req-02.json, the subagent's first model call) shows a subagentStart `{"additionalContext": ...}` response prepended to the subagent's prompt, and the payload carries the parent's sessionId and no agentId. The response key is the one the capture's marker returned (C4a/responses/subagentStart.json). PROVENANCE, VS Code: FORMAT-DERIVED from VS Code 1.137.0, resources/app/extensions/copilot/dist/extension.js: runStartHooks calls `executeSubagentStartHook({agent_id: request.subAgentInvocationId, agent_type: request.subAgentName ?? "default"}, sessionId, ...)`, ChatHookService.executeHook adds `{timestamp, hook_event_name: "SubagentStart", session_id, transcript_path}` and the hook's `cwd`, and executeSubagentStartHook reads `hookSpecificOutput.additionalContext`. The hooks-file key: resources/app/out/vs/workbench/workbench.desktop.main.js parses a Copilot-format hooks file with `iut(key) ?? eut(key)`, where iut is the "github-copilot" camelCase table (no subagentStart there) and eut accepts a key only when it is already a canonical PascalCase hook type such as "SubagentStart". So VS Code needs the key spelled `SubagentStart`. Directory names, session ids and the agent id are HAND-DERIVED. */
 
@@ -201,6 +202,47 @@ describe('VS Code SubagentStart (FORMAT-DERIVED 1.137)', () => {
     const event = buildEvent('subagent_start', vscodeSubagentStart('/w', 'parent-session'))
     expect(event.sessionId).toBe('parent-session')
     expect(event.agentId).toBeUndefined()
+  })
+})
+
+describe('one briefing per subagent on VS Code, whichever install wired the hook', () => {
+  // HAND-DERIVED: VS Code also runs the Copilot hooks file's subagentStart (bug 10); the spawn rewrite stands down only when TOKEN_GOAT_VSCODE_HOOKS_DIR names a file with SubagentStart, so the handler must stand down when it does not.
+  const saved = { harness: process.env['TOKEN_GOAT_HARNESS_OVERRIDE'], vscodeDir: process.env['TOKEN_GOAT_VSCODE_HOOKS_DIR'], copilotDir: process.env['TOKEN_GOAT_COPILOT_HOOKS_DIR'] }
+  const restore = (name: string, value: string | undefined): void => {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+  afterEach(() => {
+    restore('TOKEN_GOAT_HARNESS_OVERRIDE', saved.harness)
+    restore('TOKEN_GOAT_VSCODE_HOOKS_DIR', saved.vscodeDir)
+    restore('TOKEN_GOAT_COPILOT_HOOKS_DIR', saved.copilotDir)
+    clearModuleCaches()
+  })
+
+  async function briefing(harness: string, vscodeDir: string | undefined, copilotDir: string | undefined): Promise<unknown> {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = harness
+    restore('TOKEN_GOAT_VSCODE_HOOKS_DIR', vscodeDir)
+    restore('TOKEN_GOAT_COPILOT_HOOKS_DIR', copilotDir)
+    clearModuleCaches()
+    const { subagentStartHandler } = await import('../src/hooks_agent_spawn.js')
+    const proj = mkWorkspace()
+    return subagentStartHandler(buildEvent('subagent_start', vscodeSubagentStart(proj, 'one-briefing-session')))
+  }
+
+  it('VS Code with only the Copilot install: the spawn call carries the briefing, so the start hook passes', async () => {
+    const out = await briefing('vscode', undefined, mkHooksDir(['copilot']))
+    expect(out).toEqual({ hookType: 'pass' })
+  })
+
+  it('VS Code with the VS Code install: the start hook delivers the briefing', async () => {
+    const out = (await briefing('vscode', mkHooksDir(['vscode']), undefined)) as { hookType: string; context?: string }
+    expect(out.hookType).toBe('context')
+    expect(out.context).toContain('## Session briefing')
+  })
+
+  it('Copilot CLI is unchanged: the start hook delivers the briefing', async () => {
+    const out = (await briefing('copilot_cli', undefined, mkHooksDir(['copilot']))) as { hookType: string; context?: string }
+    expect(out.hookType).toBe('context')
   })
 })
 

@@ -748,7 +748,7 @@ describe('pre-compact manifest routing per harness', () => {
     expect(peekPendingContext('route-claude')).toBeNull()
   })
 
-  for (const harness of ['copilot_cli', 'codex']) {
+  for (const harness of ['copilot_cli', 'codex', 'vscode']) {
     it(`queues the manifest for a later channel on ${harness}, which discards what pre-compact returns`, async () => {
       process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = harness
       recordFileRead(makeTmpFile())

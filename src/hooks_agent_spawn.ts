@@ -184,6 +184,8 @@ export function subagentStartWired(): boolean {
 /** subagent_start: the spawn briefing as context for the subagent being started. Copilot CLI 1.0.88 prepends a subagentStart additionalContext to the subagent's prompt (capture C4a); VS Code 1.137 passes SubagentStart's hookSpecificOutput.additionalContext to the subagent request (extension.js executeSubagentStartHook). */
 export function subagentStartHandler(event: HookEvent): HookOutput {
   try {
+    // VS Code also runs the Copilot install's subagentStart; with no VS Code install wiring it the spawn call carries the briefing already, so this stands down to give each subagent one.
+    if (getHarnessName() === 'vscode' && !subagentStartWired()) return passOutput()
     const root = getCwd(event) ?? (getHarnessName() === 'vscode' ? null : process.cwd())
     const briefing = buildSubagentBriefing(root).trim()
     return briefing ? contextOutput(briefing) : passOutput()

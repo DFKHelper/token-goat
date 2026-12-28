@@ -202,9 +202,14 @@ export const BRIDGE_CAPABILITY_MATRIX: readonly BridgeCapabilityRow[] = [
     implemented: new Set(['session_start', 'pre_tool_use', 'post_tool_use', 'user_prompt_submit', 'subagent_stop', 'subagent_start']),
     reasons: [
       {
-        events: ['pre_compact', 'post_tool_use_failure'],
+        events: ['post_tool_use_failure'],
         reason:
-          "VS Code reads the shared Copilot hooks file but maps only sessionStart, sessionEnd, userPromptSubmitted, preToolUse, postToolUse, agentStop, subagentStop and errorOccurred out of it, so the file's preCompact and postToolUseFailure entries never fire there. Re-read in the 1.138.0 bundle, where the github-copilot branch of that table still lists exactly those eight: the compaction manifest is unavailable on this harness rather than merely unwired, and unlike Copilot CLI and Codex there is no queueing fallback, because the trigger itself never arrives",
+          "VS Code reads the shared Copilot hooks file but maps only sessionStart, sessionEnd, userPromptSubmitted, preToolUse, postToolUse, agentStop, subagentStop and errorOccurred out of it (1.136.0 and 1.138.0 bundles), so the file's postToolUseFailure entry never fires there",
+      },
+      {
+        events: ['pre_compact'],
+        reason:
+          'VS Code 1.146 and later runs the file\'s preCompact entry and reads no message from it, so the manifest is queued as on Copilot CLI and Codex (PRE_COMPACT_CONTEXT_DROPPED) and delivered once on the next tool call; on 1.138.0 and earlier the entry never fired',
       },
       { events: ['post_compact'], reason: NO_POST_COMPACT_EVENT_REASON },
       { events: ['notification'], reason: NO_SERVER_HANDLER_REASON },
