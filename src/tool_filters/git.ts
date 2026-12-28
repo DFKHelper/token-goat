@@ -145,7 +145,8 @@ abstract class GitBaseFilter extends ToolFilter {
 
 const _GIT_LOG_COMMIT_RE = /^commit [0-9a-f]{7,}/
 // `diff --git ` for normal diffs; `diff --cc ` for combined diffs (merge-commit conflict resolutions, e.g. `git diff --cc <merge-sha>` / `git show --cc <merge-sha>`).
-const _GIT_DIFF_FILE_RE = /^diff --(?:git|cc) /
+const _GIT_DIFF_FILE_RE = /^diff --(?:git|cc|combined) /
+const _GIT_DIFF_FILE_ANYWHERE_RE = new RegExp(_GIT_DIFF_FILE_RE.source, 'm')
 // `@@ -a,b +c,d @@` for normal diffs; combined diffs (`diff --cc`) use one extra `@` per parent being merged, e.g. `@@@ -a,b -c,d +e,f @@@` for a 2-parent merge. Without this, large-hunk truncation never engages on a combined diff's hunks -- they're indistinguishable from plain content and the whole (potentially huge) hunk passes through untouched.
 const _GIT_DIFF_HUNK_RE = /^@{2,}\s/
 
@@ -333,7 +334,8 @@ function _compressGitLogEnhanced(
     }
   }
 
-  const isPatch = flags.has('-p') || flags.has('--patch') || flags.has('-u')
+  // A patch is whatever the output holds, since a line range (`-L`), a combined diff (`-c`, `--cc`), `--diff-merges` and `--format` aliases all print one without `-p`; a message line that quotes a diff header is indented four spaces, so it does not start a line.
+  const isPatch = flags.has('-p') || flags.has('--patch') || flags.has('-u') || _GIT_DIFF_FILE_ANYWHERE_RE.test(stdout)
   const isStat =
     flags.has('--stat') ||
     argv.some((a) => a.startsWith('--stat=')) ||
@@ -467,6 +469,14 @@ function _diffStatDirRollup(statLines: string[]): string[] {
 
 /** Compress --stat diff output: roll up into directory groups when too many files. */
 function _compressGitDiffStat(stdout: string, stderr: string, argv: string[]): string {
+  // Each revision keeps its own header and its own file table: pooled, the headers all come first and one table follows.
+  const revisions = splitBlocks(stdout, _GIT_LOG_COMMIT_RE)
+  let out = revisions.length > 1 ? revisions.map((rev) => _compressGitDiffStatOne(rev, argv)).join('\n') : _compressGitDiffStatOne(stdout, argv)
+  if (stderr.trim()) out = out.replace(/\s+$/, '') + '\n---\n' + stderr.replace(/\s+$/, '')
+  return out
+}
+
+function _compressGitDiffStatOne(stdout: string, argv: string[]): string {
   const lines = stdout.split('\n')
   const statLines = lines.filter((ln) => _GIT_DIFF_STAT_FILE_RE.test(ln))
   const summaryLines = lines.filter((ln) => _GIT_DIFF_STAT_SUMMARY_RE.test(ln))
@@ -500,7 +510,6 @@ function _compressGitDiffStat(stdout: string, stderr: string, argv: string[]): s
     }
   }
 
-  if (stderr.trim()) out = out.replace(/\s+$/, '') + '\n---\n' + stderr.replace(/\s+$/, '')
   return out
 }
 
@@ -656,7 +665,8 @@ function _compressGitDiffBody(stdout: string, stderr: string, maxHunksPerFile = 
   const HUNK_HEAD_KEEP = 15
   const HUNK_TAIL_KEEP = 5
 
-  const fileBlocks = splitBlocks(stdout, _GIT_DIFF_FILE_RE)
+  // One revision at a time: a later revision's header would otherwise sit at the tail of the previous file's last hunk, where the trimming below reads it as hunk content.
+  const fileBlocks = splitBlocks(stdout, _GIT_LOG_COMMIT_RE).flatMap((rev) => splitBlocks(rev, _GIT_DIFF_FILE_RE))
   if (!fileBlocks.length) return stdout
 
   const outBlocks: string[] = []
@@ -1029,7 +1039,7 @@ export class GitBlameFilter extends GitBaseFilter {
 const _LEFTHOOK_BANNER_RE = /lefthook/i
 const _LEFTHOOK_PASS_RE = /[✔✓](?:️)?\s+(\S+)/
 const _LEFTHOOK_FAIL_RE = /[✖✗✘]\s+(\S+)/
-const _GIT_COMMIT_SUMMARY_RE = /^\[(\S+)\s+([0-9a-f]+)\]\s+(.+)$/
+const _GIT_COMMIT_SUMMARY_RE = /^\[(\S+)(?:\s+\(root-commit\)|\s+HEAD)?\s+([0-9a-f]+)\]\s+(.+)$/
 const _GIT_COMMIT_STAT_RE = /^\s*(\d+\s+files?\s+changed.*)/
 const _DOT_LINE_RE = /^[.\s]+(?:\[\s*\d+%\])?$/
 
