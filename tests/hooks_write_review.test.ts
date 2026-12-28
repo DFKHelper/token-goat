@@ -516,8 +516,9 @@ describe('a read that ran elsewhere or printed less than the lines is not record
   // HAND-DERIVED: a signature-only run printed less than the plain run of the same spec, so it must not book the plain run's key (the repeat hint would claim the body was seen).
   it('books a signature-only read under its own key', async () => {
     seed()
-    const { wasCliReadThisSession } = await import('../src/session.js')
-    const key = `read::${normalizePath(target)}@101-200`
+    const { wasCliReadThisSession, cliReadFileStamp } = await import('../src/session.js')
+    // the booked key carries the file's size and mtime (c2a84ecac), so a rewritten file's repeat is not claimed seen
+    const key = `read::${normalizePath(target)}@101-200` + cliReadFileStamp(target)
     await postBash('token-goat read src/a.ts@101-200 --sig')
     expect(wasCliReadThisSession(key)).toBe(false)
     await postBash('token-goat read src/a.ts@101-200')

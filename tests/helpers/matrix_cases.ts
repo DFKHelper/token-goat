@@ -651,7 +651,9 @@ export const cases: Record<string, () => void | Promise<void>> = {
 
     const withSymbol = run(['grep', 'grepsymmarker', 'grepsym.ts', '--symbol'])
     expect(withSymbol.status, withSymbol.stderr).toBe(0)
-    const lines = withSymbol.stdout.trim().split(/\r?\n/)
+    // The output now opens with one line naming the file, then one line per match.
+    const [header, ...lines] = withSymbol.stdout.trim().split(/\r?\n/)
+    expect(header).toContain('grepsym.ts')
     expect(lines.length).toBe(3)
     // Order matches file order: first function, second function, then the trailing module/top-level comment (outside any function's line range).
     expect(lines[0]).toContain('[grepsymFirst (function)]')

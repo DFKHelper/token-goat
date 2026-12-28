@@ -8,7 +8,7 @@ import Database from '../src/sqlite_driver.js'
 
 import { closeAllDbs, closeDb, FTS_TOKENIZER, getDb, optimizeDbPlanner, SCHEMA_VERSION, WAL_SIZE_LIMIT_BYTES, withHookDbWaits } from '../src/db.js'
 import { categoryStats } from '../src/hint_stats.js'
-import { globalDbPath } from '../src/constants.js'
+import { _resetDataDirCacheForTesting, globalDbPath } from '../src/constants.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { seedStaleFtsIndex, storedFtsTokenizers } from './helpers/stale_fts_index.js'
 
@@ -510,6 +510,9 @@ describe('FTS tokenizer rebuild (migration step 13) under a failed open', () => 
     }
   })
   it('reads the hint ledger as empty, not as an error, on a connection that opened behind the lock', () => {
+    // A named data folder outside the default one: a linked worktree may not raise an index in the default folder (6eeac4594), which is not what this row is about.
+    vi.stubEnv('TOKEN_GOAT_DATA_DIR', path.dirname(tmpDbPath()))
+    _resetDataDirCacheForTesting()
     const p = globalDbPath()
     seedStaleFtsIndex(p, 13)
     const holder = new Database(p)
@@ -521,8 +524,10 @@ describe('FTS tokenizer rebuild (migration step 13) under a failed open', () => 
     } finally {
       holder.exec('ROLLBACK')
       holder.close()
+      closeDb(p)
+      vi.unstubAllEnvs()
+      _resetDataDirCacheForTesting()
     }
-    closeDb(p)
   })
 })
 

@@ -143,5 +143,7 @@ export function uninstallNeovim(options: NeovimScopeOptions = {}): boolean {
       return removeMarkedLuaFile(legacyPath);
     });
   }
+  // A project-scope uninstall leaves the user's own folders alone, so it ends with the older project file.
+  if (options.project === true) return removedLegacy;
   return removeMarkedLuaFile(neovimUserConfigPath()) || removedLegacy;
 }

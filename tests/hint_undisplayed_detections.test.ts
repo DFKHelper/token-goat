@@ -18,7 +18,7 @@ import { bashRecallKey } from '../src/hooks_bash_commands.js'
 import { pruneHintEmissions, STATS_RETENTION_DAYS } from '../src/stats.js'
 import { getDb } from '../src/db.js'
 import { globalDbPath, configPath } from '../src/constants.js'
-import { defaultConfig, saveConfig } from '../src/config.js'
+import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import type * as UtilModule from '../src/util.js'
@@ -333,7 +333,15 @@ describe('the other net-benefit gates record their declines too', () => {
     expect(git.served).toBeGreaterThan(0)
 
     const session = nonce()
-    expect(preBashHandler(preBashEvent(session, cmd, dir)).hookType).toBe('context')
+    // Compression off: with it on, the pre hook wraps the repeat instead of recalling it, so the shown hint is what remains only where the wrap is refused.
+    vi.stubEnv('TOKEN_GOAT_BASH_COMPRESS', '0')
+    invalidateConfigCache()
+    try {
+      expect(preBashHandler(preBashEvent(session, cmd, dir)).hookType).toBe('context')
+    } finally {
+      vi.unstubAllEnvs()
+      invalidateConfigCache()
+    }
 
     const rows = rowsFor(session)
     expect(rows).toHaveLength(1)

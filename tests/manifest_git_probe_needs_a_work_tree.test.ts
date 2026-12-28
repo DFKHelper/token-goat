@@ -83,7 +83,7 @@ describe('manifest git probe needs a work tree', () => {
 
     expect(manifest).toContain('manifest truncated at ')
     const probes = runGitMock.mock.calls.map(([args, opts]) => [args[0], opts?.cwd])
-    expect(probes).toEqual([['diff', projectDir], ['status', projectDir]])
+    expect(probes).toEqual([['status', projectDir]])
   })
 
   it('still probes git when a work tree is an ancestor of the directory', () => {
@@ -95,7 +95,7 @@ describe('manifest git probe needs a work tree', () => {
 
     buildManifest('nested-session', projectDir)
 
-    expect(runGitMock.mock.calls.map(([args]) => args[0])).toEqual(['diff', 'status'])
+    expect(runGitMock.mock.calls.map(([args]) => args[0])).toEqual(['status'])
   })
 
   it.skipIf(!CAN_JUNCTION)('still probes git when the directory is a junction into a work tree', () => {
@@ -115,7 +115,7 @@ describe('manifest git probe needs a work tree', () => {
       fs.rmSync(link, { recursive: true, force: true })
     }
 
-    expect(runGitMock.mock.calls.map(([args]) => args[0])).toEqual(['diff', 'status'])
+    expect(runGitMock.mock.calls.map(([args]) => args[0])).toEqual(['status'])
   })
 
   it('still probes git when GIT_DIR names the repository', () => {
@@ -125,6 +125,6 @@ describe('manifest git probe needs a work tree', () => {
 
     buildManifest('git-dir-session', projectDir)
 
-    expect(runGitMock.mock.calls.map(([args]) => args[0])).toEqual(['diff', 'status'])
+    expect(runGitMock.mock.calls.map(([args]) => args[0])).toEqual(['status'])
   })
 })

@@ -571,7 +571,8 @@ export async function assertInstalledResidentBypass(fixture: ReturnType<typeof t
   if (server.pid !== undefined) claimPid(server.pid)
   let diagnostics = ''
   server.stderr?.on('data', (chunk: Buffer) => { watchdog.progress('resident stderr'); diagnostics += chunk.toString() })
-  const data = join(fixture.root, 'home', 'dfk-helper', 'token-goat')
+  // e9bdb382d: the fixture names its data folder in TOKEN_GOAT_DATA_DIR, so the resident writes its key and answers there, not under the default folder.
+  const data = fixture.env['TOKEN_GOAT_DATA_DIR'] ?? join(fixture.root, 'home', 'dfk-helper', 'token-goat')
   const endpoint = endpointFor(0, data, dirname(BUNDLE))
   let key: Buffer | undefined
   for (;;) {
