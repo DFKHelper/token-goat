@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The worker now embeds a file once while an embed of the same bytes is already waiting or running, so repeated sweeps no longer stack up model runs for it; an edit (a different content hash) is still embedded after the first run, and a failed embed is forgotten so the next request retries it.
+- A reconcile sweep now queues at most 50 unchanged files that owe only an embedding, so it no longer re-queues the whole embedding backlog each time; the report line says how many were left for a later sweep, and such a sweep is not counted as complete until none are left. Files that are new, changed or deleted are never limited, and `token-goat index` still embeds everything.
 - `bash-output`, `web-output` and `mcp-output` now print the text the recall index still holds when the file behind an id has been removed, saying that the exit code and colours are gone and that secrets are masked, instead of refusing; an id that never existed is still refused with exit code 1, and `prune-cache --max-age-hours 0` now also removes that held text.
 - The "recall earlier content" pointer on a repeat read now names only an id whose file still exists and is left out of the refusal of a repeated line range, and the dev-server recall hint prints a `--grep "error|warn"` pattern that matches.
 - A Bash rerun now gets the "prior issues resolved" note only when this session itself saw the earlier run, so another agent's run of the same command in the same folder no longer produces a note about a run you never saw; token-goat's own commands never get the note, and a rerun inside one session, or inside one subagent, still does.

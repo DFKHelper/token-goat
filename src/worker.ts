@@ -33,7 +33,7 @@ import { applyIndexingPriority } from './process_priority.js'
 import { findProject, isUnderSystemTemp } from './project.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { indexVerdict } from './read_deny.js'
-import { type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
+import { EMBED_BACKLOG_BATCH, type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { servePendingProjectMapRequests } from './project_map_refresh.js'
 import { registerReset } from './reset.js'
@@ -1174,9 +1174,6 @@ export function logIdleReclaimPoll(dir: string, dbPath: string, run: IdleReclaim
   appendWorkerErrorLog(dir, `${new Date().toISOString()} idle reclaim of ${dbPath} settled and the -wal was truncated after ${run.polls} refused ${run.polls === 1 ? 'poll' : 'polls'}\n`)
   run.polls = 0
 }
-
-// How many files owed an embed the worker puts back on its queue at a time. The next batch waits until every embed in flight has settled, so a backlog of any size is worked through at the pace the embedding slots allow and never ahead of an edit that arrives meanwhile.
-const EMBED_BACKLOG_BATCH = 50
 
 // How many `files` rows one idle cycle reads looking for that batch. Reading a row is an index walk with no file I/O, so a large index with little owed is crossed in a few hundred cheap cycles.
 const EMBED_BACKLOG_SCAN = 1000

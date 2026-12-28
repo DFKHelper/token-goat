@@ -23,6 +23,9 @@ export const DEFAULT_RECONCILE_BUDGET_MS = 1500
 /** Files, and then index rows, a sweep examines before its budget may stop it, so every sweep advances both resume points whatever the clock says. Trade-off: a sweep already past its budget before its first file or row still examines that one (one hash per pass, so the budget can be overrun by that much), because a pass that examined nothing saves no cursor in reconcileProject and the next sweep would repeat it forever; the budget is not raised to cover it. */
 const MIN_FILES_PER_SWEEP = 1
 
+// How many files owed an embed the worker puts back on its queue at a time, and the most a sweep queues for files whose content never moved. The worker's next batch waits until every embed in flight has settled, so a backlog of any size is worked through at the pace the embedding slots allow and never ahead of an edit that arrives meanwhile.
+export const EMBED_BACKLOG_BATCH = 50
+
 /** What a caller reads just before it hashes a file: the file's mtime in seconds, then the clock. The stat comes BEFORE the bytes are hashed, so the mtime is the stamp the hashed bytes carried (a stat after the hash could record the stamp of a later edit against the old bytes); the clock is read no later than the hash, so any edit made after the hash happened after it. */
 export interface PreHashStamp {
   /** The stat's mtime exactly as `fs.Stats.mtimeMs` reports it, so an equality check against a later stat is exact. */
@@ -172,6 +175,8 @@ export interface ReconcileResult {
   parserStale: number
   /** Tracked files (a subset of {@link changed}) enqueued because they still hold embedding chunks but no `embed_sha`: ensureEmbeddingProvenance clears it after a chunker change while keeping the old vectors serving, so content and parse are both current and only this enqueue gets a file nobody edits re-embedded. */
   embedStale: number
+  /** Unchanged files that owe only an embed and were left for a later sweep because this one already queued {@link EMBED_BACKLOG_BATCH} of them; not in {@link changed}. Embeds wait in the worker's memory after the drain empties the queue, so queuing every owed file on each sweep re-hashed the whole backlog over and over. Each later sweep resumes after the last one queued, so none starves, and the worker's own paced walk covers the rest. */
+  embedDeferred: number
   /** True when the budget stopped the sweep before every tracked file was examined, or before every indexed row git does not list was checked against disk. */
   budgetExhausted: boolean
   /** True when the budget stopped the deletion pass before every untracked indexed row was checked; the next sweep resumes after the last row it examined. */
@@ -252,6 +257,9 @@ export function runReconcile(opts: RunReconcileOptions = {}): number {
   if (result.embedStale > 0) {
     const reembedVerb = opts.dryRun === true ? 'would re-embed' : noneQueued ? 'not queued' : 'queued for re-embedding'
     lines.push(`${countNoun(result.embedStale, 'file')} of the above ${result.embedStale === 1 ? 'was' : 'were'} unchanged on disk but held out-of-date embeddings (${reembedVerb}).`)
+  }
+  if (result.embedDeferred > 0) {
+    lines.push(`${countNoun(result.embedDeferred, 'more file')} owe${result.embedDeferred === 1 ? 's' : ''} an embedding and ${result.embedDeferred === 1 ? 'was' : 'were'} left for a later sweep, which takes ${EMBED_BACKLOG_BATCH} at a time, so this sweep is not complete.`)
   }
   if (unqueued > 0) {
     lines.push(`${countNoun(unqueued, 'file')} of the above could not be queued for reindexing: the queue takes nothing under the OS temp dir, and nothing at all when it cannot be written. Run token-goat index here to bring the index up to date.`)
@@ -373,6 +381,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
   let mtimeOnly = 0
   let parserStale = 0
   let embedStale = 0
+  let embedDeferred = 0
+  let lastOwedQueued: string | null = null
   let scanned = 0
   let scanExhausted = false
   let deletionsIncomplete = false
@@ -411,8 +421,14 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
 
     // Same shape one freshness key over: chunks with no embed_sha are vectors ensureEmbeddingProvenance kept serving after a chunker change (or that a reparse left behind older content), and the content checks below compare bytes that never moved, so without this a file nobody edits keeps its old chunks forever.
     if (entry.embedSha === '' && chunked().has(folded)) {
+      // Only this kind of drift is paced: a really added, changed or deleted file is never held back. A file left here is found again by a later sweep, which resumes after the last one queued.
+      if (embedStale >= EMBED_BACKLOG_BATCH) {
+        embedDeferred++
+        continue
+      }
       changed.push(file)
       embedStale++
+      lastOwedQueued = file
       continue
     }
 
@@ -511,6 +527,9 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     // Cursor upkeep, gated the same as enqueueing above: `--dry-run` reports drift without any side effect, and persisting a resume point is a side effect. A truncated sweep that scanned at least one file saves where it stopped, so the next sweep resumes there; a sweep with nothing scanned (an empty tracked list, since the budget cannot stop a sweep before its first file) leaves whatever cursor already exists untouched rather than clobbering it with nothing. A sweep that completed a full lap clears the cursor, since the next sweep should start a fresh lap from the beginning rather than carry forward an offset a completed lap has made meaningless.
     if (scanExhausted) {
       if (lastScanned !== null) cursorSaved = writeReconcileCursor(dbPath, projectRoot, lastScanned)
+    } else if (embedDeferred > 0 && lastOwedQueued !== null) {
+      // A completed lap that left owed files behind resumes after the last one it queued, so the next sweep takes the next batch rather than the same first ones: a file that fails to embed stays owed and must not hold the files after it back.
+      cursorSaved = writeReconcileCursor(dbPath, projectRoot, lastOwedQueued)
     } else if (tracked.length > 0) {
       clearReconcileCursor(dbPath, projectRoot)
     }
@@ -521,7 +540,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
       clearReconcileCursor(dbPath, deletionKey)
     }
     // Only a full lap over a real listing whose drift all reached the queue lets session start skip the next sweeps.
-    if (!budgetExhausted && !listing.timedOut && tracked.length > 0 && enqueued + alreadyPending === toEnqueue.length) writeSweepStamp(dbPath, projectRoot)
+    if (!budgetExhausted && embedDeferred === 0 && !listing.timedOut && tracked.length > 0 && enqueued + alreadyPending === toEnqueue.length) writeSweepStamp(dbPath, projectRoot)
   }
 
   return {
@@ -532,6 +551,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     mtimeOnly,
     parserStale,
     embedStale,
+    embedDeferred,
     budgetExhausted,
     cursorSaved,
     deletionsIncomplete,
