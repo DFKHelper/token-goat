@@ -155,6 +155,64 @@ export interface JsonOutlineCliOptions {
   filter?: string
 }
 
+const JSON_PLACE_SEARCH_CAP = 1 << 20
+
+function lineAndColumnAt(text: string, index: number): string {
+  let line = 1
+  let lineStart = 0
+  for (let i = text.indexOf('\n'); i !== -1 && i < index; i = text.indexOf('\n', i + 1)) {
+    line++
+    lineStart = i + 1
+  }
+  return `line ${line}, column ${index - lineStart + 1}`
+}
+
+/** Index of the first character that makes the text invalid JSON, found by bisecting prefixes. */
+function firstBadJsonIndex(text: string): number | null {
+  if (text.length > JSON_PLACE_SEARCH_CAP) return null
+  const isTokenError = (n: number): boolean => {
+    try {
+      JSON.parse(text.slice(0, n))
+      return false
+    } catch (e) {
+      return e instanceof SyntaxError && e.message.startsWith('Unexpected token')
+    }
+  }
+  if (!isTokenError(text.length)) return null
+  let lo = 0
+  let hi = text.length
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1
+    if (isTokenError(mid)) hi = mid
+    else lo = mid
+  }
+  return hi - 1
+}
+
+/** The reason and place of a parse failure, never the source lines that the parser's own message quotes. */
+function parseFailureDetail(e: unknown, text: string): string {
+  const yamlMark = (e as { mark?: { line?: unknown; column?: unknown }; reason?: unknown } | null)
+  if (yamlMark !== null && typeof yamlMark === 'object' && typeof yamlMark.reason === 'string') {
+    const m = yamlMark.mark
+    const place = m !== undefined && typeof m.line === 'number' && typeof m.column === 'number' ? ` (line ${m.line + 1}, column ${m.column + 1})` : ''
+    return `: ${displaySafeText(yamlMark.reason)}${place}`
+  }
+  if (!(e instanceof SyntaxError)) return ''
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const message = e.message
+  const positioned = /^(.*?) (in|after) JSON at position (\d+)/.exec(message)
+  if (positioned !== null && (positioned[1] ?? '').length <= 80) {
+    const reason = `${positioned[1]}${positioned[2] === 'after' ? ' after JSON' : ''}`
+    return `: ${reason} (${lineAndColumnAt(body, Number(positioned[3]))})`
+  }
+  if (message === 'Unexpected end of JSON input') return `: ${message} (${lineAndColumnAt(body, body.length)})`
+  if (message.startsWith('Unexpected token')) {
+    const at = firstBadJsonIndex(body)
+    return at === null ? ': unexpected token' : `: unexpected token (${lineAndColumnAt(body, at)})`
+  }
+  return ': not valid JSON'
+}
+
 function runOutlineCommand(opts: JsonOutlineCliOptions, parse: (text: string) => unknown, formatLabel: string, kind: string): number {
   const text = readFileText(opts.file)
   if (text === null) {
@@ -165,8 +223,8 @@ function runOutlineCommand(opts: JsonOutlineCliOptions, parse: (text: string) =>
   let data: unknown
   try {
     data = parse(text)
-  } catch {
-    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file}`))
+  } catch (e) {
+    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file}${parseFailureDetail(e, text)}`))
     return 1
   }
 
@@ -323,8 +381,8 @@ function runQueryCommand(
   let data: unknown
   try {
     data = parse(text)
-  } catch {
-    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file === '-' ? '<stdin>' : opts.file}`))
+  } catch (e) {
+    emitErr(formatCommandError(`Failed to parse ${formatLabel}: ${opts.file === '-' ? '<stdin>' : opts.file}${parseFailureDetail(e, text)}`))
     return 1
   }
 
@@ -1066,8 +1124,8 @@ function loadOpenApiOperations(file: string): ReturnType<typeof extractOperation
   let spec: unknown
   try {
     spec = parseOpenApiSpec(text, file)
-  } catch {
-    emitErr(formatCommandError(`Failed to parse OpenAPI spec (not valid JSON or YAML): ${file}`))
+  } catch (e) {
+    emitErr(formatCommandError(`Failed to parse OpenAPI spec (not valid JSON or YAML): ${file}${parseFailureDetail(e, text)}`))
     return null
   }
 
