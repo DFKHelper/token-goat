@@ -8,6 +8,7 @@ import * as path from 'node:path'
 import { detectHarness } from './bridges/registry.js'
 import type { HarnessName } from './bridges/types.js'
 import { claudeConfigDir } from './claude_config_dir.js'
+import { stripBom } from './encoding.js'
 import { commonGitDir } from './nested_worktrees.js'
 import { foldPathForContainment, isInsideRoot } from './path_containment.js'
 import { isUncOrDevicePath } from './paths.js'
@@ -516,7 +517,7 @@ function readSettingsFile(file: string): Record<string, unknown> | undefined {
   if (text === undefined) return undefined
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = JSON.parse(stripBom(text))
   } catch (err) {
     throw new Error(`${file} is not valid JSON`, { cause: err })
   }
