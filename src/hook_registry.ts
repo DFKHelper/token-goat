@@ -148,7 +148,7 @@ export async function runHook(event: HookEvent): Promise<HookOutput> {
   noteUnrecognizedTool(event, list)
   await noteUnmappedInputKeys(event)
   // Advisory handlers never short-circuit: their non-pass results are remembered as a fallback, but the loop always continues so every later, non-advisory handler for this event still runs and can still return its own result. This keeps a side-effect-only handler from ever silently suppressing another handler's output, regardless of registration order.
-  let advisoryResult: HookOutput | undefined
+  const advisoryResults: HookOutput[] = []
   // A pass that carries a notice has something to say to the user even though it changes nothing for the model, so it is kept like an advisory result rather than folded into the bare pass below.
   let noticeResult: HookOutput | undefined
   for (const { handler, toolName, advisory } of list) {
@@ -162,14 +162,15 @@ export async function runHook(event: HookEvent): Promise<HookOutput> {
     }
     if (result.hookType !== 'pass') {
       if (advisory) {
-        advisoryResult = result
+        advisoryResults.push(result)
         continue
       }
       return result
     }
     if (result.notice !== undefined) noticeResult ??= result
   }
-  return advisoryResult ?? noticeResult ?? { hookType: 'pass' }
+  const advisory = advisoryResults.length < 2 ? advisoryResults[0] : (await import('./hook_answer_merge.js')).mergeAdvisory(advisoryResults)
+  return advisory ?? noticeResult ?? { hookType: 'pass' }
 }
 
 /** Drop every registered handler. Internal — invoked by {@link registerReset}. */

@@ -158,43 +158,14 @@ async function reconcileNote(cwd: string, indexed: boolean): Promise<string | nu
     // A listing that missed the deadline in the last hour goes straight to the worker; if the request cannot be recorded the hook lists for itself.
     if (listingKnownSlow(projectRoot) && requestReconcileSafe(cwd)) return 'token-goat: index drift check is running in the background worker (git was slow listing the project files). Symbol lookups may be briefly stale.'
     // Loaded only when a sweep is due, so the common start that a recent sweep covers never parses the reconcile module.
-    const { DEFAULT_RECONCILE_BUDGET_MS, isReconcileClean, reconcileProject, uncheckedClauses } = await import('./reconcile.js')
+    const { DEFAULT_RECONCILE_BUDGET_MS, reconcileDriftNote, reconcileProject } = await import('./reconcile.js')
     const budgetMs = envInt(ENV_KEYS.RECONCILE_BUDGET_MS, DEFAULT_RECONCILE_BUDGET_MS, 0, 60_000)
     const result = reconcileProject({ cwd, budgetMs, listingTimeoutMs: envInt(RECONCILE_LISTING_DEADLINE_ENV, SESSION_START_LISTING_DEADLINE_MS, 1, 60_000) })
     // A missed deadline is late, not dropped: the worker sweeps it.
     const handedToWorker = result.gitTimedOut && requestReconcileSafe(cwd)
     if (result.gitTimedOut) markListingSlow(projectRoot)
     else clearListingSlow(projectRoot)
-    // isReconcileClean only looks at changed/added/removed, all three of which come back empty when the sweep never reached the files that would have populated them -- a budget-exhausted pass over a large project can find zero drift purely because it ran out of time before it got past the first few tracked files, not because the rest of the project agrees with the index. Gating the early return on isReconcileClean alone reported that as silence, the same "confident wrong answer over a partial scan" runReconcile's CLI text output already refuses to give (see its own "clean or not" comment) -- this note must refuse it too. A listing git did not finish is the same partial scan: no new file could be found, so an empty drift set is not silence.
-    if (isReconcileClean(result) && !result.budgetExhausted && !result.gitTimedOut) return null
-    // The breakdown is only worth its bytes when there is more than one kind of drift: with a single kind it restates the total it sits beside, and this line is paid for on every session start that finds anything. Files reindexed only because an upgrade changed the parser or the chunker never changed on disk, so calling them "changed outside this session" tells the model to distrust every file it has already read; they get their own clause.
-    const upgraded = result.parserStale + result.embedStale
-    const edited = result.changed.length - upgraded
-    const parts: string[] = []
-    if (edited > 0) parts.push(`${edited} changed`)
-    if (result.added.length > 0) parts.push(`${result.added.length} new`)
-    if (result.removed.length > 0) parts.push(`${result.removed.length} removed`)
-    const breakdown = parts.length > 1 ? ` (${parts.join(', ')})` : ''
-    // The truncation is disclosed rather than smoothed over: a budget-limited sweep found the drift it had time to find, and a caller reading "3 files drifted" as "3 files drifted in total" would be reading a floor as a total.
-    const truncated =
-      (result.budgetExhausted ? ` (sweep stopped at its time budget with ${uncheckedClauses(result).join(' and ')}, so there may be more)` : '') +
-      (result.gitTimedOut ? ` (git did not answer in time listing the project files, so new files could not be found${handedToWorker ? '; the background worker is finishing the check' : ''})` : '')
-    const total = result.changed.length + result.added.length + result.removed.length
-    if (total === 0) {
-      // budgetExhausted with nothing found yet: say the sweep was incomplete instead of nothing at all.
-      return `token-goat: index drift check${truncated} found nothing in the part it had time to scan. Symbol lookups may be briefly stale.`
-    }
-    const drifted = total - upgraded
-    const clauses: string[] = []
-    if (drifted > 0) clauses.push(`${countNoun(drifted, 'file')} that changed outside this session${breakdown}`)
-    if (upgraded > 0) clauses.push(`${countNoun(upgraded, 'file')} unchanged on disk but indexed by an older version of token-goat`)
-    // Said from what the queue took, not from what the sweep found: the queue refuses every path under the OS temp dir, and a note promising a reindex there told the model its stale lookups would heal on their own.
-    const unqueued = total - result.enqueued
-    if (unqueued > 0) {
-      const refused = unqueued < total ? `${unqueued} of them` : total === 1 ? 'it' : 'they'
-      return `token-goat: found ${clauses.join(' and ')}${truncated}, but ${refused} could not be queued for reindexing, so symbol lookups may stay stale until token-goat index runs here.`
-    }
-    return `token-goat: reindexing ${clauses.join(' and ')}${truncated}. Symbol lookups may be briefly stale.`
+    return reconcileDriftNote(result, handedToWorker)
   } catch (e) {
     recordStat('reconcile_note_failed', 0, 0, undefined, extractErrorMessage(e))
     return null
@@ -256,8 +227,7 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
   const cwd = getCwd(event)
   // Resolved outside the reminder gate for the same reason as the packet: notes are findings the session recorded on purpose, not routing advice a user opts out of. Loaded here rather than imported: the anchor resolver reads the index, and this module is on the eager path of every hook, not just this one.
   const { anchorStatus } = await import('./note_anchor.js')
-  const tail = [projectNotesFor(cwd, anchorStatus), recovery].filter((part): part is string => part !== null).join('\n\n')
-  const tailOnly = (): HookOutput => (tail === '' ? passOutput() : contextOutput(tail))
+  const notes = projectNotesFor(cwd, anchorStatus)
   try {
     // The switch drops the reminder text only: the project-map request, the drift sweep, the capsule and the update notices still run.
     const reminderOn = loadConfig().hints.session_start_reminder
@@ -316,11 +286,13 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
         context += coreChecks
       }
     }
-    if (tail !== '') context += `\n\n${tail}`
+    if (notes !== null) context += `\n\n${notes}`
+    context = (await import('./hook_answer_merge.js')).fitAnswer(context, recovery)
     if (!reminderOn) context = context.trim()
     return context === '' ? passOutput() : contextOutput(context)
   } catch {
-    return tailOnly()
+    const tail = (await import('./hook_answer_merge.js')).fitTail(notes, recovery)
+    return tail === null ? passOutput() : contextOutput(tail)
   }
 }
 
