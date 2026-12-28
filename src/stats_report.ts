@@ -6,7 +6,7 @@ import { displaySafeText } from './paths.js'
 import { hideErrorText } from './secret_redact.js'
 import type { StatsData } from './render/types.js'
 import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
-import { PRICING_VERSION_UNRECORDED,hasMixedPricingEras, hookCallsCoverFewerDays, hookCallsDaysCounted, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
+import { PRICING_VERSION_UNRECORDED, hasMixedPricingEras, hookCallsCoverFewerDays, hookCallsDaysCounted, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
 import { checkInstructionGates } from './cli_doctor_guidance.js'
 import { VERSION } from './version.js'
@@ -71,7 +71,7 @@ function _totalsLines(summary: StatsSummary): string[] {
       : []),
     // Omitted when nothing was served stale, like the line above. Counts answers, not tokens, so it stays out of the totals.
     ...staleAnswersLine(summary),
-    `Window:         ${summary.window_days} days`,
+    `Window:         ${summary.window_days > 0 ? `${summary.window_days} days` : 'all time'}`,
     // A gap in the numbers above is explained here and nowhere else: recordStat is best-effort and never tells its caller a write was lost.
     ...(summary.write_failures !== null ? [statsWriteFailuresLine(summary.write_failures)] : []),
     // Who held the lock when those writes failed; present only when lock-holders.log has a failure in the window.
