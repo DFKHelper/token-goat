@@ -322,7 +322,7 @@ async function tryInProcessRoutes(entryPath, tgEvent, canonical, harness) {
     else process.env.TOKEN_GOAT_COPILOT_HOOKS_DIR = __dirname
     const served = await tryServer(entryPath, tgEvent, canonical)
     if (served !== undefined) return served
-    const hookLibPath = path.join(path.dirname(entryPath), 'token-goat-hook.mjs')
+    const hookLibPath = shimSibling(entryPath, 'token-goat-hook.mjs')
     if (!require('node:fs').existsSync(hookLibPath)) return undefined
     const mod = await import(pathToFileURL(hookLibPath).href)
     // Abandoned means the shim is already answering from its fallback ladder; a worker armed now would fire after that answer.

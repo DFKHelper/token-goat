@@ -4,6 +4,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux and macOS, an npm global install now finds its own native hook client, hook client and hook library through the link npm leaves in its bin folder, so `install` and `doctor --repair` write the native hook command on Linux (macOS keeps the Node command by design) and `doctor` no longer says the build ships no native hook client; a link that cannot be followed is used as written, and a hook shim only follows the link when the file is not found beside it; upgrading reindexes once.
+
 ### Changed
 
 - The native hook client now looks at each hook server for at most 40 ms before it asks the next one, as the Node client does, then asks them again in order for the rest of its third of a second; before, two servers that were each busy in long work used up that time and a free third server was never asked, so the hook started Node. A call still goes to one server only, and a missing, outdated or refusing server still ends the search as before.

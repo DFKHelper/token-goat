@@ -101,7 +101,7 @@ try {
 
 /** Hook command for `eventArg`: POSIX argv words with the guard marker last; the win32 cmd guard. */
 export function hermesHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   if (process.platform === 'win32') {
     const native = nativeHookCommandLine('cmd', bin, 'hermes', scriptPath, eventArg)
     return native ?? hookCommandFor(scriptPath, eventArg)

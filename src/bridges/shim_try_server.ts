@@ -9,13 +9,30 @@ export const SHIM_TRY_SERVER = `// Attempts the resident hook server (src/hook_s
 // whenever nothing was dispatched -- no server yet (it starts one in the background), all busy,
 // replaced by a newer build, turned off, or an install predating the client -- and the caller
 // then runs the call itself.
+// npm's global install on Linux and macOS leaves a link as the entry: when the sibling is not beside it, look beside the link's target, and only then (no cost when the first lookup hits).
+function shimSibling(entryPath, name) {
+  const fs = require('node:fs')
+  const beside = path.join(path.dirname(entryPath), name)
+  if (fs.existsSync(beside)) return beside
+  try {
+    const real = path.join(path.dirname(fs.realpathSync(entryPath)), name)
+    return fs.existsSync(real) ? real : beside
+  } catch {
+    return beside
+  }
+}
+
 async function tryServer(entryPath, eventName, input, harnessWaitMs) {
   if (!entryPath) return undefined
   try {
     const fs = require('node:fs')
-    const cjsPath = path.join(path.dirname(entryPath), 'token-goat-hook-client.cjs')
-    const mjsPath = path.join(path.dirname(entryPath), 'token-goat-hook-client.mjs')
-    const client = fs.existsSync(cjsPath) ? require(cjsPath) : fs.existsSync(mjsPath) ? await import(pathToFileURL(mjsPath).href) : undefined
+    const cjsPath = shimSibling(entryPath, 'token-goat-hook-client.cjs')
+    let client
+    if (fs.existsSync(cjsPath)) client = require(cjsPath)
+    else {
+      const mjsPath = shimSibling(entryPath, 'token-goat-hook-client.mjs')
+      if (fs.existsSync(mjsPath)) client = await import(pathToFileURL(mjsPath).href)
+    }
     if (client === undefined) return undefined
     const reply = await client.relayViaServer(eventName, input, harnessWaitMs)
     // Not shimAbandoned: that flag also skips the in-process fallback, and a pending connect is not a timed-out route.

@@ -26,7 +26,7 @@ import {
 } from './native_hook.js'
 import { toolMatcherFor } from './hook_registry.js'
 import { displaySafeText, normalizeDarwinSystemAlias } from './paths.js'
-import { plainWindowsPath, resolveOnPath, spawnResolvedSync } from './process_util.js'
+import { installEntryPath, plainWindowsPath, resolveOnPath, spawnResolvedSync } from './process_util.js'
 import type { HookEventName } from './types.js'
 import {
   ensureDirRecordingCreation,
@@ -138,7 +138,7 @@ export function expectedHookEntryFor(
   event: string,
   opts: { sync?: boolean } = {},
 ): { command: string; args?: string[]; shell?: 'bash' | 'powershell' } {
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   // Guarded string form whenever a Node command can be built; exec and plain string are fallbacks.
   const shell = claudeHookShell()
   const guarded = nativeHookCommandLine(shell.guard, bin, 'claudecode', scriptPath, event)
@@ -361,10 +361,10 @@ function groupHasTokenGoat(
 export function installHooks(scope: HookScope = 'user', opts: { dev?: boolean } = {}): InstallResult {
   assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
   // Decide before the shim exists: the decision writes the pointer, so a rolled-back shim is never named.
-  nativeHookBinary(process.argv[1])
+  nativeHookBinary(installEntryPath())
   const result = withInstallScope(hookScopeRoot(scope), () => installHooksRetrying(scope))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 

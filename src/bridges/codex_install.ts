@@ -13,7 +13,7 @@ import {
 import { codexHomeDir, codexConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
-import { powershellHookLine } from '../process_util.js'
+import { installEntryPath, powershellHookLine } from '../process_util.js'
 import { anchoredMarkerPattern } from '../install.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
@@ -146,7 +146,7 @@ function anyGroupHasTokenGoat(
 /** Build the hook command for Codex. On Windows, Codex CLI executes hook commands via PowerShell (`powershell.exe -Command ...`). In PowerShell, adjacent quoted string literals without a call operator fail with a ParserError ("Unexpected token '...' in expression or statement"). On Windows the command is therefore powershellHookLine over hookPowershellCommand: the call operator, single-quoted paths (a double-quoted one let PowerShell expand a `$` in the path), and the exit suffix that keeps the hook's exit code; the same line `copilot_cli_install.ts` writes for Copilot CLI's `powershell` field and `grok_install.ts` for Grok. On Unix (Linux/macOS), Codex executes hooks via POSIX `sh`, where `&` would be an invalid background operator, so the bare quoted command is preserved. */
 export function codexHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
   // The native client in front, when this install wires it: quoted for PowerShell on Windows (single quotes, so a `$` in a path stays literal) and for the POSIX shell Codex runs hooks with elsewhere. `sync: false` (the installed check) never refreshes the Windows copy.
-  const bin = nativeHookBinary(process.argv[1], opts)
+  const bin = nativeHookBinary(installEntryPath(), opts)
   const native = nativeHookCommandLine(
     process.platform === 'win32' ? 'powershell' : 'sh',
     bin,
@@ -322,7 +322,7 @@ export function installCodex(): CodexInstallResult {
   const result = recordCreatedBy(paths, () =>
     undoCreatedOnFailure(paths, () => verifiedInstall([codexConfigPath()], installCodexFiles)))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
-  refreshHookPointer(process.argv[1])
+  refreshHookPointer(installEntryPath())
   return result
 }
 
