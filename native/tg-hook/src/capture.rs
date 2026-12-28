@@ -12,8 +12,10 @@ use crate::sys::Group;
 
 /// The marker line the Claude shim prints to detach the host before the hook's real work.
 const ASYNC_MARKER: &[u8] = b"{\"async\":true}\n";
-/// The most stdout held for judgment; a route printing more than a hook answer ever holds is garbage.
-const MAX_CAPTURE: usize = 8 << 20;
+/// The most stdout held for judgment, per stream: the 32 MiB the shim's `SHIM_MAX_BUFFER_BYTES` lets through (tests/native_hook_answer_limits.test.ts holds the two equal).
+const MAX_CAPTURE: usize = 32 << 20;
+/// The least time a guarded call must have left to start a route: node needs more than this to answer, so a guarded call below it is refused as busy instead of run to a timeout.
+const RUN_FLOOR: Duration = Duration::from_millis(50);
 
 /// What of this process's stdin a route is given.
 pub enum Stdin<'a> {
@@ -347,7 +349,16 @@ fn exec_within(
         Waited::Lane(lane) => lane,
         Waited::Answer(code) => return Ok(Routed::Answered(code)),
     };
-    let handed = budget.timeout.min(budget.end.saturating_duration_since(Instant::now()));
+    let left = budget.end.saturating_duration_since(Instant::now());
+    // A call the deadline policy refuses as busy (a write, a shell the guard cannot clear) never runs unchecked for want of time: with under RUN_FLOOR left it gets the busy a later lane poll would have given, and no route failure.
+    let payload = match &stdin {
+        Stdin::Bytes(bytes) => Some(*bytes),
+        Stdin::Inherit | Stdin::Null => None,
+    };
+    if left < RUN_FLOOR && crate::deadline::lost_answer(harness, event, payload) == crate::deadline::Deadline::Busy {
+        return Err(Failure::NoLane(LaneError::Busy));
+    }
+    let handed = budget.timeout.min(left);
     exec_traced(argv, stdin, reason, handed, harness, event, &mut Trace::default()).map(Routed::Ran)
 }
 
@@ -833,6 +844,60 @@ mod tests {
         let budget = Budget { timeout: Duration::from_millis(50), end: Instant::now() };
         let got = exec_within(&lanes, &argv, Stdin::Null, "t", budget, "grok", "pre_tool_use", &sleep_poll);
         assert!(matches!(&got, Err(Failure::Timeout(handed)) if handed.is_zero()), "the run was handed more than zero after the lane wait used the whole deadline");
+    }
+
+    const WRITE_CALL: &[u8] = br#"{"tool_name":"Write","tool_input":{"file_path":"a.txt","content":"x"}}"#;
+    const READ_CALL: &[u8] = br#"{"tool_name":"Read","tool_input":{"file_path":"a.txt"}}"#;
+    const CLEARED_SHELL_CALL: &[u8] = br#"{"tool_name":"Bash","tool_input":{"command":"echo hi"}}"#;
+
+    /// HAND-DERIVED: a guarded write that gets its lane with no time left is refused as busy and starts no route, as it would one poll later.
+    #[test]
+    fn a_guarded_write_that_gets_its_lane_with_no_time_left_is_busy_and_starts_no_route() {
+        let pidfile = own_pidfile!();
+        let _reap = ReapRecordedChild(pidfile.clone());
+        let me = std::env::current_exe().unwrap().into_os_string();
+        let argv = vec![me, "--ignored".into(), "--exact".into(), "capture::tests::hang_child".into(), format!("pidfile={}", pidfile.display()).into()];
+        let lanes = lanes_for("late-write");
+        let budget = Budget { timeout: Duration::from_millis(50), end: Instant::now() };
+        let got = exec_within(&lanes, &argv, Stdin::Bytes(WRITE_CALL), "t", budget, "claudecode", "PreToolUse", &sleep_poll);
+        assert!(matches!(&got, Err(f) if f.is_busy_lane()), "a late guarded write was not refused as busy: {:?}", got.err());
+        assert!(!pidfile.exists(), "a late guarded write started its route");
+    }
+
+    /// HAND-DERIVED: a guarded write with plenty of time left runs its route as before.
+    #[test]
+    fn a_guarded_write_with_time_left_runs_its_route() {
+        let lanes = lanes_for("timely-write");
+        let marker = std::env::temp_dir().join(format!("tg-cap-timely-marker-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let budget = Budget { timeout: BACKSTOP, end: Instant::now() + BACKSTOP };
+        let got = exec_within(&lanes, &marker_route_argv(&marker), Stdin::Bytes(WRITE_CALL), "t", budget, "claudecode", "PreToolUse", &sleep_poll);
+        assert!(!matches!(&got, Err(f) if f.is_lane_refusal()), "a timely guarded write was refused for want of a lane");
+        assert!(marker.exists(), "a timely guarded write never ran its route");
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    /// HAND-DERIVED: a read, a shell the walk guard clears, and a write on a host with no busy answer keep the run they were handed (a timeout), at the same moment.
+    #[test]
+    fn calls_the_guard_never_refuses_keep_their_present_answer_when_no_time_is_left() {
+        let calls: [(&str, &[u8]); 3] = [("claudecode", READ_CALL), ("claudecode", CLEARED_SHELL_CALL), ("grok", WRITE_CALL)];
+        for (n, (harness, payload)) in calls.into_iter().enumerate() {
+            let pidfile = std::env::temp_dir().join(format!("tg-cap-keep-{n}-{}.pid", std::process::id()));
+            let _reap = ReapRecordedChild(pidfile.clone());
+            let me = std::env::current_exe().unwrap().into_os_string();
+            let argv = vec![me, "--ignored".into(), "--exact".into(), "capture::tests::hang_child".into(), format!("pidfile={}", pidfile.display()).into()];
+            let lanes = lanes_for(&format!("keep-{n}"));
+            let budget = Budget { timeout: Duration::from_millis(50), end: Instant::now() };
+            let got = exec_within(&lanes, &argv, Stdin::Bytes(payload), "t", budget, harness, "PreToolUse", &sleep_poll);
+            assert!(matches!(&got, Err(Failure::Timeout(_))), "row {n} ({harness}) no longer ends as a timeout: {:?}", got.err());
+        }
+    }
+
+    /// HAND-DERIVED: a stdout of 9 MiB, over the old 8 MiB limit and under the shim's 32 MiB, is kept whole.
+    #[test]
+    fn a_nine_mib_answer_is_kept_whole() {
+        let big = vec![b'x'; 9 << 20];
+        assert_eq!(captured(&big, MAX_CAPTURE).map(|kept| kept.len()), Ok(big.len()));
     }
 
     /// Hanging child for the next test: `--ignored --exact <this> pidfile=<path>` writes its pid, then hangs.

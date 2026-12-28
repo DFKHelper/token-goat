@@ -263,7 +263,14 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
             Ok(second) if failed_argv.as_deref() != Some(second.as_slice()) => {
                 if let Some(timeout) = budget(opts) {
                     match host.exec(&second, later_in(stdin_whole), "pointer-route", timeout, opts) {
-                        Ok(capture::Routed::Answered(code)) => return Ended::Served(code),
+                        Ok(capture::Routed::Answered(code)) => {
+                            // The first route's failure is saved as for a second route that ran; with none, nothing is written.
+                            let pending = pending_notes(None);
+                            if !pending.is_empty() {
+                                record_notes(pending, data_dir.clone(), opts.deadline, host, Answer::Already);
+                            }
+                            return Ended::Served(code);
+                        }
                         Ok(capture::Routed::Ran(done)) => {
                             record_notes(pending_notes(None), data_dir.clone(), opts.deadline, host, Answer::Already);
                             return Ended::Served(finish(done));
@@ -518,6 +525,9 @@ mod tests {
         assert!(matches!(note_wait(&[]), out::RecordWait::Grace), "with no failed route the normal grace stands");
     }
 
+    /// The scripted route end that stands for the resident server answering while the call waited for a lane; no real route ends with this code.
+    const SERVER_ANSWERED: i32 = 99;
+
     /// A host whose routes end as scripted and whose records are logged as (answer, wait) instead of written.
     struct Scripted {
         dir: String,
@@ -540,7 +550,11 @@ mod tests {
                 Stdin::Null => "null",
             };
             self.stdins.borrow_mut().push(given);
-            self.routes.borrow_mut().pop_front().expect("a route ran that the script did not give an end").map(capture::Routed::Ran)
+            let end = self.routes.borrow_mut().pop_front().expect("a route ran that the script did not give an end");
+            match end {
+                Ok(Outcome { code: SERVER_ANSWERED }) => Ok(capture::Routed::Answered(0)),
+                other => other.map(capture::Routed::Ran),
+            }
         }
 
         fn record(&self, write: Box<dyn FnOnce() + Send>, _: Option<Instant>, wait: out::RecordWait, answer: Answer) -> bool {
@@ -628,6 +642,32 @@ mod tests {
         let (records, ended) = drive("all-failed", vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::Exit(1))]);
         assert!(matches!(ended, Ended::SafeAnswered));
         assert_eq!(records, [("safe answer first", "deadline")], "the safe-answer note must go through the host's record, after the answer, waited for to the deadline");
+    }
+
+    /// HAND-DERIVED: a server answer that ends the second route's lane wait still saves the first route's failure, as the arm after a second route that ran does.
+    #[test]
+    fn a_late_server_answer_on_the_second_route_saves_the_first_routes_failure() {
+        let (records, ended, noted, _) = drive_call("late-answer-after-failed", "codex", b"{}", vec![Err(capture::Failure::Exit(1)), Ok(Outcome { code: SERVER_ANSWERED })]);
+        assert!(matches!(ended, Ended::Served(0)));
+        assert_eq!(noted, ["node-argv"], "the failed first route was served over without a note");
+        assert_eq!(records, [("answer already out", "deadline")], "the note must go through the host's record, after the answer, waited for to the deadline");
+    }
+
+    /// HAND-DERIVED: a server answer after routes that failed for want of a lane only (no route broke) writes nothing.
+    #[test]
+    fn a_late_server_answer_after_no_failed_route_writes_nothing() {
+        let (records, ended, noted, counts) =
+            drive_call("late-answer-no-failure", "codex", b"{}", vec![Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy)), Ok(Outcome { code: SERVER_ANSWERED })]);
+        assert!(matches!(ended, Ended::Served(0)));
+        assert_eq!((records, noted, counts), (vec![], Vec::<String>::new(), (0, 0)), "a call no route broke wrote a note");
+    }
+
+    /// HAND-DERIVED: a call the server answers on its first lane wait writes nothing.
+    #[test]
+    fn a_server_answer_on_the_first_route_writes_nothing() {
+        let (records, ended, noted, _) = drive_call("first-answer", "codex", b"{}", vec![Ok(Outcome { code: SERVER_ANSWERED })]);
+        assert!(matches!(ended, Ended::Served(0)));
+        assert!(records.is_empty() && noted.is_empty(), "records {records:?} notes {noted:?}");
     }
 
     /// HAND-DERIVED: a call whose routes all failed for other reasons records each route failure and no safe-answer note beside them.

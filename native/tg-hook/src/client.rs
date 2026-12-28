@@ -19,6 +19,31 @@ pub const FIND_BUDGET: Duration = Duration::from_millis(300);
 pub const HEDGE: Duration = Duration::from_millis(40);
 /// `RESPONSE_TIMEOUT_MS`: a dispatched request not answered by now is failed open.
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(120_000);
+/// `COPILOT_HOOK_RESPONSE_TIMEOUT_MS`: the Copilot CLI wait for a dispatched request, used when its variable is unset or unusable.
+const COPILOT_RESPONSE_TIMEOUT_MS: f64 = 12_000.0;
+/// `MAX_COPILOT_HOOK_RESPONSE_TIMEOUT_MS`: the most the variable can raise it to.
+const COPILOT_RESPONSE_TIMEOUT_MAX_MS: f64 = 45_000.0;
+/// The variable that sets the Copilot CLI wait.
+const COPILOT_RESPONSE_TIMEOUT_VAR: &str = "TOKEN_GOAT_COPILOT_HOOK_CLIENT_TIMEOUT_MS";
+
+/// `responseTimeoutFor` for a hook call: Copilot CLI waits 12 s, or the integer in `env`'s variable clamped to 1..=45000 as `envInt` clamps it (a trimmed `^[+-]?\d+$`, anything else the default); every other harness waits [`RESPONSE_TIMEOUT`]. Held to the Node function by response_timeouts.json.
+pub fn response_timeout_for(harness: &str, env: &dyn Fn(&str) -> Option<String>) -> Duration {
+    if harness != "copilot_cli" {
+        return RESPONSE_TIMEOUT;
+    }
+    let ms = env(COPILOT_RESPONSE_TIMEOUT_VAR).and_then(|raw| {
+        let norm = js_trim(&raw);
+        let digits = norm.strip_prefix(['+', '-']).unwrap_or(norm);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // parseInt reads digits as a double: a value past the double range is Infinity, which envInt refuses.
+        norm.parse::<f64>().ok().filter(|v| v.is_finite())
+    });
+    let ms = ms.map_or(COPILOT_RESPONSE_TIMEOUT_MS, |v| v.clamp(1.0, COPILOT_RESPONSE_TIMEOUT_MAX_MS));
+    Duration::from_millis(ms as u64)
+}
+
 /// `DISABLED_MARKER_TTL_MS`.
 const DISABLED_MARKER_TTL: Duration = Duration::from_millis(10 * 60_000);
 
