@@ -216,7 +216,9 @@ function grokTranslate(event: string, stdout: string): AdapterResult {
   if (parsed && get(parsed, 'decision') === 'block') {
     return done(JSON.stringify({ decision: 'deny', reason: get(parsed, 'reason') || 'blocked by token-goat' }), 2)
   }
-  return done('{"decision":"allow"}')
+  // The newest Grok guide reads additionalContext on an allow; older Grok ignores the field.
+  const hint = hintText(parsed)
+  return done(hint ? JSON.stringify({ decision: 'allow', additionalContext: hint }) : '{"decision":"allow"}')
 }
 
 const grok: Adapter = {
@@ -224,6 +226,7 @@ const grok: Adapter = {
   events: GROK_EVENTS,
   lost: (event) => grokTranslate(event, '{}').stdout,
   async run(req, io) {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'grok'
     if (!GROK_EVENT_SET.has(req.event)) return done('{}')
     try {
       const stdout = await relayAsShim(req.event, req.input, io, req.harnessWaitMs)
@@ -236,7 +239,7 @@ const grok: Adapter = {
 
 // Kimi: KIMI_HOOK_SCRIPT in src/bridges/kimi.ts. Kimi reads empty stdout as "nothing to say", so every no-op is empty.
 
-function kimiHintText(parsed: unknown): string {
+function hintText(parsed: unknown): string {
   if (!parsed || typeof parsed !== 'object') return ''
   const hso = get(parsed, 'hookSpecificOutput')
   const context = get(hso, 'additionalContext')
@@ -258,7 +261,7 @@ function kimiTranslate(stdout: string, event = ''): string {
   if (get(parsed, 'decision') === 'block' && typeof reason === 'string' && reason) {
     return JSON.stringify({ message: reason, hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: reason } })
   }
-  const hint = kimiHintText(parsed)
+  const hint = hintText(parsed)
   // Kimi's SessionStart reads only hookSpecificOutput.additionalContext, as KIMI_HOOK_SCRIPT sends it; every other event keeps the message alone.
   if (hint && event === 'session_start') return JSON.stringify({ hookSpecificOutput: { additionalContext: hint } })
   if (hint) return JSON.stringify({ message: hint })

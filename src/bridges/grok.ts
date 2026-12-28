@@ -25,6 +25,9 @@ const VALID_HOOK_EVENTS = new Set([
   'subagent_stop',
 ])
 
+// Grok reads its host's settings too, so an agent that started it leaves that agent's variables in this process: name the host here, as the Codex shim does.
+process.env.TOKEN_GOAT_HARNESS_OVERRIDE = 'grok'
+
 function allowResponse(eventName) {
   return eventName === 'pre_tool_use' ? '{"decision":"allow"}' : '{}'
 }
@@ -97,7 +100,10 @@ ${SHIM_SPAWN_LADDER}
     process.exitCode = 2
     return
   }
-  process.stdout.write('{"decision":"allow"}')
+  // The newest Grok guide reads additionalContext on an allow; older Grok ignores the field.
+  const hso = parsed && parsed.hookSpecificOutput
+  const hint = hso && typeof hso.additionalContext === 'string' ? hso.additionalContext : parsed && typeof parsed.systemMessage === 'string' ? parsed.systemMessage : ''
+  process.stdout.write(hint ? JSON.stringify({ decision: 'allow', additionalContext: hint }) : '{"decision":"allow"}')
 }
 
 main().catch((err) => {
