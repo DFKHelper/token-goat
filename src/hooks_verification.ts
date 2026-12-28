@@ -15,7 +15,7 @@ export function mayBeVerificationCommand(command: string): boolean {
 
 registerHook('stop', async (event) => (await import('./hooks_stop.js')).stopHandler(event), { advisory: true })
 
-/** Records a failed Bash check. Registered by hooks_tool_failure.ts just before its own handler: a non-pass answer from that one (the repeated-failure notice) ends the run, so this must come first, and sharing the file is what fixes the order. hooks_tool_failure.ts is imported here only inside the handler, so this module never imports it statically. */
+/** Records a failed Bash check. Registered below just before the failed-call handler: a non-pass answer from that one (the repeated-failure notice) ends the run, so this must come first, and sharing the file is what fixes the order. hooks_tool_failure.ts is imported here only inside a handler, so this module never imports it statically. */
 export async function noteFailedVerificationHandler(event: HookEvent): Promise<HookOutput> {
   const executed = getToolInput(event)['command']
   // A command the pre-hook rewrote into a `token-goat compress` wrapper arrives as that wrapper; the check is the command inside it.
@@ -28,3 +28,10 @@ export async function noteFailedVerificationHandler(event: HookEvent): Promise<H
   }
   return passOutput()
 }
+
+// Registered ahead of the failed-call handler: one that answers with advice ends the run before a later handler is reached. Each loads src/hooks_tool_failure.ts on the first failed call, since the hook entry parses every eager byte (tests/guards/dist_chunks_deduped.test.ts).
+const shellWriteAfterFailure = async (event: HookEvent): Promise<HookOutput> => (await import('./hooks_tool_failure.js')).shellWriteAfterFailureHandler(event)
+registerHook('post_tool_use_failure', shellWriteAfterFailure, { toolName: 'Bash', advisory: true })
+registerHook('post_tool_use_failure', shellWriteAfterFailure, { toolName: 'PowerShell', advisory: true })
+registerHook('post_tool_use_failure', noteFailedVerificationHandler, { advisory: true })
+registerHook('post_tool_use_failure', async (event) => (await import('./hooks_tool_failure.js')).postToolUseFailureWithExtras(event))

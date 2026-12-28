@@ -6,12 +6,11 @@ import { dirname, relative } from 'node:path'
 
 import { callStreakAfterFailure } from './call_streak.js'
 import { loadConfig } from './config.js'
-import { registerHook, type HookEvent } from './hook_registry.js'
+import type { HookEvent } from './hook_registry.js'
 import type * as EditNearMiss from './edit_near_miss.js'
 import { buildLineIndex, offsetToLine } from './languages/common.js'
 import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, shellOfEvent, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
 import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
-import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { contextOutput, getCwd, getFilePath, getReadTarget, getToolInput, getToolName, isReadEvent, passOutput, resolveEventPath } from './hooks_common.js'
 import { displaySafeText, hostPathOfIndexKey, normalizePath } from './paths.js'
@@ -517,9 +516,3 @@ export async function shellWriteAfterFailureHandler(event: HookEvent): Promise<H
   }
   return passOutput()
 }
-
-// Registered ahead of the other failure handlers: one that answers with advice ends the run before a later handler is reached.
-registerHook('post_tool_use_failure', shellWriteAfterFailureHandler, { toolName: 'Bash', advisory: true })
-registerHook('post_tool_use_failure', shellWriteAfterFailureHandler, { toolName: 'PowerShell', advisory: true })
-registerHook('post_tool_use_failure', noteFailedVerificationHandler, { advisory: true })
-registerHook('post_tool_use_failure', postToolUseFailureWithExtras)
