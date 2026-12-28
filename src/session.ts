@@ -1141,6 +1141,26 @@ export function resetFileLineRanges(filePath: string): void {
   _fileLineRangesReset.add(key)
 }
 
+/** Forget everything this session booked as shown of `filePath` by Reads and commands, so the Read a refused Edit asks for is not refused as already served: Claude Code counts only its own Read tool toward read-before-edit, and a token-goat command, `cat` or `sed` that showed the lines left them on record. Drops the line ranges, the range lock, the served-output ids and the read counts (persisted through the take-back counters, as {@link unrecordFailedRead} does); keeps the edit flags, surgical-read symbols and heading hint. */
+export function forgetFileReads(filePath: string): void {
+  const normalized = normalizePath(filePath)
+  resetFileLineRanges(normalized)
+  _fileServedOutputs.delete(foldPath(normalized))
+  const key = resolveFilesKey(normalized)
+  const current = _files.get(key)
+  if (current === undefined) return
+  const { lastFullReadAt: _full, wasTruncated: _truncated, truncatedRepeats: _repeats, wholeReadFolded: _folded, openBooking: _open, earlierBookings: _earlier, ...rest } = current
+  _files.set(key, {
+    ...rest,
+    readCount: 0,
+    ...(current.fullReadCount !== undefined ? { fullReadCount: 0 } : {}),
+    failedTakebacks: {
+      reads: (current.failedTakebacks?.reads ?? 0) + current.readCount,
+      fullReads: (current.failedTakebacks?.fullReads ?? 0) + (current.fullReadCount ?? 0),
+    },
+  })
+}
+
 /** Cap on retained served-output ids per file. Deliberately small: every id retained here is a blob the containment check may have to read from disk before it can decide, so this is a bound on that read fan-out and not just on memory. Newest ids are kept, since a later body is the more likely container of the next read of the same file. */
 export const MAX_SERVED_OUTPUTS_PER_FILE = 8
 
