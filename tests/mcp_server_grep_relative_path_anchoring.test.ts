@@ -14,7 +14,9 @@ process.env['TOKEN_GOAT_MCP_TOOLS'] = ALL_MCP_TOOLS_ENV
 const { createMcpServer } = await import('../src/mcp_server.js')
 const { invalidateConfigCache } = await import('../src/config.js')
 
-const CANARY = 'CANARY_GREP_ANCHOR_XYZZY'
+// The search uses only the first part, so a no-match message that echoes the pattern is not taken for text read out of the file.
+const PATTERN = 'CANARY_GREP_ANCHOR'
+const CANARY = `${PATTERN}_XYZZY`
 
 function textOf(result: unknown): string {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -57,14 +59,14 @@ describe('a relative grep path is read from the gated root, not the process cwd'
     // Calibration: the canary must actually be readable from the cwd, or an empty result below would prove the fixture broken rather than the boundary held.
     expect(fs.readFileSync(outsideFile, 'utf8'), 'the canary was not written where an unanchored read would find it').toContain(CANARY)
 
-    const text = await grep({ pattern: CANARY, path: [relativeName], projectRoot })
+    const text = await grep({ pattern: PATTERN, path: [relativeName], projectRoot })
     expect(text, 'the relative path resolved against the server process cwd instead of the gated project root, so a file outside the workspace was read').not.toContain(CANARY)
   })
 
   it('still finds the same relative name when it really is inside the gated root', async () => {
     // The mirror case. A fix that simply refused every relative path would pass the test above and break the tool; this one fails if the anchoring overshoots into a blanket denial.
     fs.writeFileSync(path.join(projectRoot, relativeName), `${CANARY}\n`)
-    const text = await grep({ pattern: CANARY, path: [relativeName], projectRoot })
+    const text = await grep({ pattern: PATTERN, path: [relativeName], projectRoot })
     expect(text, 'a relative path that genuinely sits under the gated root must still be searched').toContain(CANARY)
   })
 })
