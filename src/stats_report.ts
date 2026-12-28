@@ -6,7 +6,7 @@ import { displaySafeText } from './paths.js'
 import { hideErrorText } from './secret_redact.js'
 import type { StatsData } from './render/types.js'
 import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
-import { PRICING_VERSION_UNRECORDED,hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
+import { PRICING_VERSION_UNRECORDED,hasMixedPricingEras, hookCallsCoverFewerDays, hookCallsDaysCounted, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
 import { checkInstructionGates } from './cli_doctor_guidance.js'
 import { VERSION } from './version.js'
@@ -55,6 +55,8 @@ function _totalsLines(summary: StatsSummary): string[] {
     `Bytes saved:    ${unknown ? 'unknown (see Total events)' : fmtBytes(summary.total_bytes_saved)}`,
     `Tokens saved:   ${unknown ? 'unknown (see Total events)' : summary.total_tokens_saved}`,
     `Hook calls:     ${unknown ? 'unknown (see Total events)' : summary.hook_calls}`,
+    // Hook rows are pruned after the kept days, so under a longer window the number above counts fewer days than the window says; the line below says how many.
+    ...(!unknown && hookCallsCoverFewerDays(summary.window_days) ? [`Hook window:    last ${countNoun(hookCallsDaysCounted(summary.window_days), 'day')} (older hook calls are not kept)`] : []),
     // Disclosure, not a correction: `total_tokens_saved` above sums rows written under whichever pricing formula was live when each was recorded, and `tg_version` cannot be read back into "which formula" for a row from before this disclosure existed (PRICING_VERSION_UNRECORDED is the overwhelming majority of all-time rows). Excluding those rows from the headline would discard nearly the whole figure rather than fix it, so the honest move is to keep the sum and say plainly that it spans more than one era, not to quietly present a mixed total as single-formula.
     ...(hasMixedPricingEras(summary)
       ? [
@@ -204,6 +206,7 @@ function _buildStatsData(summary: StatsSummary, windowDays: number, rootDir?: st
       bytes: summary.total_bytes_saved,
       tokens: summary.total_tokens_saved,
       hook_calls: _totalsUnknown(summary) ? null : summary.hook_calls,
+      ...(hookCallsCoverFewerDays(windowDays) ? { hook_calls_days: hookCallsDaysCounted(windowDays) } : {}),
       sparklines,
     },
     by_kind: Object.entries(summary.by_kind)

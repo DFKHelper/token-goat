@@ -428,7 +428,8 @@ function _renderKpiSection(stats: StatsData): string[] {
     const muted = fg(C.TEXT_MUTED[0], C.TEXT_MUTED[1], C.TEXT_MUTED[2])
     const bright = fg(C.TEXT_BRIGHT[0], C.TEXT_BRIGHT[1], C.TEXT_BRIGHT[2])
     const hookValue = totals.hook_calls === null ? 'unknown' : totals.hook_calls.toLocaleString()
-    lines.push(`${_M}${muted}Hook calls${RESET}  ${bright}${hookValue}${RESET}`)
+    const counted = totals.hook_calls_days !== undefined && totals.hook_calls !== null ? ` ${muted}(last ${countNoun(totals.hook_calls_days, 'day')})${RESET}` : ''
+    lines.push(`${_M}${muted}Hook calls${RESET}  ${bright}${hookValue}${RESET}${counted}`)
   }
   return lines
 }

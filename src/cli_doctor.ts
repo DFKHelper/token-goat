@@ -8,6 +8,7 @@ import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
 import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
 import { displaySafeText } from './paths.js'
+import { claudeConfigDir } from './claude_config_dir.js'
 import { availableDiskBytes } from './index_reclaim.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
@@ -24,7 +25,7 @@ import { modelFilesPresent } from './embed_model.js'
 import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
 import { lastDownloadFailure, RUNTIME_DOWNLOAD_HOST } from './model_download_gate.js'
 import { runContextStats } from './cli_context_stats.js'
-import { skillOutputsDir } from './skill_cache.js'
+import { extractCompactFromMarker, safeSkillName, skillOutputsDir } from './skill_cache.js'
 import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
@@ -818,7 +819,7 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     }
     const nowTs = Math.floor(Date.now() / 1000)
     const budgetMs = loadConfig().hooks.latency_budget_ms
-    const label = (r: HookLatencyRow): string => `${r.event} (${r.harness || 'unrecorded harness'})`
+    const label = (r: HookLatencyRow): string => `${r.event} (${r.harness || 'unrecorded harness'}${r.tool === '' ? '' : `, ${displaySafeText(r.tool)}`})`
     // Only a pair with enough samples seen recently can fail the check: a p95 over a handful of calls is one outlier, and a pair last seen days ago describes a build that may no longer be running.
     const judged = rows.filter((r) => r.count >= MIN_LATENCY_SAMPLES && nowTs - r.newest_ts <= LATENCY_RECENT_WINDOW_SECONDS)
     const worst = judged[0] // hookLatencyBreakdown sorts worst p95 first.
@@ -842,6 +843,17 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     return { name, status: 'ok', message: `worst p95 ${shown.p95_ms}ms (${label(shown)}) across ${countNoun(shown.count, 'call')}` }
   } catch (e) {
     return { name, status: 'warn', message: `could not read hook latency stats: ${extractErrorMessage(e)}` }
+  }
+}
+
+/** True when an installed Claude skill's SKILL.md exists and carries no compact marker, so `token-goat install` (pregenerateSkillCompacts in cli_install.ts) skips it and can never add it to `pregen.json`. A skill not found under the Claude config folder is not judged: false. The text is only tested for the marker, never shown. */
+function installedSkillHasNoCompactMarker(skillName: string): boolean {
+  // The name comes from a stored .meta file: a name with a path separator or dots must never steer the read outside the skills folder.
+  if (safeSkillName(skillName) !== skillName) return false
+  try {
+    return extractCompactFromMarker(fs.readFileSync(path.join(claudeConfigDir(), 'skills', skillName, 'SKILL.md'), 'utf-8')) === null
+  } catch {
+    return false
   }
 }
 
@@ -1325,7 +1337,8 @@ export async function runDoctorAndExit(opts?: string | {
             if (!entry.isFile() || !entry.name.endsWith('.meta')) continue
             try {
               const meta = JSON.parse(fs.readFileSync(path.join(dir, entry.name), 'utf-8')) as { skillName: string }
-              if (meta.skillName && !pregenNames.has(meta.skillName)) {
+              // A skill with no compact marker is skipped by `token-goat install`, so counting it would keep this notice alive after the advice is followed.
+              if (meta.skillName && !pregenNames.has(meta.skillName) && !installedSkillHasNoCompactMarker(meta.skillName)) {
                 skillsSeen.add(meta.skillName)
               }
             } catch {
