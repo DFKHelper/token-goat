@@ -362,6 +362,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Fixed
 
 - When Claude Code refuses an Edit with "File has not been read yet", token-goat now forgets the lines that `token-goat read`, `cat` and `sed` had shown of that file, so the Read tool call the failure advises is let through once instead of being refused as already read; without such a refused Edit the same Read is still refused, and an identical Read right after is answered as if no command had shown the file. Copilot CLI has no such failure, so nothing changes there.
+- `session-outline` now masks secrets in the start of each turn before cutting it to 140 characters and wraps the text form in the untrusted-output fence, as `session-slice` already did, in both the text and `--json` forms; prompt-injection text in a turn is fenced but still shown.
+- `session-audit` now counts an API response once per project folder, so a forked session that copies its parent's lines no longer counts them again, and a file that fails partway gives its message ids back.
 - `compact-doc` now refuses a document that has no headings, writes no sidecar and says why with exit 1, where before it stored an empty compact and reported it built; a document with at least one heading builds as before.
 - `history` and `bash-history` now open only the cached files they need to fill the rows, no longer list pointer files as blank rows, and say that more entries exist instead of giving a total when the list is cut.
 - `fetch-image` now names the default file from the image bytes (`.png`, `.jpg`, and so on) when the server sent `application/octet-stream` or no content type, where before the file was saved as `.bin`; a known image type still decides the name, and `--out` is untouched.
