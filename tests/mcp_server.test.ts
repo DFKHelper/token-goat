@@ -423,7 +423,7 @@ describe('mcp_server', () => {
     cleanup = close
 
     const result = await client.callTool({ name: 'map', arguments: { projectRoot: tempDir, compact: true } })
-    const map = buildProjectMap(tempDir, { compact: true })
+    const map = buildProjectMap(resolveProjectRoot({ project: tempDir }), { compact: true })
     const expectedText = formatProjectMap(map, map.compact)
 
     expect(result.isError).toBe(false)

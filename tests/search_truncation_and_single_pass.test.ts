@@ -74,6 +74,10 @@ describe('search says when more results may match', () => {
     const text = formatSearchText(summary, true)
     expect(text).toContain('more results may match')
     expect(text).toContain('--limit')
+    // Merged copies can leave fewer rows than the limit, so the line must not give the row count as the limit.
+    const merged = formatSearchText({ ...summary, results: summary.results.slice(0, 1) }, true)
+    expect(merged).toContain('more results may match')
+    expect(merged).not.toContain('limit of 1')
   })
 
   it('flags a channel that returned as many hits as the limit, even when the page holds no more', async () => {
