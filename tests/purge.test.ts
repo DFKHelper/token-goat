@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { sealDirectory, unsealDirectory } from './helpers/seal-directory.js'
 import { dataDirForHome } from '../src/constants.js'
-import { KNOWN_DATA_NAMES } from '../src/paths.js'
+import { isKnownDataName, KNOWN_DATA_NAMES } from '../src/paths.js'
 import { INSTALL_ID_FILE } from '../src/resident_process.js'
 import { directorySize, formatBytes, purgeDataDirectories, purgeRoots } from '../src/purge.js'
 
@@ -324,6 +324,39 @@ describe('purgeDataDirectories with a root from a variable', () => {
     expect(KNOWN_DATA_NAMES.has(INSTALL_ID_FILE)).toBe(true)
   })
 
+  // PROVENANCE: HAND-DERIVED. The names come from the constants src declares and joins to a data root by identifier, e.g. `path.join(dataDir(), CACHE_FILE)`; the scan above sees only a quoted second argument.
+  it('lists every name a constant joined to a data root writes, and fails on one it cannot resolve', () => {
+    const sources = new Map<string, string>()
+    const visit = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) visit(full)
+        else if (entry.name.endsWith('.ts')) sources.set(path.relative(process.cwd(), full).replaceAll('\\', '/'), fs.readFileSync(full, 'utf8'))
+      }
+    }
+    visit(path.resolve(process.cwd(), 'src'))
+    const constants = new Map<string, Set<string>>()
+    for (const text of sources.values()) {
+      for (const m of text.matchAll(/\bconst\s+([A-Za-z_]\w*)(?:\s*:\s*[^=\n]+)?\s*=\s*'([^'/\\]+)'/g)) {
+        const set = constants.get(m[1] as string) ?? new Set<string>()
+        set.add(m[2] as string)
+        constants.set(m[1] as string, set)
+      }
+    }
+    const joined = /\b(?:join|resolve)\(\s*(?:dataDir(?:\(\))?|tokenGoatHome\(\)|DATA_DIR)\s*,\s*([A-Z][A-Z0-9_]*)\s*[,)]/g
+    const problems: string[] = []
+    for (const [file, text] of sources) {
+      for (const m of text.matchAll(joined)) {
+        const names = constants.get(m[1] as string)
+        if (names === undefined) problems.push(`${file}: ${m[1]} is joined to a data root but no string constant of that name was found`)
+        else for (const name of names) if (!KNOWN_DATA_NAMES.has(name)) problems.push(`${file}: '${name}' (${m[1]}) is not on KNOWN_DATA_NAMES`)
+      }
+    }
+    expect(problems).toEqual([])
+    // A file of the user's that only resembles a listed name is not ours.
+    for (const foreign of ['skills.md', 'write-marks-old', 'hook-entry.json.bak', 'workspace-evidence.txt']) expect(isKnownDataName(foreign)).toBe(false)
+  })
+
   // The scan above reads only literal arguments, so a name joined to a data root through a variable (`join(dir, 'worker.pid')`) is missed. These producers are listed by hand: each file must still write its literal, and each name must be on the list.
   it('lists every name a variable-joined producer writes under a data root', () => {
     const producers: ReadonlyArray<readonly [string, readonly string[]]> = [
@@ -331,7 +364,10 @@ describe('purgeDataDirectories with a root from a variable', () => {
       ['src/worker.ts', ['worker-rss-handoff.json']],
       ['src/hook_ipc.ts', ['hook-server.key']],
       ['src/stats.ts', ['stats-write-failed.marker', 'stats-write-failed.log']],
-      ['src/db_write_marks.ts', ['lock-holders.log']],
+      ['src/db_write_marks.ts', ['lock-holders.log', 'write-marks']],
+      ['src/hook_pointer.ts', ['hook-entry.json', 'hook-broken.json']],
+      ['src/evidence_cache.ts', ['workspace-evidence.json']],
+      ['src/skill_cache.ts', ['skills']],
       ['src/doc_compact.ts', ['doc_compacts']],
       ['src/bash_output_cache.ts', ['bash_outputs']],
       ['src/disk_cache.ts', ['web_outputs']],
@@ -381,7 +417,7 @@ describe('uninstall --purge through the built bundle', () => {
     for (const dir of roots) expect(fs.existsSync(path.join(dir, 'global.db'))).toBe(false)
   })
 
-  it('refuses while the worker is running, naming the command that stops it', () => {
+  it('does not take a live pid that is not a worker for a running worker, and purges', () => {
     const dataRoot = purgeRoots()[0] as string
     seed(dataRoot, 'global.db', 4096)
     fs.writeFileSync(path.join(dataRoot, 'worker.pid'), String(process.pid))
@@ -390,7 +426,7 @@ describe('uninstall --purge through the built bundle', () => {
 
     const { output } = run()
 
-    expect(output).toContain('token-goat worker stop')
-    expect(fs.existsSync(path.join(dataRoot, 'global.db'))).toBe(true)
+    expect(output).not.toContain('token-goat worker stop')
+    expect(fs.existsSync(path.join(dataRoot, 'global.db'))).toBe(false)
   })
 })

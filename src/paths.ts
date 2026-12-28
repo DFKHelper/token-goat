@@ -41,6 +41,11 @@ export const KNOWN_DATA_NAMES: ReadonlySet<string> = new Set([
   'stats-write-failed.marker',
   'stats-write-failed.log',
   'lock-holders.log',
+  'workspace-evidence.json',
+  'skills',
+  'write-marks',
+  'hook-entry.json',
+  'hook-broken.json',
 ])
 
 /** Name prefixes token-goat writes with a variable suffix: a hook-server file per name, a known-root marker per root, a staged install id, and a write probe per pid. */
