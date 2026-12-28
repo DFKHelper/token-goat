@@ -3,7 +3,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
-import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
+import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
@@ -98,10 +98,11 @@ function selectManifestFiles(siblings: readonly SerializedSession[]): { files: F
   const files = siblingFiles.length > 0 ? mergeManifestFiles(ownFiles, siblingFiles) : ownFiles
   // Newest edit first, so the row cap and the byte budget drop the oldest edits; an entry with no stamp predates the field and sorts last, in stored order (the sort is stable).
   const editedFiles = files.filter((f) => f.wasEdited && !isEphemeralScratchPath(f.path)).sort((a, b) => (b.lastEditedAt ?? 0) - (a.lastEditedAt ?? 0))
-  // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic.
-  const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path))
+  // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic. Newest read first, like the edits above: stored order is oldest first, so the row cap and the byte budget would drop the files read last, the ones the next turn is most likely to need. Reversed first so reads stamped in the same millisecond keep the later-stored one ahead (the sort is stable).
+  const byNewestRead = (a: FileEntry, b: FileEntry): number => b.lastReadAt - a.lastReadAt
+  const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path)).reverse().sort(byNewestRead)
   // A file reached only through `token-goat read "file::symbol"` gets a readCount: 0, wasEdited: false entry carrying symbols_read (see recordSymbolRead in session.ts), so it falls through BOTH filters above and used to vanish from the manifest entirely -- while computeAdaptiveBudget was still granting it a symbolsBonus for content that was never emitted, and postCompactHandler's survival canary was sampling a path the manifest never printed. Give it its own bucket.
-  const symbolOnlyFiles = files.filter((f) => f.readCount === 0 && !f.wasEdited && (f.symbols_read?.length ?? 0) > 0)
+  const symbolOnlyFiles = files.filter((f) => f.readCount === 0 && !f.wasEdited && (f.symbols_read?.length ?? 0) > 0).reverse().sort(byNewestRead)
   return { files, readFiles, editedFiles, symbolOnlyFiles }
 }
 
@@ -281,6 +282,20 @@ function readIsSuperseded(f: FileEntry): boolean {
   return fullReads > 1 || (reads > 1 && fullReads > 0 && f.lastFullReadAt !== undefined && f.lastFullReadAt >= f.lastReadAt)
 }
 
+/** Rows for the stored bash outputs in `outputs` (oldest first, as the session records them), newest first. Each output is loaded once, and the walk ends at {@link MAX_ROWS} rows (`cut`: more were left unexamined, so the count is a floor) or at the first output stored before the last compaction at `compactedAt`, whose raw copy is already gone from context. The section prints about MAX_ROWS rows per group, so loading every stored output to count past that was cost with no row to show for it. */
+function scanBashRows(outputs: ReadonlyArray<readonly [string, string]>, compactedAt: number, row: (command: string, id: string) => string): { rows: string[]; cut: boolean } {
+  const rows: string[] = []
+  for (let n = outputs.length - 1; n >= 0; n--) {
+    if (rows.length >= MAX_ROWS) return { rows, cut: true }
+    const id = outputs[n]![1]
+    const entry = getBashOutput(id)
+    if (entry === null) continue
+    if (entry.storedAt < compactedAt) break
+    rows.push(row(neutralizeSpokenMarkers(entry.command.replace(/[\t\r\n]+/g, ' ')), id))
+  }
+  return { rows, cut: false }
+}
+
 /** Build the SAFE_TO_DISCARD manifest section: provably-inert prior context that compaction can drop without losing data, because it is recoverable through an existing recall command. Conservative by construction -- only three classes, each backed by an explicit session-state signal (never inferred): 1. Superseded identical-command bash reruns: a store call this session overwrote an already-cached entry under the exact same command key (see recordBashRerun in session.ts, wired from hooks_bash_post.ts's Item F delta-folding path). The raw transcript copy of the OLDER run is dead -- the surviving cached id already holds the freshest output. 2. File reads superseded by a later Edit/Write/Read of the same file, as decided by {@link readIsSuperseded}: a later whole-file read, or an edit after a whole-file read, means an earlier textual copy in the transcript no longer reflects the file's current content; ranged slices never qualify, since a later slice of other lines replaces none of them. 3. Every other bash output still tracked in the session's cache index -- each is recallable verbatim via bash-output <id>, so its inline transcript copy is redundant regardless of whether it was ever rerun. Reruns already itemized under (1) are excluded here to avoid double counting the same command under two headings. Always labels the section with an explicit item count and the recall command needed to get each item's data back -- never implies data is gone, only that the inline copy is a redundant duplicate of something recallable. */
 function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
   const rerunHashes = getSessionBashReruns()
@@ -288,15 +303,11 @@ function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
   const rerunHashSet = new Set(rerunHashes)
 
   // entry.command only ever passes through redactSecrets (bash_output_cache.ts), never marker neutralization, so a command string containing `[tg]`/`[token-goat: ...]` reached this unfenced manifest row raw; neutralizeSpokenMarkers below closes that the same way the web-fetch URL row already does above.
-  const rerunRows: string[] = []
-  for (const hash of rerunHashes) {
-    const id = bashOutputs.find(([h]) => h === hash)?.[1]
-    if (id === undefined) continue
-    const entry = getBashOutput(id)
-    if (entry === null) continue
-    const flatCommand = neutralizeSpokenMarkers(entry.command.replace(/[\t\r\n]+/g, ' '))
-    rerunRows.push('- `' + flatCommand + '` — an older run of this exact command was superseded; recall the surviving copy with `bash-output ' + id + ' --full`')
-  }
+  const compactedAt = getCompactedAt()
+  const rerunOutputs = bashOutputs.filter(([hash]) => rerunHashSet.has(hash))
+  const cachedOutputs = bashOutputs.filter(([hash]) => !rerunHashSet.has(hash))
+  const rerunScan = scanBashRows(rerunOutputs, compactedAt, (command, id) => '- `' + command + '` — an older run of this exact command was superseded; recall the surviving copy with `bash-output ' + id + ' --full`')
+  const rerunRows = rerunScan.rows
 
   const supersededReadRows: string[] = []
   for (const f of files) {
@@ -306,23 +317,19 @@ function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
     }
   }
 
-  const cachedOutputRows: string[] = []
-  for (const [hash, id] of bashOutputs) {
-    if (rerunHashSet.has(hash)) continue
-    const entry = getBashOutput(id)
-    if (entry === null) continue
-    const flatCommand = neutralizeSpokenMarkers(entry.command.replace(/[\t\r\n]+/g, ' '))
-    cachedOutputRows.push('- `' + flatCommand + '` — recallable via `bash-output ' + id + ' --full`')
-  }
+  const cachedScan = scanBashRows(cachedOutputs, compactedAt, (command, id) => '- `' + command + '` — recallable via `bash-output ' + id + ' --full`')
+  const cachedOutputRows = cachedScan.rows
 
   const total = rerunRows.length + supersededReadRows.length + cachedOutputRows.length
   if (total === 0) return []
 
-  const title = '### SAFE_TO_DISCARD (' + total + ' items — provably inert; each is recallable, not gone)'
+  // A scan that stopped on a full group has not counted the rest, so the total and that group's count are floors, said as such.
+  const atLeast = rerunScan.cut || cachedScan.cut
+  const title = '### SAFE_TO_DISCARD (' + (atLeast ? 'at least ' : '') + total + ' items — provably inert; each is recallable, not gone)'
   const groups: [string, string[]][] = [
-    ['Superseded reruns (' + rerunRows.length + '):', rerunRows],
+    ['Superseded reruns (' + rerunRows.length + (rerunScan.cut ? '+' : '') + '):', rerunRows],
     ['Superseded file reads (' + supersededReadRows.length + '):', supersededReadRows],
-    ['Other cached bash outputs (' + cachedOutputRows.length + '):', cachedOutputRows],
+    ['Other cached bash outputs (' + cachedOutputRows.length + (cachedScan.cut ? '+' : '') + '):', cachedOutputRows],
   ]
   // The title rides on the first non-empty group's header, so it can never be emitted over nothing.
   const sections: FitSection[] = []

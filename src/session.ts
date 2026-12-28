@@ -511,10 +511,15 @@ export function recordSymbolRead(filePath: string, symbol: string): void {
     })
     return
   }
+  // Only a file never read whole gets a fresh read time: for one that was, lastReadAt feeds the epoch read counts and the unchanged-file check, which a slice read must not move.
+  const lastReadAt = prev.readCount === 0 ? Date.now() : prev.lastReadAt
   const existing = prev.symbols_read ?? []
-  if (existing.includes(symbol)) return
+  if (existing.includes(symbol)) {
+    if (lastReadAt !== prev.lastReadAt) _files.set(key, { ...prev, lastReadAt })
+    return
+  }
   const symbols_read = [...existing, symbol].slice(-MAX_SYMBOLS_PER_FILE)
-  _files.set(key, { ...prev, symbols_read })
+  _files.set(key, { ...prev, symbols_read, lastReadAt })
 }
 
 /** Snapshot of each file's readCount exactly as it was at hydration time, before this process made any changes. session_store.ts's merge uses this to compute how many *new* reads this process actually contributed since its own load, rather than assuming the larger of the two counters reflects every read that ever happened -- two concurrent processes that both start from the same on-disk count and each record one genuine read must sum to two, not one. */
