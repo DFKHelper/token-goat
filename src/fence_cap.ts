@@ -1,11 +1,11 @@
-import { loadConfig } from './config.js'
+import { loadConfig, withSettingsRead } from './config.js'
 import { scanForInjectionPatterns, UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { estimateTokens, trimToBudget } from './overflow_guard.js'
 import { GUARD_UNITS_PER_TOKEN, guardUnits } from './token_estimate.js'
 import { LargeInteger, parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { displaySafeJson } from './paths.js'
 import { redactOrWithhold, WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
-import { fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
+import { fenceFileFieldIfMatched, fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
 
 /** {@link guardText}, then a fence under `tag` around what the cap kept, with the cap's marker below the closing tag. The cap keeps leading lines only, so fencing first lets it cut the closing tag off and leaves token-goat's marker inside the fence. */
 export function guardThenFence(text: string, command: string, tag: string): string {
@@ -163,5 +163,37 @@ export function capListField<K extends string, T extends Record<K, unknown[]>>(o
 
 /** `result` with each cell hidden by the column it sits under, so a plain value in a `password` column is hidden as the key-anchored patterns hide it for json-query; the header and the counts are unchanged. */
 export function redactResultByColumn<T extends { header: string[]; rows: string[][] }>(result: T): T {
-  return { ...result, rows: result.rows.map((row) => row.map((cell, i) => redactKeyedValue(result.header[i] ?? '', cell))) }
+  return withSettingsRead(() => ({
+    ...result,
+    rows: maskRowsTheCapCanKeep(
+      result.rows,
+      (row) => row.map((cell, i) => redactKeyedValue(result.header[i] ?? '', cell)),
+      (row) => row.map(() => WITHHELD_PLACEHOLDER),
+      (row) => row.reduce((sum, cell) => sum + cell.length + 1, 1),
+    ).rows,
+  }))
+}
+
+/** Tokens added to the cap before {@link maskRowsTheCapCanKeep} stops masking rows, covering the marker and fence the cap sets aside. */
+const CAP_ROW_SLACK_TOKENS = 128
+
+/** `rows` with `mask` applied to the leading rows the output cap can keep and `withhold` to the rest, so a long result does not pay for masking rows that are cut. The cap prices a character at no less than 3 of the 9 units in a token, so a row that starts past that many masked characters is never printed: it keeps its place in the count as a withheld row, and a secret in it is never shown. `size` is a lower bound of a masked row's printed characters. With the cap off every row is masked. */
+export function maskRowsTheCapCanKeep<R>(rows: readonly R[], mask: (row: R) => R, withhold: (row: R) => R, size: (masked: R) => number): { rows: R[]; masked: number } {
+  const cfg = loadConfig()
+  const printable = cfg.overflow_guard.enabled ? (cfg.overflow_guard.max_tokens + CAP_ROW_SLACK_TOKENS) * 3 : Number.POSITIVE_INFINITY
+  let used = 0
+  let maskedCount = 0
+  const out = rows.map((row) => {
+    if (used > printable) return withhold(row)
+    const masked = mask(row)
+    used += size(masked)
+    maskedCount++
+    return masked
+  })
+  return { rows: out, masked: maskedCount }
+}
+
+/** {@link fenceFileFieldIfMatched} for a cell of a result whose rows past the cap were withheld: the placeholder is already safe text, so it is kept as it is instead of being masked and scanned again for every row that is cut. */
+export function fenceResultCell(cell: string): string {
+  return cell === WITHHELD_PLACEHOLDER ? cell : fenceFileFieldIfMatched(cell)
 }

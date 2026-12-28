@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { withSettingsRead } from './config.js'
 import * as fs from 'fs'
 import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
@@ -25,7 +26,7 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
+import { fenceResultCell, guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -61,6 +62,10 @@ export interface CsvQueryCliOptions {
 }
 
 export function runCsvQuery(opts: CsvQueryCliOptions): number {
+  return withSettingsRead(() => runCsvQueryPinned(opts))
+}
+
+function runCsvQueryPinned(opts: CsvQueryCliOptions): number {
   const text = readFileText(opts.file)
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
@@ -98,7 +103,7 @@ export function runCsvQuery(opts: CsvQueryCliOptions): number {
     const fullSourceBytes = sumFileSizes([opts.file])
     if (opts.json === true) {
       const keys = result.header.map((h) => fenceFileFieldIfMatched(h))
-      const rowsJson = result.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, fenceFileFieldIfMatched(r[i] ?? '')])))
+      const rowsJson = result.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, fenceResultCell(r[i] ?? '')])))
       const headTruncated = result.rows.length < result.totalRows
       const capped = guardJsonRows(rowsJson)
       const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated || headTruncated, totalCount: result.totalRows, ...(result.totalRows === 0 && result.preFilterRows > 0 ? { filteredFromRows: result.preFilterRows } : {}) }, 0)
@@ -123,6 +128,10 @@ export interface CsvProfileCliOptions {
 }
 
 export function runCsvProfile(opts: CsvProfileCliOptions): number {
+  return withSettingsRead(() => runCsvProfilePinned(opts))
+}
+
+function runCsvProfilePinned(opts: CsvProfileCliOptions): number {
   const text = readFileText(opts.file)
   if (text === null) {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
@@ -383,7 +392,11 @@ export function limitQueriedArray(node: unknown, head: number | undefined, tail:
   return undefined
 }
 
-function runQueryCommand(
+function runQueryCommand(opts: JsonQueryCliOptions, parse: (text: string) => unknown, formatLabel: string, guardTag: string, kind: string): number {
+  return withSettingsRead(() => runQueryCommandPinned(opts, parse, formatLabel, guardTag, kind))
+}
+
+function runQueryCommandPinned(
   opts: JsonQueryCliOptions,
   parse: (text: string) => unknown,
   formatLabel: string,
