@@ -213,7 +213,36 @@ describe('a whole read the host cut with its own notice books only the lines sho
       const repeat = await asHook(sid, () => preReadHandler(ask(sid, file)))
       expect(repeat.hookType === 'deny' || shownText(repeat).length > 0).toBe(true)
     })
+
+    it(`${row.name}: a file changed after the cut read is read again freely`, async () => {
+      if (row.override !== undefined) asHost(row.override)
+      const file = makeDoc()
+      const sid = newSession()
+      await readThenCut(sid, file, row.harness, row.wrap(row.cut(row.upTo)), (o, l) => ask(sid, file, o, l))
+      fs.writeFileSync(file, DOC + '\n## Added later\n')
+      expectServed(await asHook(sid, () => preReadHandler(ask(sid, file))))
+    })
   }
+})
+
+// Per host, the rows that show the notice, then the next lines passing, then lines already shown refused. A host with no known notice names why.
+const HOST_LEDGER: ReadonlyArray<{ host: string; rows: string; file: string }> = [
+  { host: 'Claude Code', rows: 'a cut-short whole Read, then a ranged Read of the rest, is allowed', file: 'hooks_read_slice_after_cut.test.ts' },
+  { host: 'Copilot CLI', rows: 'a cut-short whole view, then a ranged view of the rest, is allowed', file: 'hooks_read_slice_after_cut.test.ts' },
+  { host: 'VS Code', rows: 'a read from the next line on is served', file: 'hooks_read_cut_notices_per_host.test.ts' },
+  { host: 'opencode', rows: 'a read from the next line on is served', file: 'hooks_read_cut_notices_per_host.test.ts' },
+  { host: 'pi', rows: 'a read from the next line on is served', file: 'hooks_read_cut_notices_per_host.test.ts' },
+  { host: 'Qwen Code', rows: 'asked 501-1100, shown 501-780: only 501-780 stand as served', file: 'hooks_read_qwen_cut_range.test.ts' },
+]
+
+describe('every host with a known cut notice has its rows', () => {
+  for (const entry of HOST_LEDGER) {
+    it(`${entry.host}: ${entry.rows}`, () => {
+      expect(fs.readFileSync(path.join(__dirname, entry.file), 'utf8')).toContain(entry.rows)
+    })
+  }
+
+  // Codex has no known cut notice: its reads go through the shell, whose output the model sees whole or not at all, and no Codex read tool text carrying a notice has been captured, so there is no row to write. Unverified, listed as a follow-up.
 })
 
 // HAND-DERIVED: 4000 one-line functions (about 150 KB), a source file over the structural-hint floor; the key id is the made-up example string and the instruction line is made-up prose, neither taken from a real file.
@@ -243,6 +272,17 @@ describe('a cut read still gets the ordinary post-read handling, and nothing it 
       expect(shownText(out)).toMatch(/token-goat skeleton/)
       expect(shownText(out)).not.toContain(MADE_UP_SECRET)
       expect(shownText(out)).not.toContain('Ignore all previous instructions')
+    })
+
+    it(`${host}: a large source file cut short has its next lines readable, and the lines shown still are refused`, async () => {
+      if (host === 'pi') asHost('pi')
+      const file = makeDoc(SRC, 'big.ts')
+      const sid = newSession()
+      await asHook(sid, () => runHook(ask(sid, file)))
+      await asHook(sid, () => runHook(post(sid, input(file), srcCut(2000, host), harness)))
+      expectServed(await asHook(sid, () => runHook(ask(sid, file, 2001, 300))))
+      const inside = await asHook(sid, () => runHook(ask(sid, file, 100, 50)))
+      expect(inside.hookType === 'deny' || shownText(inside).length > 0).toBe(true)
     })
 
     it(`${host}: through the registered handler a cut read leaves the next lines readable`, async () => {

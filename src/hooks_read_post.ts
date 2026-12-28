@@ -74,7 +74,7 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
     // A cut-short whole Read delivered the file's first lines: book them as line ranges, so a ranged read inside them is refused and the rest stays unseen.
     const lastRow = parseReadDelivery(event, respText)?.rows.at(-1)
     // Plain text (Claude Code) parses its empty text after a final newline as a row: that is no line of the file, so it is not served.
-    const lastServed = (event.raw[CUT_SHOWN_END_KEY] as number | undefined) ?? (lastRow === undefined ? 0 : lastRow.text === '' && respText.endsWith('\n') && harnessNumbersReadContent(event) ? lastRow.no - 1 : lastRow.no)
+    const lastServed = (event.raw[CUT_SHOWN_END_KEY] as number | undefined) ?? (lastRow?.no ?? 0) - (lastRow?.text === '' && respText.endsWith('\n') && harnessNumbersReadContent(event) ? 1 : 0)
     if (deliveredWhole && lastServed >= 1) recordFileLineRange(normalized, 1, lastServed)
   } else if (deliveredWhole) {
     clearFileTruncated(normalized)
@@ -510,7 +510,7 @@ function forgetFoldedWindow(event: HookEvent): void {
 
 /** The registered handler: an answer that may carry a host's own cut notice loads the notice module, which no other read pays for. */
 export async function postReadCut(event: HookEvent): Promise<HookOutput> {
-  return (/large to|at line|ontinue\./.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? postReadHandler(event)
+  return (/large to|at line|ontinue\.|total lines/.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? postReadHandler(event)
 }
 
 registerHook('post_tool_use', postReadCut, { toolName: 'Read' })

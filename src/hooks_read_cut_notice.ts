@@ -3,8 +3,8 @@
 import { detectHarness } from './bridges/registry.js'
 import type { HookEvent } from './hook_registry.js'
 import { extractToolResponseField, getCwd, getReadTarget, isReadEvent, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
-import { CUT_SHOWN_END_KEY, hookReadDenied, readRequestedSliceWindow } from './hooks_read_slice.js'
-import { toolUseIdOf, unrecordFailedRead } from './session.js'
+import { CUT_SHOWN_END_KEY, hookReadDenied, QWEN_STATUS_RE, readRequestedSliceWindow } from './hooks_read_slice.js'
+import { bookReadWindow, toolUseIdOf, unrecordFailedRead } from './session.js'
 import type { HookOutput } from './types.js'
 
 // FORMAT-DERIVED: GitHub Copilot CLI 1.0.129 (prebuilds/win32-x64/runtime.node, read only): `File too large to read at once (<size>). Consider using the <tool> tool ...` and `Content too large to read at once, even with forceReadLargeFiles: ...`; each answers the whole view alone, in one line.
@@ -31,6 +31,18 @@ export function readDeliveredNothing(event: HookEvent, respText: string): boolea
   return event.raw['_tg_harness'] === 'copilot_cli' && COPILOT_NOTHING_DELIVERED_RE.test(respText.trim())
 }
 
+/** A Qwen Code ranged read answered with fewer lines than asked names the lines it shows in its header (FORMAT-DERIVED: qwen-code 0.24.7 read-file, as QWEN_STATUS_RE cites): hold those as the booked window when they lie inside the asked one. */
+function bookQwenShownRange(event: HookEvent, target: string, respText: string): void {
+  const window = readRequestedSliceWindow(event)
+  if (event.raw['_tg_harness'] !== 'qwen' || !window.isExplicitSlice || window.offset === undefined) return
+  const m = QWEN_STATUS_RE.exec(respText.split('\n', 1)[0] ?? '')
+  if (m === null) return
+  const start = Number(m[1])
+  const end = Number(m[2])
+  const askedEnd = window.limit === undefined ? Infinity : window.offset + window.limit - 1
+  if (start >= window.offset && end >= start && end < askedEnd) bookReadWindow(target, start, end)
+}
+
 /** Answers a Read whose host cut it short, or null so the ordinary post handler runs. A view answered by the too-large notice alone is taken back: no count, range, stored copy or snapshot stands for lines the model never saw. A whole read with a cut notice of its own leaves the last shown line on the event and returns null: the ordinary handler then books only those lines and marks the file truncated (a ranged read of the rest passes, a repeat of the whole read is refused), and it still does everything else for a delivered read but rewrite it, since a truncated delivery is never folded or elided. */
 export function handleCutNotice(event: HookEvent): HookOutput | null {
   const target = isReadEvent(event) ? getReadTarget(event) : undefined
@@ -40,6 +52,7 @@ export function handleCutNotice(event: HookEvent): HookOutput | null {
     unrecordFailedRead(target, toolUseIdOf(event))
     return passOutput()
   }
+  bookQwenShownRange(event, target, respText)
   const end = cutNoticeShownEnd(event, respText)
   if (end === null) return null
   event.raw[CUT_SHOWN_END_KEY] = end

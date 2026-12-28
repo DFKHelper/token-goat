@@ -157,7 +157,7 @@ interface RawReadShown {
 const GEMINI_TRUNCATION_OPENER = 'IMPORTANT: The file content has been truncated.'
 const GEMINI_STATUS_RE = /^Status: Showing lines (\d+)-(\d+) of (\d+) total lines\.$/
 const GEMINI_CONTENT_MARKER = '--- FILE CONTENT (truncated) ---'
-const QWEN_STATUS_RE = /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.$/
+export const QWEN_STATUS_RE =/^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.$/
 const LINE_CUT_MARKER_RE = /\.\.\. \[truncated\]$/m
 
 /** Split the header Gemini CLI or Qwen Code puts ahead of a partial `read_file` off the file text beneath it. Gemini (gemini-cli-core 0.62.0 tools/read-file.js) writes `\nIMPORTANT: The file content has been truncated.\nStatus: Showing lines X-Y of N total lines.\nAction: ...\n\n--- FILE CONTENT (truncated) ---\n`; Qwen (0.24.7) writes `Showing lines X-Y of N total lines.` (N may read `at least N`) then `\n\n---\n\n`, or `\n---\n` on its @-include path. Null when the text opens with neither. */
