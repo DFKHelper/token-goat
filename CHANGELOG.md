@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The native hook client now opens each lane file once while it waits for a lane and retries only the lock, where it reopened two or three files every 2 ms for up to 45 seconds; a lane file removed and remade during the wait is still noticed when a lock is won, so it is not taken while its new file is held.
 - The native hook client now keeps up to 32 MiB of a Node route's answer, the same limit the Node shim allows, where it kept 8 MiB, so a large fenced result (such as an MCP result holding a picture) reaches the model with its fence when the resident server is busy; an answer over 32 MiB is still refused as a failed route.
 - A write the native hook client got its lane for with under 50 ms of its call limit left now gets the busy answer, as it would one poll later, instead of starting Node with no time to answer and being allowed unchecked; a shell the guard cannot clear is handled the same way, a read or a shell the guard clears keeps its answer, and a call that really ran and timed out still gets the safe answer.
 - On Copilot CLI the native hook client now waits 12 seconds for a server that took the call and never answered, as the Node client does, and reads `TOKEN_GOAT_COPILOT_HOOK_CLIENT_TIMEOUT_MS` with the same accepted values (a whole number, kept between 1 and 45000, anything else the default); every other host keeps its 120 second wait.
