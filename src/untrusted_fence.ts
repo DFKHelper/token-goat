@@ -1,10 +1,38 @@
 /** The single decision point for "should this text be fenced, and under what notice". Every surface that emits third-party text routes through here so the rule lives in one place. It previously lived, restated, in eight separate call sites -- and all eight got it wrong the same way: each gated the fence on `scanForInjectionPatterns` returning a hit, so any payload the eight deliberately-narrow patterns miss was emitted bare. That is the shape CLAUDE.arch.md's Security Boundaries prohibits: a fence gated on a detector re-prices the payload, because a miss then costs the whole protection rather than just the label. The rule, stated once: - `injection.enabled === false` is the documented one-line opt-out for the whole subsystem, so it returns the text untouched. That is a user's explicit configuration, not a heuristic -- the invariant is "not gated on a detector", not "not gated on anything". It also stays the escape hatch for a downstream consumer that cannot handle fence tags. - Otherwise the text is fenced, always. The scan runs only to decide whether the notice names matched pattern(s) and whether an `injection_detected` stat is recorded. - An unreadable config must not cost the fence: it falls back to enabled, with no scan. Failing open on the security action is the wrong direction, and this mirrors `fenceOcrText`, the one site in the codebase that already had this shape before the rest were brought into line. */
 import { loadConfig } from './config.js'
-import { fenceUntrustedContent, scanForInjectionPatterns, UNTRUSTED_FILE_TAG } from './injection_scan.js'
+import {
+  fenceUntrustedContent,
+  scanForInjectionPatterns,
+  UNTRUSTED_FILE_TAG,
+  UNTRUSTED_GITHUB_TAG,
+  UNTRUSTED_HTML_TAG,
+  UNTRUSTED_OCR_TAG,
+  UNTRUSTED_TOOL_TAG,
+  UNTRUSTED_WEB_TAG,
+} from './injection_scan.js'
 import type { FenceSpan } from './injection_scan.js'
 import { displaySafeText } from './paths.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { recordStat } from './stats.js'
+
+const FENCE_TAGS = [UNTRUSTED_WEB_TAG, UNTRUSTED_FILE_TAG, UNTRUSTED_OCR_TAG, UNTRUSTED_TOOL_TAG, UNTRUSTED_GITHUB_TAG, UNTRUSTED_HTML_TAG]
+
+/** `kept` is text a length cut ended; when the cut landed inside a data fence of any tag, the fence is closed so what follows it never reads as part of the data. A close tag the cut split in half is dropped first so the fence ends on one whole tag. Text with no open fence comes back unchanged. */
+export function closeCutFence(kept: string): string {
+  let tag: string | undefined
+  let tagAt = -1
+  for (const t of FENCE_TAGS) {
+    const at = kept.lastIndexOf(`<${t}>`)
+    if (at > tagAt && !kept.includes(`\n</${t}>`, at)) { tag = t; tagAt = at }
+  }
+  if (tag === undefined) return kept
+  const close = `\n</${tag}>`
+  let body = kept
+  for (let n = close.length - 1; n > 0; n--) {
+    if (body.endsWith(close.slice(0, n))) { body = body.slice(0, -n); break }
+  }
+  return body + close
+}
 
 /** Whether the injection subsystem is on. False only when the user set `injection.enabled=false`. */
 export function injectionFencingEnabled(): boolean {
