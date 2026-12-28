@@ -92,6 +92,18 @@ export function pruneCacheRecallRows(maxAgeMs: number = DEFAULT_MAX_AGE_MS): voi
   }
 }
 
+/** The text a `cache_recall` row still holds for an id whose blob file is gone, or null when there is no row or the index cannot be read. The row holds the redacted, colour-stripped text with the label as its first line; nothing cuts it, so it is the whole stored output. One read, made only after a file lookup failed. */
+export function heldRecallText(cacheType: RecallCacheType, id: string): string | null {
+  try {
+    const row = getReadDb(globalDbPath()).prepare('SELECT label, content FROM cache_recall WHERE cache_type = ? AND entry_id = ?').get(cacheType, id) as { label: string | null; content: string | null } | undefined
+    if (row === undefined || typeof row.content !== 'string') return null
+    const head = `${row.label ?? ''}\n`
+    return row.content.startsWith(head) ? row.content.slice(head.length) : row.content
+  } catch {
+    return null
+  }
+}
+
 let _ftsAvailable: boolean | null = null
 
 /** Cached per-process check for whether `cache_recall_fts` exists on the current db handle. Reset alongside the rest of the DB layer by registerReset in db.ts closing connections (a fresh getDb() re-runs schema setup, so a stale cached `true` here would only matter if FTS5 support could change within one process's lifetime, which it cannot). */

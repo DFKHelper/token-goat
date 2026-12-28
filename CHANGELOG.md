@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `bash-output`, `web-output` and `mcp-output` now print the text the recall index still holds when the file behind an id has been removed, saying that the exit code and colours are gone and that secrets are masked, instead of refusing; an id that never existed is still refused with exit code 1, and `prune-cache --max-age-hours 0` now also removes that held text.
+- The "recall earlier content" pointer on a repeat read now names only an id whose file still exists and is left out of the refusal of a repeated line range, and the dev-server recall hint prints a `--grep "error|warn"` pattern that matches.
 - A Bash rerun now gets the "prior issues resolved" note only when this session itself saw the earlier run, so another agent's run of the same command in the same folder no longer produces a note about a run you never saw; token-goat's own commands never get the note, and a rerun inside one session, or inside one subagent, still does.
 - An MCP result id named in a compressed or oversized notice keeps the text it was offered for: a second answer to the same tool call (a change-state call, or a read-only call repeated after the 45-second window) now gets its own id instead of overwriting the first, an identical answer keeps one id, and `mcp-history` does not list the pointer a read-only call leaves for its newest answer.
 - A shortened `ffmpeg` result keeps the ebur128 loudness summary and the text a hash format (`md5`, `framecrc` and the other hash muxers) writes to stdout, drops metadata key rows only below a `Metadata:` heading, and still hides stdout that is muxed media.

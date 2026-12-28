@@ -26,6 +26,7 @@ import { fenceIfScanMatched, fenceJsonStrings, fenceUntrusted } from './untruste
 import { countNoun, decodeSource, isWindows } from './util.js'
 import { assertReadAllowed } from './read_deny.js'
 import { getWebOutput, getWebOutputRaw } from './web_cache.js'
+import { heldRecallText, type RecallCacheType } from './recall_index.js'
 
 /** The narrowing flags every cached-output recall command shares; the three recall-by-position flags (`--lines`, `-n`, `--context`) are optional so callers that never register them (cli_office.ts) compile unchanged. */
 export interface RecallFilterOpts {
@@ -243,6 +244,13 @@ function readRecallFile(file: string): { text: string; mtimeMs: number } {
   }
 }
 
+// The file behind an id is gone but its recall row may still hold the text: serve that, and say what the row no longer carries. An id that never existed has no row, so the caller still refuses it.
+function heldTextFor(cacheType: RecallCacheType, id: string): string | null {
+  const held = heldRecallText(cacheType, id)
+  if (held !== null) process.stderr.write(`[tg: the cached file for ${echoedValue(id)} is gone; this is the text the recall index still holds, with secrets masked and colours removed, and without the exit code]\n`)
+  return held
+}
+
 export function cmdBashOutput(
   id: string | undefined,
   opts: RecallFilterOpts & {
@@ -285,6 +293,11 @@ export function cmdBashOutput(
 
   const entry = getBashOutput(id)
   if (entry === null) {
+    const held = heldTextFor('bash', id)
+    if (held !== null) {
+      _applyFiltersAndPrint(held, opts, true, UNTRUSTED_TOOL_TAG)
+      return
+    }
     throw new CliError(`no cached bash output for id: ${id}. If this id is from a background task, recall its output file directly with: token-goat bash-output --file <path-to-output-file>`)
   }
 
@@ -313,6 +326,11 @@ export function cmdWebOutput(
   // --raw recovers the body as actually fetched, before hooks_fetch.ts's extractCleanText cleaning pass, so a selector/script tag/embedded JSON blob lost from the default cleaned text is still recoverable without re-fetching. Falls back to the cleaned content when no separate raw copy was stored (cleaning never ran for this entry), which is already the raw body in that case.
   const content = opts.raw === true ? getWebOutputRaw(id) : getWebOutput(id)
   if (content === null) {
+    const held = opts.raw === true ? null : heldTextFor('web', id)
+    if (held !== null) {
+      _applyFiltersAndPrint(held, opts, true)
+      return
+    }
     throw new CliError(`no cached web output for id: ${id}. The cache may have expired; re-run the WebFetch to repopulate it.`)
   }
   _applyFiltersAndPrint(content, opts, true)
@@ -366,10 +384,11 @@ export function cmdMcpOutput(
       throw new CliError(`not an mcp-output id: ${id} (expected an id starting with 'mcp_')`)
     }
     const entry = getBashOutput(id)
-    if (entry === null) {
+    const held = entry === null ? heldTextFor('mcp', id) : null
+    if (entry === null && held === null) {
       throw new CliError(`no cached mcp output for id: ${id}. The cache may have expired; re-run the MCP tool call to repopulate it.`)
     }
-    content = entry.output
+    content = entry !== null ? entry.output : (held ?? '')
   } else {
     throw new CliError('provide an mcp-output <id> or --file <path>')
   }

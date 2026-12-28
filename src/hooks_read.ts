@@ -269,10 +269,13 @@ function unseenArtifactRecall(normalized: string): string {
 }
 
 /** Recall pointer for prior output of a file served earlier this session. */
-function priorOutputRecallHint(normalized: string): string {
+export function priorOutputRecallHint(normalized: string): string {
   const ids = getFileServedOutputs(normalized)
   if (ids.length === 0) return ''
-  const latestId = ids[ids.length - 1]
+  // The newest id whose file is still there: a pointer at a removed file would only end in an error (a file lookup, no DB read, as the Bash pre-hook does).
+  let latestId: string | undefined
+  for (let i = ids.length - 1; i >= 0 && latestId === undefined; i--) if (getBashOutput(ids[i]!) !== null) latestId = ids[i]
+  if (latestId === undefined) return ''
   return ' Recall earlier content with `token-goat bash-output ' + latestId + ' --full`.'
 }
 
@@ -1541,7 +1544,6 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
             return denyOutput(
               rangeNote +
               'Pull just the part you need with ' + realSymbolReadHint(normalized, shown, { start, end }) + '.' +
-              priorOutputRecallHint(normalized) +
               ' Do not attempt to re-read this file with shifted or different line ranges.',
             )
           }
