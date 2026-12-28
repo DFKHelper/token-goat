@@ -15,6 +15,16 @@ describe('extractImports on import and export clauses', () => {
     expect(extractImports(src, '.ts')).toEqual(['./wide.js', './other.js', './all.js', './re.js'])
   })
 
+  it.each([
+    ['a round bracket', '// the note (old)'],
+    ['a semicolon', '/* one; two */'],
+    ['a backtick', '// uses `z`'],
+    ['a quote', "// it's here"],
+    ['the word import', '/* for import\n  only */'],
+  ])('finds a clause whose comment holds %s', (_what, comment) => {
+    expect(extractImports(`import {\n  a, ${comment}\n  b,\n} from './noted.js'\n`, '.ts')).toEqual(['./noted.js'])
+  })
+
   it('keeps the order of an ordinary file and the clauses of each kind', () => {
     const src = [
       "import type { T } from './types.js'",
