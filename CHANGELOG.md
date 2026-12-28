@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The pre-push cleanup process's record now also states how many one-second ticks it had taken when it saw the hook gone and when it exited (`ticks at hook gone`, `ticks at exit`), and its tests wait for each process to end instead of judging by elapsed seconds, so a slow PC no longer fails them; a cleanup process that leaves the leg, its sleep or itself running still fails them.
 - A notebook inside token-goat's own stripped-notebook folder is now recognised when your data folder is reached through a link or a short Windows name (`/var` on macOS, `RUNNER~1` on Windows), so such a file is no longer stripped a second time; any other notebook is still stripped as before.
 - On Windows a path under a short-named folder such as `RUNNER~1` now has that folder looked up once and remembered, not once per path, so draining a queue of 200,000 paths there takes about 3 seconds instead of about 50; the long spelling stored is the same.
 - Hook calls no longer load the embedding model runtime, tokenizer and loader code when they start (about 43 KB less JavaScript to parse per call); the indexer and `semantic` load them on first use, and what a hook answers is unchanged.

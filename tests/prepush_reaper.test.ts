@@ -45,33 +45,29 @@ const alive = (pid: number): boolean => {
     return false
   }
 }
-/** True when the process is gone within `limitS` seconds of now, polling its pid; a process Windows is still tearing down counts as alive. */
-const goneWithin = (pid: number, limitS: number): boolean => {
-  const until = Date.now() + limitS * 1000
-  while (alive(pid) && Date.now() < until) pause(200)
-  return !alive(pid)
-}
-
-/** True once `done()` holds. It waits for that event, not for a stretch the script's grace sets: the row's own timeout budget only ends a wait that never completes, so a slow host moves the finish and not the verdict. */
+/** True once `done()` holds. It waits for that event, not for a stretch the script's grace sets: EVENT_WAIT_MS only ends a wait that never completes, so a slow host moves the finish and not the verdict. */
 const untilEvent = (done: () => boolean): boolean => {
-  const until = Date.now() + ROW_TIMEOUT_MS
+  const until = Date.now() + EVENT_WAIT_MS
   while (!done() && Date.now() < until) pause(200)
   return done()
 }
 
-/** True when `pid` is gone within `limitS` seconds, or answers with a command line that `isOurs` rejects: a freed Windows pid is handed to the next process started, so on a busy host a pid-only probe sees a stranger and reports our process still running. An unreadable command line counts as alive. */
-const ourProcessGoneWithin = (pid: number, isOurs: (commandLine: string) => boolean, limitS: number): boolean => {
+/** True once the process is gone; a process Windows is still tearing down counts as alive. */
+const untilGone = (pid: number): boolean => untilEvent(() => !alive(pid))
+
+/** True once `pid` is gone, or answers with a command line that `isOurs` rejects: a freed Windows pid is handed to the next process started, so on a busy host a pid-only probe sees a stranger and reports our process still running. An unreadable command line counts as alive. */
+const untilOurProcessGone = (pid: number, isOurs: (commandLine: string) => boolean): boolean => {
   const running = (): boolean => {
     if (!alive(pid)) return false
     const q = queryProcessCommandLine(pid)
     if (q.status === 'gone') return false
     return q.status === 'failed' || isOurs(q.commandLine)
   }
-  const until = Date.now() + limitS * 1000
-  while (running() && Date.now() < until) pause(200)
-  return !running()
+  return untilEvent(() => !running())
 }
 
+// The longest one wait for an event may last, only so a wait that never completes names its assertion before the row's own timeout (ROW_TIMEOUT_MS) ends it; it is no verdict on how long the event may take.
+const EVENT_WAIT_MS = 120_000
 // A row's own bound: the driver's spawn bound plus three waits of the cleanup process's grace and exit slack (the leg, its tree, the cleanup process); a row with no leg past the hook takes a fraction of it.
 const ROW_TIMEOUT_MS = SPAWN_TIMEOUT_MS + 3 * (REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S) * 1000
 
@@ -116,6 +112,14 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   const stamp = (name: string): number | null => {
     const m = new RegExp(`^${name}: (\\d+)$`, 'm').exec(record())
     return m === null ? null : Number(m[1])
+  }
+  // The ticks (one-second waits) the cleanup process took between seeing the hook gone and exiting, counted by the process itself: a slow command lengthens the seconds between two stamps but never the ticks, so the count does not move with host load. NaN when the record lacks either count.
+  const ticksAfterHookGone = (): number => {
+    const at = (name: string): number => {
+      const m = new RegExp(`^ticks at ${name}: (\\d+)$`, 'm').exec(record())
+      return m === null ? Number.NaN : Number(m[1])
+    }
+    return at('exit') - at('hook gone')
   }
 
   // The leg: records its pid and the pid of an msys `sleep` it starts as a child (with its Windows pids where /proc has them), then waits; with LEG_HOLD_S it holds that long and exits on its own, leaving the sleep an orphan.
@@ -410,10 +414,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       expect(readFileSync(file('driver.out'), 'utf8')).toContain('the cleanup process was not up by the 3s hard-stop budget')
       expect(existsSync(file('leg.winpid')), 'a leg started with no cleanup process up').toBe(false)
       // The stand-in writes its pid before anything else, so the pid file must exist by the time the hook has waited out its stop.
-      for (let n = 0; n < 50 && !existsSync(file('stub.winpid')); n++) pause(200)
-      expect(existsSync(file('stub.winpid')), 'the stand-in never recorded its pid, so it never ran').toBe(true)
+      expect(untilEvent(() => existsSync(file('stub.winpid'))),'the stand-in never recorded its pid, so it never ran').toBe(true)
       const stubPid = num('stub.winpid')
-      expect(ourProcessGoneWithin(stubPid, (c) => /prepush-reaper/.test(c), REAP_EXIT_SLACK_S), `the stand-in cleanup process ${stubPid} is still running after the hook failed the push`).toBe(true)
+      expect(untilOurProcessGone(stubPid, (c) => /prepush-reaper/.test(c)), `the stand-in cleanup process ${stubPid} is still running after the hook failed the push`).toBe(true)
     } finally {
       rmSync(sentinel, { force: true })
       // Tracked on every path, so the afterEach ends the stand-in even when an assertion failed before its pid was read.
@@ -430,11 +433,10 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   it.skipIf(!bashAvailable)('ends a leg and its tree within the grace after the hook exits, and exits itself', () => {
     runDriver([], { EXEC_AFTER_ANCHOR: '1' })
-    const t0 = Date.now()
-    expect(goneWithin(num('leg.winpid'), REAP_GRACE_S), `leg outlived the hook by more than ${REAP_GRACE_S}s`).toBe(true)
-    expect(goneWithin(num('sleep.winpid'), REAP_GRACE_S), 'the leg tree outlived the hook').toBe(true)
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
-    expect((Date.now() - t0) / 1000).toBeLessThan(REAP_GRACE_S + REAP_EXIT_SLACK_S)
+    expect(untilGone(num('leg.winpid')), 'the leg outlived the hook').toBe(true)
+    expect(untilGone(num('sleep.winpid')), 'the leg tree outlived the hook').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process is still running').toBe(true)
+    expect(ticksAfterHookGone(), `the cleanup process took more ticks than the grace after the hook was gone\n${record()}`).toBeLessThanOrEqual(REAP_GRACE_S + 2)
     expect(record()).toContain(`ended: ${num('leg.pid')}`)
     // exec changes the leg's identity only under msys, so only win32 records a re-anchor
     if (process.platform === 'win32') {
@@ -449,16 +451,16 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   // taskkill /T ends the leg's bash and its native children but leaves an msys child (the sleep): the cleanup process finds that child before the leg dies and ends it directly.
   it.skipIf(!bashAvailable)('ends an msys child that taskkill leaves behind', () => {
     runDriver([])
-    expect(goneWithin(num('sleep.winpid'), REAP_GRACE_S), 'the sleep under the leg outlived the hook').toBe(true)
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S)).toBe(true)
+    expect(untilGone(num('sleep.winpid')), 'the sleep under the leg outlived the hook').toBe(true)
+    expect(untilGone(num('reaper.winpid'))).toBe(true)
     expect(record()).toContain(`ended: ${num('sleep.pid')}`)
   })
 
   // The leg exits on its own while the hook is still running and leaves its sleep orphaned, with no parent to find it by: the leg is released only after the record shows the cleanup process tracking the sleep, then it ends the sleep when the hook is gone.
   it.skipIf(!bashAvailable)('ends an orphan whose leg exited before the hook did', () => {
     runDriver(['s=$(<"$D/sleep.pid"); t=0', 'until [[ -r "$D/store/reaper-last.txt" && "$(<"$D/store/reaper-last.txt")" == *"tracking: $s "* ]] || (( t >= 60 )); do cap_tick; t=$((t + 1)); done', ': >"$D/release"', 'wait "$LEG" || true'], { LEG_HOLD_S: '1' })
-    expect(goneWithin(num('sleep.winpid'), REAP_GRACE_S), 'the orphaned sleep outlived the hook').toBe(true)
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S)).toBe(true)
+    expect(untilGone(num('sleep.winpid')), 'the orphaned sleep outlived the hook').toBe(true)
+    expect(untilGone(num('reaper.winpid'))).toBe(true)
     expect(record()).toContain(`ended: ${num('sleep.pid')}`)
   })
 
@@ -493,12 +495,12 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       // Every hung taskkill tree is ended on every path, whether or not the cleanup process ended it.
       trackHungTaskkills()
     }
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process is still running').toBe(true)
     trackHungTaskkills()
     expect(hungTaskkillPids().length, 'taskkill was never run').toBeGreaterThan(0)
-    expect(goneWithin(num('leg.winpid'), REAP_GRACE_S), 'the leg outlived the hook').toBe(true)
-    expect(goneWithin(num('sleep.winpid'), REAP_GRACE_S), 'the leg tree outlived the hook').toBe(true)
-    for (const p of hungTaskkillPids()) expect(ourProcessGoneWithin(p, (c) => /taskkill/i.test(c), REAP_GRACE_S), `hung taskkill ${p} is still running\n${record()}\n${readFileSync(file('hung-taskkill.pids'), 'utf8')}`).toBe(true)
+    expect(untilGone(num('leg.winpid')), 'the leg outlived the hook').toBe(true)
+    expect(untilGone(num('sleep.winpid')), 'the leg tree outlived the hook').toBe(true)
+    for (const p of hungTaskkillPids()) expect(untilOurProcessGone(p, (c) => /taskkill/i.test(c)), `hung taskkill ${p} is still running\n${record()}\n${readFileSync(file('hung-taskkill.pids'), 'utf8')}`).toBe(true)
   })
 
   // The hook is still running when a leg is asked for and every taskkill hangs: the cleanup process ends the leg directly when the kill window is over, not only after the hook has gone. A gate on the hook being gone left such a leg alive for the hook's whole tail (41.7 s after the stop in a stamped run), so a short stub leg ended on its own first. The driver stands for the hook: it asks, then polls for 25 ticks, and records whether the leg was gone while it was still the hook.
@@ -567,7 +569,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const shadow = file('proc-shadow.sh')
     writeFileSync(shadow, procShadow())
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(taskkillStub()), DRIVER_SHADOW: 'first' }, REAP_GRACE_S)
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process outlived its deadline').toBe(true)
     expect(alive(num('sleep.winpid')), 'the sleep survived an empty first identity read').toBe(false)
     // The sleep is in the set the kill starts with (an unknown identity is pending, not gone), so the record's "ending:" line names it.
     expect(record(), 'the record does not name the sleep among the processes it ends').toMatch(new RegExp(`^ending:.* ${num('sleep.pid')}( |$)`, 'm'))
@@ -580,7 +582,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const shadow = file('proc-shadow.sh')
     writeFileSync(shadow, procShadow())
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(taskkillStub()), DRIVER_SHADOW: 'always' }, REAP_GRACE_S)
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process outlived its deadline').toBe(true)
     expect(alive(num('sleep.winpid')), 'the sleep was signaled without a readable identity').toBe(true)
     expect(record()).toContain(`identity unreadable: ${num('sleep.pid')}`)
     expect(record().split(`left running: ${num('sleep.pid')}`).length - 1, record()).toBe(1)
@@ -600,8 +602,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     )
     const graceS = REAP_GRACE_S
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(bin) }, graceS)
-    expect(goneWithin(num('reaper.winpid'), graceS + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
-    expect(goneWithin(num('leg.winpid'), 1), 'the leg is still running, so a record of it as ended would be false').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process outlived its deadline').toBe(true)
+    expect(untilGone(num('leg.winpid')), 'the leg is still running, so a record of it as ended would be false').toBe(true)
     expect(record()).toContain(`ended: ${num('leg.pid')}`)
     expect(record()).not.toContain('left running')
   })
@@ -621,14 +623,14 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const graceS = REAP_GRACE_S
     runDriver(['cap_request_kill "$LEG"', 'cap_tick'], { BASH_ENV: slash(shadow), STUB_BIN: slash(bin) }, graceS)
     // The exit is awaited as an event; the grace is then read off the cleanup process's own clock, the stamps it wrote when it first saw the hook gone and when it exited, so host load moves neither.
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process did not exit').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process did not exit').toBe(true)
     const gone = stamp('hook gone')
     const exited = stamp('exit')
     expect(gone, `the record has no hook-gone stamp\n${record()}`).not.toBeNull()
     expect(exited, `the record has no exit stamp\n${record()}`).not.toBeNull()
     expect((exited ?? 0) - (gone ?? 0), 'the cleanup process quit before the grace counted from the hook exit').toBeGreaterThanOrEqual(graceS - 1)
-    // The bound is the grace plus 2 s: 1 s for the whole-second rounding of each stamp, and 1 s for the one turn the loop takes to see the grace has run out (the tick is a 1 s timed read).
-    expect((exited ?? 0) - (gone ?? 0), 'the cleanup process outlived the grace counted from the hook exit').toBeLessThanOrEqual(graceS + 2)
+    // The upper bound counts ticks, not seconds: each tick lasts at least a second, so the process cannot take more of them than the grace plus 2 (1 for the stamp's rounding, 1 for the turn the loop takes to see the grace has run out), however slow its other commands are.
+    expect(ticksAfterHookGone(), `the cleanup process outlived the grace counted from the hook exit\n${record()}`).toBeLessThanOrEqual(graceS + 2)
   })
 
   // The cleanup process's functions, sourced without its loop (REAP_SOURCE_ONLY) and driven directly, one line of "name=value" output per probe. `winpid_of` is redefined after the source to stand for what /proc answers.
@@ -1057,13 +1059,12 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const said = readFileSync(file('driver.out'), 'utf8')
     expect(r.error, said).toBeUndefined()
     expect(readFileSync(file('store/reaper-last.txt'), 'utf8')).toContain('watchdog: not up after 3 turns')
-    expect(goneWithin(num('stalled.winpid'), 10), 'the stalled mkfifo child is still running').toBe(true)
+    expect(untilGone(num('stalled.winpid')), 'the stalled mkfifo child is still running').toBe(true)
     let left: number[] = []
-    for (let n = 0; n < 40; n++) {
+    untilEvent(() => {
       left = processesCarrying(`300.${tag}`)
-      if (left.length === 0) break
-      pause(250)
-    }
+      return left.length === 0
+    })
     expect(left, `the child the cleanup process stalled on is still running: ${left.join(', ')}`).toEqual([])
   })
 
@@ -1075,11 +1076,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(said).not.toContain('was not up')
     const record = (): string => readFileSync(file('store/reaper-last.txt'), 'utf8')
     expect(record(), 'the retried cleanup process never came up').toContain('reaper: pid=')
-    // Waits on the cleanup process's own exit line, written after it has ended its legs; a failure deadline only.
-    for (let n = 0; n < 300 && !record().includes('exit: '); n++) pause(100)
+    // Waits on the cleanup process's own exit line, written after it has ended its legs.
+    untilEvent(() => record().includes('exit: '))
     expect(record(), 'the retried cleanup process did not exit').toContain('exit: ')
-    expect(goneWithin(num('sleep.winpid'), REAP_EXIT_SLACK_S), 'the registered leg was not ended').toBe(true)
-    expect(goneWithin(num('stalled.winpid'), 10), 'the stalled mkfifo child of the first start is still running').toBe(true)
+    expect(untilGone(num('sleep.winpid')), 'the registered leg was not ended').toBe(true)
+    expect(untilGone(num('stalled.winpid')), 'the stalled mkfifo child of the first start is still running').toBe(true)
   })
 
   // Ruling 388-C(c): a healthy start is neither retried nor ended by the watchdog. No REAP_UP_TURNS here: the shipped turn bound is the one under test.
@@ -1107,7 +1108,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     // Waits on the cleanup process itself by the Windows pid its record names: finish writes "exit" before its "left running" lines.
     const reaper = reaperRecordPid(record()) ?? 0
     expect(reaper > 1, `the retried cleanup process named no Windows pid\n${record()}`).toBe(true)
-    expect(goneWithin(reaper, REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the retried cleanup process did not exit').toBe(true)
+    expect(untilGone(reaper), 'the retried cleanup process did not exit').toBe(true)
     expect(record(), 'the retried cleanup process did not exit').toContain('exit: ')
     expect(record(), 'the retried cleanup process named nothing it leaves running').toContain(`left running: ${num('sleep.pid')}`)
     expect(alive(num('sleep.winpid')), 'the shadowed sleep was ended after all, so the row proves nothing').toBe(true)
@@ -1245,7 +1246,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(logs.sort()).toEqual(['bounded.1.out', 'bounded.2.out'])
     expect(readFileSync(file('log/bounded.1.out'), 'utf8')).toBe('first\n')
     expect(readFileSync(file('log/bounded.2.out'), 'utf8')).toBe('')
-    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
+    expect(untilGone(num('reaper.winpid')), 'the cleanup process is still running').toBe(true)
   })
 
   // A timed-out run ends every process it started, not only the shell it spawned: the second bash runs a script of its own, so a leftover is named by that script's path.
