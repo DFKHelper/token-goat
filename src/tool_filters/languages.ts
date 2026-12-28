@@ -699,6 +699,9 @@ const XCODE_STATUS_RE =
   /^\*\*\s*BUILD (?:SUCCEEDED|FAILED)\s*\*\*|\*\*\s*TEST (?:SUCCEEDED|FAILED)\s*\*\*|\*\*\s*RUN (?:SUCCEEDED|FAILED)\s*\*\*/
 const XCODE_DIAG_RE = /^.+:\d+:\d+:\s+(?:warning|error):\s/
 const XCODE_TASK_BODY_RE = /^\s{4,}/
+// Heads whose indented rows explain them: a compiler error (source and caret rows) and the linker's undefined and duplicate symbol lists (xcpretty spec constants SAMPLE_COMPILE_ERROR, SAMPLE_UNDEFINED_SYMBOLS, SAMPLE_DUPLICATE_SYMBOLS).
+const XCODE_ERROR_HEAD_RE = /\berror:|^Undefined symbols for architecture |^duplicate symbol /
+const XCODE_INDENTED_CAP = 30
 
 export class XcodeFilter extends ToolFilter {
   readonly name = 'xcode'
@@ -710,8 +713,22 @@ export class XcodeFilter extends ToolFilter {
     const kept: string[] = []
     let compileCount = 0
     let taskBodyCount = 0
+    let afterError = false
+    let keptAfterError = 0
+    let droppedAfterError = 0
 
     for (const line of lines) {
+      const indented = /^\s+\S/.test(line)
+      if (afterError && indented) {
+        if (keptAfterError < XCODE_INDENTED_CAP) {
+          kept.push(line)
+          keptAfterError++
+        } else {
+          droppedAfterError++
+        }
+        continue
+      }
+      afterError = !indented && XCODE_ERROR_HEAD_RE.test(line)
       if (
         ERROR_SIGNAL_RE.test(line) ||
         XCODE_SECTION_RE.test(line) ||
@@ -729,6 +746,7 @@ export class XcodeFilter extends ToolFilter {
     const notes: string[] = []
     maybeNote(notes, compileCount, `collapsed ${countNoun(compileCount, 'compile/link step')}`)
     maybeNote(notes, taskBodyCount, `collapsed ${countNoun(taskBodyCount, 'task-body line')}`)
+    maybeNote(notes, droppedAfterError, `collapsed ${countNoun(droppedAfterError, 'more indented row', 'more indented rows')} after an error`)
     this.emitNotes(kept, notes)
     return this.finalize(kept)
   }

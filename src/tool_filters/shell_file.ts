@@ -981,6 +981,9 @@ const _RSYNC_SUMMARY_RE =
   /^(sent|received|total size|Number of files|Number of created|Number of deleted|Number of regular|speedup)/
 const _RSYNC_ERROR_RE =
   /\b(error|ERROR|failed|cannot|permission denied|No such file|rsync error)\b/
+// rsync 3.2.7 flist.c: `file has vanished: "path"` (exit 24), `directory has vanished: "path"`, `symlink has no referent: "path"` (exit 23); they carry a path but are messages, not transferred files.
+const _RSYNC_MESSAGE_RE = /\b(?:file|directory) has vanished: |\bsymlink has no referent: /
+const _RSYNC_MESSAGE_CAP = 30
 
 // -n (dry run) and -i (itemize) count in short clusters; a value option (e f T B M) ends its cluster.
 function rsyncModeFlags(argv: readonly string[]): { dryRun: boolean; itemize: boolean } {
@@ -1027,7 +1030,19 @@ export class RsyncFilter extends ToolFilter {
     const { dryRun, itemize } = rsyncModeFlags(argv)
     const keepPaths = dryRun || itemize
 
+    let keptMessages = 0
+    let droppedMessages = 0
+
     for (const line of lines) {
+      if (_RSYNC_MESSAGE_RE.test(line)) {
+        if (keptMessages < _RSYNC_MESSAGE_CAP) {
+          kept.push(line)
+          keptMessages++
+        } else {
+          droppedMessages++
+        }
+        continue
+      }
       if (_RSYNC_ERROR_RE.test(line)) {
         kept.push(line)
         continue
@@ -1059,6 +1074,7 @@ export class RsyncFilter extends ToolFilter {
     const notes: string[] = []
     maybeNote(notes, droppedFiles, `collapsed ${droppedFiles} per-file transfer lines`)
     maybeNote(notes, droppedDeleting, `collapsed ${countNoun(droppedDeleting, 'more deleting line', 'more deleting lines')}`)
+    maybeNote(notes, droppedMessages, `collapsed ${countNoun(droppedMessages, 'more vanished-file and no-referent message', 'more vanished-file and no-referent messages')}`)
     this.emitNotes(kept, notes)
     return this.finalize(kept)
   }
