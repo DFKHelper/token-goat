@@ -241,7 +241,7 @@ export function removeCreatedBackupsKeepingComments(configPath: string, markers:
     }
   }
   if (!keep) return removeCreatedBackups(configPath)
-  process.stderr.write(`token-goat: kept the backups of ${displaySafeText(configPath)} because they hold comments the file no longer has:${backups.map((b) => displaySafeText(b)).join(', ')}\n`)
+  process.stderr.write(`token-goat: kept the backups of ${displaySafeText(configPath)} because they hold comments the file no longer has: ${backups.map((b) => displaySafeText(b)).join(', ')}\n`)
   return 0
 }
 
