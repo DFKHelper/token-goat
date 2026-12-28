@@ -1085,21 +1085,21 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // The store is shared by every session, so a prior entry is only a run THIS session saw when it recorded that id itself; token-goat's own commands never get a rerun note.
     const seenHere = priorEntry !== null && getSessionBashOutputs().some(([, seen]) => seen === priorEntry.id)
     recordBashOutput(simpleHash, id, Buffer.byteLength(output, 'utf-8'))
+    // A curl of an HTML page is folded before the delta hint: a rerun whose page differs by one byte would otherwise get the hint and the raw markup, which the harness cuts long before any article text.
+    const curlHtmlFold = optedOut ? null : await maybeFoldCurlHtml(cmd, output, id)
     if (priorEntry !== null && seenHere && !isTokenGoatOwnCommand(cmd)) {
       // Item G: a store call just overwrote an already-present cached entry under this exact key -- record it so hooks_compact.ts's SAFE_TO_DISCARD manifest section can name the now-superseded prior run as provably safe to drop from context.
       recordBashRerun(simpleHash)
       const delta = summarizeOutputDelta(priorEntry.output, redactSecrets(output).text)
-      if (delta !== null) {
+      if (delta !== null && curlHtmlFold === null) {
         recordStat('session_hint', 0, 0)
         let deltaPointer = delta + ' — full output: token-goat bash-output ' + id + ' --full'
         deltaPointer += fullRecallSizeNote(output)
         return contextOutput(deltaPointer)
       }
     }
-    // A curl of an HTML page is folded before the ansi-only pass, since the ansi pass alone cannot help a page that carries no escape codes at all.
-    const curlHtmlFold = optedOut ? null : await maybeFoldCurlHtml(cmd, output, id)
     if (curlHtmlFold !== null) return curlHtmlFold
-    // Deliberately after the delta hint, which keeps its existing priority: a hook returns one channel, and the delta is only reachable on a rerun whose output actually changed. Every other cached command -- including the colourised build runs `isBuildCommand` routes here -- reaches this line, so this is where most escape bytes are removed.
+    // Deliberately after the delta hint, which keeps its existing priority for every output the curl fold left alone: a hook returns one channel, and the delta is only reachable on a rerun whose output actually changed. Every other cached command -- including the colourised build runs `isBuildCommand` routes here -- reaches this line, so this is where most escape bytes are removed.
     const ansiOnly = optedOut ? null : maybeStripAnsiOnly(output)
     const largeHint = await maybeEmitLargeUncompressedHint(cmd, rawCmd, optedOut, output, exitCode, runDir, isUnwrapped, event, ansiOnly)
     if (largeHint !== null) return largeHint

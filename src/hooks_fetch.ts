@@ -314,7 +314,7 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
 
     // Ship the compressed copy already computed and cached above instead of discarding it -- previously storedBody was only ever consumed by the injection-detected branch, so a compressed HTML body's savings never reached the model. Gated on compression having actually happened (storedBody !== body) so an unchanged body is never re-credited, and on the same net-benefit floor bash_compress uses so a rewrite whose savings don't clear the recall notice's own cost isn't credited as compression.
     if (storedBody !== body && cacheId !== null) {
-      const noticeFor = (id: string): string => `\n[token-goat: WebFetch body compressed via extractCleanText; use \`token-goat web-output ${id} --raw\` to recall it]`
+      const noticeFor = (id: string): string => `\n[token-goat: WebFetch body compressed via extractCleanText; use \`token-goat web-output ${id} --raw --full\` to recall it]`
       const notice = noticeFor(cacheId)
       const noticeBytes = Buffer.byteLength(notice, 'utf-8')
       const originalBytes = Buffer.byteLength(body, 'utf-8');
@@ -333,8 +333,9 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
 
-    // Reached when the compression rewrite did not fire or did not pay off. The fence is a security action, not a compression one, so it must not inherit the net-benefit floor or the compress_bodies gate above.
-    return emitRewriteIfChanged(body, fencedStored, 'fetch');
+    // Reached when the compression rewrite did not fire or did not pay off. The fence is a security action, not a compression one, so it must not inherit the net-benefit floor or the compress_bodies gate above. Nothing was stored, so no recall id exists: the cleaned text would be the only copy and a later `web-output` could never return the page. Ship the redacted, fenced original instead.
+    const shipped = storedBody !== body && cacheId === null ? fenceWithMatches(bodyRedacted.text, injectionMatches) : fencedStored;
+    return emitRewriteIfChanged(body, shipped, 'fetch');
   } catch {
     return passOutput();
   }

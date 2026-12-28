@@ -455,6 +455,46 @@ describe('postFetchHandler', () => {
     }
   });
 
+  // Provenance: HAND-DERIVED. A page of 400 paragraphs under a doctype, large enough to be cleaned, with the store refused so no raw copy exists.
+  it('ships the redacted fenced original, not the cleaned text, when an HTML page could not be stored', async () => {
+    const url = 'https://example.com/unstored-html';
+    const html = `<!DOCTYPE html><html><head><title>T</title></head><body>${'<p>Unstored article paragraph text.</p>\n'.repeat(700)}</body></html>`;
+    refuseStore.on = true;
+    try {
+      const result = await postFetchHandler({
+        eventName: 'post_tool_use',
+        toolName: 'WebFetch',
+        toolInput: { url },
+        sessionId: 'unstored-html-session',
+        agentId: undefined,
+        raw: { tool_response: html },
+      });
+      expect(result.hookType).toBe('rewriteOutput');
+      const shipped = result.hookType === 'rewriteOutput' ? result.updatedOutput : '';
+      expect(shipped).toMatch(/<untrusted-[a-z-]+>\n/);
+      expect(unfence(shipped)).toBe(html);
+      expect(shipped).not.toContain('token-goat web-output');
+      expect(getWebFetchCacheId(url)).toBeNull();
+    } finally {
+      refuseStore.on = false;
+    }
+  });
+
+  it('names both --raw and --full in the notice that points at the raw page', async () => {
+    const html = `<!DOCTYPE html><html><head><title>T</title></head><body>${'<p>Notice wording paragraph text.</p>\n'.repeat(700)}</body></html>`;
+    const result = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url: 'https://example.com/notice-wording' },
+      sessionId: 'notice-wording-session',
+      agentId: undefined,
+      raw: { tool_response: html },
+    });
+    expect(result.hookType).toBe('rewriteOutput');
+    if (result.hookType !== 'rewriteOutput') throw new Error('unreachable');
+    expect(result.updatedOutput).toMatch(/`token-goat web-output [0-9a-f]+ --raw --full`/);
+  });
+
   it('passes through non-WebFetch tools', async () => {
     const event: HookEvent = {
       eventName: 'post_tool_use',
@@ -913,7 +953,7 @@ describe('postFetchHandler', () => {
       if (result.hookType !== 'rewriteOutput') throw new Error('unreachable');
 
       // The emitted text is the compressed body followed by the recall notice; both are billed to the model, so both must be subtracted from the credited saving.
-      const noticeMatch = /\n\[token-goat: WebFetch body compressed via extractCleanText; use `token-goat web-output [0-9a-f]+ --raw` to recall it\]$/.exec(
+      const noticeMatch = /\n\[token-goat: WebFetch body compressed via extractCleanText; use `token-goat web-output [0-9a-f]+ --raw --full` to recall it\]$/.exec(
         result.updatedOutput,
       );
       expect(noticeMatch, 'expected the emitted rewrite to end with the recall notice').not.toBeNull();
