@@ -947,23 +947,23 @@ function _renderInsightsSection(stats: StatsData): string[] {
 
   // Hints fired but zero direct commands were ever invoked -- the "By command" section would otherwise vanish silently instead of flagging the gap.
   if ((stats.by_command?.length ?? 0) === 0) {
-    const hintSource = stats.by_source?.find((s) => s.source === 'hint')
-    if (hintSource && hintSource.events > 0) {
+    const ignored = stats.hints_ignored ?? 0
+    if (ignored > 0) {
       lines.push(
-        `${_M}${fg(...C.YELLOW)}▸${RESET} ${dim('0 direct commands   ')}${fg(...C.TEXT_PRIMARY)}${hintSource.events.toLocaleString()}${RESET}` +
-          `${dim(` ${hintSource.events === 1 ? 'hint' : 'hints'} fired but not acted on — run symbol/read/section/semantic/outline/skeleton directly to capture these savings`)}`,
+        `${_M}${fg(...C.YELLOW)}▸${RESET} ${dim('0 direct commands   ')}${fg(...C.TEXT_PRIMARY)}${ignored.toLocaleString()}${RESET}` +
+          `${dim(` ${ignored === 1 ? 'hint' : 'hints'} ignored — run symbol/read/section/semantic/outline/skeleton directly to capture these savings`)}`,
       )
     }
   } else {
     // Surgical read compliance check: when hints fire substantially more than surgical commands, the model is bypassing token-goat.
-    const hintEvents = stats.by_kind?.find((k) => k.kind === 'session_hint')?.events ?? 0
+    const hintEvents = stats.hints_ignored ?? 0
     const commandEvents = stats.by_command?.reduce((acc, c) => acc + c.events, 0) ?? 0
     if (hintEvents >= 10) {
       const compliancePct = Math.round((commandEvents / (hintEvents + commandEvents)) * 100)
       if (compliancePct < 25) {
         lines.push(
           `${_M}${fg(...C.YELLOW)}▸${RESET} ${dim('Low surgical compliance: ')}${fg(...C.TEXT_PRIMARY)}${compliancePct}%${RESET}` +
-            `${dim(` (${countNoun(commandEvents, 'command')} vs ${hintEvents} advisory hints). Run \`token-goat doctor --fix\` to inject the instruction gate.`)}`,
+            `${dim(` (${countNoun(commandEvents, 'command')} vs ${hintEvents} ignored hints).${stats.gate_missing === true ? ' Run `token-goat doctor --fix` to inject the instruction gate.' : ''}`)}`,
         )
       }
     }

@@ -392,11 +392,12 @@ describe('Stats rendering', () => {
       ...minimalStats,
       by_command: [],
       by_source: [{ source: 'hint', bytes: 9200000, tokens: 2423072, events: 723 }],
+      hints_ignored: 41,
     }
     const result = renderStats(stats)
     expect(result).toContain('0 direct commands')
-    expect(result).toContain('723')
-    expect(result).toContain('hints fired but not acted on')
+    expect(result).toContain('41')
+    expect(result).toContain('hints ignored')
   })
 
   it('renderStats stays silent about hints when direct commands were used', () => {

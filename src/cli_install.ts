@@ -130,6 +130,31 @@ export function writePregenIndex(dir: string, names: readonly string[]): void {
   atomicWriteText(path.join(dir, 'pregen.json'), JSON.stringify(pregenData, null, 2))
 }
 
+/** Stores a compact for every installed Claude skill whose SKILL.md carries a compact marker and writes `pregen.json` listing them; returns how many. This is the only writer of `pregen.json`, which `doctor --context` reads. */
+export async function pregenerateSkillCompacts(): Promise<number> {
+  const skillDir = path.join(claudeConfigDir(), 'skills')
+  if (!fs.existsSync(skillDir)) return 0
+  const entries = fs.readdirSync(skillDir, { withFileTypes: true })
+  const skillNames: string[] = []
+  const sessionId = getSessionId()
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const skillFile = path.join(skillDir, entry.name, 'SKILL.md')
+    if (fs.existsSync(skillFile)) {
+      const body = fs.readFileSync(skillFile, 'utf-8')
+      const compact = extractCompactFromMarker(body)
+      if (compact === null) continue
+      const sourceSha = contentHash(body)
+      await storeCompact(sessionId, entry.name, compact, sourceSha)
+      skillNames.push(entry.name)
+    }
+  }
+
+  if (skillNames.length > 0) writePregenIndex(skillOutputsDir(), skillNames)
+  return skillNames.length
+}
+
 /** True when Hermes's hook commands are refused for these paths: prints the refusal, sets exit 1, writes nothing. */
 function refuseHermesBeforeWrites(): boolean {
   try {
@@ -612,31 +637,8 @@ export async function cmdInstall(opts: {
 
   // Pre-generate compacts for all installed skills.
   try {
-    const skillDir = path.join(claudeConfigDir(), 'skills')
-    if (fs.existsSync(skillDir)) {
-      const entries = fs.readdirSync(skillDir, { withFileTypes: true })
-      const skillNames: string[] = []
-      const sessionId = getSessionId()
-
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue
-        const skillFile = path.join(skillDir, entry.name, 'SKILL.md')
-        if (fs.existsSync(skillFile)) {
-          const body = fs.readFileSync(skillFile, 'utf-8')
-          const compact = extractCompactFromMarker(body)
-          if (compact === null) continue
-          const sourceSha = contentHash(body)
-          await storeCompact(sessionId, entry.name, compact, sourceSha)
-          skillNames.push(entry.name)
-        }
-      }
-
-      if (skillNames.length > 0) {
-        // Write pregen.json with list of pre-generated skills.
-        writePregenIndex(skillOutputsDir(), skillNames)
-        out(`Pre-generated ${skillNames.length} skill compacts.`)
-      }
-    }
+    const pregenerated = await pregenerateSkillCompacts()
+    if (pregenerated > 0) out(`Pre-generated ${pregenerated} skill compacts.`)
   } catch {
     // fail-soft: install succeeded even if pre-gen fails
   }

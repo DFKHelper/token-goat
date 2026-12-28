@@ -84,4 +84,8 @@ export interface StatsData {
   by_harness?: HarnessStat[]
   version?: string
   window_label?: string
+  /** Hints shown and not followed in the window; leave unset when unknown, and the hint advice lines are not printed. */
+  hints_ignored?: number
+  /** True only when the instruction-gate check found no gate; `doctor --fix` is named in the advice only then. */
+  gate_missing?: boolean
 }

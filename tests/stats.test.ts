@@ -623,6 +623,10 @@ describe('stats', () => {
         'INSERT INTO stats (ts, kind, tokens_saved, bytes_saved) VALUES (?, ?, ?, ?)',
       ).run(now, 'session_hint', 100, 500)
       db.close()
+      // HAND-DERIVED: one hint shown, observable, resolved and not followed is the only row `stats` may call ignored (columns per src/db.ts hint_emissions).
+      const ledger = getDb(dbPath, { create: true })
+      ledger.prepare("INSERT INTO hint_emissions (category, session_id, harness, emitted_at, resolved, acted_on, observable, displayed) VALUES ('read_dedup', 's1', 'claudecode', ?, 1, 0, 1, 1)").run(Date.now())
+      closeAllDbs()
 
       let output = ''
       const originalLog = console.log
@@ -642,7 +646,7 @@ describe('stats', () => {
       }
 
       expect(output).toContain('0 direct command')
-      expect(output).toContain('1 hint fired but not acted on')
+      expect(output).toContain('1 hint ignored')
     })
   })
 

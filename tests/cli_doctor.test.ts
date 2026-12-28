@@ -2252,5 +2252,42 @@ describe('cli_doctor', () => {
       // Regression: the old implementation pushed one entry per .meta file instead of deduping by skillName, so a skill with N cached versions was listed N times.
       expect(gapLine).toBe('Missing from pregen.json: my-skill')
     })
+
+    // HAND-DERIVED: the marker line is COMPACT_END_MARKER in src/skill_cache.ts; the writer of pregen.json is cmdInstall (src/cli_install.ts), not `skill-compact`.
+    async function doctorLines(): Promise<string[]> {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      try {
+        await runDoctorAndExit({ dataDir: tempDir, context: true, processes: NO_PROCESSES })
+        return logSpy.mock.calls.map((c) => String(c[0]))
+      } finally {
+        logSpy.mockRestore()
+      }
+    }
+
+    it('names the install command, which is what writes pregen.json, and then the notice clears when it runs', async () => {
+      const claudeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doctor_claude_'))
+      const prevConfigDir = process.env['CLAUDE_CONFIG_DIR']
+      process.env['CLAUDE_CONFIG_DIR'] = claudeDir
+      try {
+        fs.mkdirSync(path.join(claudeDir, 'skills', 'my-skill'), { recursive: true })
+        fs.writeFileSync(path.join(claudeDir, 'skills', 'my-skill', 'SKILL.md'), 'the compact\n<!-- COMPACT_END -->\nthe long body\n')
+        fs.writeFileSync(path.join(skillsDir, 'pregen.json'), JSON.stringify({ ts: Date.now(), names: [] }))
+        fs.writeFileSync(path.join(skillsDir, 'sess1-my-skill-aaa.meta'), JSON.stringify({ outputId: 'sess1-my-skill-aaa', skillName: 'my-skill', contentSha: 'aaa', bodyBytes: 10, ts: 1, truncated: false, sourcePath: '' }))
+
+        const before = await doctorLines()
+        const at = before.findIndex((l) => l.startsWith('Missing from pregen.json:'))
+        expect(at).toBeGreaterThanOrEqual(0)
+        expect(before[at + 1]).toMatch(/^Remediation: token-goat install\b/)
+        expect(before.join('\n')).not.toContain('skill-compact')
+
+        const { pregenerateSkillCompacts } = await import('../src/cli_install.js')
+        expect(await pregenerateSkillCompacts()).toBe(1)
+        expect((await doctorLines()).some((l) => l.startsWith('Missing from pregen.json:'))).toBe(false)
+      } finally {
+        if (prevConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR']
+        else process.env['CLAUDE_CONFIG_DIR'] = prevConfigDir
+        fs.rmSync(claudeDir, { recursive: true, force: true })
+      }
+    })
   })
 })

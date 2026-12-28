@@ -1338,7 +1338,7 @@ export async function runDoctorAndExit(opts?: string | {
         const skills = [...skillsSeen]
         if (skills.length > 0) {
           console.log(`Missing from pregen.json: ${displaySafeText(skills.join(', '))}`)
-          console.log(`Remediation: token-goat skill-compact --all\n`)
+          console.log(`Remediation: token-goat install (it writes pregen.json from the skills that carry a compact marker)\n`)
         }
       }
     } catch {

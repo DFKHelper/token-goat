@@ -44,6 +44,8 @@ export interface StatsSummary {
   total_tokens_saved: number
   /** Hook latency rows (`hook:*`, one per hook call): counted here, outside every event total and bucket. */
   hook_calls: number
+  /** Hints shown, observable and judged not followed (`displayed=1 AND observable=1 AND resolved=1 AND acted_on=0` in hint_emissions) in the window; followed, suppressed and still-pending rows are not in it. Undefined when the ledger cannot be read, which is not the same as none. */
+  hints_ignored?: number
   by_kind: Record<string, StatsBucket>
   by_day: DayRow[]
   by_project: ProjectRow[]
@@ -1328,6 +1330,18 @@ export function firstReceiptShownAt(testDb?: SqliteDatabase, homeDir?: string): 
   }
 }
 
+/** Ignored hint rows emitted since `sinceTs` (epoch seconds; null counts all time), or undefined when hint_emissions or its columns are not readable on this connection. */
+function countIgnoredHints(db: SqliteDatabase, sinceTs: number | null): number | undefined {
+  try {
+    const row = db
+      .prepare(`SELECT COUNT(*) AS n FROM hint_emissions WHERE displayed = 1 AND observable = 1 AND resolved = 1 AND acted_on = 0${sinceTs !== null ? ' AND emitted_at >= ?' : ''}`)
+      .get(...(sinceTs !== null ? [sinceTs * 1000] : [])) as { n: number } | undefined
+    return row === undefined ? undefined : Number(row.n)
+  } catch {
+    return undefined
+  }
+}
+
 export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, homeDir?: string): StatsSummary {
   const t0 = Date.now()
   const sinceTs =
@@ -1517,11 +1531,13 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     console.warn(`summarize took ${t1 - t0}ms (window=${windowDays}d, total=${totalEvents} rows)`)
   }
 
+  const ignoredHints = countIgnoredHints(db, sinceTs)
   return {
     total_events: totalEvents,
     total_bytes_saved: totalBytes,
     total_tokens_saved: totalTokens,
     hook_calls: hookCalls,
+    ...(ignoredHints !== undefined ? { hints_ignored: ignoredHints } : {}),
     by_kind: byKind,
     by_day: byDayList,
     by_project: byProjectList,

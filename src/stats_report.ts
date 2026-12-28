@@ -6,8 +6,9 @@ import { displaySafeText } from './paths.js'
 import { hideErrorText } from './secret_redact.js'
 import type { StatsData } from './render/types.js'
 import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
-import { PRICING_VERSION_UNRECORDED, SOURCE_HINT, hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
+import { PRICING_VERSION_UNRECORDED,hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
+import { checkInstructionGates } from './cli_doctor_guidance.js'
 import { VERSION } from './version.js'
 
 const _BYTES_MODE_ONLY_KINDS = new Set(['webfetch_image', 'gdrive_image'])
@@ -136,13 +137,13 @@ function _plainTextStats(summary: StatsSummary): void {
       )
     }
   } else {
-    // Hints fired but no direct command was ever invoked -- surface this as a gap instead of letting the section vanish silently (see CHANGELOG).
-    const hintBucket = summary.by_source[SOURCE_HINT]
-    if (hintBucket && hintBucket.events > 0) {
+    // Hints were shown and ignored but no direct command was ever invoked -- surface this as a gap instead of letting the section vanish silently (see CHANGELOG). Only ignored rows count: a hint that was followed, suppressed or is still pending is not "not acted on".
+    const ignored = summary.hints_ignored ?? 0
+    if (ignored > 0) {
       lines.push(
         '',
         '## By Command',
-        `  0 direct command invocations this window -- ${countNoun(hintBucket.events, 'hint')} fired but not acted on.`,
+        `  0 direct command invocations this window -- ${countNoun(ignored, 'hint')} ignored.`,
         '  Run token-goat symbol/read/section/semantic/outline/skeleton directly to capture these savings.',
       )
     }
@@ -163,10 +164,19 @@ function _plainTextStats(summary: StatsSummary): void {
 
 /** Build the StatsData payload consumed by the rich TTY renderer from a StatsSummary. */
 /** Test seam for the builder: exported so a test can pin summarize -> build -> render as one chain. */
-export const _buildStatsDataForTest = (summary: StatsSummary, windowDays: number): StatsData =>
-  _buildStatsData(summary, windowDays)
+export const _buildStatsDataForTest = (summary: StatsSummary, windowDays: number, rootDir?: string): StatsData =>
+  _buildStatsData(summary, windowDays, rootDir)
 
-function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
+/** True when the instruction-gate check finds no gate for `rootDir`; false when it finds one or cannot run, so the advice never names a repair the check did not call for. */
+function _gateMissing(rootDir: string | undefined): boolean {
+  try {
+    return checkInstructionGates(rootDir).status !== 'ok'
+  } catch {
+    return false
+  }
+}
+
+function _buildStatsData(summary: StatsSummary, windowDays: number, rootDir?: string): StatsData {
   const now = new Date()
   const periodStart =
     windowDays > 0 ? new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000) : new Date(0)
@@ -187,6 +197,8 @@ function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
     period_end: now,
     version: VERSION,
     window_label: windowDays > 0 ? `last ${countNoun(windowDays, 'day')}` : 'all time',
+    ...(summary.hints_ignored !== undefined ? { hints_ignored: summary.hints_ignored } : {}),
+    ...((summary.hints_ignored ?? 0) > 0 ? { gate_missing: _gateMissing(rootDir) } : {}),
     totals: {
       events: summary.total_events,
       bytes: summary.total_bytes_saved,
@@ -237,7 +249,7 @@ function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
   }
 }
 
-type StatsRenderOpts = { windowDays?: number; homeDir?: string; lockHolders?: LockHolderSummary | null }
+type StatsRenderOpts = { windowDays?: number; homeDir?: string; lockHolders?: LockHolderSummary | null; rootDir?: string }
 
 // runStats reads the holders once and passes them in; summarize() no longer reads lock-holders.log.
 function summarizeWithHolders(windowDays: number, opts: StatsRenderOpts | undefined): StatsSummary {
@@ -261,7 +273,7 @@ export function renderShortStats(opts?: StatsRenderOpts & { force?: boolean }): 
     return
   }
 
-  const statsData = _buildStatsData(summary, windowDays)
+  const statsData = _buildStatsData(summary, windowDays, opts?.rootDir)
   process.stdout.write(richRenderStats(statsData, { short: true }) + '\n')
   _printGenericHeads(summary)
   _printWriteFailures(summary)
@@ -282,7 +294,7 @@ export function renderStats(opts?: StatsRenderOpts): void {
     return
   }
 
-  const statsData = _buildStatsData(summary, windowDays)
+  const statsData = _buildStatsData(summary, windowDays, opts?.rootDir)
   process.stdout.write(richRenderStats(statsData) + '\n')
   _printGenericHeads(summary)
   _printWriteFailures(summary)

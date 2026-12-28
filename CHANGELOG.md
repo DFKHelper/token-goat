@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `stats` now counts only hints the model ignored (shown, then not followed) in its "hints ignored" line and the surgical-compliance warning, instead of every hint emitted, and it names `doctor --fix` only when the instruction gate is actually missing; the plain "By Command" gap line says how many hints were ignored.
+- `doctor` now names `token-goat install` as the command that writes `pregen.json` (install pre-generates it from skills that carry a compact marker; a skill without a marker is still not covered).
+
 - `doctor` now counts the routing gate that `install --vscode`, `--visualstudio`, Kimi and Aider write as the gate, so it no longer reports it missing, and `doctor --fix` no longer adds a second block beside it; where an earlier `doctor --fix` already added one, the next `doctor --fix` removes exactly the block it wrote and leaves a hand-edited or installer-written block, and a begin marker without its end is still not a gate.
 - On opencode, OpenClaw and pi a hint sent before a tool call is no longer counted as shown to the model, since those hosts drop a pre-tool answer that holds only context; it is logged as a detection, and a hint sent after a tool call still counts.
 - The session audit and `hint-stats` now count a `json-query`, `yaml-query`, `xml-query`, `csv-query`, `grep` or other read command that a refusal named as followed, and now look at PowerShell commands as well as Bash ones; a plain shell read of the denied file still counts as not followed.
