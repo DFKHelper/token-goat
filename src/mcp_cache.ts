@@ -142,14 +142,45 @@ export function getMcpOutput(
   // A later call to the same server that was not read-only may have changed what this result described, so the stored copy is no longer an answer.
   const wroteAt = getBashOutput(mcpOutputId(markerSessionId, `write:${toolName.split('__')[1] ?? ''}`))?.storedAt
   if (wroteAt !== undefined && wroteAt >= entry.storedAt) return null
+  // The session's own Edit, Write or shell command may have changed what an MCP server showed (a file it read); only an `mcp__` result is judged by it, since a WebSearch or Agent answer does not describe the working tree.
+  if (toolName.startsWith('mcp__')) {
+    const editedAt = getBashOutput(mcpOutputId(markerSessionId, SESSION_EDIT_KEY))?.storedAt
+    if (editedAt !== undefined && editedAt >= entry.storedAt) return null
+  }
   // The entry's own id: behind a pointer it names the newest answer, which is the text a recall of it prints.
   return entry.id
 }
 
 /** Note that a call to this tool's server was not read-only, so every result stored for that server before now stops being served. The marker is a small blob keyed by session and server, because the hook that stores a result and the hook that serves it run in different processes. */
 export function markMcpServerWrite(sessionId: string, toolName: string): void {
+  writeSessionMarker(sessionId, `write:${toolName.split('__')[1] ?? ''}`)
+}
+
+// Keys of the session-wide markers. A server name never holds `*` or `held`, so neither collides with a per-server marker.
+const SESSION_EDIT_KEY = 'write:*'
+const SESSION_HELD_KEY = 'held:*'
+
+function writeSessionMarker(sessionId: string, key: string): void {
   if (!sessionId) return
-  const id = mcpOutputId(sessionId, `write:${toolName.split('__')[1] ?? ''}`)
+  const id = mcpOutputId(sessionId, key)
   const entry: BashOutputEntry = { id, command: MCP_WRITE_MARKER_COMMAND, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 }
   storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+}
+
+/** True when {@link noteMcpResultHeld} ran for this session. */
+export function holdsMcpResult(sessionId: string): boolean {
+  return sessionId !== '' && getBashOutput(mcpOutputId(sessionId, SESSION_HELD_KEY)) !== null
+}
+
+/** Note that this session holds a stored MCP result, so a later edit has something to end. Written once per session: the repeat is a read. */
+export function noteMcpResultHeld(sessionId: string): void {
+  if (!sessionId || getBashOutput(mcpOutputId(sessionId, SESSION_HELD_KEY))) return
+  writeSessionMarker(sessionId, SESSION_HELD_KEY)
+}
+
+/** Note that the session's own Edit, Write or shell command may have changed what its stored MCP results described, so none stored before now is served. Writes only when the session holds a stored MCP result, so an edit in a session with no MCP use costs one failed read and no write. Returns whether a marker was written. */
+export function markMcpSessionEdit(sessionId: string): boolean {
+  if (!holdsMcpResult(sessionId)) return false
+  writeSessionMarker(sessionId, SESSION_EDIT_KEY)
+  return true
 }

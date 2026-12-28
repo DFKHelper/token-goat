@@ -19,6 +19,7 @@ import { readShapeOf, recordOwnWrite, recordReadShape } from './read_shape.js'
 import { isUnderSystemTemp } from './project.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
+import { markMcpSessionEdit } from './mcp_cache.js'
 import { compactPathFor, markCompactStale } from './doc_compact.js'
 import { ensureWorkerAlive } from './worker_lifecycle.js'
 import type { HookOutput } from './types.js'
@@ -27,6 +28,8 @@ import type { HookOutput } from './types.js'
 function postEditHandlerInner(event: HookEvent): HookOutput {
   const filePaths = getFilePaths(event)
   if (filePaths.length === 0) return passOutput()
+  // An MCP server may have shown one of these files, so a result stored before this edit stops being served.
+  if (event.sessionId) markMcpSessionEdit(event.sessionId)
   // One call can edit several files (VS Code's multi_replace_string_in_file and apply_patch arrive with `file_paths`), and every one of them has to reach the dirty queue, or the files after the first stay stale in the index until something else touches them. The section hint below names one file, so it fires only for a single-file edit.
   const normalizedPaths = filePaths.map((p) => recordEditedFile(event, p))
   if (normalizedPaths.length !== 1) return passOutput()

@@ -19,6 +19,7 @@ import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './
 import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
+import { holdsMcpResult, markMcpSessionEdit } from './mcp_cache.js'
 import { deliveredOutputBytes, clipToDeliveryCap, bashOutputCapBytes } from './delivery_cap.js'
 import { foldDelivery, foldingEnabled, type FoldRow } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton } from './fold_structure.js'
@@ -772,6 +773,14 @@ async function maybeEmitLargeUncompressedHint(
   return contextOutput(msg)
 }
 
+/** A shell command that is not known to be read-only may have changed a file an MCP server showed, so the session's stored MCP results stop being served (see markMcpSessionEdit). Runs whatever the exit code: a failed command may have written before it failed. The classifier loads on use, and only for a session that holds a stored result. */
+async function noteShellForStoredMcpResults(sessionId: string | undefined, cmd: string, shell: 'posix' | 'powershell'): Promise<void> {
+  if (!sessionId || !holdsMcpResult(sessionId)) return
+  const writes = await import('./shell_writes.js')
+  // The whole command is judged, redirects to a named file included: a segment is read-only only when its program is known to read and nothing redirects.
+  if (splitShellSegments(cmd, shell).some((segment) => writes.segmentMayWriteFiles(segment) || writes.scanShellSyntax(segment).redirects.length > 0)) markMcpSessionEdit(sessionId)
+}
+
 /** post_tool_use handler for the Bash tool. Caches the output of monitoring and build commands so that `preBashHandler` can emit a recall hint the next time the same command is run, avoiding a redundant re-execution and the token cost of re-reading the output. */
 export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
   return withRequestGitState(async () => {
@@ -799,6 +808,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
       verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, cwd ?? undefined)
     }
+    await noteShellForStoredMcpResults(event.sessionId, cmd, shellOfEvent(event))
     // Matches MIN_CACHE_BYTES's old hardcoded value as the config default, so an untouched install sees identical behavior; a configured cache_min_bytes now actually moves the floor instead of being silently ignored.
     const cacheMinBytes = loadConfig().bash_compress.cache_min_bytes
     const resp = event.raw['tool_response']
