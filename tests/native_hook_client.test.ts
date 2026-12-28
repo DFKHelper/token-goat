@@ -633,7 +633,8 @@ describe('falls back when nothing was dispatched', () => {
     const busy: Script = async (c, f) => {
       if ((await hello(c, f)) !== undefined) c.send({ t: 'busy' })
     }
-    await expectFallback([busy, busy, busy], { hellos: [1, 1, 1] })
+    // Each slot is asked in the short pass and again in the full pass; no request reaches any of them.
+    await expectFallback([busy, busy, busy], { hellos: [2, 2, 2] })
   })
 
   it('a stale server, without trying the other slots', async () => {

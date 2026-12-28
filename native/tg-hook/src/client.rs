@@ -15,6 +15,8 @@ use crate::protocol::{self, HARNESS_PROTOCOL_VERSION, SERVER_SLOTS};
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(150);
 /// `FIND_BUDGET_MS`: no slot is tried once this much time has gone on finding one. An attempt already under way is not cut short by it, as in `callServer`.
 pub const FIND_BUDGET: Duration = Duration::from_millis(300);
+/// `HEDGE_MS`: how long a slot gets to answer the hello on the first look before the next slot is asked. An idle server answers in 1 to 3 ms.
+pub const HEDGE: Duration = Duration::from_millis(40);
 /// `RESPONSE_TIMEOUT_MS`: a dispatched request not answered by now is failed open.
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(120_000);
 /// `DISABLED_MARKER_TTL_MS`.
@@ -276,7 +278,13 @@ impl Prepared {
     fn first_pass(&self) -> Ending {
         let find_end = Instant::now() + FIND_BUDGET;
         let deadline = self.call.deadline.map_or(find_end, |d| find_end.min(d));
-        first_pass_over(&self.slots, deadline, self.call.deadline, |endpoint| attempt(endpoint, &self.key, &self.call, &self.body, None, None))
+        first_pass_over(&self.slots, deadline, self.call.deadline, |endpoint, pass| {
+            let limit = match pass {
+                Pass::Hedge => Some(Instant::now() + HEDGE),
+                Pass::Full => None,
+            };
+            attempt(endpoint, &self.key, &self.call, &self.body, None, limit)
+        })
     }
 
     /// One lane poll of a waiting call: a server answer ends the wait, otherwise `pause` is spent on this poll.
@@ -309,36 +317,48 @@ impl Slots {
     }
 }
 
+/// How long a slot is asked in one pass of the search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// The short first look at a slot: at most `HEDGE` for its handshake, so a held slot does not use up the search before a free one is asked.
+    Hedge,
+    /// The whole handshake allowance, for what is left of the budget.
+    Full,
+}
+
 /// The deadline the busy note's record waits for: the call's own, since the find budget has often passed by the time a lost request is known and a record waited for until then is cut off.
 fn busy_record_deadline(call_deadline: Option<Instant>) -> Option<Instant> {
     call_deadline
 }
 
 /// One pass over the slots in order, stopping at the first answer that ends the call; `step` makes each attempt.
-fn first_pass_over(slots: &Slots, deadline: Instant, call_deadline: Option<Instant>, mut step: impl FnMut(&str) -> Outcome) -> Ending {
-    for slot in 0..slots.len() {
-        if Instant::now() >= deadline {
-            break;
-        }
-        match step(slots.endpoint(slot)) {
-            Outcome::Served { stdout, exit } => {
-                emit(&stdout);
-                return Ending::Served(exit);
+fn first_pass_over(slots: &Slots, deadline: Instant, call_deadline: Option<Instant>, mut step: impl FnMut(&str, Pass) -> Outcome) -> Ending {
+    // A request goes out only after a slot's verified challenge and the passes are sequential, so no request reaches two servers: a slot left after its short look never received it.
+    for pass in [Pass::Hedge, Pass::Full] {
+        for slot in 0..slots.len() {
+            if Instant::now() >= deadline {
+                return Ending::Fallback("busy");
             }
-            // What relayViaServer answers for a request a server took and never answered, in this harness's form.
-            Outcome::Lost { noop, busy } => {
-                if busy {
-                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, busy_record_deadline(call_deadline), crate::out::RecordWait::Grace);
-                } else {
-                    emit(&noop);
+            match step(slots.endpoint(slot), pass) {
+                Outcome::Served { stdout, exit } => {
+                    emit(&stdout);
+                    return Ending::Served(exit);
                 }
-                return Ending::Served(0);
+                // What relayViaServer answers for a request a server took and never answered, in this harness's form.
+                Outcome::Lost { noop, busy } => {
+                    if busy {
+                        crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, busy_record_deadline(call_deadline), crate::out::RecordWait::Grace);
+                    } else {
+                        emit(&noop);
+                    }
+                    return Ending::Served(0);
+                }
+                // No server on this slot: the Node command starts one in the background, so the next call is served.
+                Outcome::Absent => return Ending::Fallback("absent"),
+                Outcome::Stale => return Ending::Fallback("stale"),
+                Outcome::NoSlotWill => return Ending::Fallback("refused"),
+                Outcome::Busy | Outcome::Refused => {}
             }
-            // No server on this slot: the Node command starts one in the background, so the next call is served.
-            Outcome::Absent => return Ending::Fallback("absent"),
-            Outcome::Stale => return Ending::Fallback("stale"),
-            Outcome::NoSlotWill => return Ending::Fallback("refused"),
-            Outcome::Busy | Outcome::Refused => {}
         }
     }
     Ending::Fallback("busy")
@@ -498,7 +518,7 @@ mod tests {
     #[test]
     fn a_pass_answered_by_slot_zero_computes_one_endpoint() {
         let (slots, computed) = counted_slots();
-        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_| Outcome::Stale);
+        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_, _| Outcome::Stale);
         assert!(matches!(ending, Ending::Fallback("stale")), "the pass did not end at slot 0");
         assert_eq!(computed.get(), 1, "a pass answered by slot 0 computed {} endpoints, not 1", computed.get());
     }
@@ -508,7 +528,7 @@ mod tests {
     fn a_pass_reaching_slot_two_computes_three_endpoints_and_a_later_poll_none() {
         let (slots, computed) = counted_slots();
         let mut steps = vec![Outcome::Busy, Outcome::Refused, Outcome::Absent].into_iter();
-        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_| steps.next().expect("one step per slot"));
+        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_, _| steps.next().expect("one step per slot"));
         assert!(matches!(ending, Ending::Fallback("absent")), "the pass did not end at slot 2");
         assert_eq!(computed.get(), 3, "a pass reaching slot 2 computed {} endpoints, not 3", computed.get());
         let mut retry = Retry::default();
@@ -516,6 +536,86 @@ mod tests {
             lane_poll(&mut retry, &slots, Duration::ZERO, |_, _| Outcome::Absent);
         }
         assert_eq!(computed.get(), 3, "a later poll computed endpoints again: {} in all, not 3", computed.get());
+    }
+
+    /// Runs a pass whose step answers by `(slot, pass)` from `rule` and returns the ending with every `(slot, pass)` asked, in order.
+    fn run_pass(deadline: Instant, rule: impl Fn(usize, Pass) -> Outcome) -> (Ending, Vec<(usize, Pass)>) {
+        let (slots, _) = counted_slots();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ending = first_pass_over(&slots, deadline, None, |endpoint, pass| {
+            let slot: usize = endpoint.trim_start_matches("pipe-").parse().expect("a counted endpoint");
+            asked.borrow_mut().push((slot, pass));
+            rule(slot, pass)
+        });
+        (ending, asked.into_inner())
+    }
+
+    fn served() -> Outcome {
+        Outcome::Served { stdout: String::new(), exit: 7 }
+    }
+
+    /// HAND-DERIVED: slots 0 and 1 held (a handshake that times out is Busy), slot 2 free: slot 2 serves the call, each slot looked at once and briefly.
+    #[test]
+    fn a_free_third_slot_serves_while_the_first_two_are_held() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, _| if slot == 2 { served() } else { Outcome::Busy });
+        assert_eq!(ending, Ending::Served(7));
+        assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge), (2, Pass::Hedge)], "every slot is asked briefly before any is waited on in full");
+    }
+
+    /// HAND-DERIVED: a free slot 0 serves at once and no other slot is asked.
+    #[test]
+    fn a_free_first_slot_serves_and_no_other_slot_is_asked() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |_, _| served());
+        assert_eq!(ending, Ending::Served(7));
+        assert_eq!(asked, vec![(0, Pass::Hedge)]);
+    }
+
+    /// HAND-DERIVED: a slot held a little past the short look, with every other slot held, is served in the second pass, which asks the slots again in order.
+    #[test]
+    fn a_slot_freed_after_the_short_look_is_served_in_the_second_pass() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, pass| if pass == Pass::Full && slot == 0 { served() } else { Outcome::Busy });
+        assert_eq!(ending, Ending::Served(7));
+        assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge), (2, Pass::Hedge), (0, Pass::Full)]);
+    }
+
+    /// HAND-DERIVED: every slot held through both passes falls back as busy, each slot asked once per pass.
+    #[test]
+    fn every_slot_held_through_both_passes_falls_back_busy() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |_, _| Outcome::Refused);
+        assert_eq!(ending, Ending::Fallback("busy"));
+        let expected: Vec<_> = [Pass::Hedge, Pass::Full].into_iter().flat_map(|pass| (0..3).map(move |slot| (slot, pass))).collect();
+        assert_eq!(asked, expected);
+    }
+
+    /// HAND-DERIVED: an absent, stale or refusing slot ends the search in the short pass as it ended it before, and no later slot is asked.
+    #[test]
+    fn an_absent_stale_or_refusing_slot_ends_the_search_in_the_short_pass() {
+        for (name, reason) in [("absent", "absent"), ("stale", "stale"), ("refusing", "refused")] {
+            let make = || match name {
+                "absent" => Outcome::Absent,
+                "stale" => Outcome::Stale,
+                _ => Outcome::NoSlotWill,
+            };
+            let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, _| if slot == 1 { make() } else { Outcome::Busy });
+            assert_eq!(ending, Ending::Fallback(reason), "{name}");
+            assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge)], "{name}: no slot after the one that ended the search");
+        }
+    }
+
+    /// HAND-DERIVED: a request lost after dispatch ends the call in the short pass, and no other slot is asked.
+    #[test]
+    fn a_lost_request_ends_the_search_and_no_other_slot_is_asked() {
+        let (ending, asked) = run_pass(Instant::now() + ROOMY_FIND_BUDGET, |slot, _| if slot == 1 { Outcome::Lost { noop: String::new(), busy: false } } else { Outcome::Busy });
+        assert_eq!(ending, Ending::Served(0));
+        assert_eq!(asked, vec![(0, Pass::Hedge), (1, Pass::Hedge)]);
+    }
+
+    /// HAND-DERIVED: a budget already spent asks no slot in either pass.
+    #[test]
+    fn a_spent_budget_asks_no_slot() {
+        let (ending, asked) = run_pass(Instant::now() - Duration::from_millis(1), |_, _| Outcome::Busy);
+        assert_eq!(ending, Ending::Fallback("busy"));
+        assert!(asked.is_empty(), "asked {asked:?}");
     }
 
     /// HAND-DERIVED: a lost write or shell call gets the busy answer; every other lost call keeps the no-op.
