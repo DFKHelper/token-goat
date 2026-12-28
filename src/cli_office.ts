@@ -63,6 +63,9 @@ export function recordXlsxStat(kind: string, file: string, emitted: string): voi
   recordStat(kind, bytesSaved, savedTokensFromBytes(bytesSaved))
 }
 
+/** The line `pdf-meta` prints for a PDF with no text layer; `pdf-extract` and `pdf-locate` print it when the pages read hold no text. */
+const PDF_NO_TEXT_LAYER_LINE = 'Text layer: no (likely scanned/image-only; pdf-extract will return little or no text)'
+
 export async function cmdPdfExtract(
   file: string,
   opts: { pages?: string; head?: string; tail?: string; grep?: string; section?: string; maxMatches?: string; layout?: boolean; full?: boolean; lines?: string },
@@ -73,6 +76,7 @@ export async function cmdPdfExtract(
   const printed = _applyFiltersAndPrint(text, opts, true, UNTRUSTED_FILE_TAG)
   // On stderr after the body, as the recall filters' own notes are: stdout is fenced document text, where a token-goat line would read as part of the document.
   if (result.pagesNote !== undefined) emitErr(result.pagesNote)
+  if (result.text.trim() === '') emitErr(PDF_NO_TEXT_LAYER_LINE)
   const fullSourceBytes = fileSizeOrZero(file)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(printed, 'utf8'))
   recordStat('pdf_extract', bytesSaved, savedTokensFromBytes(bytesSaved))
@@ -90,7 +94,7 @@ export async function cmdPdfLocate(
   if (opts.maxMatches !== undefined) locateOpts.maxMatches = requirePositiveInt('--max-matches', opts.maxMatches)
   if (opts.context !== undefined) locateOpts.context = requirePositiveInt('--context', opts.context)
   if (opts.pages !== undefined) locateOpts.pages = opts.pages
-  const { matches, truncated, pagesNote } = await runPdfLocate(file, pattern, locateOpts)
+  const { matches, truncated, pagesNote, pagesHadText } = await runPdfLocate(file, pattern, locateOpts)
 
   const pages = matches.map((m) => m.page)
   let printed: string
@@ -110,6 +114,7 @@ export async function cmdPdfLocate(
     out(printed)
   }
   if (pagesNote !== undefined) emitErr(pagesNote)
+  if (!pagesHadText) emitErr(PDF_NO_TEXT_LAYER_LINE)
   const fullSourceBytes = fileSizeOrZero(file)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(printed, 'utf8'))
   recordStat('pdf_locate', bytesSaved, savedTokensFromBytes(bytesSaved))
@@ -148,7 +153,7 @@ export async function cmdPdfMeta(file: string, opts: { json?: boolean } = {}): P
     `Pages: ${meta.pageCount}`,
     `Title: ${meta.title ?? '(none)'}`,
     `Author: ${meta.author ?? '(none)'}`,
-    `Text layer: ${meta.hasTextLayer ? 'yes' : 'no (likely scanned/image-only; pdf-extract will return little or no text)'}`,
+    meta.hasTextLayer ? 'Text layer: yes' : PDF_NO_TEXT_LAYER_LINE,
   ]
   const text = opts.json === true
     ? displaySafeJson({

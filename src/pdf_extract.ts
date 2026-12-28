@@ -483,6 +483,8 @@ export interface PdfLocateResult {
   matches: PdfLocateMatch[]
   // True only when the scan stopped because maxMatches was reached while pages remained unscanned: a scan that covered every requested page and happened to find exactly maxMatches results is a complete answer, not a truncated one, and must report false here so a caller can print a plain total instead of a floor for that case.
   truncated: boolean
+  /** False when no page the scan read held any text (or form field), so an empty result says nothing about the document's content. */
+  pagesHadText: boolean
   /** Set when the --pages range ran past the last page; see {@link pagesPastEndNote}. */
   pagesNote?: string
 }
@@ -509,6 +511,7 @@ export async function locatePdfPages(
     const end = range ? range.end : doc.numPages
 
     const matches: PdfLocateMatch[] = []
+    let pagesHadText = false
     // Each page is redacted before it is matched or clipped: a snippet window can cut a credential mid-token, and a fragment shorter than its pattern's minimum length is no longer recognised by the caller's redaction pass.
     const config = loadConfig()
     // The byte budget is per page here, not per document: a locate scan reads a page, keeps a snippet, and drops the rest, so a thousand-page book is not a thousand pages held at once and capping the sum would refuse documents this command exists to search. What the sum does cost is time, and that is what the deadline -- one for the whole scan -- bounds.
@@ -518,6 +521,7 @@ export async function locatePdfPages(
       const textItems = await readPageTextItems(page, MAX_PDF_TEXT_BYTES, deadline)
       const itemsText = joinTextItems(textItems, ' ')
       const formLines = await readPageFormFields(page, MAX_PDF_TEXT_BYTES - itemsText.length, deadline)
+      pagesHadText ||= itemsText.trim() !== '' || formLines.length > 0
       const pageText = redactSecrets(formLines.length === 0 ? itemsText : `${itemsText} ${formLines.join(' ')}`, config).text
       // Non-global regex: exec always starts at 0, so reusing `re` across pages carries no lastIndex state.
       const m = re.exec(pageText)
@@ -527,7 +531,7 @@ export async function locatePdfPages(
     // The loop above exits either by scanning through `end` (i > end, a complete answer) or by hitting maxMatches with pages still left to scan (i <= end). Only the latter is truncation: a scan that covered every page and happened to land exactly on maxMatches results is not missing anything and must not be reported as a floor.
     const truncated = matches.length >= maxMatches && i <= end
     const pagesNote = pagesPastEndNote(range, doc.numPages, truncated ? i - 1 : undefined)
-    return { matches, truncated, ...(pagesNote !== undefined ? { pagesNote } : {}) }
+    return { matches, truncated, pagesHadText, ...(pagesNote !== undefined ? { pagesNote } : {}) }
   })
 }
 
