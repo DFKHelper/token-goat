@@ -16,6 +16,7 @@ import { extractPli } from './languages/pli.js'
 import { extractRpg } from './languages/rpg.js'
 import { extractSas } from './languages/sas.js'
 import type { StatementAdapterResult } from './languages/span_collector.js'
+import { regexLiteralEnd, scanQuotedStringEnd, startsRegexLiteral } from './languages/common.js'
 import type { AdapterImport } from './languages/common.js'
 import { extractGroovy } from './languages/groovy.js'
 import { extractObjc, isObjcHeader, isObjcSource } from './languages/objc.js'
@@ -101,40 +102,192 @@ export function unreadLanguageNotice(filePath: string): string {
   return `Nothing to list: the language (${languageLabel(detectLanguage(filePath))}) is not read by this command. Try: token-goat outline ${quotedArg(filePath)}`
 }
 
-/** The names bound by the declarator list after `export const|let|var`, split at top-level commas only, so a comma inside brackets, braces, parentheses, angle brackets or a string adds no name. */
-function exportedDeclaratorNames(rest: string): string[] {
+/** Index just past the string, template or regular expression literal that starts at `i`, or `i` when none starts there; `lastSig` is the index of the last non-blank character before `i`, which tells a regex from a division. */
+function skipLiteral(text: string, i: number, lastSig: number): number {
+  const ch = text[i]
+  if (ch === '"' || ch === "'" || ch === '`') return scanQuotedStringEnd(text, i)
+  if (ch === '/' && startsRegexLiteral(text, lastSig)) {
+    const end = regexLiteralEnd(text, i)
+    return end === -1 ? i : end
+  }
+  return i
+}
+
+/** `text` with every comment and the inside of every string, template and regular expression literal replaced by spaces (newlines and offsets kept), so a name written in one is never read as code. */
+function blankCommentsAndLiterals(text: string): string {
+  const blank = (s: string): string => s.replace(/[^\n]/g, ' ')
+  let out = ''
+  let lastSig = -1
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]!
+    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+      let end = text.length
+      if (text[i + 1] === '/') {
+        const nl = text.indexOf('\n', i)
+        if (nl !== -1) end = nl
+      } else {
+        const close = text.indexOf('*/', i + 2)
+        if (close !== -1) end = close + 2
+      }
+      out += blank(text.slice(i, end))
+      i = end
+      continue
+    }
+    const lit = skipLiteral(text, i, lastSig)
+    if (lit > i) {
+      const body = text.slice(i, lit)
+      const quoted = ch !== '/'
+      out += quoted && body.length >= 2 && body.endsWith(ch) ? ch + blank(body.slice(1, -1)) + ch : blank(body)
+      lastSig = lit - 1
+      i = lit
+      continue
+    }
+    out += ch
+    if (!/\s/.test(ch)) lastSig = i
+    i++
+  }
+  return out
+}
+
+/** Index just past the `>` that closes the type-argument list opened by the `<` at `from`, or -1 when no `>` closes it before the statement ends or a bracket closes that the list did not open. */
+function typeArgumentsEnd(text: string, from: number): number {
+  let angle = 0
+  let nest = 0
+  let lastSig = from - 1
+  for (let j = from; j < text.length; j++) {
+    const c = text[j]!
+    const lit = skipLiteral(text, j, lastSig)
+    if (lit > j) {
+      lastSig = lit - 1
+      j = lit - 1
+      continue
+    }
+    if (c === '<') angle++
+    else if (c === '>' && text[j - 1] !== '=') {
+      angle--
+      if (angle === 0) return j + 1
+    } else if ('([{'.includes(c)) nest++
+    else if (')]}'.includes(c)) {
+      nest--
+      if (nest < 0) return -1
+    } else if (c === ';' && nest === 0) return -1
+    if (!/\s/.test(c)) lastSig = j
+  }
+  return -1
+}
+
+/** The declarators of `text` from `from`, split at top-level commas: a comma inside brackets, a string, a template, a regular expression, a type argument or a type parameter list splits nothing. A `<` in an initializer opens type arguments only when the `>` that closes them is followed by `(` or a template, so `a < 3, h = b > 4` stays two declarators. The scan ends at a top-level `;` or at a line end not continued by a comma or `=`, unless `inPattern`, where `text` is the inside of a binding pattern. */
+function splitDeclarators(text: string, from: number, inPattern: boolean): string[] {
   const pieces: string[] = []
   let depth = 0
-  let quote = ''
-  let start = 0
+  let start = from
+  let lastSig = from - 1
   let inInitializer = false
-  for (let i = 0; i < rest.length; i++) {
-    const ch = rest[i]!
-    if (quote !== '') {
-      if (ch === '\\') i++
-      else if (ch === quote) quote = ''
-    } else if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch
-    } else if ('([{'.includes(ch) || (ch === '<' && !inInitializer)) {
+  let i = from
+  while (i < text.length) {
+    const ch = text[i]!
+    const lit = skipLiteral(text, i, lastSig)
+    if (lit > i) {
+      lastSig = lit - 1
+      i = lit
+      continue
+    }
+    if (ch === '<' && depth === 0) {
+      const end = typeArgumentsEnd(text, i)
+      const after = end === -1 ? '' : (/^\s*([(`])/.exec(text.slice(end))?.[1] ?? '')
+      if (end !== -1 && (!inInitializer || after !== '')) {
+        lastSig = end - 1
+        i = end
+        continue
+      }
+    } else if ('([{'.includes(ch)) {
       depth++
-    } else if (')]}'.includes(ch) || (ch === '>' && !inInitializer && rest[i - 1] !== '=')) {
+    } else if (')]}'.includes(ch)) {
       depth = Math.max(0, depth - 1)
-    } else if (ch === '=' && depth === 0) {
+    } else if (ch === '=' && depth === 0 && text[i + 1] !== '>' && text[i + 1] !== '=' && !'=!<>'.includes(text[i - 1] ?? ' ')) {
       inInitializer = true
     } else if (ch === ',' && depth === 0) {
-      pieces.push(rest.slice(start, i))
+      pieces.push(text.slice(start, i))
       start = i + 1
       inInitializer = false
-    } else if ((ch === ';' || ch === '\n') && depth === 0) {
+    } else if (!inPattern && depth === 0 && (ch === ';' || (ch === '\n' && !',='.includes(text[lastSig] ?? ' ')))) {
       break
     }
+    if (!/\s/.test(ch)) lastSig = i
+    i++
   }
-  pieces.push(rest.slice(start, rest.length))
+  pieces.push(text.slice(start, i))
+  return pieces
+}
+
+/** Index of the bracket that closes the one `s` opens at index 0, or -1. */
+function closingBracketIndex(s: string): number {
+  let depth = 0
+  let lastSig = -1
+  for (let i = 0; i < s.length; i++) {
+    const lit = skipLiteral(s, i, lastSig)
+    if (lit > i) {
+      lastSig = lit - 1
+      i = lit - 1
+      continue
+    }
+    const ch = s[i]!
+    if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch) && --depth === 0) return i
+    if (!/\s/.test(ch)) lastSig = i
+  }
+  return -1
+}
+
+/** Index of the first top-level `:` of a destructuring element that comes before any top-level `=`, or -1: the `key: value` separator, never the `:` of a default value. */
+function propertyColonIndex(s: string): number {
+  let depth = 0
+  let lastSig = -1
+  for (let i = 0; i < s.length; i++) {
+    const lit = skipLiteral(s, i, lastSig)
+    if (lit > i) {
+      lastSig = lit - 1
+      i = lit - 1
+      continue
+    }
+    const ch = s[i]!
+    if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    else if (depth === 0 && ch === ':') return i
+    else if (depth === 0 && ch === '=') return -1
+    if (!/\s/.test(ch)) lastSig = i
+  }
+  return -1
+}
+
+const BINDING_NAME_RE = /^\s*([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)/u
+
+/** Push the names one declarator binds: its identifier, or the identifiers of an object or array pattern, taking `value` of `key: value`, ignoring defaults and rest dots. */
+function pushBindingNames(declarator: string, out: string[]): void {
+  const d = declarator.trim()
+  if (d.startsWith('{') || d.startsWith('[')) {
+    const close = closingBracketIndex(d)
+    if (close === -1) return
+    for (const element of splitDeclarators(d.slice(1, close), 0, true)) {
+      let e = element.trim().replace(/^\.\.\./, '').trim()
+      if (e === '') continue
+      if (d.startsWith('{')) {
+        const colon = propertyColonIndex(e)
+        if (colon !== -1) e = e.slice(colon + 1)
+      }
+      pushBindingNames(e, out)
+    }
+    return
+  }
+  const m = BINDING_NAME_RE.exec(d)
+  if (m !== null) out.push(m[1]!)
+}
+
+/** The names bound by the declarator list that starts at `from` in `text`, just after `export const|let|var`. */
+function exportedDeclaratorNames(text: string, from: number): string[] {
   const names: string[] = []
-  for (const piece of pieces) {
-    const m = /^\s*([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)/u.exec(piece)
-    if (m !== null) names.push(m[1]!)
-  }
+  for (const piece of splitDeclarators(text, from, false)) pushBindingNames(piece, names)
   return names
 }
 
@@ -152,17 +305,19 @@ export function extractExportNames(text: string, ext: string): string[] {
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'].includes(e)) {
     // An ECMAScript IdentifierName: ID_Start, $ or _, then ID_Continue, $, ZWNJ or ZWJ, so a name joined by U+200D is read whole rather than cut at the joiner.
     const declRe = /\bexport\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|(?:const\s+)?enum|interface|type|namespace)\s+(?!(?:extends|implements)\b)([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)/gu
-    const varRe = /\bexport\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)([^\n]*)/gu
+    const varRe = /\bexport\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)/gu
     const starRe = /\bexport\s+\*\s+as\s+([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)\s+from\b/gu
     const defaultRe = /\bexport\s+default\s+([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)\s*(?:;|$)/gmu
     const namedRe = /\bexport\s+(?:type\s+)?\{([^}]*)\}/g
     let m: RegExpExecArray | null
-    while ((m = declRe.exec(text)) !== null) push(m[1])
-    while ((m = varRe.exec(text)) !== null) for (const n of exportedDeclaratorNames(m[1] ?? '')) push(n)
-    while ((m = starRe.exec(text)) !== null) push(m[1])
-    while ((m = defaultRe.exec(text)) !== null) push(m[1])
-    while ((m = namedRe.exec(text)) !== null) {
-      for (const part of (m[1] ?? '').split(',')) push(part)
+    // Comments and literals are blanked first (offsets kept), so a name written inside one adds no export.
+    const code = blankCommentsAndLiterals(text)
+    while ((m = declRe.exec(code)) !== null) push(m[1])
+    while ((m = varRe.exec(code)) !== null) for (const n of exportedDeclaratorNames(code, m.index + m[0].length)) push(n)
+    while ((m = starRe.exec(code)) !== null) push(m[1])
+    while ((m = defaultRe.exec(code)) !== null) push(m[1])
+    while ((m = namedRe.exec(code)) !== null) {
+      for (const part of (m[1] ?? '').split(',')) push(part.replace(/^\s*type\s+(?=[^\s,])/, ''))
     }
   } else if (e === '.py') {
     for (const line of lines) {
@@ -253,7 +408,7 @@ function expandRustUseGroup(base: string, inner: string): string[] {
   return results
 }
 
-/** Extract import/include module specifiers from source text, covering the bundled tree-sitter languages plus a few common extras. Returns one entry per import in source order, de-duplicated. This is deliberately index-independent: the symbol index does not store import statements as rows for the tree-sitter languages, so a query-only `imports` returned nothing for TS/JS/Python/etc. */
+/** The import targets of `text` for `ext`'s language, one per import in source order, de-duplicated, and whether the generic line scan read it because the language has no reader of its own. */
 function scanImports(text: string, ext: string): { found: string[]; generic: boolean } {
   const found: string[] = []
   let generic = false
@@ -493,7 +648,7 @@ function scanImports(text: string, ext: string): { found: string[]; generic: boo
   return { found, generic }
 }
 
-/** The import targets named in `text`, read by the reader for `ext`'s language, else by a generic line scan for `import`, `require`, `use` and `#include`. */
+/** Extract import/include module specifiers from source text, read by the reader for `ext`'s language, else by a generic line scan for `import`, `require`, `use` and `#include`. Deliberately index-independent: the symbol index stores no import rows for the tree-sitter languages, so a query-only `imports` returned nothing for TS/JS/Python and the rest. */
 export function extractImports(text: string, ext: string): string[] {
   return scanImports(text, ext).found
 }

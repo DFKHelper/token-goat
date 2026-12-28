@@ -80,6 +80,56 @@ describe('extractExportNames on TypeScript', () => {
     expect(names('export const m: Map<string, number> = new Map(), z = 0\n')).toEqual(['m', 'z'])
     expect(names('export const o = { a: 1, b: 2 }, p = 1\n')).toEqual(['o', 'p'])
   })
+
+  it('adds no name from a type argument or a type parameter list', () => {
+    expect(names('export const m = new Map<string, number>()\n')).toEqual(['m'])
+    expect(names('export const f = <T, U>(x: T, y: U) => x\n')).toEqual(['f'])
+    expect(names('export const k: Record<string, Array<number>> = {}, k2 = 1\n')).toEqual(['k', 'k2'])
+  })
+
+  it('adds no name from a comment', () => {
+    expect(names('export const MAX = 20 // per file, capped\n')).toEqual(['MAX'])
+    expect(names('export const c1 = 1 /* x, y */, c2 = 2\n')).toEqual(['c1', 'c2'])
+    expect(names('// export const ghost = 1\nexport const real = 1\n')).toEqual(['real'])
+  })
+
+  it('adds every export written on one line', () => {
+    expect(names('export const a=1;export const b=2\n')).toEqual(['a', 'b'])
+  })
+
+  it('keeps a comparison as a comparison', () => {
+    expect(names('export const g = a < 3, h = b > 4\n')).toEqual(['g', 'h'])
+  })
+
+  it('adds no name from a regular expression or a template string', () => {
+    expect(names("export const re = /a,b'/, r2 = 1\n")).toEqual(['re', 'r2'])
+    expect(names('export const r3 = /"x,y/, r4 = 1\n')).toEqual(['r3', 'r4'])
+    expect(names('export const t = `a, ${b, c} d`, t2 = 1\n')).toEqual(['t', 't2'])
+  })
+
+  it('adds the names a destructuring export binds', () => {
+    expect(names('export const { p, q: r } = obj\n')).toEqual(['p', 'r'])
+    expect(names('export const [x1, , y1] = arr\n')).toEqual(['x1', 'y1'])
+    expect(names('export const { d = 1, ...rest } = obj, after = 2\n')).toEqual(['d', 'rest', 'after'])
+    expect(names('export const { a: { b }, c: [e] } = obj\n')).toEqual(['b', 'e'])
+    expect(names('export const { k = z ? 1 : 2 } = obj\n')).toEqual(['k'])
+  })
+
+  it('adds the name of an inline `type` re-export, not the keyword', () => {
+    expect(names('const A = 1\nexport { type A, b as c, type d as e }\n')).toEqual(['A', 'c', 'e'])
+  })
+
+  it('adds no name from an export written inside a template string', () => {
+    expect(names('const s = `\nexport const ghost = 1\n`\nexport const real = 1\n')).toEqual(['real'])
+  })
+
+  it('adds a name whose annotation holds an object type with semicolons', () => {
+    expect(names('export const cfg: Readonly<Partial<Record<K, { readonly a: string; readonly b: number }>>> = {}, z = 1\n')).toEqual(['cfg', 'z'])
+  })
+
+  it('continues a declarator list across a line that ends in a comma', () => {
+    expect(names('export const u1 = 1,\n  u2 = 2\nconst notExported = 3, other = 4\n')).toEqual(['u1', 'u2'])
+  })
 })
 
 describe('Kotlin exports', () => {
