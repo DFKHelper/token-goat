@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { fingerprintContent } from './fingerprint.js'
-import { ensureDirSync, foldPath, normalizePath, atomicWriteBytes, sanitizeIdForFilename } from './util.js'
+import { decodeSource, ensureDirSync, foldPath, normalizePath, atomicWriteBytes, sanitizeIdForFilename } from './util.js'
 import { tokenGoatHome } from './disk_cache.js'
 import { hasPreciseSecret } from './secret_redact.js'
 
@@ -142,7 +142,7 @@ export function store(
   }
 
   // Checked on the whole content, before truncation, so a secret past the cut is still seen. A clean snapshot this file replaces is dropped too, or a later diff would print the secret.
-  if (hasPreciseSecret(content.toString('utf8'))) {
+  if (hasPreciseSecret(decodeSource(content))) {
     discardSnapshot(sessionId, filePath)
     return null
   }
