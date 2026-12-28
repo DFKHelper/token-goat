@@ -347,6 +347,12 @@ const HTML_HEADING_OPEN_RE = /<h([1-6])[^>]*>/gi
 const HTML_HEADING_CLOSE_RE = /<\/h([1-6])>/gi
 const HTML_HEADING_TAG_STRIP_RE = /<[^>]+>/g
 
+/** Replaces each `<...>` run with `replacement`. Text after the last `>` holds no tag end, so it is left out of the scan: a `<` with no `>` after it would otherwise walk to the end of the text once per `<`. */
+export function replaceTags(text: string, replacement: string): string {
+  const end = text.lastIndexOf('>')
+  return end === -1 ? text : text.slice(0, end + 1).replace(HTML_HEADING_TAG_STRIP_RE, replacement) + text.slice(end + 1)
+}
+
 /** One `<hN>...</hN>` match found by {@link findHtmlHeadingMatches}. */
 export interface HtmlHeadingMatch {
   /** Heading level, 1-6. */

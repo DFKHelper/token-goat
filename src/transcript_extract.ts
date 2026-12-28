@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import { compileGuardedRegex } from './regex_guard.js'
 import { decodeSource } from './util.js'
+import { replaceTags } from './languages/common.js'
 
 export interface TranscriptCue {
   index: number
@@ -47,12 +48,6 @@ function extractSpeaker(text: string): { speaker: string | null; text: string } 
 
 // An inline word time tag, `<00:00:00.640>`, which only automatic captions carry.
 const WORD_TIME_TAG_RE = /<\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}>/
-
-/** Replaces each `<...>` run with `replacement`. Text after the last `>` holds no tag end, so it is left out of the scan: a `<` with no `>` after it would otherwise walk to the end of the line once per `<`. */
-function replaceTags(text: string, replacement: string): string {
-  const end = text.lastIndexOf('>')
-  return end === -1 ? text : text.slice(0, end + 1).replace(/<[^>]+>/g, replacement) + text.slice(end + 1)
-}
 
 /** A caption line as it reads: tags stripped and spaces collapsed, for comparing it with a line of the cue before. */
 function plainCaptionLine(line: string): string {
