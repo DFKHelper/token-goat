@@ -105,6 +105,9 @@ function inlineCheckBoxFields(xml: string, isOn: (v: string | undefined) => bool
   const nextBoxEnd = nextOccurrence(xml, '</w:checkBox>')
   const out: string[] = []
   let copied = 0
+  // The last `</w:ffData>` judged and where the fldChar end after it stops (-1: none), so openings that share an end do not walk the text after it again.
+  let judgedEnd = -1
+  let judgedTail = -1
   for (let open = opens.exec(xml); open !== null; open = opens.exec(xml)) {
     const bodyStart = open.index + open[0].length
     const bodyEnd = nextFfEnd(bodyStart)
@@ -114,15 +117,18 @@ function inlineCheckBoxFields(xml: string, isOn: (v: string | undefined) => bool
     const innerStart = boxStart + '<w:checkBox>'.length
     const innerEnd = nextBoxEnd(innerStart)
     if (innerEnd === -1 || innerEnd >= bodyEnd) continue
-    tail.lastIndex = bodyEnd + '</w:ffData>'.length
-    const close = tail.exec(xml)
-    if (close === null) continue
+    if (bodyEnd !== judgedEnd) {
+      judgedEnd = bodyEnd
+      tail.lastIndex = bodyEnd + '</w:ffData>'.length
+      judgedTail = tail.exec(xml) === null ? -1 : tail.lastIndex
+    }
+    if (judgedTail === -1) continue
     const box = xml.slice(innerStart, innerEnd)
     const checked = /<w:checked(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
     const dflt = /<w:default(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
     const on = checked !== null ? isOn(checked[1]) : dflt !== null && isOn(dflt[1])
     out.push(xml.slice(copied, open.index), `<w:t>${on ? '\u2611' : '\u2610'}</w:t>`)
-    copied = tail.lastIndex
+    copied = judgedTail
     opens.lastIndex = copied
   }
   if (copied === 0) return xml

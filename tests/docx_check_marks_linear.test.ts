@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { inlineCheckMarks, inlineRunSeparators } from '../src/docx_extract.js'
 
 // Provenance: HAND-DERIVED. The two functions below are the patterns of src/docx_extract.ts before the single-pass rewrite, copied verbatim; the fuzz rows hold the rewrite to their answers on well-formed fields. The element grammar is ECMA-376 Part 1, 17.16.5.7 (w:checkBox in w:ffData in w:fldChar) and 17.3.3.30 (w:sym).
@@ -90,4 +90,27 @@ describe('check boxes and marks read in one pass', () => {
       expect(inlineRunSeparators(text)).toBe(text)
     })
   }
+
+  // Provenance: HAND-DERIVED. Many openings share one ffData end, and the end is followed by spaces with no fldChar end; the count is of the sticky end-of-field matches, so no clock is read and the row does not depend on the machine.
+  it('judges the end of a form field once, however many openings share it', () => {
+    const opens = 400
+    const text = `${'<w:fldChar><w:ffData>'.repeat(opens)}<w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData>${' '.repeat(5000)}<w:t>x</w:t>`
+    const exec = RegExp.prototype.exec
+    let ends = 0
+    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, s: string) {
+      if (this.sticky && this.source.includes('fldChar')) ends++
+      return exec.call(this, s)
+    })
+    try {
+      expect(inlineCheckMarks(text)).toBe(text)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(ends).toBeLessThanOrEqual(1)
+  })
+
+  it('still closes the first opening that reaches a real fldChar end after a shared ffData end', () => {
+    const text = `<w:fldChar><w:ffData><w:fldChar><w:ffData><w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData>   </w:fldChar>`
+    expect(inlineCheckMarks(text)).toBe(oldInlineCheckMarks(text))
+  })
 })
