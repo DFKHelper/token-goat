@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 
 import { redactIfDotenv } from './dotenv_redact.js'
+import { decodeSource } from './encoding.js'
 import { redactReadText } from './fence_cap.js'
 import { indexedSourceText } from './indexed_source.js'
 import { displaySafeText } from './paths.js'
@@ -21,7 +22,7 @@ export function buildContextWindow(absPath: string, line: number, contextLines: 
   try {
     // A file the host denies, or a settings loader that throws, yields no window rather than its text.
     assertReadAllowed(absPath)
-    text = redactReadText(redactIfDotenv(absPath, indexedSourceText(absPath, readFileSync(absPath, 'utf-8'))))
+    text = redactReadText(redactIfDotenv(absPath, indexedSourceText(absPath, decodeSource(readFileSync(absPath)))))
   } catch {
     return null
   }

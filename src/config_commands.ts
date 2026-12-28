@@ -18,7 +18,7 @@ import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnown
 import { listBlobs } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
-import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun } from './util.js'
+import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { configPath } from './constants.js'
 import { RETIRED_CONFIG_KEYS } from './config_defaults.js'
@@ -742,7 +742,7 @@ export function cmdCompactDoc(opts: {
       throw new CliError(`compact-doc: could not read or compact ${echoedValue(resolved)}`)
     }
     // Secrets are masked before the cut: a cut inside a key block would otherwise keep its start and lose the end the mask pairs with.
-    body = buildExtractiveCompact(redactSecrets(sourceBytes.toString('utf-8')).text, sentences)
+    body = buildExtractiveCompact(redactSecrets(decodeSource(sourceBytes)).text, sentences)
     writeCompact(compactPath, resolved, body, undefined, sourceBytes)
     rebuilt = true
   } else {

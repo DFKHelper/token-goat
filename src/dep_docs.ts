@@ -6,7 +6,7 @@ import { dirExists, displaySafeText, displaySafeJson } from './paths.js'
 import type TsModule from 'typescript'
 import { resolveProjectRoot } from './project.js'
 import { loadConfig } from './config.js'
-import { stripBom } from './encoding.js'
+import { decodeSource, stripBom } from './encoding.js'
 import { trimToBudget, capJsonRows, estimateTokens, type JsonRowCapResult } from './overflow_guard.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { suggestPackageNames } from './util_suggest.js'
@@ -25,7 +25,7 @@ function readFileTextOrNull(p: string): string | null {
   // A dependency file the host's Read rules deny is left out of the answer; the check never throws.
   if (readDenial(p) !== null) return null
   try {
-    return fs.readFileSync(p, 'utf8')
+    return decodeSource(fs.readFileSync(p))
   } catch {
     return null
   }

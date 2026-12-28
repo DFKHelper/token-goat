@@ -27,6 +27,7 @@ import { DEFAULT_FAILURES_STATE_KEY, loadFailureSnapshot, saveFailureSnapshot } 
 import { DEFAULT_TIMEOUT_SECONDS, run } from './bash_runner.js'
 import { redactReadText } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
+import { decodeSource } from './encoding.js'
 import { quoteCmdWord, quotePosixShellWord } from './process_util.js'
 import { wrappedShell } from './shell.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -89,7 +90,7 @@ export function readIgnoreFile(root: string): string[] | undefined {
   const ignorePath = path.join(root, '.tokengoatignore')
   let raw: string
   try {
-    raw = fs.readFileSync(ignorePath, 'utf8')
+    raw = decodeSource(fs.readFileSync(ignorePath))
   } catch {
     return undefined
   }
@@ -260,7 +261,7 @@ export function cmdFailures(
   opts: { runner?: string; json?: boolean; delta?: boolean; key?: string },
 ): void {
   if (src !== undefined) assertReadAllowed(src)
-  const text = src !== undefined ? fs.readFileSync(src, 'utf8') : fs.readFileSync(0, 'utf8')
+  const text = decodeSource(src !== undefined ? fs.readFileSync(src) : fs.readFileSync(0))
   const result = extractFailures(text, opts.runner !== undefined ? { runner: opts.runner } : {})
 
   if (opts.delta !== true) {

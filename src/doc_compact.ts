@@ -6,6 +6,7 @@ import * as path from 'path'
 import { dataDir } from './constants.js'
 import { fingerprintContent } from './fingerprint.js'
 import { redactSecrets } from './secret_redact.js'
+import { decodeSource } from './encoding.js'
 import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename } from './util.js'
 import { resolveIndexPath } from './paths.js'
 import { eachUnfencedLine, matchFenceLine } from './markdown_lines.js'
@@ -291,7 +292,7 @@ export function extractDocCompact(body: string, heading?: string): string {
 /** Read a markdown file and extract its compact slice. */
 export function compactDoc(filePath: string, heading?: string): string | null {
   try {
-    const body = fs.readFileSync(filePath, 'utf-8')
+    const body = decodeSource(fs.readFileSync(filePath))
     const compact = extractDocCompact(body, heading)
     return compact || null
   } catch {
