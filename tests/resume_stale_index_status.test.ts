@@ -24,7 +24,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
   }
 })
 
-import { buildManifest } from '../src/manifest.js'
+import { buildManifest, buildRecoveryManifest } from '../src/manifest.js'
 import { saveSessionState } from '../src/session_store.js'
 import { importSessionState, recordFileEdit } from '../src/session.js'
 import { clearModuleCaches } from '../src/reset.js'
@@ -99,5 +99,34 @@ describe('the manifest and a file with only a stale index timestamp', () => {
     writeFileSync(join(repo, 'sub', 'real.txt'), 'one changed\n')
     buildManifest(session(), repo)
     expect(seen.calls.filter((a) => a[0] === 'status' || a[0] === 'diff').map((a) => a[0])).toEqual(['status'])
+  })
+})
+
+describe('the Copilot CLI recovery manifest and a file with only a stale index timestamp', () => {
+  // Copilot CLI drops the pre-compact reply, so the manifest it gets is the recovery manifest queued for the next tool call.
+  beforeEach(() => {
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('asks git once, with status, and runs no diff for a clean tree', () => {
+    buildRecoveryManifest(session(), repo)
+    const asked = seen.calls.filter((a) => a[0] === 'status' || a[0] === 'diff')
+    expect(asked.map((a) => a[0])).toEqual(['status'])
+  })
+
+  it('still reads a really changed file as dirty from the same single call', () => {
+    writeFileSync(join(repo, 'sub', 'real.txt'), 'one changed\n')
+    buildRecoveryManifest(session(), repo)
+    expect(seen.calls.filter((a) => a[0] === 'status' || a[0] === 'diff').map((a) => a[0])).toEqual(['status'])
+  })
+
+  it('gives a clean tree the base room and a changed file more', () => {
+    const clean = buildRecoveryManifest(session(), repo)
+    writeFileSync(join(repo, 'sub', 'real.txt'), 'one changed\n')
+    const dirty = buildRecoveryManifest(session(), repo)
+    expect(dirty.length).toBeGreaterThan(clean.length)
   })
 })

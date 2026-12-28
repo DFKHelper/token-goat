@@ -20,6 +20,8 @@ export const MAX_RESUME_CHARS = MAX_RESUME_TOKENS * 4
 
 /** Bound for the packet's `git diff --stat`: the packet is built inside the hook server, and a stuck git only drops that section. */
 const RESUME_GIT_TIMEOUT_MS = 5000
+/** Largest total of the changed-path arguments handed to `git diff --stat`; a Windows command line stops at about 32,000 characters. */
+const RESUME_DIFF_ARGS_MAX_CHARS = 16_000
 
 /** The paths `git status --porcelain=v1 -z` reports as changed: entries are `XY path`, and a rename or copy is followed by its origin as a bare entry, which is kept so the diffstat names both ends. */
 function changedPathsOfStatusZ(stdout: string): string[] {
@@ -174,11 +176,14 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
     // `diff --stat` lists a tracked file whose index timestamp is stale even when its content matches, so `status` (which compares content) names the changed paths first and the diffstat is limited to them.
     const status = await runGitAsyncLazy(['status', '--porcelain=v1', '-z', '--untracked-files=no'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
     const changed = changedPathsOfStatusZ(status.stdout)
+    // Status names paths from the top of the repository, so the pathspec reads them from the top too (the project root can be a folder inside it). Paths together past the limit make a command line Windows refuses, so the plain diffstat answers then.
+    const pathspecs = changed.map((p) => `:(top,literal)${p}`)
+    const fits = pathspecs.reduce((n, a) => n + a.length + 1, 0) <= RESUME_DIFF_ARGS_MAX_CHARS
     const result = status.exitCode !== 0 || status.unfinished
       ? status
       : changed.length === 0
         ? status
-        : await runGitAsyncLazy(['diff', '--stat', '--', ...changed.map((p) => `:(literal)${p}`)], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
+        : await runGitAsyncLazy(fits ? ['diff', '--stat', '--', ...pathspecs] : ['diff', '--stat'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
     if (result !== status && result.exitCode === 0 && result.stdout.trim().length > 0) {
       lines.push('## Uncommitted changes (git diff --stat)')
       // Per line rather than over the block: the diffstat's own newlines are its structure, and displaySafeText escapes a newline. The filenames in it are the repository's, so the block carries the same marker risk every other row here does.
