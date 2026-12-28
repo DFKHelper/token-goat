@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileReadOrBookedThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileReadOrBookedThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, isStaleEditMarked, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -903,6 +903,17 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
     return preimageText
   }
+  // A failed Edit said the file changed since the model read it, so every refusal that rests on earlier reads (diff, unchanged, already served, overlap, paging, range lock) would hand the model nothing it holds. Size protection and images keep their own path; the mark clears when the host confirms delivery, never here.
+  if (event.toolName !== 'Grep' && !isImageAsset && isStaleEditMarked(normalized) && !isDispatchedFileType(normalized)) {
+    const staleSize = statSize(onDisk)
+    const staleSlice = staleSize !== null && staleSize >= LARGE_FILE_BYTES ? estimateRequestedSlice(event, normalized) : undefined
+    const staleGateSize = staleSize !== null && staleSlice !== undefined ? (staleSlice.kind === 'bytes' ? Math.min(staleSlice.bytes, staleSize) : staleSize) : 0
+    if (staleGateSize < largeFileDenyBytes() || readOverridesLargeFileDeny(event, normalized, onDisk)) {
+      recordActualRead(event, normalized)
+      recordActualSlice(event, normalized, hashNow)
+      return passOutput()
+    }
+  }
   const rangeWindow = readRequestedSliceWindow(event)
   const rangeSpan = rangeWindow.isExplicitSlice ? requestedSliceSpan(rangeWindow) : undefined
   const rangeKey = foldPath(normalized)
@@ -1513,7 +1524,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const blocked = counterfactualCredit(alreadyServed.bytes)
         recordStat('read_served_deny', blocked, savedTokensFromBytes(blocked))
         recordStat('session_hint', 0, 0)
-        // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition is already satisfied -- a plain Edit works fine without token-goat replace/write-file.
+        // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition holds only while the file is as it was: once something outside the session changes it, Claude Code's Edit fails "modified since read" and the failed-edit mark at the top of this handler lets the repair Read pass.
         const alreadyServedMessage =
           'Every line of this file this read would return was already served in this session, byte for byte. ' +
           'Recall it with `token-goat bash-output ' + alreadyServed.id + ' --full`, or pull just the part you need with ' +

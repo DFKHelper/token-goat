@@ -236,6 +236,8 @@ function asFileEntry(raw: unknown): FileEntry | null {
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
   if (typeof o['readsForgottenAt'] === 'number') entry = { ...entry, readsForgottenAt: o['readsForgottenAt'] }
+  if (typeof o['staleEditMarks'] === 'number') entry = { ...entry, staleEditMarks: o['staleEditMarks'] }
+  if (typeof o['staleEditSettled'] === 'number') entry = { ...entry, staleEditSettled: o['staleEditSettled'] }
   const repeats = parseTruncatedRepeats(o['truncatedRepeats'])
   if (repeats !== undefined) entry = { ...entry, truncatedRepeats: repeats }
   const booking = parseOpenBooking(o['openBooking'])
@@ -550,6 +552,9 @@ function mergeFileEntry(rawA: FileEntry, rawB: FileEntry): FileEntry {
     sizeBytes: newest.sizeBytes,
   }
   if (forgottenAt > 0) merged = { ...merged, readsForgottenAt: forgottenAt }
+  const staleMarks = Math.max(a.staleEditMarks ?? 0, b.staleEditMarks ?? 0)
+  const staleSettled = Math.max(a.staleEditSettled ?? 0, b.staleEditSettled ?? 0)
+  if (staleMarks > 0 || staleSettled > 0) merged = { ...merged, staleEditMarks: staleMarks, staleEditSettled: staleSettled }
   if (newest.rangeFileIdentity) merged = { ...merged, rangeFileIdentity: newest.rangeFileIdentity }
   const markdownHint = [a.markdownHeadingHint, b.markdownHeadingHint]
     .filter((hint) => hint !== undefined)

@@ -97,6 +97,10 @@ export interface FileEntry {
   readonly lastFullReadAt?: number
   /** Unix-ms when {@link forgetFileReads} dropped this file's read marks. A merge ignores whole-read marks, read counts and bookings at or before it, so a saved copy older than the forget cannot bring them back. */
   readonly readsForgottenAt?: number
+  /** Count of failed Edits that said the file changed since the model read it, or was never read. The next Read passes while this is above {@link staleEditSettled}. Counters, not a flag, so a merge of two saved copies takes the larger of each and a settled mark cannot come back. */
+  readonly staleEditMarks?: number
+  /** Value of {@link staleEditMarks} when a Read of the file was last confirmed delivered. */
+  readonly staleEditSettled?: number
   /** Number of whole-file (unranged) reads this session, as opposed to `readCount`, which also counts offset/limit/view-range slices. The count-based "you've re-read this whole file N times" denies must gate on this, not `readCount`: a file touched only via a handful of narrow slices has never actually been re-read in full and must not trip a deny meant for repeated whole-file reads. */
   readonly fullReadCount?: number
   /** Repeats of a cut-short whole Read served since its first delivery, for this version and epoch. */
@@ -261,6 +265,32 @@ function newEntryEpochBase(): { epochBase?: EpochBase } {
   return _compactedAt > 0 ? { epochBase: { at: _compactedAt, readCount: 0, fullReadCount: 0 } } : {}
 }
 
+/** Mark `filePath` as one the model must be allowed to Read again: an Edit of it failed because the file changed since the model read it, or it was never read. Creates the entry when the file has none. */
+export function markStaleEditRepair(filePath: string): void {
+  const normalized = normalizePath(filePath)
+  const key = resolveFilesKey(normalized)
+  const current = _files.get(key)
+  if (current === undefined) {
+    _files.set(key, { path: key, readCount: 0, lastReadAt: 0, wasEdited: false, sizeBytes: fileSize(normalized), staleEditMarks: 1, staleEditSettled: 0, ...newEntryEpochBase() })
+    return
+  }
+  _files.set(key, { ...current, staleEditMarks: Math.max(current.staleEditMarks ?? 0, current.staleEditSettled ?? 0) + 1 })
+}
+
+/** True while a failed Edit's mark on `filePath` has not been settled by a confirmed Read. */
+export function isStaleEditMarked(filePath: string): boolean {
+  const current = _files.get(resolveFilesKey(normalizePath(filePath)))
+  return current !== undefined && (current.staleEditMarks ?? 0) > (current.staleEditSettled ?? 0)
+}
+
+/** Clear the mark once the host confirms it delivered a Read of `filePath`. The pre hook never calls this: a Read that fails to deliver leaves the model without the lines. */
+export function settleStaleEditMark(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  if (current === undefined || (current.staleEditMarks ?? 0) <= (current.staleEditSettled ?? 0)) return
+  _files.set(key, { ...current, staleEditSettled: current.staleEditMarks ?? 0 })
+}
+
 /** Record that `filePath` was read. First read creates an entry; subsequent reads increment `readCount` and refresh `lastReadAt` / `sizeBytes` while preserving the `wasEdited` flag. `isFullRead` (default true) marks whether this particular read carried no offset/limit/view-range slice -- callers passing an explicit slice window must pass `false` so `lastFullReadAt` (and therefore `wasFileFullyReadThisSession`) stays untouched: a ranged read still bumps `readCount`/`lastReadAt` for the count-based and range-level dedup that legitimately treats it as a read, but must never arm a whole-file "unchanged since last read" deny that assumes the model has seen content it was never sent. */
 export function recordFileRead(filePath: string, isFullRead: boolean = true): void {
   const normalized = normalizePath(filePath)
@@ -409,6 +439,7 @@ function settleEarlierBooking(key: string, current: FileEntry | undefined, toolU
 
 /** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
 export function confirmFileReadDelivered(filePath: string, toolUseId?: string): void {
+  settleStaleEditMark(filePath)
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
   if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) {
