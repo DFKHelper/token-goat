@@ -400,6 +400,8 @@ describe('CPU saturation retirement integration', () => {
       TG_WORKER_CPU_MAX_SLEEP_MS: '4',
     })
     const sleepDelays: number[] = []
+    const markerPath = path.join(dir, 'worker-healthcheck.marker')
+    fs.writeFileSync(markerPath, '')
     const nativeSetTimeout = globalThis.setTimeout
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
       if (typeof delay === 'number') sleepDelays.push(delay)
@@ -416,6 +418,7 @@ describe('CPU saturation retirement integration', () => {
       expect(sleepDelays, 'CPU saturation takes the bounded yield/rest delay instead of the normal poll interval').toContain(4)
       expect(readWorkerCooldown(dir)?.reason, 'sustained CPU saturation writes a persistent cooldown').toBe('cpu-saturation')
       expect(fs.existsSync(workerPidPath(dir)), 'CPU runaway retirement removes the worker pid file').toBe(false)
+      expect(fs.existsSync(markerPath), 'the retirement drops the 5-minute health-check marker so a worker returns when the pause ends').toBe(false)
       const retiringLine = fs.readFileSync(path.join(dir, 'worker-errors.log'), 'utf8').split('\n').find((line) => line.includes('worker retiring after'))
       expect(retiringLine, 'the retirement line names how many embeds it threw away').toMatch(/retiring after cpu-saturation; cooldown \d+ms; 0 embeds in progress$/)
     } finally {

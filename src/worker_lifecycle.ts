@@ -177,6 +177,12 @@ export function writeWorkerCooldown(dir: string, reason: string, backoffMs: numb
   }
   ensureDirSync(dir)
   atomicWriteText(workerCooldownPath(dir), `${JSON.stringify({ reason, untilMs: nowMs + backoffMs })}\n`)
+  // The pause is read before the 5-minute liveness throttle, so dropping that marker lets the first check after the pause run at once.
+  try {
+    clearWorkerHealthCheckMarker(dir)
+  } catch {
+    // A marker that stays only delays the next check by its own window; the pause itself is written.
+  }
 }
 
 /** Remove the persistent worker auto-heal cooldown for `dir`. */
