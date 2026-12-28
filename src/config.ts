@@ -1089,10 +1089,11 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** Settings the loader works out from another setting when the file lacks them (a complement, a cut-down to a sibling's value); a save writes one only when the file already has it, the caller named it, or its value differs from what loading the file gives, since the loaded value is not something anyone wrote. */
-const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([
+export const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([
   'hint_stats.defiance_threshold_pct',
   'bash_compress.cache_max_bytes_per_output',
   'indexing.large_file_symbol_only_kb',
+  'agent_report.fence_collapse_keep_lines',
 ])
 
 /** Drop every leaf that equals the effective default (the empty-file config, after cross-field clamps) and is not literally present in the raw TOML being replaced (or named in `explicit`), and every table left empty, so a save never freezes a default into config.toml and a later default change still reaches the user. */
@@ -1144,7 +1145,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
   // auto_trigger_multiplier is the one field isAutoTriggerMultiplierExplicit() needs to tell "user explicitly set this" apart from "still holding the compiled default" by checking whether the raw TOML literally has the key. Writing it unconditionally below (like every other field) would bake it into config.toml on every save -- including a save that never touched this field -- permanently defeating that check. Check explicitness BEFORE this write lands, and omit the key entirely when it's still an untouched default.
   const wasExplicit = isAutoTriggerMultiplierExplicit()
   const defaultMultiplier = (getDefaultConfig('compact_assist') as CompactAssistConfig).auto_trigger_multiplier
-  const keepsMultiplierDefault = !wasExplicit && ca.auto_trigger_multiplier === defaultMultiplier
+  const keepsMultiplierDefault = !wasExplicit && !explicitKeys.includes('compact_assist.auto_trigger_multiplier') && ca.auto_trigger_multiplier === defaultMultiplier
 
   const data = {
     compact_assist: {

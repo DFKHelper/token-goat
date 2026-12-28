@@ -61,7 +61,7 @@ import { normalizePath } from '../src/paths.js'
 import { getDb } from '../src/db.js'
 import { recordKnownRoot } from '../src/known_roots.js'
 import { compactPathFor, isCompactFresh } from '../src/doc_compact.js'
-import { CONFIG_KEY_ENV_OVERRIDES, invalidateConfigCache, loadConfig, loadPersistedConfig, saveConfig, defaultConfig } from '../src/config.js'
+import { CONFIG_KEY_ENV_OVERRIDES, invalidateConfigCache, isAutoTriggerMultiplierExplicit, loadConfig, loadPersistedConfig, saveConfig, defaultConfig } from '../src/config.js'
 import { storeBlob } from '../src/disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from '../src/web_cache.js'
@@ -604,6 +604,15 @@ describe('cmdConfig set', () => {
     invalidateConfigCache()
     expect(loadPersistedConfig().indexing.max_db_size_mb).toBe(60)
     expect(loadPersistedConfig().compact_assist.auto_trigger_multiplier).toBe(2.5)
+  })
+
+  it('config set writes a multiplier that equals the default when the key is absent', () => {
+    fs.rmSync(_testConfigPath, { force: true })
+    invalidateConfigCache()
+    cmdConfig({ action: 'set', key: 'compact_assist.auto_trigger_multiplier', value: '2' })
+    expect(fs.readFileSync(_testConfigPath, 'utf8')).toMatch(/auto_trigger_multiplier\s*=\s*2(\.0)?\s/)
+    invalidateConfigCache()
+    expect(isAutoTriggerMultiplierExplicit()).toBe(true)
   })
 
   it('warns that a project .token-goat.toml shadows the key it just saved', () => {
