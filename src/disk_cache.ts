@@ -300,6 +300,14 @@ const SWEEPABLE_CACHE_SUBDIRS: ReadonlyArray<{ subdir: string; countCapped: bool
   { subdir: 'sessions', countCapped: false },
 ]
 
+/** The count and byte limits the worker's sweep applies to one cache subdir; a subdir not in the sweep list gets the generic defaults. A count of `Infinity` means the subdir is never cut by count (sessions). Shared with `clean-cache` and `prune-cache` so a manual clean never keeps less than the worker does. */
+export function sweepLimitsFor(subdir: string): { countCapped: boolean; maxCount: number; maxBytes: number } {
+  const entry = SWEEPABLE_CACHE_SUBDIRS.find((e) => e.subdir === subdir)
+  const defaults = subdirCacheDefaults(subdir)
+  if (entry?.countCapped === false) return { countCapped: false, maxCount: Number.POSITIVE_INFINITY, maxBytes: Number.POSITIVE_INFINITY }
+  return { countCapped: true, maxCount: defaults.maxCount, maxBytes: defaults.maxBytes }
+}
+
 /** Apply the standard blob-eviction policy to every cache subdir under `tokenGoatHome()` plus each of `extraRoots`, and return how many files were removed. Nothing invoked eviction for these directories automatically before this: `storeBlob` prunes the subdir it just wrote, but session state is written outside that funnel (session_store.ts writes through `sessionPath`, not `storeBlob`), so the sessions directory grew without any bound at all -- 83k files on the author's own machine, which every hook that lists sibling session states then had to `readdir` past. `clean-cache`/`prune-cache` could fix it, but only if a human remembered to run them. `extraRoots` exists for a second, older storage root: on Windows the caches used to live under the data dir (`%LOCALAPPDATA%/dfk-helper/token-goat`) rather than `~/.token-goat`. Rather than special-case "delete the legacy directory", the same age policy is applied to both roots. If a root is genuinely still live its files are fresh and survive the cutoff; if it is dead, its contents age out on their own. That reclaims the stranded copies with no bespoke migration code and no way to delete data that is still in use. Fail-soft throughout: a bad root or subdir is skipped, never thrown. */
 export function sweepCacheRoots(extraRoots: readonly string[] = []): number {
   let removed = 0
@@ -308,15 +316,10 @@ export function sweepCacheRoots(extraRoots: readonly string[] = []): number {
   for (const root of roots) {
     if (!root || seen.has(root)) continue
     seen.add(root)
-    for (const { subdir, countCapped } of SWEEPABLE_CACHE_SUBDIRS) {
+    for (const { subdir } of SWEEPABLE_CACHE_SUBDIRS) {
       try {
-        const defaults = subdirCacheDefaults(subdir)
-        removed += pruneBlobDir(
-          path.join(root, subdir),
-          countCapped ? defaults.maxCount : Number.POSITIVE_INFINITY,
-          DEFAULT_MAX_AGE_MS,
-          countCapped ? defaults.maxBytes : Number.POSITIVE_INFINITY,
-        )
+        const limits = sweepLimitsFor(subdir)
+        removed += pruneBlobDir(path.join(root, subdir), limits.maxCount, DEFAULT_MAX_AGE_MS, limits.maxBytes)
       } catch {
         // Best-effort housekeeping: one unreadable root or subdir must not abort the whole sweep.
       }

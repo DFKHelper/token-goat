@@ -377,14 +377,14 @@ export function registerSessionCommands(program: Command, guard: GuardFn): void 
 
   program
     .command('clean-cache')
-    .description('prune all cache subdirs to default retention limits (200 entries, 24 h)')
+    .description('prune the cache subdirs to the worker sweep limits (24 h; bash and web output counts from config, sessions by age only)')
     .option('-j, --json', 'output as JSON')
     .action((opts: { json?: boolean }) => guard(() => cmdCleanCache(opts))())
 
   program
     .command('prune-cache')
     .description('evict cache entries older than --max-age-hours or beyond --max-count (caller-specified bounds)')
-    .option('--max-count <n>', 'max entries to keep per subdir (default: 200)')
+    .option('--max-count <n>', 'max entries to keep per output subdir (default: the configured bash and web cache limits, 200 for skills); sessions are never cut by count')
     .option('--max-age-hours <h>', 'max age in hours to keep (default: 24)')
     .option('-j, --json', 'output as JSON')
     .action((opts: { maxCount?: string; maxAgeHours?: string; json?: boolean }) => guard(() => cmdPruneCache(opts))())

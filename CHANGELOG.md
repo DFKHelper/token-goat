@@ -361,6 +361,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The compaction manifest and `resume` now list the newest web fetches first, so the row cap and the character budget drop the oldest page and not the last one fetched; two fetches of one address under different prompts are still two rows.
+- `clean-cache` and `prune-cache` no longer keep only 200 files per folder: without `--max-count` they use the worker's own limits (bash and web output by the configured file count, 4096 by default), and sessions are never cut by count, only by age, so one run no longer resets live sessions; `--max-count <n>` keeps `n` files per output folder and the output says that sessions were kept.
 - Saving an outline listing to the index now waits only 200 ms for the write lock, as the stats writer does, and quietly skips the save when the lock stays held, instead of waiting 15 seconds; the stats flush now takes the write lock when its transaction begins, so a flush that cannot get it fails at once.
 - A worker that meets an index written by a newer token-goat build now logs one line, removes its own pid file and ends, so the newer install can start its own worker; the queued paths stay for it, and every other database error still leaves the worker running.
 - The worker's idle rewrite of the index now waits the usual six hours after a VACUUM that failed or was skipped for lack of disk space, instead of trying again every couple of seconds, and it keeps the time of the last try on disk so a worker that restarts does not rewrite again at each start; a refusal that only means a reader or writer is present, or a database that cannot be opened, still asks again on the next cycle.

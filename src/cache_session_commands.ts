@@ -1,6 +1,6 @@
 /** Cache and history commands: bash-history, web-history, clean-cache, prune-cache, cache-audit. D2 appends session / cost commands to this file. */
 
-import { blobFileProblem, listBlobs, pruneBlobs, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { blobFileProblem, listBlobs, pruneBlobs, sweepLimitsFor, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR } from './session_store.js'
@@ -50,9 +50,21 @@ function parseLimitOpt(cmdName: string, limitStr: string | undefined, dflt = 30)
 // Confirmed storage subdirs operated on by clean-cache and prune-cache.
 const CACHE_SUBDIRS = [BASH_OUTPUT_SUBDIR, WEB_OUTPUT_SUBDIR, SESSIONS_SUBDIR, SKILLS_OUTPUT_SUBDIR] as const
 
-// skills entries are plain .txt/.meta files, not disk_cache.ts's JSON blob envelope, so they need skill_cache.ts's own eviction pass instead of the generic pruneBlobs.
-function pruneSubdir(sub: string, maxCount: number, maxAgeMs: number): number {
-  return sub === SKILLS_OUTPUT_SUBDIR ? pruneSkillOutputs(maxCount, maxAgeMs) : pruneBlobs(sub, maxCount, maxAgeMs)
+// skills entries are plain .txt/.meta files, not disk_cache.ts's JSON blob envelope, so they need skill_cache.ts's own eviction pass instead of the generic pruneBlobs. Sessions are never cut by count (see SWEEPABLE_CACHE_SUBDIRS): a blob is a live conversation's read-dedup state. An explicit count applies to the output folders only; without one the output folders use the worker sweep's limits, count and bytes both.
+function pruneSubdir(sub: string, maxCount: number | undefined, maxAgeMs: number): number {
+  if (sub === SKILLS_OUTPUT_SUBDIR) return pruneSkillOutputs(maxCount ?? DEFAULT_MAX_COUNT, maxAgeMs)
+  const limits = sweepLimitsFor(sub)
+  if (!limits.countCapped || maxCount === undefined) return pruneBlobs(sub, limits.maxCount, maxAgeMs, limits.maxBytes)
+  return pruneBlobs(sub, maxCount, maxAgeMs)
+}
+
+const SESSIONS_KEPT_NOTE = 'kept: sessions are never cut by count, only by age'
+
+function printRemoved(removed: Record<string, number>, total: number): void {
+  for (const [sub, n] of Object.entries(removed)) {
+    process.stdout.write(`${sub}: removed ${n}${sub === SESSIONS_SUBDIR ? ` (${SESSIONS_KEPT_NOTE})` : ''}\n`)
+  }
+  process.stdout.write(`total: ${total} removed\n`)
 }
 
 // Cache-feature env vars: any value envBool reads as false (the parse config.ts applies to the same keys) disables the named feature.
@@ -194,7 +206,7 @@ export function cmdCleanCache(opts: { json?: boolean }): void {
   const removed: Record<string, number> = {}
   let total = 0
   for (const sub of CACHE_SUBDIRS) {
-    const n = pruneSubdir(sub, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS)
+    const n = pruneSubdir(sub, undefined, DEFAULT_MAX_AGE_MS)
     removed[sub] = n
     total += n
   }
@@ -203,20 +215,17 @@ export function cmdCleanCache(opts: { json?: boolean }): void {
   removed['web_cache_tmp'] = staleDownloads
   total += staleDownloads
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ removed, total }) + '\n')
+    process.stdout.write(displaySafeJson({ removed, total, sessions: SESSIONS_KEPT_NOTE }) + '\n')
     return
   }
-  for (const [sub, n] of Object.entries(removed)) {
-    process.stdout.write(`${sub}: removed ${n}\n`)
-  }
-  process.stdout.write(`total: ${total} removed\n`)
+  printRemoved(removed, total)
 }
 
 // ── prune-cache ───────────────────────────────────────────────────────────────
 
 /** prune-cache lets the caller specify eviction bounds; clean-cache uses the defaults. */
 export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; json?: boolean }): void {
-  let maxCount = DEFAULT_MAX_COUNT
+  let maxCount: number | undefined
   let maxAgeMs = DEFAULT_MAX_AGE_MS
 
   if (opts.maxCount !== undefined) {
@@ -247,13 +256,10 @@ export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; j
   removed['web_cache_tmp'] = staleDownloads
   total += staleDownloads
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ removed, total, maxCount, maxAgeMs }) + '\n')
+    process.stdout.write(displaySafeJson({ removed, total, maxCount: maxCount ?? null, maxAgeMs, sessions: SESSIONS_KEPT_NOTE }) + '\n')
     return
   }
-  for (const [sub, n] of Object.entries(removed)) {
-    process.stdout.write(`${sub}: removed ${n}\n`)
-  }
-  process.stdout.write(`total: ${total} removed\n`)
+  printRemoved(removed, total)
 }
 
 // ── cache-audit ───────────────────────────────────────────────────────────────

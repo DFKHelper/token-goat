@@ -360,6 +360,59 @@ describe('cmdCleanCache', () => {
   })
 })
 
+// HAND-DERIVED: counts follow from the files this test writes (205 fresh blobs against the old per-folder cap of 200, the worker's bash and web limit of 4096 and the sessions rule of age only), not from the implementation.
+describe('cache cleaning keeps live sessions', () => {
+  function fill(sub: string, n: number): void {
+    for (let i = 0; i < n; i++) {
+      storeBlob(sub, `s${String(i).padStart(3, '0')}`, { i }, { maxCount: 100_000 })
+      const t = new Date(Date.now() - (n - i) * 1000)
+      fs.utimesSync(path.join(tmpHome, sub, `s${String(i).padStart(3, '0')}.json`), t, t)
+    }
+  }
+  const count = (sub: string): number => fs.readdirSync(path.join(tmpHome, sub)).filter((f) => f.endsWith('.json')).length
+
+  it('clean-cache never cuts sessions by count', () => {
+    fill(SESSIONS_SUBDIR, 205)
+    cmdCleanCache({ json: true })
+    const parsed = JSON.parse(capturedOutput()) as { removed: Record<string, number> }
+    expect(parsed.removed[SESSIONS_SUBDIR]).toBe(0)
+    expect(count(SESSIONS_SUBDIR)).toBe(205)
+  })
+
+  it('clean-cache keeps recallable output up to the worker limit instead of 200 files', () => {
+    fill(BASH_OUTPUT_SUBDIR, 205)
+    fill(WEB_OUTPUT_SUBDIR, 205)
+    cmdCleanCache({ json: true })
+    expect(count(BASH_OUTPUT_SUBDIR)).toBe(205)
+    expect(count(WEB_OUTPUT_SUBDIR)).toBe(205)
+  })
+
+  it('prune-cache with a count cuts the output folders but never the sessions, and says so', () => {
+    fill(SESSIONS_SUBDIR, 5)
+    fill(BASH_OUTPUT_SUBDIR, 5)
+    cmdPruneCache({ maxCount: '2' })
+    expect(count(BASH_OUTPUT_SUBDIR)).toBe(2)
+    expect(count(SESSIONS_SUBDIR)).toBe(5)
+    expect(capturedOutput()).toContain('sessions: removed 0 (kept: sessions are never cut by count, only by age)')
+  })
+
+  it('prune-cache without a count follows the worker limits too', () => {
+    fill(SESSIONS_SUBDIR, 205)
+    fill(BASH_OUTPUT_SUBDIR, 205)
+    cmdPruneCache({})
+    expect(count(SESSIONS_SUBDIR)).toBe(205)
+    expect(count(BASH_OUTPUT_SUBDIR)).toBe(205)
+  })
+
+  it('an age limit still removes old sessions', () => {
+    fill(SESSIONS_SUBDIR, 3)
+    const old = new Date(Date.now() - 48 * 3600 * 1000)
+    fs.utimesSync(path.join(tmpHome, SESSIONS_SUBDIR, 's000.json'), old, old)
+    cmdPruneCache({ maxAgeHours: '24' })
+    expect(count(SESSIONS_SUBDIR)).toBe(2)
+  })
+})
+
 // ── prune-cache ───────────────────────────────────────────────────────────────
 
 describe('cmdPruneCache', () => {
