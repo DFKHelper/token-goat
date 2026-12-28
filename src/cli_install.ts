@@ -217,7 +217,7 @@ export async function cmdInstall(opts: {
     }
     if (opts.auto !== true) return
   }
-  assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
+  assertHookEntryAllowed(installEntryPath(), { dev: opts.dev === true })
 
   if (opts.auto === true) {
     const detected = detectEcosystems({ projectRoot: process.cwd() })
@@ -321,7 +321,7 @@ export async function cmdInstall(opts: {
   const failures: string[] = []
   const continueAcrossHosts = opts.all === true || opts.auto === true
   if (opts.codex === true) {
-    hostStep('codex', continueAcrossHosts, failures,() => {
+    hostStep('codex', continueAcrossHosts, failures, () => {
       try {
         const codexResult = installCodex()
         if (codexResult.alreadyInstalled) {
@@ -340,7 +340,7 @@ export async function cmdInstall(opts: {
 
   // --gemini is additive, exactly like --codex above.
   if (opts.gemini === true) {
-    hostStep('gemini', continueAcrossHosts, failures,() => {
+    hostStep('gemini', continueAcrossHosts, failures, () => {
       try {
         const geminiResult = installGemini()
         if (geminiResult.alreadyInstalled) {
@@ -359,7 +359,7 @@ export async function cmdInstall(opts: {
 
   // --qwen is additive, exactly like --gemini above.
   if (opts.qwen === true) {
-    hostStep('qwen', continueAcrossHosts, failures,() => {
+    hostStep('qwen', continueAcrossHosts, failures, () => {
       try {
         const qwenResult = installQwen()
         if (qwenResult.alreadyInstalled) {
@@ -378,7 +378,7 @@ export async function cmdInstall(opts: {
 
   // --kimi is additive, exactly like --qwen above.
   if (opts.kimi === true) {
-    hostStep('kimi', continueAcrossHosts, failures,() => {
+    hostStep('kimi', continueAcrossHosts, failures, () => {
       let kimiResult: ReturnType<typeof installKimi> | undefined
       try {
         kimiResult = installKimi()
@@ -399,7 +399,7 @@ export async function cmdInstall(opts: {
 
   // --pi is additive on both install and uninstall, exactly like --codex. --local and -p/--project both select the project-local scope for --pi and --copilot; passed without either of those flags they are ignored.
   if (opts.pi === true) {
-    hostStep('pi', continueAcrossHosts, failures,() => {
+    hostStep('pi', continueAcrossHosts, failures, () => {
       const piResult = installPi({ local: opts.local === true || opts.project === true })
       if (piResult.alreadyInstalled) {
         out(`pi extension already installed → ${displaySafePath(piResult.extensionPath)}`)
@@ -412,7 +412,7 @@ export async function cmdInstall(opts: {
 
   // --openclaw is additive, exactly like --codex above.
   if (opts.openclaw === true) {
-    hostStep('openclaw', continueAcrossHosts, failures,() => {
+    hostStep('openclaw', continueAcrossHosts, failures, () => {
       const openclawResult = installOpenclaw()
       if (openclawResult.alreadyInstalled) {
         out(`OpenClaw integration already installed → ${displaySafePath(openclawResult.configPath)}`)
@@ -425,7 +425,7 @@ export async function cmdInstall(opts: {
 
   // --copilot is additive, exactly like --codex above.
   if (opts.copilot === true) {
-    hostStep('copilot', continueAcrossHosts, failures,() => {
+    hostStep('copilot', continueAcrossHosts, failures, () => {
       try {
         const copilotResult = installCopilotCli({ local: opts.local === true || opts.project === true })
         if (copilotResult.alreadyInstalled) {
@@ -445,7 +445,7 @@ export async function cmdInstall(opts: {
 
   // --opencode is additive, exactly like --pi above.
   if (opts.opencode === true) {
-    hostStep('opencode', continueAcrossHosts, failures,() => {
+    hostStep('opencode', continueAcrossHosts, failures, () => {
       const opencodeResult = installOpencode()
       if (opencodeResult.alreadyInstalled) {
         out(`opencode plugin already installed → ${displaySafePath(opencodeResult.pluginPath)}`)
@@ -458,7 +458,7 @@ export async function cmdInstall(opts: {
 
   // --grok is additive, exactly like --codex above.
   if (opts.grok === true) {
-    hostStep('grok', continueAcrossHosts, failures,() => {
+    hostStep('grok', continueAcrossHosts, failures, () => {
       try {
         const grokResult = installGrok()
         if (grokResult.alreadyInstalled) {
@@ -477,7 +477,7 @@ export async function cmdInstall(opts: {
 
   // --antigravity is additive, exactly like --grok above.
   if (opts.antigravity === true) {
-    hostStep('antigravity', continueAcrossHosts, failures,() => {
+    hostStep('antigravity', continueAcrossHosts, failures, () => {
       try {
         const antigravityResult = installAntigravity()
         if (antigravityResult.alreadyInstalled) {
@@ -495,7 +495,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.vscode === true) {
-    hostStep('vscode', continueAcrossHosts, failures,() => {
+    hostStep('vscode', continueAcrossHosts, failures, () => {
       const vscodeResult = installVscode(vscodeScopeFromFlags(opts))
       if (vscodeResult.migratedFromUserScope) out(VSCODE_USER_SCOPE_MIGRATED_NOTE)
       out(
@@ -518,7 +518,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.visualstudio === true) {
-    hostStep('visualstudio', continueAcrossHosts, failures,() => {
+    hostStep('visualstudio', continueAcrossHosts, failures, () => {
       const vsResult = installVisualStudio({ project: opts.project === true })
       out(
         vsResult.alreadyInstalled
@@ -532,7 +532,7 @@ export async function cmdInstall(opts: {
 
   // --zed is additive and user-scope only: Zed's context_servers has no documented project-local equivalent to VS Code's .vscode/mcp.json, so -p/--project has no effect here.
   if (opts.zed === true) {
-    hostStep('zed', continueAcrossHosts, failures,() => {
+    hostStep('zed', continueAcrossHosts, failures, () => {
       const zedResult = installZed()
       out(
         zedResult.alreadyInstalled
@@ -544,7 +544,7 @@ export async function cmdInstall(opts: {
 
   // Cursor imports Claude Code's hooks from ~/.claude/settings.json by default (confirmed against the installed 3.19.7 bundle), so token-goat never writes ~/.cursor/hooks.json -- see src/bridges/cursor_install.ts's header. This registers the MCP server only.
   if (opts.cursor === true) {
-    hostStep('cursor', continueAcrossHosts, failures,() => {
+    hostStep('cursor', continueAcrossHosts, failures, () => {
       const cursorResult = installCursor({ project: opts.project === true })
       out(
         cursorResult.alreadyInstalled
@@ -560,7 +560,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.neovim === true) {
-    hostStep('neovim', continueAcrossHosts, failures,() => {
+    hostStep('neovim', continueAcrossHosts, failures, () => {
       const nvimResult = installNeovim({ project: opts.project === true })
       out(
         nvimResult.alreadyInstalled
@@ -572,7 +572,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.aider === true) {
-    hostStep('aider', continueAcrossHosts, failures,() => {
+    hostStep('aider', continueAcrossHosts, failures, () => {
       const aiderResult = installAider({ project: opts.project === true })
       out(
         aiderResult.alreadyInstalled
@@ -591,7 +591,7 @@ export async function cmdInstall(opts: {
 
   // --hermes is additive on top of the Claude Code base install above: Hermes reads its own config.yaml, so its hook entries, shim and plugin are written here. A refused or unparseable config.yaml stops Hermes alone, with the snippet to paste, and writes nothing.
   if (opts.hermes === true) {
-    hostStep('hermes', continueAcrossHosts, failures,() => {
+    hostStep('hermes', continueAcrossHosts, failures, () => {
       let hermesResult: ReturnType<typeof installHermes> | undefined
       try {
         hermesResult = installHermes()
