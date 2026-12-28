@@ -15,9 +15,10 @@ export interface PiScopeOptions {
   local?: boolean
 }
 
-/** Absolute path to the global pi extension file: `~/.pi/agent/extensions/token-goat.ts`. */
+/** Absolute path to the global pi extension file: `~/.pi/agent/extensions/token-goat.ts`, or `extensions/token-goat.ts` inside `$PI_CODING_AGENT_DIR` when that is set and non-empty (pi's config directory when it is not `~/.pi/agent`, https://github.com/earendil-works/pi-mono/blob/main/packages/coding-agent/CHANGELOG.md). */
 export function piGlobalExtensionPath(): string {
-  return path.join(os.homedir(), '.pi', 'agent', 'extensions', 'token-goat.ts')
+  const agentDir = process.env['PI_CODING_AGENT_DIR']
+  return path.join(agentDir !== undefined && agentDir !== '' ? path.resolve(agentDir) : path.join(os.homedir(), '.pi', 'agent'), 'extensions', 'token-goat.ts')
 }
 
 /** Absolute path to the project-local pi extension file: `<project>/.pi/extensions/token-goat.ts` (no `agent/` segment -- see the module doc comment above for why this differs from the global path). */

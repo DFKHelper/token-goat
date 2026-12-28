@@ -46,8 +46,12 @@ interface QwenSettings {
 
 export class QwenSettingsParseError extends Error {}
 
+/** `~/.qwen/settings.json`, or `settings.json` directly inside `$QWEN_HOME` when that is set and non-empty: Qwen Code resolves a relative value from the working directory and expands a leading `~` (https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md). */
 export function qwenSettingsPath(): string {
-  return path.join(os.homedir(), '.qwen', 'settings.json')
+  const root = process.env['QWEN_HOME']
+  if (root === undefined || root === '') return path.join(os.homedir(), '.qwen', 'settings.json')
+  const expanded = root === '~' || root.startsWith('~/') || root.startsWith('~\\') ? path.join(os.homedir(), root.slice(1)) : root
+  return path.join(path.resolve(expanded), 'settings.json')
 }
 
 function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'install' | 'uninstall' } = {}): QwenSettings {

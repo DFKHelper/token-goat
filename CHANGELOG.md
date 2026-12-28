@@ -4,6 +4,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- The Gemini CLI hook line now carries `--harness gemini`, so the hooks answer in Gemini's shape for a user signed in with a Google account, who has no API key variable set (before, only `GEMINI_API_KEY` or `GOOGLE_API_KEY` made token-goat take the host for Gemini, and with another vendor's key set it took it for that vendor); a line without the flag is still recognised, replaced on the next install and removed on uninstall.
+- Install, uninstall, `doctor` and the leftover list now follow `GEMINI_CLI_HOME` (Gemini CLI), `QWEN_HOME` (Qwen Code), `PI_CODING_AGENT_DIR` (pi), `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` (OpenClaw), where each wrote under the home folder whatever the variable said and the hooks never ran; an empty value counts as unset, and `OPENCLAW_HOME` and Grok's folder are still not followed.
+
 ### Changed
 
 - The VS Code extension now puts a text of up to 32 KiB into the chat message as text when packing it would not pay, fetched with `token-goat retrieve` so secrets are already masked, where the message held only header lines and the model spent a turn on `retrieve_text`; a longer text, or one where `retrieve` fails, keeps the id form, and a text that packs well is sent packed as before.
