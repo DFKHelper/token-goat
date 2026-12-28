@@ -765,9 +765,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "session_store.ts": {
-    "reads": 3,
+    "reads": 4,
     "accessors": 0,
-    "reason": "own state: image-probe ledger, session state and compaction sidecar in token-goat storage"
+    "reason": "own state: image-probe ledger, session state, compaction sidecar and branch-told sidecar in token-goat storage"
   },
   "shared_memory_db.ts": {
     "reads": 1,

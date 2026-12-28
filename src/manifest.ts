@@ -18,6 +18,7 @@ import { computeAdaptiveBudget, getContextPressure, isNoisePath, loadSessionCach
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers, UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { projectNotesFor } from './project_memory.js'
+import { getHarnessName } from './bridges/registry.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
 import { MAX_OPEN_TASK_ROWS, openTaskRows, taskState } from './task_list.js'
@@ -138,7 +139,7 @@ function buildManifestParts(
   const { files, readFiles, editedFiles, symbolOnlyFiles } = selectManifestFiles(siblings)
   const webFetches = selectManifestWebFetches(siblings)
 
-  // Fill priority is edits, notes, surgical reads, reads, web: the budget drops whole rows from the low end first, and a display-order cut used to take the tail whichever section it held. Edits outrank reads because the two sections are not worth the same. The budget is 1600 chars by default and a read row runs about 55, so roughly 28 read rows consume all of it -- MAX_ROWS (40) is not even reachable. With reads rendered first, any session past that many reads had its entire edited-files section truncated away, and the summarizing model was told what the session had looked at but not what it had changed. Measured: 45 reads and one edit printed no edited row at all. Reads are also the recoverable half, since a dropped read row costs a re-read while a dropped edit is a fact about the session that nothing else records. Notes sit behind the edits and ahead of the reads for the reason the edits lead: the cap cuts the tail, and a note is a finding the session recorded on purpose that nothing else holds, while a dropped read row costs a re-read. It is also the only way a note gets back into a Codex session, whose SessionStart is unwired and whose manifest arrives after the compaction. Unmarked: this builder is synchronous and the anchor resolver is loaded lazily to keep the index reader off the hook eager path. On Claude Code the SessionStart that follows a compaction re-injects the notes with their markers.
+  // Fill priority is edits, notes, surgical reads, reads, web: the budget drops whole rows from the low end first, and a display-order cut used to take the tail whichever section it held. Edits outrank reads because the two sections are not worth the same. The budget is 1600 chars by default and a read row runs about 55, so roughly 28 read rows consume all of it -- MAX_ROWS (40) is not even reachable. With reads rendered first, any session past that many reads had its entire edited-files section truncated away, and the summarizing model was told what the session had looked at but not what it had changed. Measured: 45 reads and one edit printed no edited row at all. Reads are also the recoverable half, since a dropped read row costs a re-read while a dropped edit is a fact about the session that nothing else records. Notes sit behind the edits and ahead of the reads for the reason the edits lead: the cap cuts the tail, and a note is a finding the session recorded on purpose that nothing else holds, while a dropped read row costs a re-read. It is also the only way a note gets back into a Codex session, whose SessionStart is unwired and whose manifest arrives after the compaction. Unmarked: this builder is synchronous and the anchor resolver is loaded lazily to keep the index reader off the hook eager path. On Claude Code the SessionStart that follows a compaction re-injects the notes with their markers, so there the notes are filled and shown after the reads (see notesAfterReads below).
   const fileSections: { entries: readonly FileEntry[]; section: FitSection }[] = []
   const fileSection = (header: string, entries: readonly FileEntry[], render: (entry: FileEntry) => string, priority: number): FitSection[] => {
     if (entries.length === 0) return []
@@ -147,6 +148,8 @@ function buildManifestParts(
     return [section]
   }
   const notes = projectNotesFor(cwd)
+  // Claude Code runs SessionStart after a compaction (payload source `compact`) and that hook sends the notes again, so here they follow the read rows instead of taking their room; Copilot CLI (source startup, resume or new), Codex CLI (SessionStart unwired) and VS Code send none after a compaction, so the manifest stays the carrier there and keeps them ahead.
+  const notesAfterReads = getHarnessName() === 'claudecode'
   const webRows = renderWebFetchRows(webFetches)
   const forRecovery = options?.forRecovery === true
   const taskRows = openTaskRows(taskState.tasks, displaySafeText)
@@ -155,9 +158,10 @@ function buildManifestParts(
     ...fileSection('### Edited files', editedFiles, (entry) => `- ${displaySafePath(entry.path)}`, 1),
     // Open tasks are reserved (filled right after the session header, bounded to a quarter of the budget) with priority 2 behind it: up to 40 long edited-file rows (priority 1) can use the whole budget, and the checklist is the one thing the model cannot rebuild from the files it touched.
     ...(taskRows.length === 0 ? [] : [{ header: ['', '### Open tasks (as this session last saw them; confirm with TaskList)'], rows: taskRows, priority: 2, reserved: true, maxRows: MAX_OPEN_TASK_ROWS }]),
-    ...(notes === null ? [] : [notesSection(notes)]),
+    ...(notes === null || notesAfterReads ? [] : [notesSection(notes, 2)]),
     ...fileSection('### Surgically read files (symbol/section reads, never read whole)', symbolOnlyFiles, renderSymbolReadRow, 3),
     ...fileSection('### Read files', readFiles, renderReadRow, 4),
+    ...(notes === null || !notesAfterReads ? [] : [notesSection(notes, 4.5)]),
     ...(webRows.length === 0 ? [] : [{ header: ['', '### Web URLs fetched'], rows: webRows, priority: 5, maxRows: MAX_ROWS }]),
     ...(forRecovery ? [] : buildSafeToDiscardSection(files)),
   ]
@@ -270,17 +274,17 @@ export function closeCutFence(kept: string): string {
 }
 
 /** The project notes block as a fitter section: the lines up to and including the open fence tag are the header, the close tag and anything after it the footer, and each note is one row, so the fence is only ever emitted whole. A line that does not open a note belongs to the one before it. A block with no fence is header-only. */
-function notesSection(notes: string): FitSection {
+function notesSection(notes: string, priority: number): FitSection {
   const lines = notes.split('\n')
   const open = lines.indexOf(`<${UNTRUSTED_FILE_TAG}>`)
   const close = lines.lastIndexOf(`</${UNTRUSTED_FILE_TAG}>`)
-  if (open === -1 || close < open) return { header: ['', ...lines], priority: 2 }
+  if (open === -1 || close < open) return { header: ['', ...lines], priority }
   const rows: string[] = []
   for (const line of lines.slice(open + 1, close)) {
     if (rows.length > 0 && !line.startsWith('- ')) rows[rows.length - 1] += '\n' + line
     else rows.push(line)
   }
-  return { header: ['', ...lines.slice(0, open + 1)], rows, footer: lines.slice(close), priority: 2, maxRows: MAX_ROWS }
+  return { header: ['', ...lines.slice(0, open + 1)], rows, footer: lines.slice(close), priority, maxRows: MAX_ROWS }
 }
 
 /** Whether the earlier read content of `f` in context is replaced by something later, which needs a whole-file read: two of them, a ranged read followed by one, or an edit after one. readCount also counts offset/limit slices, and disjoint slices (lines 1-300 then 301-600) replace nothing, so neither a run of slices nor an edit after slices alone qualifies; a file only edited, never read, has no read to supersede. */

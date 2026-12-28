@@ -949,6 +949,29 @@ export function readCompactedAtEpoch(stateKey: string): number {
   }
 }
 
+/** The sidecar holding the one branch last told to the model under a state key, with the compaction epoch it was told in. */
+export const BRANCH_TOLD_SUFFIX = '.branch-told'
+
+/** Whether `branch` still has to be named for `stateKey`: true when it differs from the last one told, or a compaction has happened since, or the record cannot be read. The record is one value, the last branch told, never a set, so a return from B to A names A again. It is rewritten only when the answer is true, so a prompt that names nothing writes nothing. A write that fails still answers true: the branch is named, and the next prompt names it again. */
+export function branchNeedsTelling(stateKey: string, branch: string): boolean {
+  const p = sessionSidecarPath(stateKey, BRANCH_TOLD_SUFFIX)
+  if (!p) return true
+  const epoch = readCompactedAtEpoch(stateKey)
+  try {
+    const told = JSON.parse(fs.readFileSync(p, 'utf8')) as { branch?: unknown; epoch?: unknown }
+    if (told.branch === branch && told.epoch === epoch) return false
+  } catch {
+    // fail-soft: no record, or one that cannot be read, means the branch is named
+  }
+  try {
+    ensureSessionDirectory(stateKey)
+    fs.writeFileSync(p, JSON.stringify({ branch, epoch }), 'utf8')
+  } catch {
+    // fail-soft: see the doc comment above
+  }
+  return true
+}
+
 /** How long saveSessionState waits behind another process's session-file lock, in milliseconds. A holder keeps it for one read-merge-write of a small JSON file, so contention that resolves does so well inside this; a holder that has outlived it is wedged, and waiting longer only charges the agent 15 s per tool call (measured 15.6-18.4 s per Read behind a live holder). */
 const SESSION_SAVE_LOCK_WAIT_MS = 500
 

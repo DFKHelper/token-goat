@@ -17,6 +17,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The prompt hook now names the git branch only on the first prompt of a session, when it changes and after a compaction, where it named it on every prompt; if the small file that remembers the branch cannot be read or written, it names the branch every time as before.
+- After a compaction on Claude Code the project notes now come after the read files in the manifest, since Claude Code sends them again at session start; Copilot CLI, Codex CLI and VS Code keep the notes ahead of the reads, and an unknown host keeps the old order.
 - The VS Code extension now puts a text of up to 32 KiB into the chat message as text when packing it would not pay, fetched with `token-goat retrieve` so secrets are already masked, where the message held only header lines and the model spent a turn on `retrieve_text`; a longer text, or one where `retrieve` fails, keeps the id form, and a text that packs well is sent packed as before.
 - The VS Code extension without the decoder now sends the text as `token-goat retrieve` returns it, masked by value and by file name (a dotenv value no longer goes out as written), where it sent the scrubbed text as written; when token-goat cannot be run it sends nothing and says to install it with `npm install -g token-goat`, where it sent the unmasked text. Personal data (emails, phone, ID and card numbers) is still removed first on both paths.
 - The VS Code Send Git Diff command now diffs the workspace folder that holds the file on screen, where it always took the first root folder; with no file open, or a file in none of the folders, it still takes the first.

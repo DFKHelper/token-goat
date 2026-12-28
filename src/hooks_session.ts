@@ -4,6 +4,7 @@ import type { HookOutput } from './types.js';
 import crypto from 'node:crypto';
 import { passOutput, contextOutput, getCwd } from './hooks_common.js';
 import { readBranchWithoutSpawn } from './git_hint.js';
+import { branchNeedsTelling } from './session_store.js';
 import { runGit } from './util.js';
 import { loadConfig } from './config.js';
 import { checkSkillVersionDrift } from './skill_version_drift.js';
@@ -169,7 +170,8 @@ async function userPromptSubmitHandler(event: HookEvent): Promise<HookOutput> {
             const result = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeoutMs: loadConfig().hints.git_hint_max_ms });
             branch = result.exitCode === 0 ? result.stdout.trim() : '';
           }
-          if (branch) {
+          // Named when it differs from the one last told or a compaction came since: the model holds it otherwise, and a line on every prompt is context spent for nothing.
+          if (branch && branchNeedsTelling(sessionStateKey(event), branch)) {
             parts.push(`branch: ${branch}`);
           }
         } catch {
