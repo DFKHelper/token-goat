@@ -167,7 +167,8 @@ describe('C and C++ files past a construct the grammar cannot read', () => {
     const types = symbols.filter((s) => s.kind === 'class' || s.kind === 'struct').map((s) => `${s.name}@${s.lineStart}`)
     expect(types).toEqual(['One@2', 'Two@7', 'Three@11', 'Four@16', 'Five@21', 'Seven@28', 'Eight@32'])
     const fns = symbols.filter((s) => s.kind === 'function').map((s) => `${s.name}@${s.lineStart} parent=${s.parent}`)
-    expect(fns).toEqual(['a@4 parent=One'])
+    // The methods c, d and e are only declared in their classes; they are rows since declared methods are stored, and the bases `Base`, `ns::Base<int>` and `Other` are still no rows.
+    expect(fns).toEqual(['a@4 parent=One', 'c@13 parent=Three', 'd@18 parent=Four', 'e@23 parent=Five'])
   })
 
   it('stores a function after a calling-convention word under its own name only', async () => {

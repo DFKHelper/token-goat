@@ -1053,6 +1053,8 @@ const CPP_KIND_BY_TYPE: ReadonlyMap<string, string> = new Map([
   ['namespace_definition', 'namespace'],
   // A bodiless function prototype (`int add(int a, int b);`) parses as a plain `declaration`, NOT `function_definition` (which requires a `{ ... }` body) -- the dominant content of any C/C++ header file, which is almost entirely prototypes forward-declaring functions defined elsewhere. Pre-fix, every one of these was silently dropped: `symbol`/`read`/`outline` on a header returned nothing for its declared API surface. `declaration` is also the node type for every plain variable/extern declaration (`int x;`, `extern int y;`) and for a function-pointer *variable* (`int (*fp)(int);`, whose declarator, confusingly, ALSO nests a `function_declarator` around a `parenthesized_declarator`), so this can't be a blanket kind-map entry the way struct/enum/union are -- `cFunctionPrototypeName` below does the real filtering by inspecting the declarator shape, and returns null (silently skipped, matching how an unnamed struct/enum tag is skipped) for anything that isn't a genuine function prototype.
   ['declaration', 'function'],
+  // A method a class body only declares (`QSize sizeHint() const override;`, `virtual void Fire() = 0;`) parses as `field_declaration`, as does every data member; cFunctionPrototypeName keeps the function-shaped ones and drops fields and function-pointer fields.
+  ['field_declaration', 'function'],
 ])
 
 export function extractCppSymbols(root: TsNode, filePath: string, lines: readonly string[], original?: string): SymbolEntry[] {
@@ -1068,7 +1070,7 @@ export function extractCppSymbols(root: TsNode, filePath: string, lines: readonl
         ? cFunctionName(node)
         : node.type === 'type_definition'
           ? cTypedefAliasNames(node)
-          : node.type === 'declaration'
+          : node.type === 'declaration' || node.type === 'field_declaration'
             ? cFunctionPrototypeName(node)
             : C_TAG_SPECIFIER_TYPES.has(node.type) && node.childForFieldName('body') === null
               ? null
@@ -1305,7 +1307,7 @@ const C_TAG_SPECIFIER_TYPES: ReadonlySet<string> = new Set(['struct_specifier', 
 
 // The class a C++ member function belongs to: the class whose body holds it, else the scope written before the name of an out-of-class definition (`Widget::~Widget`, `ns::Widget::run`). `''` for a free function or anything that is not a function.
 function cMethodParent(node: TsNode): string {
-  if (node.type !== 'function_definition' && node.type !== 'declaration') return ''
+  if (node.type !== 'function_definition' && node.type !== 'declaration' && node.type !== 'field_declaration') return ''
   const body = node.parent
   const owner = body?.parent ?? null
   if (body !== null && body.type === 'field_declaration_list' && owner !== null && (owner.type === 'class_specifier' || owner.type === 'struct_specifier' || owner.type === 'union_specifier')) {
@@ -1347,10 +1349,11 @@ function isFunctionBody(body: TsNode): boolean {
 /** Resolve a bodiless C/C++ `declaration` node to a function name IFF its declarator chain is shaped like a genuine function prototype, not a plain variable or a function-pointer variable. Descends through any wrapping `pointer_declarator`/`reference_declarator` (covers a pointer/reference *return type*, e.g. `int *foo(int x);`) to the first `function_declarator`. That node's own `declarator` field is the discriminator: a real prototype's is a bare identifier (the function's name); a function-pointer *variable*'s is a `parenthesized_declarator` wrapping the pointer (`int (*fp)(int);` -- the parens group "pointer to function", not a call). Anything else (no `function_declarator` reached at all, e.g. `int x;`) isn't a function and returns null so the declaration is skipped, same as an anonymous struct/enum/union tag. */
 function cFunctionPrototypeName(node: TsNode): string | null {
   // A declaration inside a function or lambda body is a local variable (`std::lock_guard<std::mutex> lock(m);` parses like a prototype), never a function.
-  for (let up: TsNode | null = node.parent; up !== null; up = up.parent) if (up.type === 'compound_statement' && isFunctionBody(up)) return null
-  let cur: TsNode | null = node.childForFieldName('declarator')
+  if (node.type !== 'field_declaration') for (let up: TsNode | null = node.parent; up !== null; up = up.parent) if (up.type === 'compound_statement' && isFunctionBody(up)) return null
+  let cur: TsNode | null = node.childForFieldName('declarator') ?? operatorCastChild(node)
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
+    if (cur.type === 'operator_cast') return cOperatorCastName(cur)
     if (cur.type === 'function_declarator') {
       const inner = cur.childForFieldName('declarator')
       if (inner === null) return null
@@ -1413,6 +1416,17 @@ export function cNameFromText(text: string): string {
   return words[words.length - 1] || text
 }
 
+// A conversion operator (`operator bool() const`) is an `operator_cast` child of its declaration, with no declarator field.
+function operatorCastChild(node: TsNode): TsNode | null {
+  return node.namedChildren.find((c) => c.type === 'operator_cast') ?? null
+}
+
+// The name of a conversion operator, spelled the way a call site and cNameFromText spell it: `operator bool`, with the text up to its parameter list and single spaces.
+function cOperatorCastName(node: TsNode): string {
+  const paren = node.text.indexOf('(')
+  return (paren < 0 ? node.text : node.text.slice(0, paren)).replace(/\s+/g, ' ').trim()
+}
+
 // The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference.
 function innerDeclarator(node: TsNode): TsNode | null {
   const named = node.childForFieldName('declarator')
@@ -1422,9 +1436,10 @@ function innerDeclarator(node: TsNode): TsNode | null {
 
 /** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
 export function cFunctionName(node: TsNode): string | null {
-  let cur: TsNode | null = node.childForFieldName('declarator')
+  let cur: TsNode | null = node.childForFieldName('declarator') ?? operatorCastChild(node)
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
+    if (cur.type === 'operator_cast') return cOperatorCastName(cur)
     if (cur.type === 'identifier' || cur.type === 'field_identifier') return cur.text
     // `~Widget` and `operator==` are their own node types, spelled the way the ref extractor spells a call to them.
     if (cur.type === 'destructor_name' || cur.type === 'operator_name') return cur.text
