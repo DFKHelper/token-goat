@@ -333,6 +333,42 @@ describe('mcp_jsonrpc protocol handling', () => {
     }
   })
 
+  it('offers the tools to an editor that runs no hooks even when it inherits a hooks host environment', async () => {
+    // Provenance: HAND-DERIVED. `claude-code` and `github-copilot-developer` are the exact client names of the two hosts that run our hooks (S/report_401_P31.md bug 1); `Zed`, `Visual Studio Code` and `JetBrains-IU-copilot-intellij` are the editor client names that report names, none of which runs a hook. The environment is what such an editor inherits from a shell that has Claude Code or Copilot CLI variables.
+    const inheritedEnvs = [
+      { ANTHROPIC_API_KEY: 'sk-synthetic', COPILOT_HOME: 'C:\\copilot' },
+      { TERM_PROGRAM: 'claude-code', CLAUDE_CODE_SESSION_ID: 'inherited-session' },
+    ]
+    const rows = [
+      { clientName: 'Zed', hidden: false },
+      { clientName: 'Visual Studio Code', hidden: false },
+      { clientName: 'JetBrains-IU-copilot-intellij', hidden: false },
+      { clientName: 'claude-code', hidden: true },
+      { clientName: 'github-copilot-developer', hidden: true },
+    ]
+    for (const inherited of inheritedEnvs) {
+      for (const row of rows) {
+        neutralizeMcpHarnessSignals()
+        vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', undefined)
+        vi.stubEnv('TOKEN_GOAT_MCP_WITH_HOOKS', undefined)
+        for (const [name, value] of Object.entries(inherited)) vi.stubEnv(name, value)
+        const { transport, sent, deliver, whenSent } = rawTransport()
+        const server = new McpServer({ name: 't', version: '1' })
+        server.registerTool('probe', {}, () => textResult('ran'))
+        await server.connect(transport)
+        try {
+          deliver({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: row.clientName, version: '1' } } })
+          deliver({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+          await whenSent(2)
+          const tools = (sent[1] as any).result.tools.map((tool: { name: string }) => tool.name)
+          expect(tools, `${row.clientName} with ${Object.keys(inherited).join('+')}`).toEqual(row.hidden ? [] : ['probe'])
+        } finally {
+          await server.close()
+        }
+      }
+    }
+  })
+
   it('keeps tools on under a hooks-enabled harness when TOKEN_GOAT_MCP_WITH_HOOKS opts out', async () => {
     // Provenance: HAND-DERIVED. The harness override and client name are the same hooks signals the gate test above uses; the opt-out value is the documented `1`.
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'claudecode')

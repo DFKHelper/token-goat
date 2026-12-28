@@ -212,6 +212,19 @@ describe('mcp read/symbol/skeleton/outline/section tools accept projectRoot', ()
     }
   })
 
+  it('semantic tool names the folder it searched when projectRoot is omitted and the index is empty', async () => {
+    const { client, close } = await connectedClient()
+    try {
+      // HAND-DERIVED: the same omitted-projectRoot note the refs row above asserts; the tool must append it with the server cwd it searched.
+      const result = await client.callTool({ name: 'semantic', arguments: { query: 'anything at all' } })
+      const text = (result.content as Array<{ text: string }>)[0]?.text ?? ''
+      expect(text).toContain('projectRoot was omitted and defaulted to server cwd')
+      expect(text).toContain('Pass projectRoot: "<workspace-path>"')
+    } finally {
+      await close()
+    }
+  })
+
   afterEach(() => {
     fs.rmSync(scratchRoot, { recursive: true, force: true })
   })
