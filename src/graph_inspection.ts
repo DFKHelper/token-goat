@@ -11,7 +11,7 @@ import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { REF_BLIND_KIND_REASON, isRefIndexedFile } from './ref_blindness.js'
 import { guardJsonRows, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
 import { symbolExtractorGap } from './read_meta.js'
-import { extractImports, importsExtensionFor } from './import_export_extract.js'
+import { extractImports, importsAreRead, importsExtensionFor, unreadLanguageNotice } from './import_export_extract.js'
 import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
 import { rankSimilarNames, didYouMean } from './read_suggest.js'
 import { decodeSource, isTestFile, compileGrepMatcher, excludeTestsHiddenNote, countNoun, foldPath } from './util.js'
@@ -355,7 +355,7 @@ export function runDeps(opts: DepsOptions): number {
     for (const e of filteredExternal) emit(`  ${e}`)
   }
   if (filteredInternal.length === 0 && filteredExternal.length === 0) {
-    emit('(no imports found)')
+    emit(importsAreRead(text, opts.file) ? '(no imports found)' : displaySafeText(unreadLanguageNotice(opts.file)))
   }
   return 0
 }

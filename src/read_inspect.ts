@@ -17,7 +17,7 @@ import {
   formatCoverageGaps,
   parseCoverageReport,
 } from './coverage_query.js'
-import { extractExportNames, extractImports, importsExtensionFor } from './import_export_extract.js'
+import { exportsAreRead, extractExportNames, extractImports, importsAreRead, importsExtensionFor, unreadLanguageNotice } from './import_export_extract.js'
 import { querySymbols } from './index_reader.js'
 import { findActiveCopilotSessionDatabasePath } from './copilot_waste.js'
 import { getNote, isNoteStale, listNotes, WHOLE_FILE_NOTE_SYMBOL } from './notes.js'
@@ -686,6 +686,10 @@ export function runExports(opts: ImportsExportsOptions): number {
       emit(displaySafeJson([]))
       return 0
     }
+    if (!exportsAreRead(text ?? '', opts.file)) {
+      emit(displaySafeText(unreadLanguageNotice(opts.file)))
+      return 0
+    }
     emit(`No exported symbols found in ${echoedValue(opts.file)}`)
     return 0
   }
@@ -755,6 +759,10 @@ export function runImports(opts: ImportsExportsOptions): number {
     }
     if (opts.json === true) {
       emit(displaySafeJson({ items: [], truncated: false, totalCount: 0 }))
+      return 0
+    }
+    if (!importsAreRead(text, opts.file)) {
+      emit(displaySafeText(unreadLanguageNotice(opts.file)))
       return 0
     }
     emit(`No imports found in ${echoedValue(opts.file)}`)

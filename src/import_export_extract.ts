@@ -2,7 +2,9 @@
 
 import * as path from 'node:path'
 
-import { basenameImportsExtension, FILENAME_LANGUAGE } from './language_specs.js'
+import { basenameImportsExtension, EXTENSION_LANGUAGE, FILENAME_LANGUAGE, languageLabel } from './language_specs.js'
+import type { Language } from './language_specs.js'
+import { quotedArg } from './hint_suggestion_guard.js'
 import { detectLanguage } from './parser_types.js'
 import { IMPORT_RE as SWIFT_IMPORT_RE, stripLeadingAttributes as stripSwiftImportAttributes } from './languages/swift.js'
 import { extractCobol } from './languages/cobol.js'
@@ -68,6 +70,74 @@ function braceAdapterImportsFor(e: string, text: string): ((content: string, fil
   return BRACE_ADAPTER_IMPORTS.get(e)
 }
 
+/** The extension a language's hand-written reader is keyed on, so every extension the language spec lists reaches that reader rather than only the ones a list happened to name. */
+const READER_EXTENSION_BY_LANGUAGE: ReadonlyMap<Language, string> = new Map([
+  ['typescript', '.ts'], ['javascript', '.js'], ['python', '.py'], ['ruby', '.rb'], ['c', '.c'], ['cpp', '.cpp'], ['bash', '.sh'], ['powershell', '.ps1'],
+  ['php', '.php'], ['vb', '.vb'], ['css', '.css'], ['kotlin', '.kt'], ['scala', '.scala'], ['graphql', '.graphql'], ['terraform', '.tf'], ['elixir', '.ex'],
+  ['fortran', '.f'], ['hlsl', '.hlsl'], ['glsl', '.glsl'], ['rust', '.rs'], ['java', '.java'],
+])
+
+/** `ext` (lowercase, with the dot) mapped to the extension its language's reader is keyed on, or `ext` itself when the language has no such alias. */
+function readerExtension(ext: string): string {
+  const language = EXTENSION_LANGUAGE.get(ext)
+  return (language !== undefined ? READER_EXTENSION_BY_LANGUAGE.get(language) : undefined) ?? ext
+}
+
+/** The extensions `extractExportNames` has a reader for, after {@link readerExtension}. */
+const EXPORT_READER_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.py', '.rs', '.java', '.kt', '.kts', '.go'])
+
+/** True when `exports` has a reader for the language of `filePath` (`.go` is read from the index's symbols in read_inspect.ts); the text is unused but keeps the signature of {@link importsAreRead}. */
+export function exportsAreRead(_text: string, filePath: string): boolean {
+  return EXPORT_READER_EXTENSIONS.has(readerExtension(path.extname(filePath).toLowerCase()))
+}
+
+/** True when `imports` reads `filePath` with a reader for its language, not the generic `import`/`use`/`#include` line scan. */
+export function importsAreRead(text: string, filePath: string): boolean {
+  return !scanImports(text, importsExtensionFor(filePath)).generic
+}
+
+/** The sentence `exports` and `imports` print instead of "none found" for a language they do not read, naming the command that does. */
+export function unreadLanguageNotice(filePath: string): string {
+  return `Nothing to list: the language (${languageLabel(detectLanguage(filePath))}) is not read by this command. Try: token-goat outline ${quotedArg(filePath)}`
+}
+
+/** The names bound by the declarator list after `export const|let|var`, split at top-level commas only, so a comma inside brackets, braces, parentheses, angle brackets or a string adds no name. */
+function exportedDeclaratorNames(rest: string): string[] {
+  const pieces: string[] = []
+  let depth = 0
+  let quote = ''
+  let start = 0
+  let inInitializer = false
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i]!
+    if (quote !== '') {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+    } else if ('([{'.includes(ch) || (ch === '<' && !inInitializer)) {
+      depth++
+    } else if (')]}'.includes(ch) || (ch === '>' && !inInitializer && rest[i - 1] !== '=')) {
+      depth = Math.max(0, depth - 1)
+    } else if (ch === '=' && depth === 0) {
+      inInitializer = true
+    } else if (ch === ',' && depth === 0) {
+      pieces.push(rest.slice(start, i))
+      start = i + 1
+      inInitializer = false
+    } else if ((ch === ';' || ch === '\n') && depth === 0) {
+      break
+    }
+  }
+  pieces.push(rest.slice(start, rest.length))
+  const names: string[] = []
+  for (const piece of pieces) {
+    const m = /^\s*([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)/u.exec(piece)
+    if (m !== null) names.push(m[1]!)
+  }
+  return names
+}
+
 /** Extract exported symbol names from source text. The tree-sitter indexer stores a symbol's body starting at the inner declaration (e.g. `function`), not the `export` modifier on its parent statement, so a body-prefix heuristic misses real exports — this scans the source so `exports` is functional for the flagship TS/JS case as well as Python, Rust, and Java. */
 export function extractExportNames(text: string, ext: string): string[] {
   const names: string[] = []
@@ -76,16 +146,20 @@ export function extractExportNames(text: string, ext: string): string[] {
     if (v.includes(' as ')) v = v.split(/\s+as\s+/).pop()?.trim() ?? v
     if (v !== '' && v !== 'default' && !names.includes(v)) names.push(v)
   }
-  const e = ext.toLowerCase()
+  const e = readerExtension(ext.toLowerCase())
   const lines = text.split(/\r?\n/)
 
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'].includes(e)) {
     // An ECMAScript IdentifierName: ID_Start, $ or _, then ID_Continue, $, ZWNJ or ZWJ, so a name joined by U+200D is read whole rather than cut at the joiner.
-    const declRe = /\bexport\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|const|let|var|interface|type|enum|namespace)\s+([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)/gu
+    const declRe = /\bexport\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|(?:const\s+)?enum|interface|type|namespace)\s+(?!(?:extends|implements)\b)([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)/gu
+    const varRe = /\bexport\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)([^\n]*)/gu
+    const starRe = /\bexport\s+\*\s+as\s+([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)\s+from\b/gu
     const defaultRe = /\bexport\s+default\s+([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)\s*(?:;|$)/gmu
     const namedRe = /\bexport\s+(?:type\s+)?\{([^}]*)\}/g
     let m: RegExpExecArray | null
     while ((m = declRe.exec(text)) !== null) push(m[1])
+    while ((m = varRe.exec(text)) !== null) for (const n of exportedDeclaratorNames(m[1] ?? '')) push(n)
+    while ((m = starRe.exec(text)) !== null) push(m[1])
     while ((m = defaultRe.exec(text)) !== null) push(m[1])
     while ((m = namedRe.exec(text)) !== null) {
       for (const part of (m[1] ?? '').split(',')) push(part)
@@ -104,6 +178,13 @@ export function extractExportNames(text: string, ext: string): string[] {
     for (const line of lines) {
       const m = /\bpublic\s+(?:(?:static|final|abstract|sealed|non-sealed)\s+)*(?:@interface|class|interface|enum|record)\s+([\p{L}$_][\p{L}\p{N}\p{M}$_]*)/u.exec(line)
       if (m) push(m[1])
+    }
+  } else if (e === '.kt' || e === '.kts') {
+    // A Kotlin declaration is public unless it says private, internal or protected; only column 0 is top level.
+    const kotlinRe = /^((?:[a-z]+\s+)*?)(?:fun(?:\s+interface)?|class|interface|object|val|var|typealias)\s+(?:<[^>]*>\s*)?(?:[\p{L}_][\p{L}\p{N}_]*\.)?`?([\p{L}_][\p{L}\p{N}_]*)`?/u
+    for (const line of lines) {
+      const m = kotlinRe.exec(line)
+      if (m && !/\b(?:private|internal|protected)\b/.test(m[1] ?? '')) push(m[2])
     }
   }
   return names
@@ -173,13 +254,14 @@ function expandRustUseGroup(base: string, inner: string): string[] {
 }
 
 /** Extract import/include module specifiers from source text, covering the bundled tree-sitter languages plus a few common extras. Returns one entry per import in source order, de-duplicated. This is deliberately index-independent: the symbol index does not store import statements as rows for the tree-sitter languages, so a query-only `imports` returned nothing for TS/JS/Python/etc. */
-export function extractImports(text: string, ext: string): string[] {
+function scanImports(text: string, ext: string): { found: string[]; generic: boolean } {
   const found: string[] = []
+  let generic = false
   const push = (s: string | undefined): void => {
     const v = (s ?? '').trim()
     if (v !== '' && !found.includes(v)) found.push(v)
   }
-  const e = ext.toLowerCase()
+  const e = readerExtension(ext.toLowerCase())
   const lines = text.split(/\r?\n/)
 
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '.astro'].includes(e)) {
@@ -402,12 +484,18 @@ export function extractImports(text: string, ext: string): string[] {
     let m: RegExpExecArray | null
     while ((m = re.exec(text)) !== null) push(m[2])
   } else {
+    generic = true
     for (const line of lines) {
       const m = /(?<![A-Za-z0-9_])(?:import|require|use|#include)\s+['"<]?([^'">;]+)/.exec(line)
       if (m) push(m[1])
     }
   }
-  return found
+  return { found, generic }
+}
+
+/** The import targets named in `text`, read by the reader for `ext`'s language, else by a generic line scan for `import`, `require`, `use` and `#include`. */
+export function extractImports(text: string, ext: string): string[] {
+  return scanImports(text, ext).found
 }
 
 /** {@link extractImports}'s dispatch key, derived from `filePath` rather than a bare `path.extname()` call: a `Makefile`/`GNUmakefile`/`BSDmakefile` (mirrors parser_types.ts's FILENAME_LANGUAGE basename map) has no real file extension, so `path.extname()` alone always yields `''` for it -- routing to extractImports' generic fallback, which requires a literal `#include` and never matches Make's own `include`/`-include`/`sinclude` directives. Maps such a basename to the synthetic `.mk` key extractImports' Makefile branch dispatches on; every other path falls through to its real `path.extname()`. */
