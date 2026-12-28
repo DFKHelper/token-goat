@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { compressText, fencePayload, resetDecoderCheckedForTests, scrubPii } from '../src/extension'
+import { stubStoredTextTool } from './stored_text_tool'
 
 // 'vscode' only exists inside a real extension host; faked wholesale the way decoder_setup.test.ts does. `get` answers every setting with its own default so scrubbing and stats stay on.
 const { setStatusBarMessage, showWarningMessage, showInformationMessage, showErrorMessage } = vi.hoisted(() => ({
@@ -164,7 +165,7 @@ describe('what reaches the chat message', () => {
 
   it('is fenced when there is no decoder and the text goes through as it is', async () => {
     // The branch every user hits before installing anything. It used to return the bare string, so editor content ran straight into the composer's own sentence on both sides.
-    runTokenGoat.mockResolvedValue(JSON.stringify({ configured: false, checkedPaths: [] }))
+    stubStoredTextTool(runTokenGoat, { decoder: false })
     showWarningMessage.mockResolvedValue('Not now')
     const out = await compressText('some selected text', '.txt')
     expect(out).toBe(fencePayload('some selected text'))
@@ -173,7 +174,7 @@ describe('what reaches the chat message', () => {
   })
 
   it('has the personal data out of it on that branch too, and says so', async () => {
-    runTokenGoat.mockResolvedValue(JSON.stringify({ configured: false, checkedPaths: [] }))
+    stubStoredTextTool(runTokenGoat, { decoder: false })
     showWarningMessage.mockResolvedValue('Not now')
     const out = await compressText('reach me at bob@example.com', '.txt')
     expect(out).toContain('[email removed]')

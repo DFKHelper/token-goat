@@ -83,6 +83,12 @@ cannot call MCP tools at all. A VS Code that does not know that setting opens
 chat in whatever mode it had: switch it to Agent mode yourself then. The CLI
 also has to be on your PATH per the requirements above.
 
+When packing a text would not make it smaller in tokens, the message holds
+the text itself (up to 32 KiB, with secrets masked by the CLI) so the model
+needs no extra step to read it; a longer text keeps the `retrieve` command
+instead. Without the decoder the text is sent the same masked way, and if the
+CLI cannot be run nothing is sent and the message says to install it.
+
 ## Build and install manually
 
 ```sh

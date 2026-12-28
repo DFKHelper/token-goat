@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The VS Code extension now puts a text of up to 32 KiB into the chat message as text when packing it would not pay, fetched with `token-goat retrieve` so secrets are already masked, where the message held only header lines and the model spent a turn on `retrieve_text`; a longer text, or one where `retrieve` fails, keeps the id form, and a text that packs well is sent packed as before.
+- The VS Code extension without the decoder now sends the text as `token-goat retrieve` returns it, masked by value and by file name (a dotenv value no longer goes out as written), where it sent the scrubbed text as written; when token-goat cannot be run it sends nothing and says to install it with `npm install -g token-goat`, where it sent the unmasked text. Personal data (emails, phone, ID and card numbers) is still removed first on both paths.
 - The VS Code Send Git Diff command now diffs the workspace folder that holds the file on screen, where it always took the first root folder; with no file open, or a file in none of the folders, it still takes the first.
 - The VS Code Send Errors command now sends an untitled tab, or a comparison view such as a git view, as it stands on screen, where an untitled tab gave a raw read error and a git view sent the working copy; a file named from the Explorer is still read from disk unless an editor holds unsaved edits of it.
 - The VS Code folder command now says how many text files past its limit of 20 were left out, where it dropped them without a word; and the plain-language commands now use the open file when the clipboard holds only blank text, where they refused.

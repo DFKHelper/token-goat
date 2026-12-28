@@ -164,6 +164,9 @@ export function fencePayload(payload: string): string {
 /** The most text one compression takes, in bytes: `compress-text --file` refuses a larger file, and the whole command fails with it. */
 export const MAX_SEND_BYTES = 524288
 
+/** The most text that goes into the message as text when packing would not pay: about 8,000 tokens, past which the id form (`token-goat retrieve <id>`) is kept. */
+export const MAX_INLINE_TEXT_BYTES = 32768
+
 /** The first part of `text` that fits `limit` bytes of UTF-8, cut before a character, never inside one, and how many bytes were left out. */
 export function fitToSendLimit(text: string, limit = MAX_SEND_BYTES): { text: string; keptBytes: number; leftOutBytes: number } {
   const bytes = Buffer.from(text, 'utf8')
@@ -183,22 +186,49 @@ export async function compressText(text: string, extension: string, signal?: Abo
     ? `\nOnly the first ${fitted.keptBytes} of ${fitted.keptBytes + fitted.leftOutBytes} bytes were sent; the last ${fitted.leftOutBytes} bytes were left out, because at most ${MAX_SEND_BYTES} bytes are compressed at once.`
     : ''
   // Fenced on both branches. Without the decoder there is no compressed payload to wrap, but the text still lands in a chat message between two sentences the composer wrote -- unfenced it runs into both, and the model is left to guess where the quoted material starts and stops. The redaction notice is owed on this branch too: the user is told what was removed on the strength of it happening, not of the compressor having been available to do it.
-  if (!await ensureDecoderSetup(signal)) {
+  const decoder = await ensureDecoderSetup(signal)
+  throwIfCancelled(signal)
+  if (!decoder) {
+    // The masking of secrets by value and by file name happens only inside the tool, so the text sent here is the text the tool stored, never the scrubbed text before masking; with no tool, nothing goes out.
+    let masked: string
+    try {
+      const reply = await packWithTool(fitted.text, extension, signal, sourceName)
+      const id = packedId(reply)
+      if (!id) throw new Error('its reply named no stored text.')
+      masked = await runTokenGoatCancellable(['retrieve', id], undefined, signal)
+    } catch (error) {
+      throwIfCancelled(signal)
+      throw new Error(`token-goat could not mask the text, so nothing was sent: ${error instanceof Error ? error.message : String(error)} Install or update it with \`npm install -g token-goat\`, then try again.`, { cause: error })
+    }
     throwIfCancelled(signal)
     reportRedactions(redactions)
-    return fencePayload(fitted.text) + notice
+    return fencePayload(masked) + notice
   }
-  const payload = await withTemporaryText(
-    fitted.text,
-    extension,
-    (file) => runTokenGoatCancellable(['compress-text', '--file', file], undefined, signal),
-    signal,
-    sourceName,
-  )
+  const payload = await packWithTool(fitted.text, extension, signal, sourceName)
   throwIfCancelled(signal)
   showStats(payload)
   reportRedactions(redactions)
+  // Packing that would not pay prints only its header lines, which would cost the model a turn on `retrieve_text`; a short text goes into the message as the tool stored it (masked), and any failure keeps the id form.
+  const id = /^payload:/m.test(payload) || Buffer.byteLength(fitted.text) > MAX_INLINE_TEXT_BYTES ? undefined : packedId(payload)
+  if (id) {
+    try {
+      const stored = await runTokenGoatCancellable(['retrieve', id], undefined, signal)
+      throwIfCancelled(signal)
+      if (stored.length > 0) return fencePayload(stored) + notice
+    } catch {
+      throwIfCancelled(signal)
+    }
+  }
   return fencePayload(payload) + notice
+}
+
+function packWithTool(text: string, extension: string, signal?: AbortSignal, sourceName?: string): Promise<string> {
+  return withTemporaryText(text, extension, (file) => runTokenGoatCancellable(['compress-text', '--file', file], undefined, signal), signal, sourceName)
+}
+
+/** The id a `compress-text` reply names, in the form `retrieve` takes. */
+function packedId(reply: string): string | undefined {
+  return /^id: ([A-Za-z0-9_-]+)\r?$/m.exec(reply)?.[1]
 }
 
 /** Tell the user what scrubPii took out: once with the explanation, and after that in the status bar. */
