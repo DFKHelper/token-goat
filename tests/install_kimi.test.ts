@@ -51,6 +51,7 @@ function readConfig(): KimiConfigShape {
 const KIMI_EVENT_ARG: Record<string, string> = {
   PreToolUse: 'pre_tool_use',
   PostToolUse: 'post_tool_use',
+  PostToolUseFailure: 'post_tool_use_failure',
   PreCompact: 'pre_compact',
   UserPromptSubmit: 'user_prompt_submit',
   SubagentStop: 'subagent_stop',
@@ -107,7 +108,7 @@ describe('installKimi', () => {
     const config = readConfig()
     const hooks = config.hooks ?? []
     expect(hooks).toHaveLength(KIMI_HOOK_EVENTS.length)
-    expect(KIMI_HOOK_EVENTS).toEqual(['PreToolUse', 'PostToolUse', 'PreCompact', 'UserPromptSubmit', 'SubagentStop', 'SessionStart'])
+    expect(KIMI_HOOK_EVENTS).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'UserPromptSubmit', 'SubagentStop', 'SessionStart'])
 
     for (const event of KIMI_HOOK_EVENTS) {
       const entry = hooks.find((h) => h.event === event)

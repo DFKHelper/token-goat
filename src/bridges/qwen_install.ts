@@ -88,7 +88,7 @@ function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'instal
 
 const QWEN_LEGACY_COMMAND_MARKER = 'token-goat hook'
 const QWEN_LEGACY_MARKER_PATTERN = anchoredMarkerPattern(QWEN_LEGACY_COMMAND_MARKER)
-const QWEN_EVENTS_PATTERN = '(?:pre_tool_use|post_tool_use|pre_compact|user_prompt_submit|subagent_stop)'
+const QWEN_EVENTS_PATTERN = '(?:pre_tool_use|post_tool_use_failure|post_tool_use|pre_compact|user_prompt_submit|subagent_stop)'
 const QWEN_COMMAND_PATTERN = new RegExp(`^"([^"]+)"\\s+"([^"]+)"\\s+hook\\s+${QWEN_EVENTS_PATTERN}(?:\\s+--harness\\s+qwen)?$`)
 /** The Windows form {@link qwenHookCommand} writes, run with `shell: 'powershell'`: a PowerShell call plus the exit suffix. */
 const QWEN_POWERSHELL_COMMAND_PATTERN = new RegExp(

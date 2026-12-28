@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { transformSync } from 'esbuild'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { OPENCLAW_PLUGIN_SCRIPT } from '../../src/bridges/openclaw.js'
 import { PI_EXTENSION_SCRIPT } from '../../src/bridges/pi.js'
 import { expandShortPath } from '../../src/paths.js'
+import { relayInProcess } from '../../src/relay.js'
 
 type Call = { event: string; payload: Record<string, unknown> }
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown> | unknown
@@ -21,22 +22,24 @@ afterEach(() => {
   }
 })
 
-function fixture(): { dir: string; calls: Call[] } {
+// With real set, the fake hook library passes each call on to the shipped relay (src/relay.ts) and hands back its answer; the recording stays.
+function fixture(real = false): { dir: string; calls: Call[] } {
   const dir = expandShortPath(mkdtempSync(join(tmpdir(), 'tg-failed-')).replace(/\\/g, '/'))
   tempDirs.push(dir)
   const key = `__failedCalls_${Math.random().toString(36).slice(2)}`
   const calls: Call[] = []
-  ;(globalThis as Record<string, unknown>)[key] = { calls }
+  ;(globalThis as Record<string, unknown>)[key] = { calls, relay: relayInProcess }
   mkdirSync(join(dir, 'bin'))
   const entryPath = join(dir, 'bin', 'token-goat.mjs')
   writeFileSync(entryPath, '', 'utf8')
-  writeFileSync(join(dir, 'bin', 'token-goat-hook.mjs'), `export async function relayInProcess(event, payload) { globalThis[${JSON.stringify(key)}].calls.push({ event, payload }); return '' }\n`, 'utf8')
+  const answer = real ? `return s.relay(event, payload, ...rest)` : `return ''`
+  writeFileSync(join(dir, 'bin', 'token-goat-hook.mjs'), `export async function relayInProcess(event, payload, ...rest) { const s = globalThis[${JSON.stringify(key)}]; s.calls.push({ event, payload }); ${answer} }\n`, 'utf8')
   writeFileSync(join(dir, 'token-goat-entry.json'), JSON.stringify({ entryPath }), 'utf8')
   return { dir, calls }
 }
 
-async function loadPi(): Promise<{ handlers: Record<string, Handler>; calls: Call[] }> {
-  const { dir, calls } = fixture()
+async function loadPi(real = false): Promise<{ handlers: Record<string, Handler>; calls: Call[] }> {
+  const { dir, calls } = fixture(real)
   const extPath = join(dir, 'extension.mjs')
   writeFileSync(extPath, transformSync(PI_EXTENSION_SCRIPT, { loader: 'ts', format: 'esm' }).code, 'utf8')
   const handlers: Record<string, Handler> = {}
@@ -45,8 +48,8 @@ async function loadPi(): Promise<{ handlers: Record<string, Handler>; calls: Cal
   return { handlers, calls }
 }
 
-async function loadOpenclaw(): Promise<{ handlers: Record<string, Handler>; calls: Call[] }> {
-  const { dir, calls } = fixture()
+async function loadOpenclaw(real = false): Promise<{ handlers: Record<string, Handler>; calls: Call[] }> {
+  const { dir, calls } = fixture(real)
   const stubbed = OPENCLAW_PLUGIN_SCRIPT.replace('import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";', 'function definePluginEntry(cfg) { return cfg }')
   const pluginPath = join(dir, 'plugin.mjs')
   writeFileSync(pluginPath, transformSync(stubbed, { loader: 'ts', format: 'esm' }).code, 'utf8')
@@ -100,6 +103,77 @@ describe('openclaw failed calls and web search', () => {
     await handlers['before_tool_call']!({ toolName: 'web_search', params: { query: 'goat' } }, { sessionId: 's1', cwd })
     expect(last(calls).event).toBe('pre_tool_use')
     expect(last(calls).payload['tool_name']).toBe('WebSearch')
+  })
+})
+
+// Two calls in a row through the shipped hook handlers and one scratch data folder (tests/setup/isolate-home.ts). Fixture provenance: HAND-DERIVED; the deny itself is the one tests/curl_redownload_deny_quotes_path.test.ts reads.
+const DOWNLOAD = 'curl -fsS -o out.json https://example.invalid/data.json'
+let project: string
+beforeEach(() => {
+  project = expandShortPath(mkdtempSync(join(tmpdir(), 'tg-failed-proj-')).replace(/\\/g, '/'))
+  tempDirs.push(project)
+  writeFileSync(join(project, 'out.json'), JSON.stringify({ rows: Array.from({ length: 400 }, (_, i) => ({ id: i, name: `row ${i}` })) }))
+  writeFileSync(join(project, 'big.txt'), Array.from({ length: 120 }, (_, i) => `line ${i} of a file long enough to be worth a second read`).join('\n'))
+})
+const uniq = (): string => `s-${process.pid}-${Math.random().toString(36).slice(2)}`
+const blocked = (r: unknown): boolean => Boolean(r && typeof r === 'object' && (r as Record<string, unknown>)['block'] === true)
+const piFile = (sid: string): string => `/home/u/.pi/agent/sessions/--p--/2026-12-28T10-00-00-000Z_${sid}.jsonl`
+
+describe('pi through the real hooks', () => {
+  async function piSession(): Promise<{ call: (n: string, e: unknown) => Promise<unknown> }> {
+    const { handlers } = await loadPi(true)
+    const file = piFile(uniq())
+    const ctx = { cwd: project, sessionManager: { getSessionFile: () => file } }
+    await handlers['session_start']!({}, ctx)
+    return { call: async (n, e) => handlers[n]!(e, ctx) }
+  }
+  const bash = { toolName: 'bash', input: { command: DOWNLOAD } }
+  it('a failed download is not booked, so the same download goes through', async () => {
+    const { call } = await piSession()
+    expect(blocked(await call('tool_call', bash))).toBe(false)
+    await call('tool_result', { ...bash, isError: true, content: [{ type: 'text', text: 'curl: (22) The requested URL returned error: 404\n\nCommand exited with code 22' }] })
+    expect(blocked(await call('tool_call', bash))).toBe(false)
+  })
+  it('a failed read is not booked, so the same read goes through; a good read is, and is answered', async () => {
+    const failed = await piSession()
+    const read = { toolName: 'read', input: { path: join(project, 'big.txt') } }
+    await failed.call('tool_call', read)
+    await failed.call('tool_result', { ...read, isError: true, content: [{ type: 'text', text: 'EIO' }] })
+    expect(blocked(await failed.call('tool_call', read))).toBe(false)
+    const good = await piSession()
+    await good.call('tool_call', read)
+    await good.call('tool_result', { ...read, isError: false, content: [{ type: 'text', text: 'line 0' }] })
+    expect(blocked(await good.call('tool_call', read))).toBe(true)
+  })
+})
+
+describe('openclaw through the real hooks', () => {
+  async function ocSession(): Promise<{ call: (n: string, e: unknown) => Promise<unknown> }> {
+    const { handlers } = await loadOpenclaw(true)
+    const ctx = { sessionId: uniq(), cwd: project, workspaceDir: project }
+    return { call: async (n, e) => handlers[n]!(e, ctx) }
+  }
+  const exec = { toolName: 'exec', params: { command: DOWNLOAD } }
+  it('a failed download is not booked, so the same download goes through', async () => {
+    const { call } = await ocSession()
+    expect(blocked(await call('before_tool_call', exec))).toBe(false)
+    await call('after_tool_call', { ...exec, result: { details: { exitCode: 22 } } })
+    expect(blocked(await call('before_tool_call', exec))).toBe(false)
+  })
+  it('a failed read is not booked, so the same read goes through', async () => {
+    const { call } = await ocSession()
+    const read = { toolName: 'read', params: { path: join(project, 'big.txt') } }
+    await call('before_tool_call', read)
+    await call('after_tool_call', { ...read, error: 'EIO' })
+    expect(blocked(await call('before_tool_call', read))).toBe(false)
+  })
+  it('the same web search twice in one session is answered the second time', async () => {
+    const { call } = await ocSession()
+    const search = { toolName: 'web_search', params: { query: 'token goat repeat search' } }
+    expect(blocked(await call('before_tool_call', search))).toBe(false)
+    await call('after_tool_call', { ...search, result: { content: [{ type: 'text', text: 'results' }] } })
+    const second = await call('before_tool_call', search)
+    expect(second, 'the repeat gets an answer from the hook').toBeTruthy()
   })
 })
 
