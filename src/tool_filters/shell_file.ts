@@ -1477,6 +1477,37 @@ const _PS_DEV_SUBSTRINGS = [
   'pnpm', 'yarn', 'bun', 'deno', 'git', 'ssh',
 ]
 
+const _PS_COLUMN_NAMES = new Set([
+  'PID', 'PPID', 'PGID', 'WINPID', 'USER', 'UID', 'COMMAND', 'CMD', 'TTY', 'STAT', 'STIME', 'START', 'TIME', 'TIME+',
+  '%CPU', '%MEM', 'VSZ', 'RSS', 'VIRT', 'SHR', 'PRI', 'ADDR', 'WCHAN', 'ARGS',
+])
+
+/** Index of the column-header line, or -1: only the first line after top's summary block counts, and only when it reads as a header. */
+function _psHeaderIndex(lines: string[]): number {
+  for (let i = 0; i < lines.length; i++) {
+    const stripped = (lines[i] ?? '').trim()
+    if (!stripped) continue
+    const lower = stripped.toLowerCase()
+    if (_PS_TOP_PREFIXES.some(pfx => lower.startsWith(pfx))) continue
+    return _psLooksLikeHeader(stripped) ? i : -1
+  }
+  return -1
+}
+
+function _psLooksLikeHeader(stripped: string): boolean {
+  if (stripped.toUpperCase().startsWith('IMAGE NAME')) return true
+  const tokens = stripped.split(/\s+/)
+  const known = new Set(tokens.map(t => t.toUpperCase()).filter(t => _PS_COLUMN_NAMES.has(t)))
+  if (known.size < 2) return false
+  const pidCol = tokens.findIndex(t => t.toUpperCase() === 'PID')
+  return pidCol === -1 || !/^\d+$/.test(tokens[pidCol] ?? '')
+}
+
+function _psHasUserColumn(headerUpper: string, headerTokens: string[]): boolean {
+  if (headerUpper.includes('USER NAME')) return true
+  return headerTokens.some(t => ['USER', 'UID', 'USERNAME', 'LOGNAME'].includes(t.toUpperCase()))
+}
+
 function _psKeepLine(
   line: string,
   opts: {
@@ -1539,23 +1570,14 @@ export class PsFilter extends ToolFilter {
     const lines = stdout.split(/\r?\n/)
     if (lines.length <= _PS_MIN_LINES) return stdout
 
-    let colHeaderIdx = -1
-    for (let i = 0; i < lines.length; i++) {
-      const stripped = (lines[i] ?? '').trim()
-      if (!stripped) continue
-      const lower = stripped.toLowerCase()
-      if (_PS_TOP_PREFIXES.some(pfx => lower.startsWith(pfx))) continue
-      const upper = stripped.toUpperCase()
-      if ([..._PS_HEADER_KEYWORDS.values()].some(kw => upper.includes(kw))) {
-        colHeaderIdx = i
-        break
-      }
-    }
+    const colHeaderIdx = _psHeaderIndex(lines)
     if (colHeaderIdx === -1) return stdout
 
     const headerUpper = (lines[colHeaderIdx] ?? '').toUpperCase()
     const isTasklist = headerUpper.includes('IMAGE NAME')
     const headerTokens = (lines[colHeaderIdx] ?? '').split(/\s+/).filter(Boolean)
+    // A system process is only known by its owner: with no user column no row can be called one.
+    if (!_psHasUserColumn(headerUpper, headerTokens)) return stdout
     const cpuCol = headerTokens.findIndex(t => t.toUpperCase() === '%CPU')
     const memCol = headerTokens.findIndex(t => t.toUpperCase() === '%MEM')
     const cmdStart = (() => {
