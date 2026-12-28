@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A C/C++ declaration inside a function or lambda body, such as `std::lock_guard<std::mutex> lock(mutex_);`, is no longer stored as a function; prototypes at file level, in a namespace, in an `extern "C"` block and inside conditional lines are still stored, and so are prototypes inside a block the C reader takes for a definition without a parameter list (a C header's `namespace x {`). A prototype written inside a class body is still not stored, as before.
+
 - A `.h` file is now sent to the C++ reader only when C++ words (`class`, `namespace`, `template<`, `::`, `public:`) appear in its code, not in a comment or a string, and when the C++ reader leaves errors in a header the C reader is tried too and the tree with fewer errors is kept (C++ on a tie), so a C header that says "class" in a comment keeps all its functions; a header with a real class is still read as C++.
 
 - The search guard now lets three harmless lines pass: `command -v find /` (and `-V`, `-p`), which only looks a name up and runs nothing; `rg foo` whose input is piped or redirected (`cd ~ && ls | rg foo`, `rg foo < list.txt`), which searches that input and not the folder; and a short slash option such as `/s` after a PowerShell call operator (`& $tool /s`). A redirect glued to a quoted target (`rg foo >"out.txt"`) is now read as a redirect, so `cd ~ && rg foo >"out.txt"` is refused as the pattern-only search it is. Still refused: `command find /`, `rg foo` run from the home folder with no pipe or redirect, `rg --files` behind a pipe, and `rg` with a root or home path, which a pipe does not change.

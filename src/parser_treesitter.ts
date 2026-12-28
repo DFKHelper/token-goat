@@ -1104,8 +1104,24 @@ function cMethodParent(node: TsNode): string {
   return ''
 }
 
+// True for the body of a lambda or of a function_definition whose declarator holds a function_declarator. A C header's `namespace guarded {` read by the C grammar is a definition with a bare-identifier declarator: its "body" holds the file's real prototypes, which must stay.
+function isFunctionBody(body: TsNode): boolean {
+  const owner = body.parent
+  if (owner === null) return false
+  if (owner.type === 'lambda_expression') return true
+  if (owner.type !== 'function_definition') return false
+  let cur: TsNode | null = owner.childForFieldName('declarator')
+  for (let i = 0; cur !== null && i < 16; i++) {
+    if (cur.type === 'function_declarator') return true
+    cur = innerDeclarator(cur)
+  }
+  return false
+}
+
 /** Resolve a bodiless C/C++ `declaration` node to a function name IFF its declarator chain is shaped like a genuine function prototype, not a plain variable or a function-pointer variable. Descends through any wrapping `pointer_declarator`/`reference_declarator` (covers a pointer/reference *return type*, e.g. `int *foo(int x);`) to the first `function_declarator`. That node's own `declarator` field is the discriminator: a real prototype's is a bare identifier (the function's name); a function-pointer *variable*'s is a `parenthesized_declarator` wrapping the pointer (`int (*fp)(int);` -- the parens group "pointer to function", not a call). Anything else (no `function_declarator` reached at all, e.g. `int x;`) isn't a function and returns null so the declaration is skipped, same as an anonymous struct/enum/union tag. */
 function cFunctionPrototypeName(node: TsNode): string | null {
+  // A declaration inside a function or lambda body is a local variable (`std::lock_guard<std::mutex> lock(m);` parses like a prototype), never a function.
+  for (let up: TsNode | null = node.parent; up !== null; up = up.parent) if (up.type === 'compound_statement' && isFunctionBody(up)) return null
   let cur: TsNode | null = node.childForFieldName('declarator')
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
