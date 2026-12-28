@@ -16,6 +16,7 @@ import {
   parseCoverageReport,
   filterCoverageGapsByFile,
   formatCoverageGaps,
+  coverageReportNamesNoFile,
   type CoverageGapsReport,
 } from '../src/coverage_query.js'
 import { runCoverageReportGaps } from '../src/read_inspect.js'
@@ -521,6 +522,45 @@ describe('filterCoverageGapsByFile', () => {
   })
 })
 
+describe('w316: LCOV 2.2 function records and branch text', () => {
+  // FORMAT-DERIVED: record shapes from the geninfo(1) manual of LCOV 2.x: FNL:<index>,<start line>[,<end line>] and FNA:<index>,<execution count>,<function name> (a name may hold commas), BRDA:<line>,<block>,<branch>,<taken> with a branch that can hold commas. https://github.com/linux-test-project/lcov (man/geninfo.1).
+  const LCOV22 = [
+    'TN:',
+    'SF:src/a.cc',
+    'FNL:0,10,12',
+    'FNA:0,0,never_ran',
+    'FNL:1,20,25',
+    'FNA:1,3,std::pair<int,int> ran',
+    'DA:10,0',
+    'DA:20,3',
+    'BRDA:21,0,cmp(a,b),2',
+    'BRDA:22,0,other,-',
+    'end_of_record',
+    '',
+  ].join('\n')
+
+  it('joins FNA hits to FNL records by index', () => {
+    const f = parseLcov(LCOV22).files[0]
+    expect(f?.functionsTotal).toBe(2)
+    expect(f?.functionsHit).toBe(1)
+    expect(f?.uncoveredFunctions).toEqual([{ name: 'never_ran', line: 10 }])
+  })
+
+  it('counts a branch that ran as run when its text holds a comma', () => {
+    const f = parseLcov(LCOV22).files[0]
+    expect(f?.branchesTotal).toBe(2)
+    expect(f?.uncoveredBranches).toEqual([{ line: 22 }])
+  })
+
+  it('formats a report that names no file as such, not as 100% coverage', () => {
+    const report = parseLcov('TN:\n')
+    expect(coverageReportNamesNoFile(report)).toBe(true)
+    expect(formatCoverageGaps(report)).toContain('names no file')
+    expect(formatCoverageGaps(report)).not.toContain('100%')
+    expect(coverageReportNamesNoFile(parseLcov('SF:x.ts\nDA:1,1\nend_of_record\n'))).toBe(false)
+  })
+})
+
 describe('formatCoverageGaps', () => {
   it('prints a single clear message when the report has zero gaps', () => {
     const empty: CoverageGapsReport = { format: 'lcov', files: [] }
@@ -627,6 +667,18 @@ describe('runCoverageReportGaps (CLI handler)', () => {
     const { stderr } = capture(() => { code = runCoverageReportGaps({ file: f }) })
     expect(code).toBe(1)
     expect(stderr).toContain('Failed to parse coverage report')
+  })
+
+  it('exits 1 and says so when the report names no file, in text and in --json', () => {
+    const f = path.join(tempDir, 'nofile.info')
+    fs.writeFileSync(f, 'TN:\n')
+    for (const json of [false, true]) {
+      let code = -1
+      const { stdout, stderr } = capture(() => { code = runCoverageReportGaps({ file: f, json }) })
+      expect(code).toBe(1)
+      expect(stderr).toContain('names no file')
+      expect(stdout).not.toContain('100%')
+    }
   })
 
   it('prints the "no gaps" message (human mode) when the report has zero gaps overall', () => {

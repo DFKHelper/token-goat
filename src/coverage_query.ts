@@ -162,6 +162,10 @@ interface LcovFileAccumulator {
   fnRecords: Map<string, { name: string; line: number }>
   /** Total `FNDA:` hits per function name. LCOV v1 keys hits by name only, so when a name is shared it cannot say which of them ran; summing treats the name as covered if any run of it was, which is the reading that does not invent a gap the report does not support. */
   fnHits: Map<string, number>
+  /** LCOV 2.x `FNL:<index>,<start>[,<end>]` start lines by function index, joined to `fnaRecords` in buildLcovFileGaps because the two record kinds need not arrive in order. */
+  fnlLines: Map<number, number>
+  /** LCOV 2.x `FNA:<index>,<hits>,<name>` records by function index; hits are added up when a shard repeats an index. */
+  fnaRecords: Map<number, { name: string; hits: number }>
   /** Keyed `line,block,branch`, so a branch repeated by another shard's report is one entry whose hits are added up. */
   brda: Map<string, { line: number; hits: number | null }>
 }
@@ -174,10 +178,19 @@ function buildLcovFileGaps(acc: LcovFileAccumulator): FileCoverageGaps {
     .sort((a, b) => a - b)
   const linesHit = linesTotal - uncoveredLineNums.length
 
-  const functionsTotal = acc.fnRecords.size
+  // Copies, so building twice from one accumulator cannot double the FNA hits.
+  const fnRecords = new Map(acc.fnRecords)
+  const fnHits = new Map(acc.fnHits)
+  for (const [index, { name, hits }] of acc.fnaRecords) {
+    const line = acc.fnlLines.get(index)
+    if (line === undefined) continue
+    fnRecords.set(`${name}\n${line}`, { name, line })
+    fnHits.set(name, (fnHits.get(name) ?? 0) + hits)
+  }
+  const functionsTotal = fnRecords.size
   const uncoveredFunctions: FunctionGap[] = []
-  for (const { name, line } of acc.fnRecords.values()) {
-    if ((acc.fnHits.get(name) ?? 0) === 0) uncoveredFunctions.push({ name, line })
+  for (const { name, line } of fnRecords.values()) {
+    if ((fnHits.get(name) ?? 0) === 0) uncoveredFunctions.push({ name, line })
   }
   uncoveredFunctions.sort((a, b) => a.line - b.line)
   const functionsHit = functionsTotal - uncoveredFunctions.length
@@ -220,7 +233,7 @@ export function parseLcov(text: string): CoverageGapsReport {
     if (line.startsWith('SF:')) {
       closeCurrent()
       const filePath = line.slice(3).trim()
-      cur = accumulators.get(filePath) ?? { filePath, daLines: new Map(), fnRecords: new Map(), fnHits: new Map(), brda: new Map() }
+      cur = accumulators.get(filePath) ?? { filePath, daLines: new Map(), fnRecords: new Map(), fnHits: new Map(), fnlLines: new Map(), fnaRecords: new Map(), brda: new Map() }
       accumulators.set(filePath, cur)
       continue
     }
@@ -255,6 +268,30 @@ ${lineNo}`, { name, line: lineNo })
       continue
     }
 
+    if (line.startsWith('FNL:')) {
+      const [rawIndex, rawStart] = line.slice(4).split(',')
+      const index = Number.parseInt(rawIndex ?? '', 10)
+      const start = Number.parseInt(rawStart ?? '', 10)
+      if (Number.isFinite(index) && Number.isFinite(start)) cur.fnlLines.set(index, start)
+      continue
+    }
+
+    if (line.startsWith('FNA:')) {
+      // The name is everything after the second comma: a C++ or Rust name can hold commas.
+      const first = line.indexOf(',')
+      const second = first === -1 ? -1 : line.indexOf(',', first + 1)
+      if (second !== -1) {
+        const index = Number.parseInt(line.slice(4, first), 10)
+        const hits = Number.parseInt(line.slice(first + 1, second), 10)
+        const name = line.slice(second + 1)
+        if (Number.isFinite(index) && Number.isFinite(hits)) {
+          const seen = cur.fnaRecords.get(index)
+          cur.fnaRecords.set(index, { name, hits: (seen?.hits ?? 0) + hits })
+        }
+      }
+      continue
+    }
+
     if (line.startsWith('FNDA:')) {
       const rest = line.slice(5)
       const comma = rest.indexOf(',')
@@ -270,11 +307,12 @@ ${lineNo}`, { name, line: lineNo })
     if (line.startsWith('BRDA:')) {
       const parts = line.slice(5).split(',')
       const lineNo = Number.parseInt(parts[0] ?? '', 10)
-      const rawHits = parts[3]
+      // The taken count is the last field: the branch text between the block and it may itself hold commas.
+      const rawHits = parts.length >= 4 ? parts[parts.length - 1] : undefined
       if (Number.isFinite(lineNo)) {
         const hits = rawHits === '-' ? null : Number.parseInt(rawHits ?? '', 10)
         const counted = hits !== null && Number.isFinite(hits) ? hits : null
-        const key = `${lineNo},${parts[1] ?? ''},${parts[2] ?? ''}`
+        const key = `${lineNo},${parts[1] ?? ''},${parts.slice(2, -1).join(',')}`
         const seen = cur.brda.get(key)
         const merged = seen === undefined || seen.hits === null ? counted : counted === null ? seen.hits : seen.hits + counted
         cur.brda.set(key, { line: lineNo, hits: merged })
@@ -456,6 +494,11 @@ export function coverageReportHoldsFile(report: CoverageGapsReport, filePathQuer
   return paths.some((p) => pathMatchesQuery(p, filePathQuery))
 }
 
+/** True when a parsed report names no file at all, so an empty result means nothing was measured rather than that everything is covered. A report built by hand, not parsed, is never judged so. */
+export function coverageReportNamesNoFile(report: CoverageGapsReport): boolean {
+  return REPORTED_PATHS.get(report)?.length === 0
+}
+
 function pathMatchesQuery(reportPath: string, filePathQuery: string): boolean {
   // normalizePath only lowercases the drive letter, not the rest of the path, so a case-insensitive filesystem (Windows/macOS) match like `C:/Repo/src/Foo.ts` vs `c:/repo/src/foo.ts` needs an explicit fold on top -- reuse util.ts's foldPath, the codebase's established platform-gated case-fold helper (see read_commands.ts's identical foldPath(file)/foldPath(s.filePath) pattern), rather than mutating normalizePath itself, which would change behavior for every other caller.
   const query = foldPath(normalizePath(filePathQuery))
@@ -495,6 +538,7 @@ function formatFileGaps(f: FileCoverageGaps): string {
 
 /** Renders a report as one block per file (worst offenders first, per rankAndFilter), or a single clear "no gaps" message when every file is fully covered (or the filtered result is empty). */
 export function formatCoverageGaps(report: CoverageGapsReport): string {
+  if (coverageReportNamesNoFile(report)) return 'The coverage report names no file, so nothing was measured.'
   if (report.files.length === 0) return 'No coverage gaps found -- 100% coverage.'
   return report.files.map(formatFileGaps).join('\n\n')
 }
