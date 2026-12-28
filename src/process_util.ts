@@ -101,11 +101,13 @@ export function installNodePath(): string {
 }
 
 /** The running token-goat entry (`process.argv[1]`) as an install writes it into a config, shim or sidecar; undefined when there is none. */
-export function installEntryPath(entry: string | undefined = process.argv[1], follow: (p: string) => string = resolveSymlinkChain): string | undefined {
+export function installEntryPath(entry: string | undefined = process.argv[1], follow: (p: string) => string = resolveSymlinkChain, exists: (p: string) => boolean = existsSync): string | undefined {
   if (!entry) return undefined
   let bundle = entry
   // A link that cannot be followed (a loop, no permission) is the path as it was: the lookups then fail as they did before, and nothing throws on an install or hook path.
   try { bundle = follow(entry) } catch { /* the entry as written */ }
+  // A followed path that does not exist is worse than the entry as written, which at least ran before.
+  if (bundle !== entry && !exists(bundle)) bundle = entry
   return plainWindowsPath(bundle)
 }
 
@@ -122,7 +124,10 @@ export function resolveSymlinkChain(p: string): string {
       throw err
     }
     if (!st.isSymbolicLink() || (uid !== undefined && st.uid !== uid && st.uid !== 0)) return current
-    current = path.resolve(path.dirname(current), readlinkSync(current))
+    // A relative target is resolved by the system against the real folder holding the link, which differs from its spelling when that folder is itself a link.
+    let holder = path.dirname(current)
+    try { holder = realpathSync(holder) } catch { /* the folder as spelled */ }
+    current = path.resolve(holder, readlinkSync(current))
   }
   throw Object.assign(new Error(`ELOOP: too many levels of symbolic links, resolving ${p}`), { code: 'ELOOP' })
 }

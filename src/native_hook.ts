@@ -40,7 +40,7 @@ function packagedNativePath(entryPath: string): string | undefined {
 }
 
 /** The binary shipped beside `entryPath` (dist/token-goat.mjs) for this platform, or undefined when this platform is not a native target or the package carries no binary for it. */
-export function packagedNativeBinary(entryPath: string | undefined = installEntryPath()):string | undefined {
+export function packagedNativeBinary(entryPath: string | undefined = installEntryPath()): string | undefined {
   if (entryPath === undefined || entryPath === '') return undefined
   const bin = packagedNativePath(entryPath)
   return bin !== undefined && fs.existsSync(bin) ? bin : undefined
@@ -321,7 +321,7 @@ registerReset(() => {
 })
 
 /** The binary an install run from `entryPath` wires in front of each hook's Node command, or undefined when it must write the Node command alone: native hooks switched off (hooks.native, TOKEN_GOAT_NATIVE_HOOKS), no binary for this platform beside the bundle, the Windows copy could not be brought up to date, or the binary failed its self-test. With `sync: false` (what `doctor` asks) nothing is written: a Windows copy that is missing or differs from the packaged binary answers undefined, so an entry naming it reads as one `install` has to rewrite. Decided once per process, flag and entry. */
-export function nativeHookBinary(entryPath: string | undefined = installEntryPath(),opts: { sync?: boolean } = {}): string | undefined {
+export function nativeHookBinary(entryPath: string | undefined = installEntryPath(), opts: { sync?: boolean } = {}): string | undefined {
   if (entryPath === undefined || entryPath === '' || !nativeHooksEnabled()) return undefined
   const sync = opts.sync !== false
   const key = `${String(sync)}\0${entryPath}`

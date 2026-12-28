@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SHIM_REQUIRES, SHIM_TRY_IN_PROCESS, SHIM_TRY_SERVER } from '../src/bridges/shim_common.js'
 import { nativeHookBinary, packagedNativeBinary } from '../src/native_hook.js'
-import { installEntryPath, resolveSymlinkChain as chainFromProcessUtil } from '../src/process_util.js'
+import { installEntryPath, resolveSymlinkChain, resolveSymlinkChain as chainFromProcessUtil } from '../src/process_util.js'
 import { isResidentOfInstall } from '../src/resident_process.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { hookCommandFor, hookExecPartsFor, hookPowershellCommand, resolveSymlinkChain as chainFromUtil } from '../src/util.js'
+import { atomicWriteText, hookCommandFor,hookExecPartsFor, hookPowershellCommand, resolveSymlinkChain as chainFromUtil } from '../src/util.js'
 
 const TARGET = `${process.platform}-${process.arch}`
 const NATIVE_TARGET = ['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'].includes(TARGET)
@@ -57,7 +57,7 @@ function withLink(ctx: { skip: (note?: string) => never }): void {
 describe('installEntryPath follows the link npm leaves in its bin folder', () => {
   it('hands the link to the path resolution and returns what it answers', () => {
     const seen: string[] = []
-    const got = installEntryPath('/prefix/bin/token-goat', (p) => { seen.push(p); return '/prefix/lib/node_modules/token-goat/dist/token-goat.mjs' })
+    const got = installEntryPath('/prefix/bin/token-goat', (p) => { seen.push(p); return '/prefix/lib/node_modules/token-goat/dist/token-goat.mjs' }, () => true)
     expect(seen).toEqual(['/prefix/bin/token-goat'])
     expect(got).toBe('/prefix/lib/node_modules/token-goat/dist/token-goat.mjs')
   })
@@ -168,5 +168,58 @@ describe('the shims follow the link when the file beside it is missing', () => {
     withLink(ctx)
     fs.rmSync(path.join(path.dirname(target), 'token-goat-hook-client.cjs'))
     expect(runShim(link).reply).toBeNull()
+  })
+})
+
+// Provenance: HAND-DERIVED. The layout is npm's global prefix reached through a linked folder (`mybin -> opt/node/bin`); the expected paths are computed from the fixture, not from the code under test.
+describe('a relative link inside a linked folder resolves against the real folder', () => {
+  let nodeDir: string
+  let mybin: string
+  let linkedSkip: string | undefined
+
+  beforeEach(() => {
+    nodeDir = path.join(root, 'opt', 'node')
+    const dist = path.join(nodeDir, 'lib', 'node_modules', 'token-goat', 'dist')
+    fs.mkdirSync(dist, { recursive: true })
+    fs.mkdirSync(path.join(nodeDir, 'bin'))
+    fs.mkdirSync(path.join(nodeDir, 'data'))
+    fs.writeFileSync(path.join(dist, 'token-goat.mjs'), '')
+    mybin = path.join(root, 'mybin')
+    linkedSkip = undefined
+    try {
+      fs.symlinkSync(path.join('..', 'lib', 'node_modules', 'token-goat', 'dist', 'token-goat.mjs'), path.join(nodeDir, 'bin', 'token-goat'), 'file')
+      fs.symlinkSync(path.join('..', 'data', 'missing.json'), path.join(nodeDir, 'bin', 'dangle'), 'file')
+      fs.symlinkSync(path.join('..', 'data', 'cfg.json'), path.join(nodeDir, 'bin', 'cfg'), 'file')
+      fs.symlinkSync(path.join(nodeDir, 'bin'), mybin, 'junction')
+    } catch (err) {
+      linkedSkip = `this machine refused a link (${(err as NodeJS.ErrnoException).code ?? 'unknown'}); the row needs them`
+    }
+  })
+
+  it('gives the real bundle for an entry reached through the linked folder', (ctx) => {
+    if (linkedSkip !== undefined) ctx.skip(linkedSkip)
+    const bundle = fs.realpathSync(path.join(nodeDir, 'lib', 'node_modules', 'token-goat', 'dist', 'token-goat.mjs'))
+    expect(fs.realpathSync(path.join(mybin, 'token-goat'))).toBe(bundle)
+    expect(installEntryPath(path.join(mybin, 'token-goat'))).toBe(bundle)
+  })
+
+  it('writes through such a link into the real target and leaves the link in place', (ctx) => {
+    if (linkedSkip !== undefined) ctx.skip(linkedSkip)
+    atomicWriteText(path.join(mybin, 'cfg'), 'hello')
+    expect(fs.readFileSync(path.join(nodeDir, 'data', 'cfg.json'), 'utf8')).toBe('hello')
+    expect(fs.lstatSync(path.join(nodeDir, 'bin', 'cfg')).isSymbolicLink()).toBe(true)
+    expect(fs.existsSync(path.join(root, 'data', 'cfg.json'))).toBe(false)
+  })
+
+  it('still gives a dangling link its missing target, and installEntryPath keeps the entry as written', (ctx) => {
+    if (linkedSkip !== undefined) ctx.skip(linkedSkip)
+    const missing = path.join(fs.realpathSync(nodeDir), 'data', 'missing.json')
+    expect(resolveSymlinkChain(path.join(mybin, 'dangle'))).toBe(missing)
+    expect(installEntryPath(path.join(mybin, 'dangle'))).toBe(path.join(mybin, 'dangle'))
+  })
+
+  it('leaves a plain path byte-identical', () => {
+    const plain = path.join(root, 'no', 'such', 'file.mjs')
+    expect(resolveSymlinkChain(plain)).toBe(plain)
   })
 })

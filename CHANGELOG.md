@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A relative link that sits in a folder which is itself a link (such as `mybin -> /opt/node/bin`) is now followed from the real folder, as the system does, so the install writes the real bundle path and atomic writes land in the real target; a followed path that does not exist falls back to the entry as written.
 - On Linux and macOS, an npm global install now finds its own native hook client, hook client and hook library through the link npm leaves in its bin folder, so `install` and `doctor --repair` write the native hook command on Linux (macOS keeps the Node command by design) and `doctor` no longer says the build ships no native hook client; a link that cannot be followed is used as written, and a hook shim only follows the link when the file is not found beside it; upgrading reindexes once.
 
 ### Changed
