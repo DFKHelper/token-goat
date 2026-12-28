@@ -310,7 +310,6 @@ const FORBIDDEN_KEYWORDS = [
   'COMMIT',
   'ROLLBACK',
   'SAVEPOINT',
-  'RELEASE',
   'GRANT',
   'REVOKE',
 ]

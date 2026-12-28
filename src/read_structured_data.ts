@@ -719,6 +719,14 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     return 1
   }
 
+  // Git Bash rewrites an argument that starts with a slash into the Git install folder plus the rest, so the selector arrives as `C:/Program Files/Git/feed/entry`.
+  const mangled = /^[A-Za-z]:[\\/](?:[^\\/]+[\\/])*?Git[\\/](.+)$/.exec(queryPath)?.[1]
+  if (mangled !== undefined && /Program Files/i.test(queryPath)) {
+    const command = ['token-goat', 'xml-query', opts.file === '-' ? '-' : quotedArg(opts.file), ...(opts.xpath !== undefined ? ['--xpath'] : []), quotedArg(mangled)].join(' ')
+    emitErr(formatCommandError(`${echoedValue(queryPath)} is a Windows path: Git Bash turned the slash that starts the selector into one. Leave the first slash off: ${command}`))
+    return 1
+  }
+
   let head: number | undefined
   try {
     head = opts.head !== undefined ? requireNonNegativeStrictInt('--head', opts.head) : undefined

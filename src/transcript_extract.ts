@@ -45,10 +45,20 @@ function extractSpeaker(text: string): { speaker: string | null; text: string } 
   return { speaker: null, text: text.trim() }
 }
 
+// An inline word time tag, `<00:00:00.640>`, which only automatic captions carry.
+const WORD_TIME_TAG_RE = /<\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}>/
+
+/** A caption line as it reads: tags stripped and spaces collapsed, for comparing it with a line of the cue before. */
+function plainCaptionLine(line: string): string {
+  return line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+}
+
 export function parseTranscript(content: string): TranscriptCue[] {
   const lines = content.replace(/\r\n/g, '\n').split('\n')
   const decode = VTT_SIGNATURE_RE.test(content) ? decodeVttEscapes : (text: string): string => text
   const cues: TranscriptCue[] = []
+  const wordTimed = WORD_TIME_TAG_RE.test(content)
+  let carried = new Set<string>()
   let index = 0
   let i = 0
   while (i < lines.length) {
@@ -59,9 +69,20 @@ export function parseTranscript(content: string): TranscriptCue[] {
       const endSeconds = parseTimestamp(line.slice(arrowIdx + 3))
       i++
       const textLines: string[] = []
-      while (i < lines.length && (lines[i] as string).trim().length > 0) {
+      // A time line ends the cue even with no blank line in front of it, so it starts the next cue.
+      while (i < lines.length && (lines[i] as string).trim().length > 0 && !CUE_LINE_RE.test(lines[i] as string)) {
         textLines.push(lines[i] as string)
         i++
+      }
+      if (wordTimed) {
+        // Automatic captions repeat the line of the cue before: drop a line only when it is carried over from the cue directly before in this file.
+        const own = textLines.filter((l) => !carried.has(plainCaptionLine(l)))
+        const before = textLines.length
+        const current = new Set(textLines.map(plainCaptionLine))
+        carried = current
+        textLines.length = 0
+        textLines.push(...own)
+        if (before > 0 && own.length === 0) continue
       }
       // Escapes are decoded only after the tag strip, so an escaped `&lt;i&gt;` stays as the author's literal `<i>` text rather than becoming a tag the strip removes.
       const rawText = decode(textLines.join(' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
