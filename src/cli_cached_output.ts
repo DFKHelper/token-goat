@@ -14,6 +14,8 @@ import { displaySafeJson } from './paths.js'
 import { guardJsonRows, matchedLineText } from './read_commands.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
 import { extractTranscriptText } from './read_inspect.js'
+import { limitQueriedArray } from './read_structured_data.js'
+import { parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { stripAnsiEscapes } from './render/ansi.js'
 import { redactSecrets } from './secret_redact.js'
@@ -319,7 +321,7 @@ export function cmdWebOutput(
 function extractJsonFromMcpOutput(text: string): unknown {
   const trimmed = text.trim()
   try {
-    return JSON.parse(trimmed)
+    return parseJsonKeepingLargeIntegers(trimmed)
   } catch {
     const cleaned = trimmed
       .replace(/^\[token-goat:[^\]]+\]\r?\n?/i, '')
@@ -327,12 +329,12 @@ function extractJsonFromMcpOutput(text: string): unknown {
       .replace(/\r?\n?<\/untrusted-tool-output>$/i, '')
       .trim()
     try {
-      return JSON.parse(cleaned)
+      return parseJsonKeepingLargeIntegers(cleaned)
     } catch {
       const blockMatch = /```(?:json)?\r?\n([\s\S]*?)```/.exec(trimmed)
       if (blockMatch && blockMatch[1]) {
         try {
-          return JSON.parse(blockMatch[1].trim())
+          return parseJsonKeepingLargeIntegers(blockMatch[1].trim())
         } catch {
           // ignore fallback
         }
@@ -378,6 +380,7 @@ export function cmdMcpOutput(
     if (opts.head !== undefined) {
       head = requireNonNegativeInt('--head', opts.head)
     }
+    const tail = opts.tail !== undefined ? requireNonNegativeInt('--tail', opts.tail) : undefined
     const queryResult = queryJson(data, opts.jsonQuery)
 
     const { head: _omittedHead, ...restOpts } = opts
@@ -385,6 +388,17 @@ export function cmdMcpOutput(
 
     if (!queryResult.fanned) {
       const val = queryResult.items[0]
+      // One array under --head/--tail is cut to that many items, as `json-query` does, instead of printed whole.
+      const cut = limitQueriedArray(val, head, tail)
+      if (cut !== undefined) {
+        if (opts.json === true) {
+          const capped = guardJsonRows(cut.items.map((v) => fenceJsonStrings(v, fenceToolFieldIfMatched)))
+          out(displaySafeJson({ items: capped.items, truncated: true, totalCount: cut.total }, 0))
+        } else {
+          _applyFiltersAndPrint([...cut.items.map((item) => displaySafeJson(item, 0)), cut.notice].join('\n'), printOpts, true, UNTRUSTED_TOOL_TAG)
+        }
+        return
+      }
       if (opts.json === true) {
         out(displaySafeJson(fenceJsonStrings(val, fenceToolFieldIfMatched), 0))
         return
