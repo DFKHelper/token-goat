@@ -6,6 +6,7 @@ import { getDb, getReadDb } from './db.js'
 import { globalDbPath } from './constants.js'
 import { sanitizeFtsQuery } from './index_reader.js'
 import { stripAnsiEscapes } from './render/ansi.js'
+import { redactSecrets } from './secret_redact.js'
 import { snippetAround } from './snippet_window.js'
 import { blobPath, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
 
@@ -52,6 +53,12 @@ export function isRecallCacheType(value: string): value is RecallCacheType {
   return (VALID_TYPES as readonly string[]).includes(value)
 }
 
+/** Strip colour codes, then mask what the strip uncovered: a code between a key and its value had hidden the pair from the masking done before indexing. */
+function maskStripped(text: string): string {
+  if (!text.includes('\x1b')) return text
+  return redactSecrets(stripAnsiEscapes(text)).text
+}
+
 /** Persist/refresh one searchable entry keyed by (cacheType, id). Fail-soft: never throws, mirroring disk_cache.ts's `storeBlob` contract, so a recall-indexing failure (e.g. a locked or corrupt index DB) never blocks the cache write it accompanies -- the underlying bash/web/mcp cache entry is still stored and recallable by its own id even if it doesn't become searchable via `recall`. */
 export function indexRecallEntry(cacheType: RecallCacheType, id: string, label: string, content: string, storedAt: number): void {
   try {
@@ -64,7 +71,7 @@ export function indexRecallEntry(cacheType: RecallCacheType, id: string, label: 
          content = excluded.content,
          stored_at = excluded.stored_at`,
     // Stripped so a query spanning a colour boundary matches the text a reader sees; the cached blob itself stays raw.
-    ).run({ cacheType, id, label: stripAnsiEscapes(label), content: stripAnsiEscapes(content), storedAt })
+    ).run({ cacheType, id, label: maskStripped(label), content: maskStripped(content), storedAt })
   } catch {
     // Fail-soft: see doc comment above.
   }

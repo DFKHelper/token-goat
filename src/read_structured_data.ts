@@ -137,7 +137,7 @@ export function runCsvProfile(opts: CsvProfileCliOptions): number {
       return 0
     }
     const fullSourceBytes = sumFileSizes([opts.file])
-    const profileText = guardAndFenceFileText(formatCsvProfile(profiles), 'csv-profile')
+    const profileText = guardAndFenceFileText(formatCsvProfile(profiles, redactKeyedValue), 'csv-profile')
     emit(profileText)
     recordReadStat('csv_profile', fullSourceBytes, profileText, opts.file)
     return 0

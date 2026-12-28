@@ -257,7 +257,9 @@ export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
     }
 
     // The --json object reports the true row count, which a read that stops one row past --head cannot know, so only the table form stops early.
-    const result = runReadOnlySqliteQuery(databasePath, opts.sql, head === undefined || opts.json === true ? {} : { limit: head })
+    const read = runReadOnlySqliteQuery(databasePath, opts.sql, head === undefined || opts.json === true ? {} : { limit: head })
+    // Each string cell is judged with its column name, so a plain value under `password` is hidden as csv-query hides it.
+    const result = { ...read, rows: read.rows.map((row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, typeof cell === 'string' ? redactKeyedValue(column, cell) : cell]))) }
     const totalCount = result.rows.length
     const headTruncated = head !== undefined && result.rows.length > head
     const rows = head !== undefined ? result.rows.slice(0, head) : result.rows

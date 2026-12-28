@@ -81,8 +81,8 @@ const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
   ['anthropic_api_key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
   // Modern (post-2024, now the default) OpenAI project keys: "sk-proj-" followed by a long base64url-ish body that legitimately contains '-' and '_' -- the generic pattern below deliberately excludes those characters (hyphenated prose would false-fire), so this needs its own entry with the more specific prefix matched first, like sk-ant- above.
-  ['openai_project_key', /sk-proj-[A-Za-z0-9_-]{20,}/g],
-  ['openai_api_key', /sk-(?!ant-|proj-)[A-Za-z0-9]{20,}/g],
+  ['openai_project_key', /sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/g],
+  ['openai_api_key', /sk-(?!ant-|proj-|svcacct-|admin-)[A-Za-z0-9]{20,}/g],
   // ASIA prefixes a temporary (STS) access key id; it shares AKIA's fixed 16-character tail.
   ['aws_access_key', /(?:AKIA|ASIA)[0-9A-Z]{16}/g],
   ['gitlab_token', /glpat-[A-Za-z0-9_-]{20,}/g],
