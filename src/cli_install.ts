@@ -22,7 +22,7 @@ import { installVscode, otherScopeHasManagedServer, restoreVscodeClaudeHooks, un
 import { installCursor, isCursorInstalled, uninstallCursor } from './bridges/cursor_install.js'
 import { installZed, isZedInstalled, uninstallZed } from './bridges/zed_install.js'
 import { installVisualStudio, isVisualStudioInstalled, uninstallVisualStudio, visualStudioDuplicateNote, visualStudioMcpStatus, visualStudioOtherScopeHasManagedServer } from './bridges/visualstudio_install.js'
-import { installJetbrains, isJetbrainsInstalled, uninstallJetbrains } from './bridges/jetbrains_install.js'
+import { isJetbrainsInstalled, JETBRAINS_NOT_WIRED_MESSAGE, uninstallJetbrains } from './bridges/jetbrains_install.js'
 import { installNeovim, isNeovimInstalled, uninstallNeovim } from './bridges/neovim_install.js'
 import { installAider, isAiderInstalled, uninstallAider } from './bridges/aider_install.js'
 import { detectEcosystems } from './bridges/detect_ecosystems.js'
@@ -549,15 +549,7 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.jetbrains === true) {
-    hostStep('jetbrains', opts.all === true, failures, () => {
-      const jbResult = installJetbrains({ project: opts.project === true })
-      out(
-        jbResult.alreadyInstalled
-          ? `JetBrains MCP integration (${jbResult.scope} scope) already installed → ${displaySafePath(jbResult.mcpPath)}`
-          : `Installed token-goat JetBrains MCP integration (${jbResult.scope} scope) → ${displaySafePath(jbResult.mcpPath)}, ${displaySafePath(jbResult.instructionsPath)}`,
-      )
-      if (jbResult.scope === 'project') out(projectHooksCommitNote([jbResult.mcpPath]))
-    })
+    out(JETBRAINS_NOT_WIRED_MESSAGE)
   }
 
   if (opts.neovim === true) {

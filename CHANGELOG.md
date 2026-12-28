@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `install --jetbrains` (and `--all` or `--auto`, which reach it) now writes no file and says that nothing is wired for JetBrains, where it printed "Installed" for an MCP file and an instructions file that no JetBrains product reads; `uninstall --jetbrains` still removes the files an older release wrote, and `doctor --probe jetbrains` adds the same sentence to its no-headless-mode line.
+- Zed's settings folder on macOS is now always `~/.config/zed`, where `XDG_CONFIG_HOME` used to move it to a folder Zed never reads; Linux and FreeBSD still follow `XDG_CONFIG_HOME`, and the `doctor` check for Zed uses the same folder.
 - `grep` over one file now prints the path once and then `N: text` for a match and `N- text` for a context line, each source line once even where `-C` windows overlap, which saves the repeated path on every row; `--json`, `grep` over several files or a folder, `refs` and `callers` keep their old rows.
 - A text result over 30,000 bytes now opens with one line giving its number of lines and bytes and, for a section, runnable `read` windows of about that size; nothing is cut by it, a result at or under 30,000 bytes is unchanged, `--json` is unchanged, and the output limit still cuts as before.
 - `refs -C --json` now counts the context windows against the output limit and sets `truncated` when the rows with their windows were cut, and `symbol --sig --json` now measures the signature rows it prints instead of the bodies it leaves out, so a page of signatures is no longer cut for bodies nobody sees; `brief --json` has no such size cap and is unchanged.

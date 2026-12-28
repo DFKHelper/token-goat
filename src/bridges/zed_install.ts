@@ -16,14 +16,15 @@ const TOKEN_GOAT_ENTRY_KEY = 'token-goat'
 /** How long Zed waits for the context server's `initialize` handshake before logging a timeout and giving up; matches the value dogfooded live above. */
 const ZED_TIMEOUT_MS = 30_000
 
-/** Zed's own config directory, mirroring how `./vscode_install.ts` resolves VS Code's: `%APPDATA%\Zed` on Windows (confirmed live), `~/.config/zed` elsewhere (FORMAT-DERIVED from https://zed.dev/docs/configuring-zed, honoring `$XDG_CONFIG_HOME` when set, same as Zed's own Rust `paths` crate does). Reads `process.env['APPDATA']`/`process.env['XDG_CONFIG_HOME']` directly (not hardcoded) so tests and dogfooding can isolate it the same way every other bridge here isolates `HOME`/`APPDATA`/`LOCALAPPDATA`. */
+/** Zed's own config directory, mirroring how `./vscode_install.ts` resolves VS Code's: `%APPDATA%\Zed` on Windows (confirmed live), `~/.config/zed` elsewhere (FORMAT-DERIVED from https://zed.dev/docs/configuring-zed, honoring `$XDG_CONFIG_HOME` when set on Linux and FreeBSD only: macOS reads just `~/.config/zed`). Reads `process.env['APPDATA']`/`process.env['XDG_CONFIG_HOME']` directly (not hardcoded) so tests and dogfooding can isolate it the same way every other bridge here isolates `HOME`/`APPDATA`/`LOCALAPPDATA`. */
 function zedConfigDir(): string {
   if (process.platform === 'win32') {
     const appData = process.env['APPDATA']
     const base = appData !== undefined && appData.trim() !== '' ? appData : path.join(os.homedir(), 'AppData', 'Roaming')
     return path.join(base, 'Zed')
   }
-  const xdgConfig = process.env['XDG_CONFIG_HOME']
+  // macOS reads only ~/.config/zed; Zed's XDG lookup applies on Linux and FreeBSD.
+  const xdgConfig = process.platform === 'linux' || process.platform === 'freebsd' ? process.env['XDG_CONFIG_HOME'] : undefined
   const base = xdgConfig !== undefined && xdgConfig.trim() !== '' ? xdgConfig : path.join(os.homedir(), '.config')
   return path.join(base, 'zed')
 }
