@@ -22,6 +22,8 @@ export interface BodyFold {
   /** 1-based file line numbers of the first and last folded line, for the notice text. */
   readonly firstLine: number
   readonly lastLine: number
+  /** True on a body fold whose symbol runs past the last delivered row, so a recall of the whole symbol would re-deliver lines the window already held and name lines it never reached. */
+  readonly windowCut?: boolean
 }
 
 /** Kinds whose body is an implementation a reader can defer. A `class` or `interface` span encloses its members, so folding it would swallow every method signature in the type -- exactly the structure this is supposed to preserve. `variable` is here because a long one is a data literal: the declaration line says what it is and the rest is detail, which is body-shaped in every way that matters. In this repo it is 64 of the spans that clear a 20-line minimum, worth 3.5 points of first-read savings. A `variable` holding an arrow function is caught by this entry rather than by its nested `function` span, and the outermost-first ordering below makes the two agree instead of racing. `type` is NOT here, for the same reason `interface` is not: a long type alias is a union or an object shape, so folding it swallows exactly the member signatures this is meant to keep. It is also worth nothing here -- one span in this repo clears the minimum. */
@@ -87,7 +89,7 @@ export function planBodyFolds(
     if (lastRow.no - firstRow.no + 1 !== len) continue
     if (len < MIN_FOLDED_ROWS) continue
 
-    folds.push({ startIdx, len, name: span.name, kind: 'body', declLine: span.lineStart, firstLine: firstRow.no, lastLine: lastRow.no })
+    folds.push({ startIdx, len, name: span.name, kind: 'body', declLine: span.lineStart, firstLine: firstRow.no, lastLine: lastRow.no, ...(lastRow.no < span.lineEnd ? { windowCut: true } : {}) })
     foldedThrough = span.lineEnd
   }
 

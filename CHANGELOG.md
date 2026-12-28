@@ -369,6 +369,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- When a read window ends inside a long function, the folded-body line now names the lines of that window (`token-goat read "file@9-40"`) and not the whole function, which would hand back lines the reader already holds and lines the window never reached; a body the window holds whole still names `file::name@LINE`.
 - A "not found" answer for a file in another project now suggests files and symbols of that project, shown by full path, with near names sorted by how close they are; a missing file beside a sibling project's folder is looked up beside it first, and the `sed: can't read` message form is understood. A file in a folder that is no project of its own is still suggested only from the current project.
 - `index` now also indexes the files git neither tracks nor ignores, as the worker does, so the "not indexed" count no longer names files `index` would skip; ignored files are still left out. The printed `token-goat index` command names the project's root when it is not the current folder, and `brief` adds the coverage sentence to a bare `Callers (0)` when the project is only partly indexed.
 - `json-query`, `yaml-query` and `xml-query` now hide a value reached through a secret name anywhere on the path (`users[1].password.child` is hidden, as `users[1].password` already was), including in a projection; a path through plain names prints as before, and a secret name only in a filter's bracketed text hides nothing.
