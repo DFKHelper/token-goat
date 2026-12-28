@@ -492,6 +492,8 @@ export interface WiredHookEntry {
   readonly current?: boolean
   /** Guarded form? Survives a missing native client; undefined where the reader does not judge it. */
   readonly guarded?: boolean
+  /** Does the harness trust this entry at its position (Codex keys trust by position)? undefined where the reader does not judge it. */
+  readonly trusted?: boolean
 }
 
 /** A native-form invocation read back from a hook's argv. */

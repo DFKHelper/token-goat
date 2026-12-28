@@ -100,6 +100,8 @@ const ADJUDICATED: Readonly<Record<string, string>> = {
     'Emits buildSubagentBriefing, which interpolates the project map and recent cached-output ids. Repository-chosen text in the map (the folder name, recent file paths, top symbol names, kinds and paths) all goes through displaySafeText inside formatProjectMap, pinned by tests/copilot_subagent_start.test.ts; the output ids are hexadecimal ids storeBashOutput generated and the sizes are integers.',
   'agent_receipt.ts::waitAgentHandler':
     'Emits the evidence receipt lines of a Codex subagent whose report the parent just received. receiptLines builds them from file names (nameSubject), the failed command (echoedValue) and fixed words, and the thread id that heads a multi-agent block goes through echoedValue, so nothing the repository or the subagent chose reaches the channel unescaped.',
+  'hooks_agent_spawn.ts::preAgentHandler':
+    'On Codex collaborationspawn_agent only, the briefing and duplicate advisory go out as context because its encrypted message is never rewritten. buildSubagentBriefing escapes the map text inside formatProjectMap (tests/copilot_subagent_start.test.ts), and the advisory quotes the earlier prompt through echoedValue(neutralizeSpokenMarkers(...)), the same text the rewrite branch appends.',
   'hooks_agent_spawn.ts::postAgentHandler':
     'The unrestricted-spawn advisory names agent definitions from a roster that includes the project you are in. AGENT_NAME_RE constrains the name at the parser and neutralizeSpokenMarkers escapes it again at the sentence, so widening the character set cannot quietly reopen it.',
   // The six below are outer handlers whose whole contribution is a try/catch and a dispatch to the Inner adjudicated above them. They are in the population because the walk is transitive, which is the right default: a wrapper that started composing its own text would otherwise be invisible.
@@ -108,6 +110,7 @@ const ADJUDICATED: Readonly<Record<string, string>> = {
   'hooks_edit.ts::postEditHandler': 'Wrapper over postEditHandlerInner. Interpolates nothing of its own.',
   'hooks_read.ts::preReadHandler': 'Wrapper over preReadHandlerInner. Interpolates nothing of its own.',
   'hooks_read_post.ts::postReadHandler': 'Wrapper over postReadHandlerInner. Interpolates nothing of its own.',
+  'hooks_read_post.ts::postReadCut': 'The registered handler: loads hooks_read_cut_notice.ts when the answer may carry a cut notice, then runs postReadHandler. Interpolates nothing of its own; the notice module answers with a pass or nothing and composes no text.',
   'hooks_read_post.ts::hermesReadOutput':
     'Hermes-only re-read hint. Its text comes from rereadDenyText, the same builder the pre-read deny uses: the basename goes through displaySafePath, the surgicalHint names go through escapeHintName (drop-then-escape), the read count is an integer, and the recall id is a hexadecimal id from getFileServedOutputs. The path reaches the channel only as the displaySafePath correlator.',
   'image_shrink.ts::preReadImageHandler':

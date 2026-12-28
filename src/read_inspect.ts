@@ -15,6 +15,7 @@ import {
   coverageReportHoldsFile,
   filterCoverageGapsByFile,
   formatCoverageGaps,
+  coverageReportNamesNoFile,
   parseCoverageReport,
 } from './coverage_query.js'
 import { exportsAreRead, extractExportNames, extractImports, importsAreRead, importsExtensionFor, unreadLanguageNotice } from './import_export_extract.js'
@@ -317,8 +318,13 @@ export function runCoverageReportGaps(opts: CoverageReportGapsCliOptions): numbe
     return 1
   }
 
-  if (opts.fileFilter !== undefined && !coverageReportHoldsFile(report, opts.fileFilter)) {
-    emitErr(formatCommandError(new CliError([`${opts.fileFilter} is not in the report: ${opts.file}`, 'Check the path against the SF: lines (LCOV) or the keys (Istanbul JSON) of the report.'])))
+  const refusal = coverageReportNamesNoFile(report)
+    ? new CliError([`The coverage report names no file: ${opts.file}`, 'Nothing was measured, so this is not 100% coverage. Check that the run wrote its SF: lines (LCOV) or keys (Istanbul JSON).'])
+    : opts.fileFilter !== undefined && !coverageReportHoldsFile(report, opts.fileFilter)
+      ? new CliError([`${opts.fileFilter} is not in the report: ${opts.file}`, 'Check the path against the SF: lines (LCOV) or the keys (Istanbul JSON) of the report.'])
+      : null
+  if (refusal !== null) {
+    emitErr(formatCommandError(refusal))
     return 1
   }
   const scoped = opts.fileFilter !== undefined ? filterCoverageGapsByFile(report, opts.fileFilter) : report

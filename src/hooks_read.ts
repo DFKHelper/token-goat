@@ -121,7 +121,7 @@ const DENY_THRESHOLD_TIER_MULTIPLIERS: Record<'cool' | 'warm' | 'hot' | 'critica
 }
 
 /** First-read deny threshold: files this large are denied even on the first read (too expensive to load), tightened by the current session's context pressure. */
-function largeFileDenyBytes(): number {
+export function largeFileDenyBytes(): number {
   const base = loadConfig().hints.large_read_redirect_bytes
   const tier = getContextPressure(loadSessionCache(getSessionId()) ?? undefined, getTranscriptPath()).tier
   return Math.round(base * DENY_THRESHOLD_TIER_MULTIPLIERS[tier])
@@ -814,9 +814,10 @@ function exemptFromEarlyRefusal(event: HookEvent, normalized: string): boolean {
 /** A cut-short small file: its first repeat is served; past that, the Item 1 branch names the unseen lines. */
 function truncatedRereadPassesThrough(event: HookEvent, normalized: string): boolean {
   if (!wasFileTruncatedThisSession(normalized)) return false
-  if (estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines) return false
   const window = readRequestedSliceWindow(event)
+  // A ranged read is judged by the lines it asks for, before the file's size, so the unseen rest of a large cut file is not refused.
   if (window.isExplicitSlice) return cutShortReadReachesUnseen(window, normalized)
+  if (estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines) return false
   return truncatedRepeatsServed(normalized) < 1 || truncatedUnseenRange(normalized) === null
 }
 
@@ -837,9 +838,7 @@ function truncatedRepeatDenyMessage(normalized: string, range: { start: number; 
 function cutShortReadReachesUnseen(window: RequestedSliceWindow, normalized: string): boolean {
   if (!window.isExplicitSlice || !wasFileTruncatedThisSession(normalized)) return false
   const headEnd = mergeLineRanges(getFileLineRanges(normalized)).find(([start]) => start === 1)?.[1] ?? 0
-  const start = window.offset ?? 1
-  const end = window.limit !== undefined ? start + window.limit - 1 : Infinity
-  return end > headEnd
+  return (window.limit === undefined ? Infinity : (window.offset ?? 1) + window.limit - 1) > headEnd
 }
 
 function hasHighIouOverlap(span: readonly [number, number], priorRanges: ReadonlyArray<readonly [number, number]>): boolean {
@@ -1273,7 +1272,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // Item 5: .improve-state-*.json re-read denial
-  if (/^\.improve-state-.*\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized)) {
+  if (/^\.improve-state-.*\.json$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
     return readDedupDeny(
@@ -1372,6 +1371,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   const isDocDiffable = /\.(md|mdx|markdown|rst|txt)$/i.test(basename)
   const isSourceDiffable = loadConfig().hints.serve_diff_on_reread && isDiffableSource(basename)
   if (
+    event.toolName !== 'Grep' &&
     (isDocDiffable || isSourceDiffable) &&
     wasFileFullyReadThisSession(normalized) &&
     !isProtectedRecentRead(normalized, loadConfig().hints.protect_recent_reads) &&
@@ -1698,7 +1698,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         realSymbolReadHint(normalized, shown, activeSpan) + (structureCommandsRun(normalized) ? ' or `token-goat skeleton ' + quotedArg(shown) + '` for structure' : '') + '.' + editedPagingHint
       : ''
     // A ranged Read whose window touches no line served before, with no whole-file read behind it, hands over lines the model has never seen: the already-read note would be false.
-    const windowIsNew = isUnseenWindow(pagingWindow, activeRanges, fullReads)
+    const windowIsNew = isUnseenWindow(pagingWindow, activeRanges, cutShortReadReachesUnseen(pagingWindow, normalized) ? 0 : fullReads)
     if (windowIsNew) {
       recordActualSlice(event, normalized, hashNow)
       if (pagingNote === '') return passOutput()

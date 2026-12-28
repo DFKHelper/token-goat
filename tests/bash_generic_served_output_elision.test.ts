@@ -111,7 +111,7 @@ describe('postBashHandler: generic served-output elision (shipped default, confi
     const third = block(45, 55)
     const out = await postBashHandler(postEvent('some-report-tool --stage report', third + '\n' + 'z'.repeat(600)))
     expect(out.hookType).toBe('rewriteOutput')
-    const id = /bash-output (\S+) --full/.exec(delivered(out, third))?.[1]
+    const id = /bash-output (\S+) --lines \d+-\d+/.exec(delivered(out, third))?.[1]
     expect(id, 'the rewrite names no recall id').toBeTruthy()
     expect(getBashOutput(id ?? '')?.output, 'recall returned the clipped body, not the output the command printed').toBe(block(20, 60))
   })
@@ -137,7 +137,7 @@ describe('postBashHandler: generic served-output elision (shipped default, confi
   async function recallServedId(session: string, flags: readonly string[], bin = 'token-goat'): Promise<{ recalled: string; body: string }> {
     await postBashHandler(postEvent('some-report-tool --stage recall-src', block(1, 40), 0, session))
     const elided = await postBashHandler(postEvent('some-report-tool --stage recall-overlap', block(20, 60), 0, session))
-    const id = /Recall them with `token-goat bash-output ([0-9a-f]+) --full`/.exec(delivered(elided, ''))?.[1]
+    const id = /Recall them with `token-goat bash-output ([0-9a-f]+) --lines \d+-\d+`/.exec(delivered(elided, ''))?.[1]
     if (id === undefined) throw new Error('the overlapping run was not withheld behind a recall pointer')
     const recall = spawnSync(process.execPath, [BUNDLE, 'bash-output', id, ...flags], { encoding: 'utf8' })
     expect(recall.status).toBe(0)

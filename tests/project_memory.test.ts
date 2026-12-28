@@ -753,8 +753,8 @@ describe('project_memory', () => {
       expect(injection).not.toContain('**long**');
       expect(injection).not.toContain('**short**');
       expect(lines[15]).toBe('</untrusted-file-content>');
-      expect(lines[16]).toBe('- (+2 more memory entries omitted)');
-      expect(injection.length).toBe(3901 + 35);
+      expect(lines[16]).toBe('- (+2 more memory entries omitted; `token-goat note list` shows all)');
+      expect(injection.length).toBe(3901 + 35 + 34);
     });
 
     it('counts notes past the 30 shown in the omitted trailer', () => {
@@ -764,7 +764,7 @@ describe('project_memory', () => {
       expect(noteLines(lines.join('\n'))).toHaveLength(30);
       expect(lines[32]).toBe('- **u29** [unverified]: v');
       expect(lines[33]).toBe('</untrusted-file-content>');
-      expect(lines[34]).toBe('- (+5 more memory entries omitted)');
+      expect(lines[34]).toBe('- (+5 more memory entries omitted; `token-goat note list` shows all)');
     });
 
     it('keeps the other notes\' times when one note is unset', () => {

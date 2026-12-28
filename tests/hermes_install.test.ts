@@ -217,6 +217,17 @@ describe('installHermes / uninstallHermes', () => {
     expect(fs.existsSync(shimPath)).toBe(false)
   })
 
+  it('names the typo in one line and never prints the lines around it, which may hold a secret', () => {
+    fs.mkdirSync(home, { recursive: true })
+    // HAND-DERIVED: a made-up key beside an unterminated flow sequence, which js-yaml quotes with the lines around it.
+    fs.writeFileSync(configPath, 'api_key: sk-FAKE-hermes-secret-0001\nplugins: [\napi_key2: sk-FAKE-hermes-secret-0002\n')
+    let message = ''
+    try { installHermes() } catch (e) { message = (e as Error).message }
+    expect(message).toContain('cannot be read as YAML mapping')
+    expect(message).not.toContain('sk-FAKE')
+    expect(message).not.toContain('\n')
+  })
+
   it('a commented config with token-goat\'s block pasted twice is refused by uninstall and left byte-identical', () => {
     fs.mkdirSync(home, { recursive: true })
     fs.writeFileSync(configPath, `# my hooks, kept by hand\n${PROBE_CONFIG}`)

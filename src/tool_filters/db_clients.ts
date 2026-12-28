@@ -14,6 +14,20 @@ const PSQL_ERROR_RE = /^(ERROR|FATAL|PANIC):/i
 const PSQL_ROWS_RE = /^\((\d+) rows?\)$/
 const PSQL_CREATE_RE = /^(CREATE TABLE|CREATE INDEX|CREATE UNIQUE INDEX|CREATE SEQUENCE|CREATE TYPE|CREATE FUNCTION|CREATE VIEW|CREATE TRIGGER|ALTER TABLE|ADD CONSTRAINT)\b/i
 
+/** The header cells of a bordered or borderless text table joined by `|`, from the first line that is not a border; '' when there is none. */
+function headerCellsKey(headerLines: string[]): string {
+  const text = headerLines.find((ln) => /[^-+|\s]/.test(ln))
+  return text === undefined ? '' : text.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim()).join('|')
+}
+
+/** True for the table a plan (header QUERY PLAN) or a \d description (a title such as `Table "public.x"`, then a Column | Type header) prints: its lines are columns, indexes, constraints or plan nodes, none of which a row cut may drop. A SELECT result stays a data table, also when a value reads like a title, since only the line before the header and the header cells are read. */
+function isPsqlPlanOrDescription(headerLines: string[], kept: string[]): boolean {
+  const key = headerCellsKey(headerLines)
+  if (key === 'QUERY PLAN') return true
+  const title = kept.filter((ln) => ln.trim()).pop() ?? ''
+  return key.startsWith('Column|Type') && /^\s*[A-Z][A-Za-z]*(?: [a-z]+)? "/.test(title)
+}
+
 function pluralize(n: number, singular: string, plural = `${singular}s`): string {
   return `${n} ${n === 1 ? singular : plural}`
 }
@@ -72,8 +86,9 @@ export class PsqlFilter extends ToolFilter {
     const flushTable = (): void => {
       if (!headerLines.length) { inTable = false; return }
       const totalRows = dataRows.length
+      const whole = isPsqlPlanOrDescription(headerLines, kept)
       kept.push(...headerLines)
-      if (totalRows > PsqlFilter.TABLE_ROW_THRESHOLD) {
+      if (totalRows > PsqlFilter.TABLE_ROW_THRESHOLD && !whole) {
         kept.push(...dataRows.slice(0, PsqlFilter.TABLE_KEEP_ROWS))
         kept.push(`[token-goat: ${totalRows} rows (showing first ${PsqlFilter.TABLE_KEEP_ROWS})]`)
       } else {
@@ -152,6 +167,14 @@ const MYSQLDUMP_CREATE_OR_CLOSE_RE = /^(?:CREATE\s+TABLE\b|\))/i
 const MYSQLDUMP_DATA_RE = /^-- Dumping (data|events|routines|triggers) for\b/i
 const MYSQL_TABLE_BORDER_RE = /^\+-+/
 
+const MYSQL_DESCRIPTION_HEADERS = ['Field|Type|Null|Key', 'Table|Create Table', 'View|Create View', 'Table|Non_unique|Key_name', 'EXPLAIN']
+
+/** True for the header of DESCRIBE / SHOW COLUMNS, SHOW CREATE TABLE or VIEW, SHOW INDEX and EXPLAIN FORMAT=TREE: their rows (or the lines of one multi-line cell) are columns, indexes or plan nodes that a row cut would drop. The cells must lead the header in this order, so a SELECT with a column named Field is still cut. */
+function isMysqlDescriptionHeader(headerLines: string[]): boolean {
+  const key = headerCellsKey(headerLines)
+  return MYSQL_DESCRIPTION_HEADERS.some((want) => key === want || key.startsWith(`${want}|`))
+}
+
 export class MySQLFilter extends ToolFilter {
   readonly name = 'mysql'
   override readonly binaries = new Set(['mysql', 'mysqldump'])
@@ -174,9 +197,10 @@ export class MySQLFilter extends ToolFilter {
     let dataRows: string[] = []
 
     const flushTable = (): void => {
+      const whole = isMysqlDescriptionHeader(headerLines)
       kept.push(...headerLines)
       const total = dataRows.length
-      if (total > MySQLFilter.TABLE_ROW_THRESHOLD) {
+      if (total > MySQLFilter.TABLE_ROW_THRESHOLD && !whole) {
         kept.push(...dataRows.slice(0, MySQLFilter.TABLE_KEEP_ROWS))
         kept.push(`[token-goat: ${total} rows (showing first ${MySQLFilter.TABLE_KEEP_ROWS})]`)
       } else {
@@ -289,6 +313,16 @@ function sqlite3StatementLines(lines: string[]): number {
   return covered
 }
 
+const SQLITE3_TABLE_INFO_ROW_RE = /^\d+\|[^|]*\|[^|]*\|[01]\|[^|]*\|\d+$/
+
+/** True for PRAGMA table_info output (with its header row in list or column mode, or as bare rows where every row has the table_info shape) and for an EXPLAIN QUERY PLAN tree: their lines are columns or plan nodes that a row cut would drop. */
+function isSqlite3Description(nonEmpty: string[]): boolean {
+  if (nonEmpty.length === 0) return false
+  const first = nonEmpty[0]!.trim()
+  if (first === 'QUERY PLAN' || first.split(/\||\s{2,}/).join('|').startsWith('cid|name|type|notnull|dflt_value|pk')) return true
+  return nonEmpty.every((ln) => SQLITE3_TABLE_INFO_ROW_RE.test(ln.trim()))
+}
+
 export class Sqlite3Filter extends ToolFilter {
   readonly name = 'sqlite3'
   override readonly binaries = new Set(['sqlite3', 'duckdb'])
@@ -321,7 +355,7 @@ export class Sqlite3Filter extends ToolFilter {
     kept.push(...headerRows)
 
     const nonEmptyBody = bodyLines.filter((ln) => ln.trim())
-    if (nonEmptyBody.length > Sqlite3Filter.ROW_THRESHOLD) {
+    if (nonEmptyBody.length > Sqlite3Filter.ROW_THRESHOLD && !isSqlite3Description(dataLines.filter((ln) => ln.trim()))) {
       const head = Sqlite3Filter.KEEP_ROWS
       const tail = Math.min(Sqlite3Filter.KEEP_TAIL_ROWS, nonEmptyBody.length - head)
       kept.push(...nonEmptyBody.slice(0, head))

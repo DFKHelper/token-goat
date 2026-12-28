@@ -249,7 +249,8 @@ describe('the commands a deny names run against the file', () => {
   })
 
   it.each([
-    ['application.properties', 'spring.datasource.url=jdbc:x\nserver.port=8080\n', 'jdbc:x'],
+    // Trailing blank lines keep the file at 200 lines or more, since a shorter file is handed over whole.
+    ['application.properties', 'spring.datasource.url=jdbc:x\nserver.port=8080\n' + '\n'.repeat(200), 'jdbc:x'],
     ['.env.local', 'export API_KEY=abc\nexport PORT=1\n', DOTENV_VALUE_PLACEHOLDER],
     ['.env', 'DATABASE_URL=postgres://h/db\nPORT=2\n', DOTENV_VALUE_PLACEHOLDER],
   ])('cat of %s is denied with commands that all exit 0, the first returning the value', (file, body, value) => {
@@ -277,7 +278,7 @@ describe('the commands a deny names run against the file', () => {
 
   // CAPTURE 2026-10-03 against the built bundle: `section "d.rst::Sub"` returns the section, `outline d.rst` exits 1 (no extractor), `section` on a .txt exits 1 ("has no headings").
   it('cat of a .rst file names section but never outline, and the named commands run', () => {
-    fs.writeFileSync(path.join(proj, 'd.rst'), 'Title\n=====\n\nIntro\n\nSub\n---\n\nbody\n'.repeat(1), 'utf8')
+    fs.writeFileSync(path.join(proj, 'd.rst'), 'Title\n=====\n\nIntro\n\nSub\n---\n\nbody\n' + '\n'.repeat(200), 'utf8')
     const commands = namedCommands(hook('Bash', { command: 'cat d.rst' }))
     expect(commands.length).toBeGreaterThan(0)
     expect(commands.join('\n')).not.toContain('outline')

@@ -370,6 +370,19 @@ function sizeWithSharing(node: unknown, walk: { memo: WeakMap<object, number>; s
   return total
 }
 
+/** The first `head` items, or the last `tail` items, of one array a query returned, with the notice that says how many were left out; undefined when no limit applies or the array already fits. Shared by `json-query` and `mcp-output --json-query`, so the two cut and say it alike. */
+export function limitQueriedArray(node: unknown, head: number | undefined, tail: number | undefined): { total: number; items: unknown[]; notice: string } | undefined {
+  if (!Array.isArray(node)) return undefined
+  const total = node.length
+  if (head !== undefined && tail !== undefined) {
+    if (total <= head + tail) return undefined
+    return { total, items: [...node.slice(0, head), ...node.slice(total - tail)], notice: headElidedNotice(total - head - tail, 'item') }
+  }
+  if (head !== undefined) return total > head ? { total, items: node.slice(0, head), notice: headElidedNotice(total - head, 'item') } : undefined
+  if (tail !== undefined) return total > tail ? { total, items: node.slice(total - tail), notice: headElidedNotice(total - tail, 'item').replace('--head', '--tail') } : undefined
+  return undefined
+}
+
 function runQueryCommand(
   opts: JsonQueryCliOptions,
   parse: (text: string) => unknown,
@@ -410,7 +423,7 @@ function runQueryCommand(
     if (!result.fanned) {
       // Cut to --head on the parsed node before anything is measured or redacted: the caller asked for those items, so only they are measured and redacted. Shared anchors expand when measured, and redaction copies each reference away, so a bounded document is outlined from the parsed node and never redacted.
       const node = result.items[0]
-      const headCut = head !== undefined && Array.isArray(node) && node.length > head ? { total: node.length, items: node.slice(0, head) } : undefined
+      const headCut = limitQueriedArray(node, head, undefined)
       const expansion = measureJsonExpansion(headCut?.items ?? node)
       const isRoot = opts.path === '$' || opts.path === '.'
       const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
@@ -426,7 +439,7 @@ function runQueryCommand(
           recordReadStat(kind, fullSourceBytes, jsonText, detail)
         } else {
           const lines = limited.map((item) => displaySafeJson(item, 0))
-          lines.push(headElidedNotice(headCut.total - limited.length, 'item'))
+          lines.push(headCut.notice)
           const plainText = lines.join('\n')
           emitGuarded(plainText, guardTag)
           recordReadStat(kind, fullSourceBytes, plainText, detail)

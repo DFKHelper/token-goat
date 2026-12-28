@@ -364,6 +364,23 @@ describe('a repository-committed hooks file cannot stand the real hook down', ()
     expect(shouldSuppressDuplicateVscodeHook(readEvent(ws, path.join(ws, 'README.md')), 'vscode')).toBe(false)
   })
 
+  it('keeps the user copy answering once the project hooks file is deleted', () => {
+    // The owners file and the ledger outlive a deleted project file; with no file there is nothing to defer to, so standing down would silence every hook. PROVENANCE: HAND-DERIVED (the test deletes the file the real installer wrote).
+    const ws = makeWorkspace('deleted', true)
+    process.env[VSCODE_HOOKS_DIR_ENV] = userHooksDir()
+    expect(shouldSuppressDuplicateVscodeHook(readEvent(ws, path.join(ws, 'README.md')), 'vscode')).toBe(true)
+    fs.rmSync(path.join(ws, '.github', 'hooks', 'token-goat.json'))
+    expect(fs.existsSync(path.join(ws, '.github', 'hooks', 'token-goat.owners'))).toBe(true)
+    expect(shouldSuppressDuplicateVscodeHook(readEvent(ws, path.join(ws, 'README.md')), 'vscode')).toBe(false)
+  })
+
+  it('keeps the user copy answering when the project file no longer names our hook', () => {
+    const ws = makeWorkspace('emptied', true)
+    process.env[VSCODE_HOOKS_DIR_ENV] = userHooksDir()
+    fs.writeFileSync(path.join(ws, '.github', 'hooks', 'token-goat.json'), '{}')
+    expect(shouldSuppressDuplicateVscodeHook(readEvent(ws, path.join(ws, 'README.md')), 'vscode')).toBe(false)
+  })
+
   it('records the stand-down on stderr under TOKEN_GOAT_LOG, and says nothing without it', () => {
     const ws = makeWorkspace('rootA', true)
     process.env[VSCODE_HOOKS_DIR_ENV] = userHooksDir()

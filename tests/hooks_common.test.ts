@@ -29,6 +29,17 @@ describe('emitRewrite on a host that drops a result rewrite', () => {
   })
 })
 
+describe('emitRewrite on Codex', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  // FORMAT-DERIVED: https://developers.openai.com/codex/hooks (PostToolUse output fields); Codex refuses a reply with an unknown key, so a rewrite is passed and not booked.
+  it('passes a rewrite, so no saving or redaction is booked for bytes Codex delivers unchanged', () => {
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'codex')
+    expect(emitRewrite('shorter', 'test', { kind: 'bash_compress:test', originalBytes: 500 }).hookType).toBe('pass')
+    expect(emitRewrite('key [REDACTED:x]', 'test').hookType).toBe('pass')
+  })
+})
+
 describe('hooks_common', () => {
   describe('accessors', () => {
     it('getToolName returns the event tool name', () => {

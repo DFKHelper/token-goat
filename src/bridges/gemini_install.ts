@@ -235,20 +235,24 @@ export function uninstallGemini(): boolean {
   return result
 }
 
-/** Is a wired token-goat Gemini hook one a rewrite would fix (legacy or missing bundle)? Read-only. */
+/** Is a wired token-goat Gemini hook one a rewrite would fix (legacy, missing bundle, or a matcher group a later release wires and this file lacks)? Read-only; a file with no token-goat hook is never due. */
 export function isGeminiRewriteDue(): boolean {
   const hooks = readGeminiSettings(geminiSettingsPath()).hooks
   if (hooks === undefined) return false
+  let wired = false
   for (const event of GEMINI_HOOK_EVENTS) {
     const groups = hooks[event]
     if (!Array.isArray(groups)) continue
     for (const group of groups) {
       for (const hook of group.hooks ?? []) {
-        if (isGeminiTokenGoatCommand(hook.command) && isStaleGeminiCommand(hook.command)) return true
+        if (!isGeminiTokenGoatCommand(hook.command)) continue
+        wired = true
+        if (isStaleGeminiCommand(hook.command)) return true
       }
     }
   }
-  return false
+  // The command is left out of this comparison on purpose: a run from another checkout would otherwise call a healthy install stale, and the guard refuses the rewrite.
+  return wired && !GEMINI_HOOK_EVENTS.every((event) => desiredMatchersFor(event).every((matcher) => groupHasTokenGoat(hooks[event], matcher, isGeminiTokenGoatCommand)))
 }
 
 /** True when `command` is the legacy bare form, a quoted form Windows no longer runs, or names a node binary or entry bundle that no longer exists. */

@@ -46,6 +46,21 @@ export interface HtmlOutlineSummary {
   styles: number
 }
 
+/** For each opening tag, the open parents it ends first (HTML optional end tags): `<li>` ends an `li`, `<tr>` ends a `td`, `th` or `tr`. */
+const IMPLICIT_END_BY_OPENER: Record<string, readonly string[]> = {
+  li: ['li'],
+  p: ['p'],
+  dt: ['dt', 'dd'],
+  dd: ['dt', 'dd'],
+  option: ['option'],
+  td: ['td', 'th'],
+  th: ['td', 'th'],
+  tr: ['td', 'th', 'tr'],
+}
+
+/** Tags whose end tag may be left out, so a parent's closing tag ends them without an unclosed-tag error; `p` stays out because the lint rows pin an unclosed paragraph before `</div>` as an error. */
+const IMPLICIT_END_TAGS = new Set(['li', 'dt', 'dd', 'option', 'td', 'th', 'tr'])
+
 // HTML5 void elements that do not have closing tags
 export const HTML_VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -129,7 +144,8 @@ export function parseHtml(html: string, options: HtmlParseOptions = {}): {
   tagCounts: Record<string, { open: number; close: number; diff: number }>
 } {
   const issues: HtmlLintIssue[] = []
-  const tagCounts: Record<string, { open: number; close: number; diff: number }> = {}
+  // No prototype, so a tag named constructor or __proto__ is an own key like any other.
+  const tagCounts: Record<string, { open: number; close: number; diff: number }> = Object.create(null) as Record<string, { open: number; close: number; diff: number }>
   const root: HtmlNode = {
     tag: '#root',
     attributes: {},
@@ -244,7 +260,10 @@ export function parseHtml(html: string, options: HtmlParseOptions = {}): {
               // Close any intervening unclosed tags
               let unclosed = currentParent
               while (unclosed && unclosed !== matchNode) {
-                if (!HTML_VOID_TAGS.has(unclosed.tag.toLowerCase())) {
+                if (IMPLICIT_END_TAGS.has(unclosed.tag.toLowerCase())) {
+                  const endedCounts = tagCounts[unclosed.tag.toLowerCase()]
+                  if (endedCounts) endedCounts.close++
+                } else if (!HTML_VOID_TAGS.has(unclosed.tag.toLowerCase())) {
                   issues.push({
                     line: unclosed.line,
                     type: 'error',
@@ -290,6 +309,17 @@ export function parseHtml(html: string, options: HtmlParseOptions = {}): {
       if (/^[a-zA-Z][a-zA-Z0-9_:-]*$/.test(rawTagName)) {
         const tagName = rawTagName.toLowerCase()
         const isVoid = HTML_VOID_TAGS.has(tagName) || selfClosing
+
+        // A sibling of the same kind ends the open one, as the HTML optional-end-tag rules say: a new td ends the td, a new tr ends the td and the tr.
+        const closes = Object.hasOwn(IMPLICIT_END_BY_OPENER, tagName) ? IMPLICIT_END_BY_OPENER[tagName] : undefined
+        while (closes !== undefined && currentParent && closes.includes(currentParent.tag.toLowerCase())) {
+          const ended = currentParent
+          const endedCounts = tagCounts[ended.tag.toLowerCase()]
+          if (endedCounts) endedCounts.close++
+          ended.endLine = tagStartLine
+          ended.endOffset = pos
+          currentParent = ended.parent || root
+        }
 
         if (!tagCounts[tagName]) tagCounts[tagName] = { open: 0, close: 0, diff: 0 }
         tagCounts[tagName].open++

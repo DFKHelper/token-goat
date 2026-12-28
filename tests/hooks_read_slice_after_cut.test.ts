@@ -188,3 +188,32 @@ describe('the same rows as Copilot CLI view calls (translated payloads)', () => 
     expectChangeServed(again)
   })
 })
+
+// HAND-DERIVED: the shape the P29 report describes for a very large Copilot `view` (a short preview and the path of the saved full text); no capture of a view over 100 KB exists yet, so the wording is invented and only its size relative to the file is the premise.
+const PREVIEW_TEXT = DOC.slice(0, 480) + '\n[Output too large to read at once. Saved to: C:/Users/dev/AppData/Local/Temp/copilot-tool-output-1234.txt]'
+
+/** The post event of a whole Copilot `view` whose result reached the model as `text`, a plain string, under the bridge's marker. */
+function copilotViewDelivered(sid: string, filePath: string, text: string): HookEvent {
+  const toolInput: Record<string, unknown> = { file_path: filePath }
+  return { eventName: 'post_tool_use', toolName: 'Read', toolInput, sessionId: sid, agentId: undefined, raw: { tool_name: 'Read', tool_input: toolInput, tool_response: text, _tg_harness: 'copilot_cli' } }
+}
+
+describe('a Copilot view answered with a short preview is not recorded as the whole file', () => {
+  it('a preview-only whole view, then a ranged view of the rest, is allowed', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(copilotView(sid, file)))
+    await asHook(sid, () => postReadHandler(copilotViewDelivered(sid, file, PREVIEW_TEXT)))
+    const rest = await asHook(sid, () => preReadHandler(copilotView(sid, file, [801, 1000])))
+    expectServed(rest)
+  })
+
+  it('a whole view delivered in full, then a repeat whole view, is still refused', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(copilotView(sid, file)))
+    await asHook(sid, () => postReadHandler(copilotViewDelivered(sid, file, DOC)))
+    const repeat = await asHook(sid, () => preReadHandler(copilotView(sid, file)))
+    expect(repeat.hookType === 'deny' || shownText(repeat).length > 0).toBe(true)
+  })
+})

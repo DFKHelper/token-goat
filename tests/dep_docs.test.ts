@@ -413,6 +413,78 @@ describe('Case 2: export lists and re-exports are declarations', () => {
   })
 })
 
+describe('w316: each exported name shows its own declaration', () => {
+  afterEach(() => {
+    setTsModuleForTesting(undefined)
+  })
+
+  // HAND-DERIVED: a re-export list written from the TypeScript export grammar; the point is that no name's signature carries the other names.
+  it('gives each name in a long export list a short signature of its own', () => {
+    const names = Array.from({ length: 40 }, (_, i) => `name${i}`)
+    const rows = extractDtsOutline('/fake/index.d.ts', `export {\n  ${names.join(',\n  ')}\n} from './impl';\n`)
+    expect(rows?.map((row) => row.name)).toEqual(names)
+    for (const row of rows ?? []) {
+      expect(row.signature).toContain(row.name)
+      expect(row.signature).toContain('./impl')
+      expect(row.signature.length).toBeLessThan(80)
+      expect(row.signature).not.toContain('name39,')
+    }
+  })
+
+  it('bounds one signature to a fixed length', () => {
+    const rows = extractDtsOutline('/fake/index.d.ts', `export declare const long: ${'string | '.repeat(200)}number;\n`)
+    expect(rows?.[0]?.signature.length).toBeLessThanOrEqual(200)
+  })
+
+  function makePkg(pkgJson: Record<string, unknown>, files: string[]): { dir: string; text: string } {
+    mockLoadConfig.mockReturnValue(DEFAULT_CONFIG)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-dep-docs-w316-'))
+    const pkgDir = path.join(dir, 'node_modules', 'exp-pkg')
+    fs.mkdirSync(pkgDir, { recursive: true })
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'exp-pkg', version: '1.0.0', ...pkgJson }))
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(path.join(pkgDir, f)), { recursive: true })
+      fs.writeFileSync(path.join(pkgDir, f), f.endsWith('.d.ts') ? `export declare const from_${path.basename(f, '.d.ts')}: number;\n` : '\n')
+    }
+    return { dir, text: runDepDocs({ packageName: 'exp-pkg', projectRoot: dir }).text }
+  }
+
+  // HAND-DERIVED: package.json "exports" shapes from the Node packages documentation (a string main entry, a "." key, sub-paths).
+  it('resolves a string main entry to its sibling declaration file before a sub-path', () => {
+    const { dir, text } = makePkg({ exports: { './sub': { types: './sub.d.ts' }, '.': './dist/index.js' } }, ['dist/index.js', 'dist/index.d.ts', 'sub.d.ts'])
+    try {
+      expect(text).toMatch(/Types: .*dist[\\/]index\.d\.ts/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves the "." entry before an earlier sub-path that declares types', () => {
+    const { dir, text } = makePkg({ exports: { './sub': { types: './sub.d.ts' }, '.': { types: './main.d.ts' } } }, ['main.d.ts', 'sub.d.ts'])
+    try {
+      expect(text).toMatch(/Types: .*main\.d\.ts/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('suggests a symlinked package in the not-found list', () => {
+    mockLoadConfig.mockReturnValue(DEFAULT_CONFIG)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-dep-docs-link-'))
+    try {
+      const real = path.join(dir, 'elsewhere', 'linked-widget')
+      fs.mkdirSync(real, { recursive: true })
+      fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true })
+      fs.symlinkSync(real, path.join(dir, 'node_modules', 'linked-widget'), 'junction')
+      const { text, code } = runDepDocs({ packageName: 'linked-widgt', projectRoot: dir })
+      expect(code).toBe(1)
+      expect(text).toContain('linked-widget')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('runDepDocs — --json stays inside overflow_guard.max_tokens once serialized', () => {
   // PROVENANCE HAND-DERIVED: READMEs written by hand. Quote and backslash heavy text grows when JSON-escaped, and the injection line is a phrase the injection scanner names, so a fence notice is added to the field; none of it is read from dep_docs.ts.
   const CAP = 1500

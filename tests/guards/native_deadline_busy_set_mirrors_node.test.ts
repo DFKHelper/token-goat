@@ -133,6 +133,7 @@ const ALLOW_AT_DEADLINE: readonly (readonly [string, string])[] = [
   ['task', 'subagent spawn, not a write or shell tool (src/hooks_agent_spawn_register.ts)'],
   ['Task', 'subagent spawn, not a write or shell tool (src/hooks_agent_spawn_register.ts)'],
   ['spawn_agent', 'subagent spawn, not a write or shell tool (src/hooks_agent_spawn_register.ts)'],
+  ['collaborationspawn_agent', 'subagent spawn, not a write or shell tool (src/hooks_agent_spawn_register.ts)'],
   ['WebFetch', 'fetch, not a write or shell tool (src/hooks_fetch.ts)'],
   ['Glob', 'search, not a write or shell tool (src/hooks_glob.ts)'],
   ['Grep', 'search, not a write or shell tool (src/hooks_grep.ts, src/hooks_read.ts)'],

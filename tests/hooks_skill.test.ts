@@ -144,6 +144,45 @@ function skillPreEvent(skill: string, sessionId = 'sess-1'): HookEvent {
   });
 }
 
+describe('postSkillHandler — a launch line or a bare success is not the skill text (w276 case 3)', () => {
+  // HAND-DERIVED: the ordinary Claude Code result is { success, commandName } (tg-captures, ledger note in report_401_P7 bug 3) and a skill run in its own agent answers with the launch line; neither shape was captured on this tree.
+  const LAUNCH = 'Running in the background as @code-review';
+  async function installSkill(name: string, body: string): Promise<void> {
+    await fs.mkdir(path.join(sourceDir, name), { recursive: true });
+    await fs.writeFile(path.join(sourceDir, name, 'SKILL.md'), body);
+  }
+  function bareEvent(skill: string, response: unknown, sessionId = 'sess-w276'): HookEvent {
+    return makeHookEvent({ eventName: 'post_tool_use', toolName: 'Skill', toolInput: { skill }, sessionId, raw: { tool_response: response } });
+  }
+
+  it('stores nothing for a launch line and never refuses the next run', async () => {
+    await installSkill('code-review', '# Code review\nreal skill text\n');
+    await postSkillHandler(bareEvent('code-review', LAUNCH));
+    expect(await getAllCachedSkills()).toHaveLength(0);
+    expect((await preSkillHandler(skillPreEvent('code-review', 'sess-w276'))).hookType).toBe('pass');
+    await postSkillHandler(bareEvent('code-review', { result: LAUNCH }));
+    expect(await getAllCachedSkills()).toHaveLength(0);
+    expect((await preSkillHandler(skillPreEvent('code-review', 'sess-w276'))).hookType).toBe('pass');
+  });
+
+  it('an ordinary load with no text stores the installed SKILL.md, so a true repeat is refused', async () => {
+    const text = '# Ollama\nreal skill text\n';
+    await installSkill('ollama', text);
+    await postSkillHandler(bareEvent('ollama', { success: true, commandName: 'ollama' }));
+    const cached = await getAllCachedSkills();
+    expect(cached.map((s) => s.name)).toEqual(['ollama']);
+    expect(cached[0]!.bodyLen).toBe(Buffer.byteLength(text, 'utf-8'));
+    expect((await preSkillHandler(skillPreEvent('ollama', 'sess-w276'))).hookType).toBe('deny');
+    expect((await preSkillHandler(skillPreEvent('ollama', 'sess-other'))).hookType).toBe('pass');
+  });
+
+  it('a failed load stores nothing even when the skill is installed', async () => {
+    await installSkill('ollama', '# Ollama\nreal skill text\n');
+    await postSkillHandler(bareEvent('ollama', { success: false, commandName: 'ollama' }));
+    expect(await getAllCachedSkills()).toHaveLength(0);
+  });
+});
+
 describe('hasSessionOutput — same-session skill-load detection', () => {
   it('is false before any load and true after the body is cached this session', async () => {
     expect(await hasSessionOutput('sess-h', 'ollama')).toBe(false);

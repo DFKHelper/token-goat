@@ -248,6 +248,23 @@ describe('sessionStartHandler', () => {
     expect(result).toEqual({ hookType: 'pass' })
   })
 
+  // HAND-DERIVED (w276 case 5): the switch drops the routing reminder text only; the update notice, a core check, still runs.
+  it('keeps the update notice when hints.session_start_reminder is disabled, and drops the reminder text', async () => {
+    vi.stubEnv('TOKEN_GOAT_OFFLINE', '0')
+    const cfg = defaultConfig()
+    cfg.hints.session_start_reminder = false
+    saveConfig(cfg)
+    invalidateConfigCache()
+    saveCachedUpdateStatus({ checkedAt: Date.now(), current: VERSION, latest: '99.0.0', updateAvailable: true })
+    const result = await sessionStartHandler(makeEvent(undefined))
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') {
+      expect(result.context).toContain('token-goat update available')
+      expect(result.context).not.toContain('token-goat: prefer surgical reads')
+      expect(result.context.startsWith('\n')).toBe(false)
+    }
+  })
+
   it('appends a DB-health warning to the context when a stored symbol body exceeds MAX_SYMBOL_BODY_CHARS', async () => {
     const db = getDb(_testDbPath)
     const oversized = 'x'.repeat(200 * 1024)

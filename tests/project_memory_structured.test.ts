@@ -70,8 +70,16 @@ describe('structured project notes', () => {
     for (let i = 0; i < 20; i++) setEntry('s', `n${String(i).padStart(2, '0')}`, 'x'.repeat(286))
     const block = buildInjection('s') ?? ''
     expect(block.length).toBeLessThanOrEqual(4000)
-    expect(block).toMatch(/- \(\+\d+ more memory entries omitted\)$/)
+    expect(block).toMatch(/- \(\+\d+ more memory entries omitted; `token-goat note list` shows all\)$/)
     expect(noteLines(block).every((l) => l.includes('[unverified]'))).toBe(true)
+  })
+
+  it('names the command that lists every note when some were left out, and only then', () => {
+    for (let i = 0; i < 20; i++) setEntry('s', `n${String(i).padStart(2, '0')}`, 'x'.repeat(286))
+    expect(buildInjection('s') ?? '').toContain('`token-goat note list`')
+    fs.rmSync(projectsDir, { recursive: true, force: true })
+    setEntry('t', 'one', 'short')
+    expect(buildInjection('t') ?? '').not.toContain('note list')
   })
 
   it('refuses a verdict outside the four allowed values and writes nothing', () => {

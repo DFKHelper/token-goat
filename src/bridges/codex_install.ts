@@ -24,12 +24,13 @@ import { buildGuidanceBlock } from './guidance_block.js'
 import { loadConfig } from '../config.js'
 import { groupHasTokenGoat, findTokenGoatEntryPosition, findAnyTokenGoatEntryPosition } from './matcher_group.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
+import { firstLineDisplaySafe } from '../paths.js'
 
 /** Marker substring identifying a token-goat-authored Codex hook command. */
 const CODEX_COMMAND_MARKER = 'token-goat-shim'
 
 /** The Codex-specific tool-name matchers token-goat wires (README "What gets installed?" -> "With `--codex`"). Codex's matcher string is matched against its own native tool names, not token-goat's internal ones, so this alternation covers image reads and shell execution together (mirroring Claude Code's combined Read/Grep/Bash pre-read handling); `apply_patch` covers file edits and `web_search` covers Codex's web-fetch equivalent. Codex's matcher is tested against the tool name it puts on the hook wire, and 0.155.0 does not use one vocabulary for that. CAPTURE, 2026-09-22, read out of the hook payload itself rather than off the rollout: a shell command arrives as `tool_name: "Bash"` -- Codex normalizes its own `exec` tool into Claude Code's PascalCase naming before matching -- while the patch tool arrives under its native `apply_patch`. So `Bash` is what covers shell execution here, and the rollout's `custom_tool_call` name (`exec`) is the internal spelling, which never reaches the matcher. Reaching that took a calibrated test rather than a guess. With `view_image|exec|shell|bash` installed, a real run's isolated ledger held `hook:pre_compact|8` and `hook:user_prompt_submit|1` and no `hook:pre_tool_use` or `hook:post_tool_use` row at all -- every tool-scoped hook silently dead, which also stranded the pre-compact manifest, since it queues on PreCompact and drains on the next PostToolUse (eight queued across that run, none delivered). A null that shape has two causes: a matcher that does not match, or a `[hooks.state]` trusted_hash Codex rejects. Substituting `.*` with a recomputed hash made both rows appear immediately, which separates them: the hash was always right and the matcher was always wrong. The broken names were not wrong by accident, and one of them was a regression. An older version wired `view_image|Bash`, which matched; it was changed to `view_image|shell|bash` on the strength of this file's own `buildAgentsBlock` text naming "Codex's native `shell`, `apply_patch`, and `view_image` tools" -- a fixture read off the producer sitting beside it rather than off a run, so it agreed with the mistake by construction and every test kept passing. Lowercase `bash`, `shell` and `exec` are kept as alternatives because an older Codex or a fork may still send them and an unmatched alternative costs nothing. `view_image` and `web_search` carry no capture: neither was invoked in the runs above, so they stay unverified rather than confirmed. */
-const CODEX_MATCHERS = ['view_image|Bash|exec|shell|bash', 'apply_patch', 'web_search', 'spawn_agent|multi_agent_v1wait_agent'] as const
+const CODEX_MATCHERS = ['view_image|Bash|exec|shell|bash', 'apply_patch', 'web_search', 'spawn_agent|collaborationspawn_agent|multi_agent_v1wait_agent|collaborationwait_agent'] as const
 
 /** Event keys wired for each matcher: pre- and post- tool-call interception. */
 const CODEX_HOOK_EVENTS = ['PreToolUse', 'PostToolUse'] as const
@@ -120,7 +121,7 @@ function readCodexConfig(p: string, opts: { strict?: boolean; command?: 'install
     const parsed = parse(raw)
     return parsed as CodexConfig
   } catch (e) {
-    if (opts.strict === true) throw refuse('exists but contains invalid TOML', extractErrorMessage(e))
+    if (opts.strict === true) throw refuse('exists but contains invalid TOML', firstLineDisplaySafe(extractErrorMessage(e)))
     return {}
   }
 }
@@ -638,16 +639,29 @@ export function wiredCodexHookWords(): WiredHookEntry[] {
   const hooks = readCodexConfig(codexConfigPath()).hooks ?? {}
   const scriptPath = codexHookScriptPath()
   const expected = new Set([...Object.values(CODEX_EVENT_ARG), ...Object.values(CODEX_GLOBAL_EVENT_ARG)].map((arg) => codexHookCommandFor(scriptPath, arg, { sync: false })))
+  const hooksState = (hooks['state'] as Record<string, { trusted_hash?: string }> | undefined) ?? {}
+  const configPath = codexConfigPath()
   const out: WiredHookEntry[] = []
   for (const [event, groups] of Object.entries(hooks)) {
     if (event === 'state' || !Array.isArray(groups)) continue
-    for (const g of groups) {
-      for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
-        if (isCodexTokenGoatCommand(h?.command)) {
+    const eventArg = (CODEX_EVENT_ARG as Record<string, string>)[event] ?? (CODEX_GLOBAL_EVENT_ARG as Record<string, string>)[event]
+    const isGlobal = (CODEX_GLOBAL_EVENT_ARG as Record<string, string>)[event] !== undefined
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const g = groups[groupIndex]
+      const hookList = Array.isArray(g?.hooks) ? g.hooks : []
+      for (let hookIndex = 0; hookIndex < hookList.length; hookIndex++) {
+        const h = hookList[hookIndex]
+        if (h !== undefined && isCodexTokenGoatCommand(h.command)) {
+          const command: string = h.command
+          const matcher: unknown = g?.matcher
+          // Only a position install trusts by hash is judged: an event or matcher this build never writes is left unjudged.
+          const judged = eventArg !== undefined && (isGlobal || (typeof matcher === 'string' && (CODEX_MATCHERS as readonly string[]).includes(matcher)))
+          const trusted = judged ? hooksState[`${configPath}:${eventArg}:${groupIndex}:${hookIndex}`]?.trusted_hash === computeCodexHookHash(eventArg, command, isGlobal ? undefined : (matcher as string)) : undefined
           out.push({
-            words: splitHookCommand(h.command, process.platform === 'win32' ? 'powershell' : 'sh'),
-            current: expected.has(h.command),
-            guarded: guardVersionOf(h.command) !== undefined,
+            words: splitHookCommand(command, process.platform === 'win32' ? 'powershell' : 'sh'),
+            current: expected.has(command),
+            guarded: guardVersionOf(command) !== undefined,
+            ...(trusted === undefined ? {} : { trusted }),
           })
         }
       }

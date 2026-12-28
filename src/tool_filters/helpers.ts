@@ -460,11 +460,13 @@ export function truncateMiddleSmart(
     const line = lines[i]!
     if (ERROR_SIGNAL_RE.test(line) || COMPILER_WARNING_RE.test(line)) errorIndices.push(i)
   }
-  if (errorIndices.length === 0) return truncateMiddle(lines, maxLines, { markerFmt })
+  // truncateMiddle adds one note to the lines it keeps, so it gets one line less to stay inside the budget.
+  if (errorIndices.length === 0) return truncateMiddle(lines, Math.max(1, maxLines - 1), { markerFmt })
 
   const total = lines.length
-  const effHead = Math.min(headKeep, Math.floor(total / 4))
-  const effTail = Math.min(tailKeep, Math.floor(total / 4))
+  const room = Math.max(0, maxLines - 2)
+  const effHead = Math.min(headKeep, Math.floor(total / 4), Math.ceil(room / 2))
+  const effTail = Math.min(tailKeep, Math.floor(total / 4), Math.floor(room / 2))
 
   // Error signals are drawn from both ends rather than taking the first `maxErrorLines`. Which end carries the real fault depends on the tool: a compiler's first error is usually the root cause and everything after it a cascade, while a test runner's failure block and verdict sit at the very end. Measured on a 2,407,245-byte `npm test` of this repository, the vitest filter kept 60,720 lines holding 139 error signals; the first ten fell between lines 379 and 3,813, so the actual failing test at line 60,685 -- and the five signals after it -- received no context at all, and the delivered output said a test had failed without saying which. Splitting the budget keeps both ends reachable without ranking one convention above the other.
   const chosenErrors =
@@ -475,7 +477,21 @@ export function truncateMiddleSmart(
           ...errorIndices.slice(errorIndices.length - Math.floor(maxErrorLines / 2)),
         ]
 
-  const budgetForMiddle = Math.max(0, maxLines - effHead - effTail)
+  // The output costs its kept lines plus one omission note per run of omitted lines, and the budget counts the notes.
+  const keep = new Uint8Array(total)
+  let cost = 1
+  const tryAdd = (i: number): boolean => {
+    if (keep[i]) return true
+    const left = i === 0 || keep[i - 1] === 1
+    const right = i === total - 1 || keep[i + 1] === 1
+    const delta = left && right ? 0 : left || right ? 1 : 2
+    if (cost + delta > maxLines) return false
+    keep[i] = 1
+    cost += delta
+    return true
+  }
+  for (let i = 0; i < effHead; i++) tryAdd(i)
+  for (let i = total - effTail; i < total; i++) tryAdd(i)
   // Context is gathered in signal order and stopped at the budget, rather than gathered wholesale and then sliced. Slicing a set sorted by line index keeps its lowest indices, which would have re-imposed the exact head bias the selection above exists to remove: whenever the context lines outrun the budget, the first thing dropped is the late-file signal deliberately taken from the tail. The visit order alternates front and back, and walks the back signals from the very end inwards, so a budget too small for all of them still spends on both ends and spends the last of it nearest the point a run stopped.
   const half = Math.ceil(chosenErrors.length / 2)
   const front = chosenErrors.slice(0, half)
@@ -486,45 +502,41 @@ export function truncateMiddleSmart(
     if (k < back.length) visitOrder.push(back[k]!)
   }
 
-  const middle = new Set<number>()
   outer: for (const ei of visitOrder) {
-    for (let ci = Math.max(0, ei - errorContext); ci < Math.min(total, ei + errorContext + 1); ci++) {
-      if (ci < effHead || ci >= total - effTail) continue
-      if (middle.size >= budgetForMiddle) break outer
-      middle.add(ci)
+    for (let d = 0; d <= errorContext; d++) {
+      for (const ci of d ? [ei - d, ei + d] : [ei]) {
+        if (ci < 0 || ci >= total || ci < effHead || ci >= total - effTail) continue
+        if (!tryAdd(ci) && d === 0) break outer
+      }
     }
   }
-  const sortedMiddle = Array.from(middle).sort((a, b) => a - b)
+
+  // Budget the error context left unused goes to the tail first (the last run of omitted lines is pulled in from its lower edge), then to the head (the first run from its upper edge), then to the runs between, last to first.
+  const runs: Array<[number, number]> = []
+  for (let i = 0; i < total; i++) {
+    if (keep[i]) continue
+    let j = i
+    while (j + 1 < total && !keep[j + 1]) j++
+    runs.push([i, j])
+    i = j
+  }
+  const last = runs.length - 1
+  const pullOrder = [last, 0, ...Array.from({ length: Math.max(0, last - 1) }, (_, k) => last - 1 - k)]
+  for (const r of runs.length > 1 ? pullOrder : [0]) {
+    const [from, to] = runs[r]!
+    for (let k = 0; k <= to - from; k++) if (!tryAdd(r === 0 && last > 0 ? from + k : to - k)) break
+  }
 
   const result: string[] = []
-  const appendSection = (indices: number[]): void => {
-    for (let pos = 0; pos < indices.length; pos++) {
-      const idx = indices[pos]!
-      if (pos > 0) {
-        const prevIdx = indices[pos - 1]!
-        if (idx !== prevIdx + 1) result.push(markerFmt(idx - prevIdx - 1))
-      }
-      result.push(lines[idx]!)
+  for (let i = 0; i < total; i++) {
+    if (keep[i]) {
+      result.push(lines[i]!)
+      continue
     }
-  }
-
-  const headList = Array.from({ length: effHead }, (_, i) => i)
-  const tailList = Array.from({ length: effTail }, (_, i) => total - effTail + i)
-  appendSection(headList)
-  if (sortedMiddle.length) {
-    const gapAfterHead = sortedMiddle[0]! - (headList.length ? headList[headList.length - 1]! : -1) - 1
-    if (gapAfterHead > 0) result.push(markerFmt(gapAfterHead))
-    appendSection(sortedMiddle)
-  }
-  if (tailList.length) {
-    const lastKept = sortedMiddle.length
-      ? sortedMiddle[sortedMiddle.length - 1]!
-      : headList.length
-        ? headList[headList.length - 1]!
-        : -1
-    const gapBeforeTail = tailList[0]! - lastKept - 1
-    if (gapBeforeTail > 0) result.push(markerFmt(gapBeforeTail))
-    appendSection(tailList)
+    let j = i
+    while (j + 1 < total && !keep[j + 1]) j++
+    result.push(markerFmt(j - i + 1))
+    i = j
   }
   return result
 }

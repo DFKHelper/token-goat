@@ -141,6 +141,33 @@ describe('isGeminiRewriteDue through repairHarnessHooks', () => {
   })
 })
 
+describe('isGeminiRewriteDue for matchers added after the install', () => {
+  it('wires the missing matcher group of a current install, then goes quiet', () => {
+    process.argv[1] = makeGlobalEntry()
+    installGemini()
+    const current = fs.readFileSync(geminiSettingsPath(), 'utf8')
+    const settings = JSON.parse(current) as { hooks: Record<string, { matcher?: string }[]> }
+    const afterTool = settings.hooks['AfterTool'] as { matcher?: string }[]
+    expect(afterTool.length, 'the install wires at least two AfterTool matcher groups').toBeGreaterThan(1)
+    afterTool.pop()
+    fs.writeFileSync(geminiSettingsPath(), `${JSON.stringify(settings, null, 2)}\n`)
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Gemini CLI hooks'])
+    expect((JSON.parse(fs.readFileSync(geminiSettingsPath(), 'utf8')) as typeof settings).hooks['AfterTool']).toHaveLength(afterTool.length + 1)
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+  })
+
+  it('never writes to a settings file that holds no token-goat hook', () => {
+    process.argv[1] = makeGlobalEntry()
+    fs.mkdirSync(path.dirname(geminiSettingsPath()), { recursive: true })
+    const others = `${JSON.stringify({ hooks: { BeforeTool: [{ matcher: '*', hooks: [{ type: 'command', command: 'other-tool run' }] }] } })}\n`
+    fs.writeFileSync(geminiSettingsPath(), others)
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+    expect(fs.readFileSync(geminiSettingsPath(), 'utf8')).toBe(others)
+  })
+})
+
 describe('isQwenRewriteDue through repairHarnessHooks', () => {
   it('takes no action when no Qwen settings file exists', () => {
     process.argv[1] = makeGlobalEntry()
@@ -308,6 +335,31 @@ describe('isAntigravityRewriteDue through repairHarnessHooks', () => {
 
     expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Antigravity CLI integration'])
     expect(fs.readFileSync(antigravityHooksPath(), 'utf8')).not.toContain(escapedJson(gone))
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+  })
+
+  it('repairs an Antigravity integration whose bundle is gone, then goes quiet', () => {
+    const gone = makeGlobalEntry()
+    process.argv[1] = gone
+    installAntigravity()
+    const moved = path.join(TMP, 'moved', 'token-goat', 'dist', 'token-goat.mjs')
+    fs.mkdirSync(path.dirname(moved), { recursive: true })
+    fs.writeFileSync(moved, '// moved build\n')
+    fs.rmSync(gone)
+    process.argv[1] = moved
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Antigravity CLI integration'])
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32')('repairs an Antigravity shim whose Node binary is gone, then goes quiet', () => {
+    process.argv[1] = makeGlobalEntry()
+    installAntigravity()
+    const shim = path.join(path.dirname(antigravityHooksPath()), 'token-goat-hook.cmd')
+    fs.writeFileSync(shim, fs.readFileSync(shim, 'utf8').split(process.execPath).join(path.join(TMP, 'gone', 'node.exe')))
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Antigravity CLI integration'])
+    expect(fs.readFileSync(shim, 'utf8')).toContain(process.execPath)
     expect(repairHarnessHooks(TMP).repairs).toEqual([])
   })
 

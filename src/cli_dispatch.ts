@@ -67,7 +67,7 @@ export function runExitText(fn: () => { text: string; code: number }, onStdoutPa
   }
 }
 
-export type ExtraArgsNoteOpts = { noun?: 'file' | 'spec'; mergeable?: boolean }
+export type ExtraArgsNoteOpts = { noun?: 'file' | 'spec'; mergeable?: boolean; json?: boolean }
 
 export function noteExtraFileArgs(
   command: string,
@@ -78,6 +78,11 @@ export function noteExtraFileArgs(
 ): { text: string; code: number } {
   const result = fn()
   if (extras === undefined || extras.length === 0) return result
+  // Under --json stdout is parsed, so the note goes to stderr and the result is left as the command made it.
+  if (opts.json === true) {
+    err(extraFileArgsNote(command, first, extras, opts))
+    return result
+  }
   // On a failure the error leads and the note follows, so the `token-goat:` prefix runExitText gives a failure's first line lands on the error, not on the note.
   if (result.code !== 0) return { text: `${result.text}\n${extraFileArgsNote(command, first, extras, opts)}`, code: result.code }
   return { text: `${extraFileArgsNote(command, first, extras, opts)}\n${result.text}`, code: result.code }

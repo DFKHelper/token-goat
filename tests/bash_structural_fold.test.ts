@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { wasFileFullyReadThisSession } from '../src/session.js'
 import { BUNDLE } from './helpers/bundle.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
@@ -192,6 +193,34 @@ describe('postBashHandler: shapes whose stdout is not the file are declined', ()
     const secret = readFileSync(path.join(TMP, SECRET_REL), 'utf-8')
     const body = await deliveredFor(`cat ${SECRET_REL}`, secret, 'neg-secret')
     expect(body).not.toContain(PARTIAL_VIEW)
+  })
+})
+
+describe('postBashHandler: what a folded whole-file cat books as read', () => {
+  // HAND-DERIVED: the model holds only the lines the delivery carried, so a cat folded to its heading tree is not a full read and a ranged Read of the withheld lines must not be refused as already read.
+  const BOOK_REL = 'book.md'
+  const SHORT = '# Notes\n\nOne line.\n'
+
+  it('does not book a `cat` folded to its heading tree as a full read of the file', async () => {
+    writeFileSync(path.join(TMP, BOOK_REL), DOC, 'utf-8')
+    const body = await deliveredFor(`cat ${BOOK_REL}`, DOC, 'book-fold')
+    expect(body).toContain(PARTIAL_VIEW)
+    expect(wasFileFullyReadThisSession(path.join(TMP, BOOK_REL))).toBe(false)
+  })
+
+  it('still books a `cat` that arrived whole as a full read', async () => {
+    writeFileSync(path.join(TMP, BOOK_REL), SHORT, 'utf-8')
+    expect(await deliveredFor(`cat ${BOOK_REL}`, SHORT, 'book-whole')).toBe(SHORT)
+    expect(wasFileFullyReadThisSession(path.join(TMP, BOOK_REL))).toBe(true)
+  })
+
+  it('books the file as read again once a later dump of it arrives whole', async () => {
+    writeFileSync(path.join(TMP, BOOK_REL), DOC, 'utf-8')
+    expect(await deliveredFor(`cat ${BOOK_REL}`, DOC, 'book-refold')).toContain(PARTIAL_VIEW)
+    expect(wasFileFullyReadThisSession(path.join(TMP, BOOK_REL))).toBe(false)
+    writeFileSync(path.join(TMP, BOOK_REL), SHORT, 'utf-8')
+    expect(await deliveredFor(`cat ${BOOK_REL}`, SHORT, 'book-refold')).toBe(SHORT)
+    expect(wasFileFullyReadThisSession(path.join(TMP, BOOK_REL))).toBe(true)
   })
 })
 

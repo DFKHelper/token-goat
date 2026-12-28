@@ -3,7 +3,7 @@ import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { emitRewrite, makeDedupHintHandlers, passOutput, contextOutput, getCwd, getToolName, getToolInput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
+import { emitRewrite, makeDedupHintHandlers, passOutput, contextOutput, getCwd, getToolName, getToolInput, searchFolderArgument, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
 import { leadWithCommand, docNavigation, docSectionHint, quotedArg } from './hint_suggestion_guard.js'
 import { hintTarget } from './hint_target.js'
 import { detectHarness } from './bridges/registry.js'
@@ -32,7 +32,7 @@ function grepIntInput(toolInput: Record<string, unknown>, key: string): number |
 function grepSignature(toolInput: Record<string, unknown>): string | null {
   const pattern = toolInput['pattern']
   if (typeof pattern !== 'string' || pattern === '') return null
-  const path = typeof toolInput['path'] === 'string' ? toolInput['path'] : ''
+  const path = searchFolderArgument(toolInput) ?? ''
   const outputMode = typeof toolInput['output_mode'] === 'string' ? toolInput['output_mode'] : 'files_with_matches'
   const glob = typeof toolInput['glob'] === 'string' ? toolInput['glob'] : ''
   const type = typeof toolInput['type'] === 'string' ? toolInput['type'] : ''

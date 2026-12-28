@@ -7,7 +7,7 @@ import { YAML11_SCHEMA, dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
 import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, refreshHookPointer, splitHookCommand } from '../native_hook.js'
 import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
-import { displaySafeText } from '../paths.js'
+import { displaySafeText, firstLineDisplaySafe } from '../paths.js'
 import { installEntryPath, UnquotablePathError } from '../process_util.js'
 import { userConfigText, writeConfigText } from '../util_config.js'
 import { hermesConfigPath, hermesHomeDir } from '../purge.js'
@@ -160,7 +160,7 @@ function readConfig(configPath: string): YamlMap {
     if (holdsNoYaml(text)) return {}
     parsed = loadYaml(text)
   } catch (err) {
-    throw new HermesConfigParseError(configPath, extractErrorMessage(err))
+    throw new HermesConfigParseError(configPath, firstLineDisplaySafe(extractErrorMessage(err)))
   }
   if (parsed === undefined || parsed === null) return {}
   const map = asMap(parsed)

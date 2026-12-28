@@ -112,14 +112,14 @@ describe('shell rewrites honor Claude Code permission rules (built bundle)', () 
   it('with no rules the same command is rewritten, with no decision, so Claude Code still asks', () => {
     const box = sandbox('none-curl')
     const hso = hook(box, 'Bash', { command: 'curl -s https://example.com' })
-    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f curl --timeout 600 -c 'curl -s https://example.com'" })
+    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f curl --timeout 7200 -c 'curl -s https://example.com'" })
     expect(hso !== undefined && 'permissionDecision' in hso).toBe(false)
   })
 
   it('an unproven build command is rewritten with no permissionDecision', () => {
     const box = sandbox('none-go')
     const hso = hook(box, 'Bash', { command: 'go build ./...' })
-    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f go --timeout 600 -c 'go build ./...'" })
+    expect(hso?.['updatedInput']).toEqual({ command: "token-goat compress -f go --timeout 7200 -c 'go build ./...'" })
     expect(hso !== undefined && 'permissionDecision' in hso).toBe(false)
   })
 
@@ -155,7 +155,8 @@ describe('image Read rewrites honor Claude Code Read rules (built bundle)', () =
 
 // HAND-DERIVED from https://code.claude.com/docs/en/permissions: a Read deny or ask rule applies to Claude Code's Read and Grep tools and to its recognized file commands in Bash (cat, head, sed), but never to a token-goat command those calls are pointed at instead.
 describe('read hints honor Claude Code Read rules (built bundle)', () => {
-  const lock = JSON.stringify({ name: 'p', lockfileVersion: 3, packages: { '': { name: 'p' } } }, null, 2)
+  // A whole file under 200 lines is let through without a hint, so the lock carries enough packages to run past it.
+  const lock = JSON.stringify({ name: 'p', lockfileVersion: 3, packages: { '': { name: 'p' }, ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`node_modules/p${i}`, { version: '1.0.0', resolved: `https://registry.npmjs.org/p${i}/-/p${i}-1.0.0.tgz` }])) } }, null, 2)
   const source = Array.from({ length: 400 }, (_, i) => `export function f${i}(a: number): number {\n  return a + ${i}\n}\n`).join('')
   let calls = 0
 

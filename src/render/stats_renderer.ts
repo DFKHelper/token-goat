@@ -576,7 +576,6 @@ const _KIND_GROUPS: KindGroup[] = [
       'content_retrieve',
       'agent_report_compact',
       'agent_report_compact_declined',
-      'browser_tab_dedup',
       'grep:fold',
       'glob:fold',
       'read:served_elide',

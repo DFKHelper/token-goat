@@ -47,6 +47,8 @@ export interface BashOutputEntry {
   readonly sizeBytes: number
   /** Optional fingerprints for validation on cache recall. */
   readonly fingerprints?: { git?: string; dir?: string; lockfile?: string; file?: string }
+  /** True when the host sent no exit status, so `exitCode` is a stand-in and `output` may be only the last poll of a longer run. */
+  readonly exitUnknown?: true
 }
 
 // id -> entry.
@@ -175,9 +177,12 @@ const requestGitState = new AsyncLocalStorage<Map<string, string | null>>()
 const requestShell = new AsyncLocalStorage<CommandShell | undefined>()
 
 /** Runs one Bash post request so its git-state reads share one answer per directory. */
-export function withRequestGitState<T>(request: () => T, shell?: CommandShell): T {
-  return requestShell.run(shell, () => requestGitState.run(new Map(), request))
+export function withRequestGitState<T>(request: () => T, shell?: CommandShell, exitStatusUnknown = false): T {
+  return requestExitUnknown.run(exitStatusUnknown, () => requestShell.run(shell, () => requestGitState.run(new Map(), request)))
 }
+
+// Set when the host gave the Bash post request being served no exit status, so what it stored may be the tail of a longer run.
+const requestExitUnknown = new AsyncLocalStorage<boolean>()
 
 function gitStateFingerprintSync(cwd: string): string | null {
   const memo = requestGitState.getStore()
@@ -535,6 +540,7 @@ export function storeBashOutputResultSync(command: string, output: string, exitC
     storedAt: Date.now(),
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
     ...(fingerprints ? { fingerprints } : {}),
+    ...(requestExitUnknown.getStore() === true ? { exitUnknown: true } : {}),
   }
   // Persist first, as storeWebOutput does: a refused write leaves no in-memory or recall-index entry behind.
   const persisted = storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
@@ -586,6 +592,7 @@ function coerceBashEntry(raw: unknown): BashOutputEntry | null {
     exitCode: o['exitCode'],
     storedAt: o['storedAt'],
     sizeBytes: o['sizeBytes'],
+    ...(o['exitUnknown'] === true ? { exitUnknown: true as const } : {}),
   }
   const rawFingerprints = o['fingerprints']
   if (rawFingerprints !== null && typeof rawFingerprints === 'object') {

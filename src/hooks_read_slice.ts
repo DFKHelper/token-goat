@@ -3,8 +3,8 @@
 import * as fs from 'node:fs'
 
 import type { HookEvent } from './hook_registry.js'
-import { extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, resolveToolResponseFieldPath } from './hooks_common.js'
-import { displaySafePath, hostPathOfIndexKey } from './paths.js'
+import { extractToolResponseField, getFilePath, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, resolveToolResponseFieldPath } from './hooks_common.js'
+import { displaySafePath, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { fencedCommand, leadWithCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
 import { firstLinesCommand, hintTarget, sliceCommand, sliceForPath, structureCommandsRun } from './hint_target.js'
 import { getConsumedSectionTargets } from './session.js'
@@ -50,11 +50,11 @@ export function requestedSliceSpan(window: RequestedSliceWindow): { start: numbe
 }
 
 /** Harnesses whose `read_file` hands the hook the file's own text, unnumbered, where Claude Code numbers it: Gemini CLI and its fork Qwen Code return it as `llmContent` (gemini-cli-core 0.62.0 tools/read-file.js, qwen-code 0.24.7), and Grok's `FileContent` is taken the same way. A file line shaped like a `cat -n` row is file text on these, never a rendering. */
-type RawTextReadHarness = 'gemini' | 'qwen' | 'grok'
+type RawTextReadHarness = 'gemini' | 'qwen' | 'grok' | 'copilot_cli'
 
 function rawTextReadHarness(event: HookEvent): RawTextReadHarness | null {
   const harness = event.raw['_tg_harness']
-  return harness === 'gemini' || harness === 'qwen' || harness === 'grok' ? harness : null
+  return harness === 'gemini' || harness === 'qwen' || harness === 'grok' || harness === 'copilot_cli' ? harness : null
 }
 
 /** Normalizes multi-harness line window parameters across Claude Code (`offset`/`limit`), Copilot CLI (`view_range: [start, end]`), and other tools (`lines`, `range`, `start_line`/`end_line`). Qwen Code's `offset`, and the `offset` Gemini CLI sent before it moved to `start_line`, is 0-based (qwen-code 0.24.7 read-file: `startLine = offset || 0`, shown as `startLine + 1`), so it is shifted onto the 1-based line it names. */
@@ -157,7 +157,7 @@ interface RawReadShown {
 const GEMINI_TRUNCATION_OPENER = 'IMPORTANT: The file content has been truncated.'
 const GEMINI_STATUS_RE = /^Status: Showing lines (\d+)-(\d+) of (\d+) total lines\.$/
 const GEMINI_CONTENT_MARKER = '--- FILE CONTENT (truncated) ---'
-const QWEN_STATUS_RE = /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.$/
+export const QWEN_STATUS_RE =/^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.$/
 const LINE_CUT_MARKER_RE = /\.\.\. \[truncated\]$/m
 
 /** Split the header Gemini CLI or Qwen Code puts ahead of a partial `read_file` off the file text beneath it. Gemini (gemini-cli-core 0.62.0 tools/read-file.js) writes `\nIMPORTANT: The file content has been truncated.\nStatus: Showing lines X-Y of N total lines.\nAction: ...\n\n--- FILE CONTENT (truncated) ---\n`; Qwen (0.24.7) writes `Showing lines X-Y of N total lines.` (N may read `at least N`) then `\n\n---\n\n`, or `\n---\n` on its @-include path. Null when the text opens with neither. */
@@ -191,12 +191,22 @@ function rawReadCutShort(event: HookEvent, split: { body: string; shown: RawRead
   return LINE_CUT_MARKER_RE.test(split.body)
 }
 
+/** The key under which the cut-notice module leaves the last line a host's own notice says it showed, for the post handler that runs next. */
+export const CUT_SHOWN_END_KEY = '_tg_cut_shown_end'
+
 /** True when the harness handed back only part of the read, so folding it would withhold lines the model never received. */
 export function isTruncatedReadDelivery(event: HookEvent, respText: string): boolean {
+  if (event.raw[CUT_SHOWN_END_KEY] !== undefined) return true
   const harness = rawTextReadHarness(event)
   if (harness === 'gemini' || harness === 'qwen') {
     const split = splitRawReadHeader(respText)
     return split !== null && rawReadCutShort(event, split)
+  }
+  // A Copilot view too large to hand over comes back as a short preview and a path, in no marked shape: a whole-file answer under a quarter of the file on disk is that, not the file, and recording the disk copy as served would refuse every later range of the rest.
+  if (harness === 'copilot_cli' && !readRequestedSliceWindow(event).isExplicitSlice) {
+    const filePath = getFilePath(event)
+    const size = filePath === undefined ? null : statSize(hostPathOfIndexKey(normalizePath(filePath)))
+    if (size !== null && Buffer.byteLength(respText, 'utf-8') * 4 < size) return true
   }
   const resp = event.raw['tool_response'] as Record<string, unknown> | null
   const file = resp?.['file'] as Record<string, unknown> | null
@@ -560,6 +570,12 @@ export function parseReadDelivery(event: HookEvent, respText: string): ParsedRea
     if (split === null) return plainReadResult(respText, firstLine)
     const parsed = plainReadResult(split.body, firstLine)
     return parsed === null ? null : { ...parsed, header: split.header }
+  }
+  // Copilot CLI's view text carries no line numbers, so any number-looking prefix belongs to the file.
+  if (harness === 'copilot_cli') {
+    // A partial-view notice ahead of the text is the host's line, not the file's first.
+    const notice = respText.split('\n', 1)[0] ?? ''
+    return HARNESS_TRUNCATION_NOTICE_RE.test(notice) ? plainReadResult(respText.slice(notice.length + 1), firstLine) : plainReadResult(respText, firstLine)
   }
   if (harness === 'grok') return wholeNumberedReadResult(respText, firstLine) ?? plainReadResult(respText, firstLine)
   return harnessNumbersReadContent(event) ? plainReadResult(respText, firstLine) : parseNumberedReadResult(respText, firstLine)

@@ -610,6 +610,15 @@ function _dedupLogLinesWithPodPrefix(lines: string[], keepFirstN = 3): string[] 
   return out
 }
 
+function _jsonBlobParses(blobLines: string[]): boolean {
+  try {
+    JSON.parse(blobLines.join('\n'))
+    return true
+  } catch {
+    return false
+  }
+}
+
 function _jsonBlobSummary(blobLines: string[]): string {
   try {
     const obj: unknown = JSON.parse(blobLines.join('\n'))
@@ -625,6 +634,25 @@ function _jsonBlobSummary(blobLines: string[]): string {
   return ''
 }
 
+/** Net braces opened by one line, ignoring braces inside a double-quoted string (a JSON string never spans lines). */
+function _jsonBraceDelta(line: string): number {
+  let delta = 0
+  let inString = false
+  for (let k = 0; k < line.length; k++) {
+    const c = line[k]
+    if (inString) {
+      if (c === '\\') k++
+      else if (c === '"') inString = false
+    } else if (c === '"') inString = true
+    else if (c === '{') delta++
+    else if (c === '}') delta--
+  }
+  return delta
+}
+
+// limit: a blob longer than this is printed as it is revisit-when: a real log shows a larger object worth folding
+const MAX_JSON_BLOB_SCAN_LINES = 2000
+
 function _collapseJsonBlobs(lines: string[], maxJsonLines = 5): string[] {
   const out: string[] = []
   let i = 0
@@ -632,15 +660,15 @@ function _collapseJsonBlobs(lines: string[], maxJsonLines = 5): string[] {
     const line = lines[i]!
     const stripped = line.trim()
     if (stripped.startsWith('{') && !stripped.endsWith('}')) {
-      let depth = (stripped.match(/\{/g) ?? []).length - (stripped.match(/\}/g) ?? []).length
+      let depth = _jsonBraceDelta(stripped)
       let j = i + 1
-      while (j < lines.length && depth > 0) {
-        const chunk = lines[j]!.trim()
-        depth += (chunk.match(/\{/g) ?? []).length - (chunk.match(/\}/g) ?? []).length
+      while (j < lines.length && depth > 0 && j - i < MAX_JSON_BLOB_SCAN_LINES) {
+        depth += _jsonBraceDelta(lines[j]!.trim())
         j++
       }
       const blobLines = lines.slice(i, j)
-      if (blobLines.length > maxJsonLines) {
+      // fold only an object whose braces closed and that parses; anything else is printed, so no later line is lost
+      if (depth === 0 && blobLines.length > maxJsonLines && _jsonBlobParses(blobLines)) {
         const summary = _jsonBlobSummary(blobLines)
         out.push(`[token-goat: JSON blob ${blobLines.length} lines collapsed${summary}]`)
         i = j
@@ -675,14 +703,14 @@ export class KubectlLogsFilter extends ToolFilter {
 
     if (nonEmpty.length <= 50) return stdout
 
-    // Step 1: access-log collapsing
-    nonEmpty = _collapseAccessLogs(nonEmpty)
-    // Step 2: stack-trace collapsing
-    nonEmpty = _collapseStackTraces(nonEmpty)
-    // Step 3: repetitive-line dedup (timestamp + pod-prefix normalised)
-    nonEmpty = _dedupLogLinesWithPodPrefix(nonEmpty, 3)
-    // Step 4: JSON blob collapsing
+    // Step 1: JSON blob collapsing, before dedup: dedup would drop repeated closing braces and leave the object open
     nonEmpty = _collapseJsonBlobs(nonEmpty, 5)
+    // Step 2: access-log collapsing
+    nonEmpty = _collapseAccessLogs(nonEmpty)
+    // Step 3: stack-trace collapsing
+    nonEmpty = _collapseStackTraces(nonEmpty)
+    // Step 4: repetitive-line dedup (timestamp + pod-prefix normalised)
+    nonEmpty = _dedupLogLinesWithPodPrefix(nonEmpty, 3)
     // Step 5: hard head+tail cap
     let result: string
     if (nonEmpty.length > 200) {

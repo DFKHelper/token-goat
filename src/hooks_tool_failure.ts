@@ -6,7 +6,7 @@ import { dirname, relative } from 'node:path'
 
 import { callStreakAfterFailure } from './call_streak.js'
 import { loadConfig } from './config.js'
-import type { HookEvent } from './hook_registry.js'
+import { sessionStateKey, type HookEvent } from './hook_registry.js'
 import type * as EditNearMiss from './edit_near_miss.js'
 import { buildLineIndex, offsetToLine } from './languages/common.js'
 import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, shellOfEvent, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
@@ -44,10 +44,11 @@ interface FailureLedger {
 }
 
 /** Collapse a failed call to a signature that is stable across a retry but distinct across a genuinely different failure. Whitespace is squeezed and the text truncated because the same underlying error frequently arrives with a different wrapping, and a signature that changes on every occurrence would never match itself. */
-export function failureSignature(toolName: string | undefined, errorText: string): string {
+export function failureSignature(toolName: string | undefined, errorText: string, target?: string): string {
   const tool = toolName === undefined || toolName === '' ? 'unknown' : toolName
   const normalized = errorText.replace(/\s+/g, ' ').trim().slice(0, SIGNATURE_ERROR_CHARS)
-  return `${tool} :: ${normalized}`
+  // A missing-file error does not name the file, so two different missing files would share one signature; the path joins it.
+  return target === undefined || target === '' ? `${tool} :: ${normalized}` : `${tool} :: ${normalized} :: ${target}`
 }
 
 /** Pull the failure text out of the raw event. Copilot's `PostToolUseFailureHookInput` carries a stringified error rather than the tool result, and the field name is not stable across the shapes token-goat's own bridges emit, so several are accepted. Returns '' when none is present, which the caller treats as "nothing to key on". */
@@ -438,11 +439,13 @@ function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookO
     if (REPEAT_NOTICE_EXEMPT.has(verdict.reason)) return streakLine ?? passOutput()
 
     if (!event.sessionId) return passOutput()
-    const target = ledgerPath(event.sessionId)
+    // One ledger per agent: a subagent's first failure is not a repeat of the parent's.
+    const target = ledgerPath(sessionStateKey(event))
     if (target === null) return passOutput()
+    const missingPath = verdict.reason === 'path_not_found' ? getFilePath(event) : undefined
 
     // Redact before the signature is derived, not after: this signature is the object the ledger persists to disk (writeLedger below), and a tool failure's error text is externally sourced (shell stderr, an MCP tool's own error, a fetch failure) and can carry a credential the failing call happened to echo back. Then kept only as a digest: redaction knows credential shapes, not an argument the shell printed back, so the text itself never reaches the ledger.
-    const signature = createHash('sha256').update(failureSignature(toolName, redactSecrets(errorText).text)).digest('hex')
+    const signature = createHash('sha256').update(failureSignature(toolName, redactSecrets(errorText).text, missingPath)).digest('hex')
     const ledger = readLedger(target)
     const priorState = ledger.seen[signature]
 
