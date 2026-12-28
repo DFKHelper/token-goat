@@ -886,12 +886,14 @@ export class CurlFilter extends ToolFilter {
     let droppedProgress = 0
 
     if (binary === 'wget') {
+      // A quiet wget prints no chatter, so a line that looks like it is downloaded text (wget -qO- url).
+      const quiet = argv.some((a) => a === '--quiet' || /^-[A-Za-z0-9]*q/.test(a))
       for (const line of lines) {
         if (_WGET_SAVED_RE.test(line) || _WGET_HTTP_STATUS_RE.test(line)) {
           kept.push(line)
           continue
         }
-        if (_WGET_NOISE_RE.test(line)) {
+        if (!quiet && _WGET_NOISE_RE.test(line)) {
           droppedMeta++
           continue
         }
@@ -945,7 +947,8 @@ export class CurlFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- RsyncFilter — file-synchronisation output ---------------------------------------------------------------------------
 
-const _RSYNC_FILE_PROGRESS_RE = /^\s+[\d,]+\s+\d+%\s/
+const _RSYNC_LIST_ROW_RE = /^[-dlcbpsD][-rwxsStTlL]{9}\s/
+const _RSYNC_FILE_PROGRESS_RE =/^\s+[\d,]+\s+\d+%\s/
 const _RSYNC_SUMMARY_RE =
   /^(sent|received|total size|Number of files|Number of created|Number of deleted|Number of regular|speedup)/
 const _RSYNC_ERROR_RE =
@@ -1017,7 +1020,8 @@ export class RsyncFilter extends ToolFilter {
         continue
       }
       const stripped = line.trim()
-      if (!keepPaths && stripped && stripped.includes('/') && !stripped.startsWith('[')) {
+      // A --list-only row is a mode string, a size, a yyyy/mm/dd date and the name: the date holds slashes, so the row would read as a path line.
+      if (!keepPaths && stripped && stripped.includes('/') && !stripped.startsWith('[') && !_RSYNC_LIST_ROW_RE.test(line)) {
         droppedFiles++
         continue
       }
