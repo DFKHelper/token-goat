@@ -96,7 +96,11 @@ function preMcpHandler(event: HookEvent): HookOutput {
   const toolName = getToolName(event)
   if (!toolName || !event.sessionId || isTokenGoatMcpTool(toolName)) return passOutput()
   const toolInput = getToolInput(event)
-  if (!isMcpReadOnly(toolName, toolInput)) return passOutput()
+  if (!isMcpReadOnly(toolName, toolInput)) {
+    // A write that times out or fails never reaches the post hook yet may have landed, so it is marked before it runs; the post hook marks again.
+    if (toolName.startsWith('mcp__')) markMcpServerWrite(event.sessionId, toolName)
+    return passOutput()
+  }
   const ttlMs = loadConfig().hints.mcp_dedup_ttl_secs * 1000
   const id = getMcpOutput(sessionStateKey(event), toolName, toolInput, ttlMs, event.sessionId)
   if (!id) return passOutput()

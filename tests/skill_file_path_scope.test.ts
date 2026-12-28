@@ -108,13 +108,41 @@ describe('a refused reload names a command only when that command would print th
     expect(JSON.stringify(out)).toContain('skill-body')
   })
 
-  it('names no command when the command would print another project’s skill of that name', async () => {
+  it('lets the load run when the command would print another project’s skill of that name', async () => {
     const fileA = skillIn(projectA, 'refusal row body of A')
     skillIn(projectB, 'refusal row body of B')
     await storeOutput('session-a', NAME, 'refusal row body of A', { sourcePath: fileA })
     const out = await reload('session-a', projectB)
+    expect(out.hookType).toBe('pass')
+  })
+})
+
+describe('the first reload after a compaction runs, the second in the same stretch is refused', () => {
+  afterEach(() => vi.useRealTimers())
+
+  // Claude Code resolves the file through its skills folder and Copilot CLI through the project layout; the reload rule is the same, the Copilot row is the project layout, the Claude row an opencode-style stored body.
+  it.each(['copilot', 'claude'])('%s: reload after compaction passes once, then is refused', async (host) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    // The store stamps are monotonic in this process, so each row starts its fake clock later than the row before.
+    const base = Date.now() + (host === 'copilot' ? 1_000_000_000 : 2_000_000_000)
+    vi.setSystemTime(base)
+    const file = host === 'copilot' ? skillIn(projectB, 'body') : undefined
+    const loaded = () => storeOutput('session-c-' + host, NAME, 'body', { sourcePath: file })
+    await loaded()
+    const markCompacted = (await import('../src/session.js')).markCompacted
+    vi.setSystemTime(base + 1_000_000)
+    markCompacted()
+    vi.setSystemTime(base + 2_000_000)
+    const reload = () => preSkillHandler(makeHookEvent({ toolName: 'Skill', toolInput: { skill: NAME }, sessionId: 'session-c-' + host, raw: { cwd: projectB } }))
+    expect((await reload()).hookType).toBe('pass')
+    await loaded()
+    expect((await reload()).hookType).toBe('deny')
+  })
+
+  it('refuses a reload when no compaction happened since the load', async () => {
+    const file = skillIn(projectB, 'body')
+    await storeOutput('session-n', NAME, 'body', { sourcePath: file })
+    const out = await preSkillHandler(makeHookEvent({ toolName: 'Skill', toolInput: { skill: NAME }, sessionId: 'session-n', raw: { cwd: projectB } }))
     expect(out.hookType).toBe('deny')
-    expect(JSON.stringify(out)).not.toContain('skill-body')
-    expect(JSON.stringify(out)).not.toContain('skill-section')
   })
 })

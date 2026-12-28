@@ -7,12 +7,13 @@ import { passOutput, denyOutput, getToolName, getToolInput, getCwd, extractToolR
 import { getHarnessName } from './bridges/registry.js';
 import { copilotSkillPath } from './copilot_skill_path.js';
 import { loadConfig } from './config.js';
+import { getCompactedAt } from './session.js';
 import { recordStat, savedTokensFromBytes } from './stats.js';
 import {
   storeOutput,
   installedSkillPath,
   incrementSkillHit,
-  hasSessionOutput,
+  sessionLoadedAt,
   sessionOutputBodyBytes,
   skillRecallPrintsLoaded,
   extractCompactFromMarker,
@@ -119,7 +120,11 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
     }
 
     // Skill already loaded earlier this session: its body is cached and recallable, so re-loading just re-injects the whole thing. Deny and point at the cheaper compact recall instead. A subagent starts with an empty conversation, so a body its parent loaded is no reason to refuse its own first load: the key carries the agent id where the host sends one.
-    if (await hasSessionOutput(sessionStateKey(event), skillName)) {
+    const stateKey = sessionStateKey(event);
+    const loadedAt = await sessionLoadedAt(stateKey, skillName);
+    if (loadedAt !== null) {
+      // A load made before the last compaction is gone from the conversation, so its first reload goes through; that reload records a newer load and a second one is refused. A name that now resolves to another file has no command that prints the loaded text, so the load goes through too.
+      if (loadedAt < getCompactedAt() || !(await skillRecallPrintsLoaded(stateKey, skillName, getCwd(event) ?? null))) return passOutput();
       // The blocked re-load's body never reaches the model -- this is the same shape as read_count_deny's blocked re-read, so credit it the same way: the cached body's real byte size (sessionOutputBodyBytes), capped at PER_FILE_COUNTERFACTUAL_CEILING because the counterfactual being priced is "the load that didn't happen", and that load would itself have been truncated past this ceiling (see PER_FILE_COUNTERFACTUAL_CEILING). No sibling stat credits these same bytes: skill_load (postSkillHandler) is event-only (0 bytes) and only fires on an actual load, which this deny prevents.
       const resolvedPath = await harnessSkillPath(event, skillName);
       const reloadCwd = getCwd(event);
@@ -127,13 +132,9 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
       const reloadDenied = resolvedPath !== null && readDenial(resolvedPath, reloadCtx) !== null;
       // A denied skill file is never opened for a heading, so its hint carries the placeholder.
       const reloadPath = reloadDenied ? null : resolvedPath;
-      const cachedBytes = await sessionOutputBodyBytes(sessionStateKey(event), skillName);
+      const cachedBytes = await sessionOutputBodyBytes(stateKey, skillName);
       const denyCredit = cachedBytes !== null ? Math.min(cachedBytes, PER_FILE_COUNTERFACTUAL_CEILING) : 0;
       recordStat('session_hint', denyCredit, savedTokensFromBytes(denyCredit), undefined, 'skill-reload-deny');
-      // A recall command is named only when it would print this loaded skill: with another project's skill of the same name in reach, the command answers with the wrong text.
-      if (!(await skillRecallPrintsLoaded(sessionStateKey(event), skillName, reloadCwd ?? null))) {
-        return denyOutput(skillSubject + ' was already loaded this session, so its text is already in the conversation; it is not loaded again.');
-      }
       return denyOutput(
         skillSubject + ' was already loaded this session and is cached. Use `token-goat skill-section ' +
           nameArg + ' ' + skillSectionArg(reloadPath) + '` to recall a section, `token-goat skill-body ' +

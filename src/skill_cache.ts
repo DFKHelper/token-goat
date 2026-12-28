@@ -375,14 +375,19 @@ export async function listOutputs(): Promise<SkillMeta[]> {
 
 /** Return true when a skill body for *skillName* was already cached under *sessionId* earlier this session (a stored outputId carries this session's fragment and name). The pre-skill hook uses this to advise recall over a wasteful full re-load. A body another session stored first counts through this session's load record (see {@link SkillLoadRecord}), so the dedup no longer hides a load. */
 export async function hasSessionOutput(sessionId: string, skillName: string): Promise<boolean> {
+  return (await sessionLoadedAt(sessionId, skillName)) !== null
+}
+
+/** Unix-ms of the newest load of *skillName* recorded for *sessionId*, or null when none (or on a read failure). */
+export async function sessionLoadedAt(sessionId: string, skillName: string): Promise<number | null> {
   try {
-    if (!sessionId) return false
     const name = safeSkillName(skillName)
-    if (!name) return false
-    // Exact match on the stored skillName field (not a filename-derived prefix): a raw outputId.startsWith(prefix) check let a shorter name (e.g. 'ralph-loop') falsely match a differently-named skill whose outputId happens to start with the same literal text (e.g. 'ralph-loop-extended'). Comparing the structured field instead of the flattened filename eliminates that class of collision entirely.
-    return (await sessionLoads(safeSessionFragment(sessionId), name)).length > 0
+    if (!sessionId || !name) return null
+    // Exact match on the stored skillName field (not a filename-derived prefix): a shorter name ('ralph-loop') must not match a differently-named skill whose outputId starts with the same text ('ralph-loop-extended').
+    const loads = await sessionLoads(safeSessionFragment(sessionId), name)
+    return loads.length > 0 ? Math.max(...loads.map((e) => e.ts)) : null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -462,15 +467,15 @@ export async function storeOutput(
     const existing = await findCrossSessionEntry(skillName, sha)
     if (existing) {
       // The body is already stored, by this session or another. Another session's copy is reused, and this session records its own load of it so the reload deny sees this session loaded the skill.
-      if (existing.outputId !== outId && sessionId) {
-        const record: Omit<SkillLoadRecord, 'loadId'> = {
-          skillName: name,
-          contentSha: sha,
-          bodyOutputId: existing.outputId,
-          bodyBytes: Buffer.byteLength(body, 'utf-8'),
-          ts,
-        }
-        await atomicWriteText(resolve(dir, `${outId}${LOAD_RECORD_EXT}`), JSON.stringify(record, null, 2))
+      if (sessionId) {
+        // This session's own earlier copy is stamped again, so the reload rule tells this load from one before a compaction.
+        const own = existing.outputId === outId
+        const stamped: SkillMeta = { ...existing, ts }
+        const record: Omit<SkillLoadRecord, 'loadId'> | SkillMeta = own
+          ? stamped
+          : { skillName: name, contentSha: sha, bodyOutputId: existing.outputId, bodyBytes: Buffer.byteLength(body, 'utf-8'), ts }
+        await atomicWriteText(resolve(dir, outId + (own ? '.meta' : LOAD_RECORD_EXT)), JSON.stringify(record, null, 2))
+        return own ? stamped : existing
       }
       return existing
     }
