@@ -184,6 +184,12 @@ function hostStep(name: string, continueOnFailure: boolean, failures: string[], 
   }
 }
 
+/** Every host flag `install` registers (src/cli_cmd_integrations.ts), so `--auto` counts a lone named host as explicit; tests/cli_install_host_flags.test.ts compares it with the registered options. */
+export const HOST_FLAG_KEYS = [
+  'codex', 'gemini', 'qwen', 'kimi', 'pi', 'opencode', 'hermes', 'openclaw', 'copilot', 'grok', 'antigravity',
+  'vscode', 'visualstudio', 'zed', 'cursor', 'jetbrains', 'neovim', 'aider',
+] as const
+
 export async function cmdInstall(opts: {
   project?: boolean
   codex?: boolean
@@ -264,20 +270,7 @@ export async function cmdInstall(opts: {
         if (item.id === 'claudecode' || item.id === 'claude') opts.claudecode = true
       }
     }
-    const hasExplicitHarness =
-      opts.all === true ||
-      opts.vscode === true ||
-      opts.visualstudio === true ||
-      opts.copilot === true ||
-      opts.jetbrains === true ||
-      opts.neovim === true ||
-      opts.aider === true ||
-      opts.cursor === true ||
-      opts.codex === true ||
-      opts.zed === true ||
-      opts.opencode === true ||
-      opts.gemini === true ||
-      opts.claudecode === true
+    const hasExplicitHarness = opts.all === true || opts.claudecode === true || HOST_FLAG_KEYS.some((key) => opts[key] === true)
     if (!anyDetected && !hasExplicitHarness) {
       out('No developer ecosystems detected in current workspace.')
       return
@@ -605,7 +598,7 @@ export async function cmdInstall(opts: {
           ? `Aider coding conventions (${aiderResult.scope} scope) already installed → ${displaySafePath(aiderResult.conventionsPath)}`
           : `Installed token-goat Aider coding conventions (${aiderResult.scope} scope) → ${displaySafePath(aiderResult.conventionsPath)}`,
       )
-      if (aiderResult.scope === 'project') out(projectHooksCommitNote([aiderResult.conventionsPath]))
+      for (const notice of aiderResult.notices) out(notice)
     })
   }
 

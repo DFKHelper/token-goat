@@ -332,7 +332,7 @@ What does not work the same way:
 
 ### Aider users
 
-Aider ([aider-chat](https://aider.chat)) is an AI pair programming tool in your terminal that reads repository files and applies edits directly. Aider automatically reads conventions files (`CONVENTIONS.md` in repository root, or `~/.aider.conventions.md` in your user home directory) and includes them in the model's context.
+Aider ([aider-chat](https://aider.chat)) is an AI pair programming tool in your terminal that reads repository files and applies edits directly. Aider loads a conventions file only when asked: `--read CONVENTIONS.md` on the command line, or a `read: CONVENTIONS.md` line in `.aider.conf.yml` (for the user-scope file, `read: ~/.aider.conventions.md` in `~/.aider.conf.yml`). The install prints the exact line for the file it wrote and says nothing extra when the config already names the file.
 
 ```
 token-goat install --aider
@@ -637,7 +637,7 @@ Three things follow, and they are worth knowing before you decide. It never leav
 
 | Path | What |
 |------|------|
-| `%APPDATA%\Zed\settings.json` (Windows) / `~/.config/zed/settings.json` (macOS/Linux) | Merges the `token-goat` entry (`command`, `timeout` only) under Zed's `context_servers` root key, preserving unrelated keys, comments, and other context servers. Refuses to write if a non-token-goat `token-goat` entry is already there. Uninstall removes the entry, and deletes the file if nothing else is left in it. |
+| `%APPDATA%\Zed\settings.json` (Windows) / `~/.config/zed/settings.json` (macOS/Linux) | Merges the `token-goat` entry (`command`, `args` and a `timeout` of 30 seconds; Zed reads that value in seconds, and an entry of ours that still holds the old 30000 is replaced) under Zed's `context_servers` root key, preserving unrelated keys, comments, and other context servers. Refuses to write if a non-token-goat `token-goat` entry is already there. Uninstall removes the entry, and deletes the file if nothing else is left in it. |
 | `%APPDATA%\Zed\token-goat-mcp.cmd` (Windows) / `~/.config/zed/token-goat-mcp.sh` (macOS/Linux) | The shim script the `settings.json` entry's `command` points at; runs `node <bundle path> mcp-serve`. Regenerated on every `install --zed` run. |
 
 **With `--cursor`** (Cursor MCP server; user scope by default, `-p`/`--project` for `<project>/.cursor/mcp.json`)

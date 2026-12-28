@@ -67,3 +67,29 @@ describe('Zed managed server carries args', () => {
     expect(fs.readFileSync(zedSettingsPath(), 'utf8')).toBe(withArgs)
   })
 })
+
+// FORMAT-DERIVED: Zed reads a context server's `timeout` in seconds (capped at 600), per the 401-P57 report's reading of Zed's context_server settings; the previous token-goat release wrote 30000, which is 8.3 hours capped to 10 minutes.
+describe('Zed managed server timeout is in seconds', () => {
+  it('a fresh install writes 30', () => {
+    installZed()
+    expect(entry()['timeout']).toBe(30)
+  })
+
+  it('an entry that still holds 30000 with our own args is ours and is replaced by a new install', () => {
+    installZed()
+    const args = entry()['args']
+    writeEntry({ command: zedShimPath(), args, timeout: 30000 })
+    expect(installZed().alreadyInstalled).toBe(false)
+    expect(entry()['timeout']).toBe(30)
+    expect(entry()['args']).toEqual(args)
+    expect(installZed().alreadyInstalled).toBe(true)
+  })
+
+  it('an entry with 30000 and the user\'s own extra key stays as written', () => {
+    installZed()
+    const args = entry()['args']
+    const changed = writeEntry({ command: zedShimPath(), args, timeout: 30000, env: { TG_NOTE: 'mine' } })
+    installZed()
+    expect(fs.readFileSync(zedSettingsPath(), 'utf8')).toBe(changed)
+  })
+})
