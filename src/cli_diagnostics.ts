@@ -250,10 +250,14 @@ export function cmdBudget(
 }
 
 // A passing run still counts: a pass count, a runner's own summary or a bare PASS/ok line is a result; anything else is not.
-const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|\b\d+ examples?, 0 failures\b|\bTests run: \d+, Failures: 0, Errors: 0\b|\bBUILD SUCCESS\b|\b\d+ runs?, \d+ assertions?, 0 failures, 0 errors\b|\bExecuted \d+ tests?, with 0 failures\b|^(?:ok|PASS)\b/im
+const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|\b\d+ examples?, 0 failures\b|\bTests run: \d+, Failures: 0, Errors: 0\b|\b\d+ runs?, \d+ assertions?, 0 failures, 0 errors\b|\bExecuted \d+ tests?, with 0 failures\b|^(?:ok|PASS)\b/im
+
+// A failing summary line of any runner: a run holding one is never a pass, whatever passing lines sit beside it.
+const FAIL_RESULT = /\bFailures: [1-9]\d*\b|\bErrors: [1-9]\d*\b|\b[1-9]\d* (?:failures?|errors?|failed)\b|\btest result: FAILED\b|\bBUILD FAILURE\b|\bFAILED \((?:failures|errors)=|\boccurred outside of examples\b|^FAIL\b/im
 
 function holdsTestResult(text: string, result: FailureResult): boolean {
-  return getFailureCount(result) > 0 || result.statsLine !== '' || PASS_RESULT.test(text)
+  if (getFailureCount(result) > 0 || result.statsLine !== '') return true
+  return PASS_RESULT.test(text) && !FAIL_RESULT.test(text)
 }
 
 export function cmdFailures(
