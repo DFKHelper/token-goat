@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFileConflicts } from './conflict_query.js'
 import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
+import { unquoteGitPath } from './pack.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
@@ -123,31 +124,7 @@ function hunkHeaderRange(m: RegExpExecArray): { start: number; end: number } {
     : { start: newStart, end: newStart + newLines - 1 }
 }
 
-const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
-
-// Decodes the C-style quoting git puts around a path with a quote, backslash, control character or (under core.quotePath) non-ASCII byte: `\"`, `\\`, `\t`, `\n` and so on, plus `\ooo` octal bytes that together form UTF-8.
-export function unquoteGitPath(quoted: string): string {
-  const bytes: number[] = []
-  for (let i = 0; i < quoted.length; i++) {
-    const ch = quoted.charAt(i)
-    if (ch !== '\\') {
-      bytes.push(...Buffer.from(ch, 'utf8'))
-      continue
-    }
-    const next = quoted.charAt(i + 1)
-    const octal = /^[0-7]{3}/.exec(quoted.slice(i + 1, i + 4))
-    if (octal !== null) {
-      bytes.push(parseInt(octal[0], 8))
-      i += 3
-    } else if (C_ESCAPES[next] !== undefined) {
-      bytes.push(C_ESCAPES[next])
-      i += 1
-    } else {
-      bytes.push(92)
-    }
-  }
-  return Buffer.from(bytes).toString('utf8')
-}
+export { unquoteGitPath }
 
 // The new-side path of a `+++ ` header line, or null for a header that is not a b/ path. Git appends a trailing TAB after an unquoted path containing a space, and wraps a path with special characters in double quotes.
 function newSidePath(line: string): string | null {

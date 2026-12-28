@@ -26,18 +26,19 @@ function trackedFilesInvocation(cwd: string, includeUntracked = false): { dir: s
   }
   // --error-unmatch turns "path exists but is untracked" into a non-zero exit rather than empty output, which the exitCode check in trackedFilesFrom already maps to no files.
   if (onlyFile === '' && includeUntracked) return { dir, args: ['ls-files', '-z', '--cached', '--others', '--exclude-standard'] }
-  return { dir, args: onlyFile === '' ? ['ls-files'] : ['ls-files', '--error-unmatch', '--', onlyFile] }
+  // -z: without it git quotes a name holding a quote, tab or backslash, and the quoted text is no path.
+  return { dir, args: onlyFile === '' ? ['ls-files', '-z'] : ['ls-files', '-z', '--error-unmatch', '--', onlyFile] }
 }
 
 /** What `git ls-files` answered, as a {@link TrackedFilesResult}: a killed git is unknown (`timedOut`), a failed or empty one is nothing tracked. */
-function trackedFilesFrom(dir: string, result: GitResult, separator = '\n'): TrackedFilesResult {
+function trackedFilesFrom(dir: string, result: GitResult): TrackedFilesResult {
   // A spawn refused with ENOENT because the directory is gone leaves git nothing to list, which is the answer for a directory that does not exist; a missing git looks the same (Node names neither), so the directory decides, and a killed or timed-out git is unknown whatever the directory.
   if (result.unfinished) return { files: [], timedOut: !(result.timedOut !== true && result.signal === undefined && result.stderr.includes('ENOENT') && !fs.existsSync(dir)) }
   if (result.exitCode !== 0 || !result.stdout) {
     return { files: [], timedOut: false }
   }
   const files = result.stdout
-    .split(separator)
+    .split('\0')
     .filter((line) => line.trim().length > 0)
     .map((rel) => path.join(dir, rel))
   return { files, timedOut: false }
@@ -47,7 +48,7 @@ function trackedFilesFrom(dir: string, result: GitResult, separator = '\n'): Tra
 export function listTrackedFiles(cwd: string = process.cwd(), timeoutMs?: number, opts: { includeUntracked?: boolean } = {}): TrackedFilesResult {
   try {
     const { dir, args } = trackedFilesInvocation(cwd, opts.includeUntracked === true)
-    return trackedFilesFrom(dir, runGit(args, { cwd: dir, ...(timeoutMs !== undefined ? { timeoutMs } : {}) }), args.includes('-z') ? '\0' : '\n')
+    return trackedFilesFrom(dir, runGit(args, { cwd: dir, ...(timeoutMs !== undefined ? { timeoutMs } : {}) }))
   } catch {
     return { files: [], timedOut: false }
   }
@@ -57,7 +58,7 @@ export function listTrackedFiles(cwd: string = process.cwd(), timeoutMs?: number
 export async function listTrackedFilesAsync(cwd: string = process.cwd(), opts: { includeUntracked?: boolean } = {}): Promise<TrackedFilesResult> {
   try {
     const { dir, args } = trackedFilesInvocation(cwd, opts.includeUntracked === true)
-    return trackedFilesFrom(dir, await runGitAsyncLazy(args, { cwd: dir }), args.includes('-z') ? '\0' : '\n')
+    return trackedFilesFrom(dir, await runGitAsyncLazy(args, { cwd: dir }))
   } catch {
     return { files: [], timedOut: false }
   }

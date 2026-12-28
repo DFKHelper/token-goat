@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A file list piped into `pack` now reads the names `git diff --name-only` prints: a name git put in quotes (an accented one, or one with a quote or tab) is unquoted, a name relative to the repository root is found when `pack` runs from a subfolder (a file in the current folder still wins), and a name that matches no file is listed as skipped instead of dropped without a word. Files still have to lie under the current folder or the repository root.
+- The tracked-file listing behind `index`, `arch` and the worker's sweeps now asks git for NUL-separated names, so a tracked file whose name holds a quote, tab or backslash is no longer lost.
 - The reads a refused Edit makes the session forget (whole-read marks, read counts, booked lines and served outputs of that file) no longer come back when an older saved copy of the session is merged in afterwards; a read made after the forget is still booked, and the file's edit flags and surgical-read symbols are still kept.
 - When a host compacts by itself (`trigger` is `auto` in the PreCompact payload of Claude Code, Codex CLI and Kimi), the summarizer is now given the `hot` rolling-compaction rule at least, where before a measured `cool` or `warm` window told it to keep recent output although the window was full; a manual compaction, a host that sends no trigger, and a `critical` window are unchanged.
 - The compaction manifest now lists the "Read files" and "Surgically read files" rows newest first, so the row cap and the size budget drop the oldest reads and no longer the ones read last; a surgical read of a file never read whole also counts as a fresh read of it, while a file read whole keeps its read time.
