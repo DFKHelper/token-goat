@@ -27,24 +27,44 @@ import { recordStat, savedTokensFromBytes } from './stats.js'
 import { emit, emitErr } from './emit.js'
 import { CliError } from './command_error.js'
 import { levenshteinDistance } from './util_suggest.js'
-import { echoedValue } from './hint_suggestion_guard.js'
+import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { assertReadAllowed } from './read_deny.js'
 
 type PersistedConfig = Parameters<typeof saveConfig>[0]
 
-/** Whether a blocked root is gone for good. A root missing while its drive is present was deleted. A root whose drive is missing too may sit on an unplugged or unmounted drive, and pruning it would drop its privacy exclusion for good, so it is kept. `exists` is injectable so the drive case runs without a real unplugged drive. */
+const WINDOWS_PATH = /^(?:[A-Za-z]:|[\\/]{2}[^\\/])/
+
+/** Where a disk is mounted on Linux, WSL and macOS: a folder under one is missing when its disk is away, whatever its parent says. */
+const MOUNT_PLACES = ['/mnt', '/media', '/run/media', '/volumes']
+
+/** Whether a blocked root is gone for good. A Windows root missing while its drive is present was deleted; a root whose drive is missing too may sit on an unplugged drive. Elsewhere the filesystem root is always there, so a root counts as gone only when its parent folder exists and it lies under no mount place (/mnt, /media, /run/media, /Volumes), where an unmounted disk looks the same. Pruning an exclusion that still matters would let its private files in after the next mount, so every doubt keeps it. `exists` is injectable so these cases run without a real unplugged drive. */
 export function isStaleBlockedRoot(root: string, exists: (p: string) => boolean = (p) => fs.existsSync(p)): boolean {
   try {
     if (exists(root)) return false
-    return exists(path.parse(root).root)
+    if (WINDOWS_PATH.test(root)) return exists(path.win32.parse(root).root)
+    const folded = root.replace(/\/+/g, '/').toLowerCase()
+    if (MOUNT_PLACES.some((m) => folded.startsWith(`${m}/`))) return false
+    const parent = path.posix.dirname(root)
+    return parent !== root && exists(parent)
   } catch {
     return false
   }
 }
 
-function splitBlockedRoots(roots: readonly string[]): { before: string[]; remaining: string[]; stale: string[] } {
+function splitBlockedRoots(roots: readonly string[]): { before: string[]; remaining: string[]; stale: string[]; kept: string[] } {
   const stale = roots.filter((r) => isStaleBlockedRoot(r))
-  return { before: [...roots], remaining: roots.filter((r) => !stale.includes(r)), stale }
+  const remaining = roots.filter((r) => !stale.includes(r))
+  const kept = remaining.filter((r) => { try { return !fs.existsSync(r) } catch { return false } })
+  return { before: [...roots], remaining, stale, kept }
+}
+
+/** Names each exclusion `project prune` kept although its folder is missing, why, and the command that drops it by hand. */
+function emitKeptRoots(kept: readonly string[], remaining: readonly string[]): void {
+  for (const r of kept) {
+    const others = remaining.filter((x) => x !== r)
+    emit(`  kept: ${displaySafeText(r)} (not found, but its disk may be away, so its exclusion stays)`)
+    emit(`    to drop it, run: token-goat config set worker.blocked_roots ${quotedArg(displaySafeJson(others, 0))}`)
+  }
 }
 
 /** Copies an unparsed config.toml to the first `.bak`, `.bak.1`, ... suffix no earlier backup holds, so a second corrupt file never overwrites the first backup. Returns the suffix, or null when no copy could be made. */
@@ -610,7 +630,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
           if (split.stale.length > 0) cfg.worker.blocked_roots = split.remaining
           return { changed: split.stale.length > 0, result: split }
         })
-    const { before, remaining: after, stale } = pruned
+    const { before, remaining: after, stale, kept } = pruned
     const removed = stale.length
     // System-temp-dir indexed files (scratch checkouts, ad hoc debugging copies -- see isUnderSystemTemp's docstring) are a second, independent kind of staleness from the blocked_roots existence check above: pruned by content of the `files` table itself, not by whether a config-listed root still exists on disk.
     const staleTempFiles = findSystemTempFiles()
@@ -621,7 +641,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
 
     if (opts.dryRun === true) {
       if (opts.json === true) {
-        emit(displaySafeJson({ dryRun: true, wouldPrune: removed, stale, wouldPruneTempFiles: staleTempFiles.length, staleTempFiles, wouldPruneOrphanChunkFiles: orphanChunkPaths.length, orphanChunkPaths, wouldPruneDeadRetryPaths: deadRetryPaths.length, deadRetryPaths, wouldPruneDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots, blocked_roots: before }))
+        emit(displaySafeJson({ dryRun: true, wouldPrune: removed, stale, kept, wouldPruneTempFiles: staleTempFiles.length, staleTempFiles, wouldPruneOrphanChunkFiles: orphanChunkPaths.length, orphanChunkPaths, wouldPruneDeadRetryPaths: deadRetryPaths.length, deadRetryPaths, wouldPruneDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots, blocked_roots: before }))
         return
       }
       if (removed === 0) {
@@ -630,6 +650,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
         emit(`Would prune ${countNoun(removed, 'stale root')}:`)
         for (const r of stale) emit(`  ${r}`)
       }
+      emitKeptRoots(kept, after)
       if (staleTempFiles.length === 0) {
         emit('Would prune 0 stale indexed temp-dir files. Nothing to do.')
       } else {
@@ -663,11 +684,12 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
     const prunedOrphanChunks = sweep.prunedOrphanChunkPaths
     const prunedOrphanVectors = sweep.prunedOrphanVectors
     if (opts.json === true) {
-      emit(displaySafeJson({ pruned: removed, blocked_roots: after, prunedTempFiles: prunedTempFiles.length, prunedOrphanChunkFiles: prunedOrphanChunks.length, prunedOrphanVectors, prunedDeadRetryPaths: sweep.prunedDeadRetryPaths.length, prunedDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots }))
+      emit(displaySafeJson({ pruned: removed, kept, blocked_roots: after, prunedTempFiles: prunedTempFiles.length, prunedOrphanChunkFiles: prunedOrphanChunks.length, prunedOrphanVectors, prunedDeadRetryPaths: sweep.prunedDeadRetryPaths.length, prunedDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots }))
       return
     }
     emit(`Pruned ${countNoun(removed, 'stale root')}. Remaining: ${after.length}`)
     for (const r of stale) emit(`  removed: ${r}`)
+    emitKeptRoots(kept, after)
     emit(`Pruned ${countNoun(prunedTempFiles.length, 'stale indexed temp-dir file')}.`)
     emit(`Pruned orphaned embedding chunks for ${countNoun(prunedOrphanChunks.length, 'file')}.`)
     emit(`Pruned ${countNoun(prunedOrphanVectors, 'orphaned embedding vector')}.`)

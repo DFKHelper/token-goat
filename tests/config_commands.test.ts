@@ -1444,7 +1444,7 @@ describe('cmdProject exclude', () => {
 describe('cmdProject prune', () => {
   it('removes non-existent roots and keeps existing ones', () => {
     const real = tmpHome
-    const fake = '/this/does/not/exist/ever'
+    const fake = path.join(tmpHome, 'tg-gone-excluded')
     const cfg = loadPersistedConfig()
     cfg.worker.blocked_roots = [real, fake]
     saveConfig(cfg)
@@ -1465,7 +1465,7 @@ describe('cmdProject prune', () => {
 
   it('--dry-run reports what would be pruned without touching the config file', () => {
     const real = tmpHome
-    const fake = '/this/does/not/exist/ever'
+    const fake = path.join(tmpHome, 'tg-gone-excluded')
     const cfg = loadPersistedConfig()
     cfg.worker.blocked_roots = [real, fake]
     saveConfig(cfg)
@@ -1509,7 +1509,7 @@ describe('cmdProject prune', () => {
 
   it('--dry-run --json reports the would-be-pruned entries without persisting', () => {
     const real = tmpHome
-    const fake = '/this/does/not/exist/ever'
+    const fake = path.join(tmpHome, 'tg-gone-excluded')
     const cfg = loadPersistedConfig()
     cfg.worker.blocked_roots = [real, fake]
     saveConfig(cfg)
@@ -1577,7 +1577,8 @@ describe('project exclude and prune leave an unparsed config.toml as it is', () 
   })
 
   it('project prune names each root it removes', () => {
-    const gone = path.join(path.parse(tmpHome).root, 'tg-no-such-root', 'gone')
+    const gone = path.join(tmpHome, 'tg-no-such-root', 'gone')
+    fs.mkdirSync(path.dirname(gone), { recursive: true })
     const cfg = loadPersistedConfig()
     cfg.worker.blocked_roots = [tmpHome, gone]
     saveConfig(cfg)
@@ -1585,19 +1586,46 @@ describe('project exclude and prune leave an unparsed config.toml as it is', () 
     cmdProject({ action: 'prune' })
     expect(captured()).toContain(gone)
   })
+
+  it('project prune keeps an exclusion under a mount place and names why and how to remove it', () => {
+    const away = '/mnt/tg-away-disk/private'
+    const cfg = loadPersistedConfig()
+    cfg.worker.blocked_roots = [tmpHome, away]
+    saveConfig(cfg)
+    invalidateConfigCache()
+    cmdProject({ action: 'prune' })
+    expect(loadPersistedConfig().worker.blocked_roots).toContain(away)
+    const out = captured()
+    expect(out).toContain(`kept: ${away}`)
+    expect(out).toContain('config set worker.blocked_roots')
+  })
 })
 
 describe('isStaleBlockedRoot', () => {
   const gone = path.join(path.parse(process.cwd()).root, 'tg-gone-root', 'proj')
   const drive = path.parse(gone).root
   it('treats a root missing from a present drive as stale', () => {
-    expect(isStaleBlockedRoot(gone, (p) => p === drive)).toBe(true)
+    expect(isStaleBlockedRoot(gone, (p) => p === drive || p === path.dirname(gone))).toBe(true)
   })
   it('keeps a root whose drive is missing, since an unplugged drive looks the same', () => {
     expect(isStaleBlockedRoot(gone, () => false)).toBe(false)
   })
   it('keeps a root that exists', () => {
     expect(isStaleBlockedRoot(gone, () => true)).toBe(false)
+  })
+  // HAND-DERIVED: the mount places are the ones the brief names (Linux /mnt, /media, /run/media; macOS /Volumes); an unmounted disk leaves its mount point's parent present and the folder missing.
+  it.each(['/mnt/d/private', '/media/me/usb/private', '/run/media/me/usb/private', '/Volumes/Backup/private'])('keeps %s even when its parent folder exists', (root) => {
+    expect(isStaleBlockedRoot(root, (p) => p !== root)).toBe(false)
+  })
+  it('still prunes a missing folder under an existing plain parent', () => {
+    expect(isStaleBlockedRoot('/home/me/gone', (p) => p === '/home/me' || p === '/')).toBe(true)
+  })
+  it('keeps a missing folder whose parent is missing as well', () => {
+    expect(isStaleBlockedRoot('/home/me/gone/deeper', (p) => p === '/home/me' || p === '/')).toBe(false)
+  })
+  it('keeps a missing Windows drive and prunes a missing folder on a present drive', () => {
+    expect(isStaleBlockedRoot('E:\\private', () => false)).toBe(false)
+    expect(isStaleBlockedRoot('E:\\private', (p) => p === 'E:\\')).toBe(true)
   })
 })
 
