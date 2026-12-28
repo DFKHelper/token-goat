@@ -260,7 +260,7 @@ export function runReconcile(opts: RunReconcileOptions = {}): number {
     lines.push(`${countNoun(result.embedStale, 'file')} of the above ${result.embedStale === 1 ? 'was' : 'were'} unchanged on disk but held out-of-date embeddings (${reembedVerb}).`)
   }
   if (result.embedDeferred > 0) {
-    lines.push(`${countNoun(result.embedDeferred, 'more file')} owe${result.embedDeferred === 1 ? 's' : ''} an embedding and ${result.embedDeferred === 1 ? 'was' : 'were'} left for a later sweep, which takes ${EMBED_BACKLOG_BATCH} at a time, so this sweep is not complete.`)
+    lines.push(`${owedEmbedsClause(result.embedDeferred)}, which takes ${EMBED_BACKLOG_BATCH} at a time, so this sweep is not complete.`)
   }
   if (unqueued > 0) {
     lines.push(`${countNoun(unqueued, 'file')} of the above could not be queued for reindexing: the queue takes nothing under the OS temp dir, and nothing at all when it cannot be written. Run token-goat index here to bring the index up to date.`)
@@ -290,10 +290,15 @@ export function isReconcileClean(r: ReconcileResult): boolean {
   return r.changed.length === 0 && r.added.length === 0 && r.removed.length === 0
 }
 
+function owedEmbedsClause(n: number): string {
+  return `${countNoun(n, 'more file')} owe${n === 1 ? 's' : ''} an embedding and ${n === 1 ? 'was' : 'were'} left for a later sweep`
+}
+
 /** The session-start note for a finished sweep: null when the index agrees with disk, else one line naming the drift, what was left unchecked and whether the worker is finishing the check. Lives here, not in the session-start hook, so the hook's eager bundle stays under its ceiling. */
 export function reconcileDriftNote(result: ReconcileResult, handedToWorker: boolean): string | null {
   // isReconcileClean only looks at changed/added/removed, all three of which come back empty when the sweep never reached the files that would have populated them -- a budget-exhausted pass over a large project can find zero drift purely because it ran out of time before it got past the first few tracked files, not because the rest of the project agrees with the index. Gating the early return on isReconcileClean alone reported that as silence, the same "confident wrong answer over a partial scan" runReconcile's CLI text output already refuses to give (see its own "clean or not" comment) -- this note must refuse it too. A listing git did not finish is the same partial scan: no new file could be found, so an empty drift set is not silence.
-  if (isReconcileClean(result) && !result.budgetExhausted && !result.gitTimedOut) return null
+  if (isReconcileClean(result) && !result.budgetExhausted && !result.gitTimedOut && result.embedDeferred === 0) return null
+  const owed = result.embedDeferred > 0 ? ` ${owedEmbedsClause(result.embedDeferred)}.` : ''
   // The breakdown is only worth its bytes when there is more than one kind of drift: with a single kind it restates the total it sits beside, and this line is paid for on every session start that finds anything. Files reindexed only because an upgrade changed the parser or the chunker never changed on disk, so calling them "changed outside this session" tells the model to distrust every file it has already read; they get their own clause.
   const upgraded = result.parserStale + result.embedStale
   const edited = result.changed.length - upgraded
@@ -308,8 +313,10 @@ export function reconcileDriftNote(result: ReconcileResult, handedToWorker: bool
     (result.gitTimedOut ? ` (git did not answer in time listing the project files, so new files could not be found${handedToWorker ? '; the background worker is finishing the check' : ''})` : '')
   const total = result.changed.length + result.added.length + result.removed.length
   if (total === 0) {
+    // Only owed embeddings and a complete sweep: the files are indexed, so say nothing is stale and name the embeddings.
+    if (truncated === '') return `token-goat: index drift check found no changed files.${owed}`
     // budgetExhausted with nothing found yet: say the sweep was incomplete instead of nothing at all.
-    return `token-goat: index drift check${truncated} found nothing in the part it had time to scan. Symbol lookups may be briefly stale.`
+    return `token-goat: index drift check${truncated} found nothing in the part it had time to scan. Symbol lookups may be briefly stale.${owed}`
   }
   const drifted = total - upgraded
   const clauses: string[] = []
@@ -319,9 +326,9 @@ export function reconcileDriftNote(result: ReconcileResult, handedToWorker: bool
   const unqueued = total - result.enqueued
   if (unqueued > 0) {
     const refused = unqueued < total ? `${unqueued} of them` : total === 1 ? 'it' : 'they'
-    return `token-goat: found ${clauses.join(' and ')}${truncated}, but ${refused} could not be queued for reindexing, so symbol lookups may stay stale until token-goat index runs here.`
+    return `token-goat: found ${clauses.join(' and ')}${truncated}, but ${refused} could not be queued for reindexing, so symbol lookups may stay stale until token-goat index runs here.${owed}`
   }
-  return `token-goat: reindexing ${clauses.join(' and ')}${truncated}. Symbol lookups may be briefly stale.`
+  return `token-goat: reindexing ${clauses.join(' and ')}${truncated}. Symbol lookups may be briefly stale.${owed}`
 }
 
 /** Sweep `cwd`'s tracked files against the index and enqueue whatever drifted. Deletions are enqueued rather than handled separately: the worker's drain reconciles a deletion when the removed path is the one enqueued, so one queue and one drainer cover all three drift kinds instead of a second removal path that could disagree with the first. */
