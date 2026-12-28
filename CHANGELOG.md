@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `section "file::A,B,C"` and `section "f::A,f::B"` now read and mask the file once for the whole call instead of twice per heading, with the same output.
 - `semantic "a" "b" --json` now keeps the answers of the queries that worked when one query fails with a plain-text database error, and names the failed query with its message, where it died on a JSON parse error.
 - `refs NAME` now keeps its type check when another indexed project defines the same name, so a call on an unrelated type is no longer listed as a reference.
 - `refs NAME --json` no longer says `truncated: true` or counts call sites in files the host's Read deny rules refuse when the page holds every allowed row; the denied files are still never shown.
