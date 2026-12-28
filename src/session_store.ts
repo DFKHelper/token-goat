@@ -559,8 +559,7 @@ function mergeFileEntry(rawA: FileEntry, rawB: FileEntry): FileEntry {
   const truncated = mergedWholeReadFlag(a, b)
   if (truncated) merged = { ...merged, wasTruncated: true }
   // The folded flag follows the same newest-whole-read rule as the truncation flag above.
-  const newerWhole = (a.lastFullReadAt ?? 0) === (b.lastFullReadAt ?? 0) ? undefined : (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? a : b
-  if (newerWhole === undefined ? a.wholeReadFolded === true || b.wholeReadFolded === true : newerWhole.wholeReadFolded === true) merged = { ...merged, wholeReadFolded: true }
+  if (mergedWholeReadFlag(a, b, 'wholeReadFolded')) merged = { ...merged, wholeReadFolded: true }
   // The count belongs to the whole read that decides the flag, so the same side decides it.
   const repeats = mergedTruncatedRepeats(a, b)
   if (repeats !== undefined) merged = { ...merged, truncatedRepeats: repeats }
@@ -578,7 +577,10 @@ function mergeFileEntry(rawA: FileEntry, rawB: FileEntry): FileEntry {
   const lastEditedAt = Math.max(a.lastEditedAt ?? 0, b.lastEditedAt ?? 0)
   if (lastEditedAt > 0) merged = { ...merged, lastEditedAt }
   if (booking !== undefined) merged = { ...merged, openBooking: booking }
-  const earlier = mergeEarlierBookings(a.earlierBookings, b.earlierBookings)
+  // Two parallel reads booked by two processes: the older one stays settleable by its id in the earlier list.
+  const other = booking === a.openBooking ? b.openBooking : a.openBooking
+  const passed = other?.toolUseId !== undefined && other.toolUseId !== booking?.toolUseId ? [other] : []
+  const earlier = mergeEarlierBookings([...(a.earlierBookings ?? []), ...passed], b.earlierBookings)
   if (earlier.length > 0) merged = { ...merged, earlierBookings: earlier }
   // A takeback merged from a skipped save must keep its delta, or the disk merge reads the lowered count as a dropped entry.
   if (a.failedTakebacks || b.failedTakebacks) {

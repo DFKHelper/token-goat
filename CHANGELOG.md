@@ -369,6 +369,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Two parallel Reads of one file that two hook processes booked at once each keep their own booking in the saved session, so when the older one fails its count now comes off (before, the second save dropped it and the failed Read stayed counted as read), and a clear of the folded or cut mark of a whole Read now survives a save that holds the same read time (before, the saved `true` won and the mark never cleared); a mark nobody cleared stays set.
 - When Claude Code refuses an Edit with "File has not been read yet", token-goat now forgets the lines that `token-goat read`, `cat` and `sed` had shown of that file, so the Read tool call the failure advises is let through once instead of being refused as already read; without such a refused Edit the same Read is still refused, and an identical Read right after is answered as if no command had shown the file. Copilot CLI has no such failure, so nothing changes there.
 - `session-outline` now masks secrets in the start of each turn before cutting it to 140 characters and wraps the text form in the untrusted-output fence, as `session-slice` already did, in both the text and `--json` forms; prompt-injection text in a turn is fenced but still shown.
 - `session-audit` now counts an API response once per project folder, so a forked session that copies its parent's lines no longer counts them again, and a file that fails partway gives its message ids back.
