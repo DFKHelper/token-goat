@@ -21,6 +21,23 @@ export const MAX_RESUME_CHARS = MAX_RESUME_TOKENS * 4
 /** Bound for the packet's `git diff --stat`: the packet is built inside the hook server, and a stuck git only drops that section. */
 const RESUME_GIT_TIMEOUT_MS = 5000
 
+/** The paths `git status --porcelain=v1 -z` reports as changed: entries are `XY path`, and a rename or copy is followed by its origin as a bare entry, which is kept so the diffstat names both ends. */
+function changedPathsOfStatusZ(stdout: string): string[] {
+  const out: string[] = []
+  const entries = stdout.split('\0')
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i] ?? ''
+    if (entry.length < 4) continue
+    out.push(entry.slice(3))
+    if (entry[0] === 'R' || entry[0] === 'C' || entry[1] === 'R' || entry[1] === 'C') {
+      i += 1
+      const origin = entries[i]
+      if (origin) out.push(origin)
+    }
+  }
+  return out
+}
+
 /** How many of a session's most recent web fetches the packet names. Eight matches the top-files-read cap: one line each, and a session that fetched more than eight pages has almost certainly moved on from the first ones. */
 const MAX_RESUME_WEB_FETCHES = 8
 
@@ -154,8 +171,15 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
 
   try {
     const projectRoot = resolveProjectRoot()
-    const result = await runGitAsyncLazy(['diff', '--stat'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
-    if (result.exitCode === 0 && result.stdout.trim().length > 0) {
+    // `diff --stat` lists a tracked file whose index timestamp is stale even when its content matches, so `status` (which compares content) names the changed paths first and the diffstat is limited to them.
+    const status = await runGitAsyncLazy(['status', '--porcelain=v1', '-z', '--untracked-files=no'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
+    const changed = changedPathsOfStatusZ(status.stdout)
+    const result = status.exitCode !== 0 || status.unfinished
+      ? status
+      : changed.length === 0
+        ? status
+        : await runGitAsyncLazy(['diff', '--stat', '--', ...changed.map((p) => `:(literal)${p}`)], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
+    if (result !== status && result.exitCode === 0 && result.stdout.trim().length > 0) {
       lines.push('## Uncommitted changes (git diff --stat)')
       // Per line rather than over the block: the diffstat's own newlines are its structure, and displaySafeText escapes a newline. The filenames in it are the repository's, so the block carries the same marker risk every other row here does.
       lines.push(result.stdout.trim().split('\n').map(displaySafeText).join('\n'))

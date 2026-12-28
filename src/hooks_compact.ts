@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { markCompacted } from './session.js'
-import { COMPACTED_AT_SUFFIX, sessionSidecarPath } from './session_store.js'
+import { COMPACTED_AT_SUFFIX, readCompactedAtEpoch, sessionSidecarPath } from './session_store.js'
 import type { HookEvent } from './hook_registry.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import { contextOutput, passOutput, getCwd, getTranscriptPath } from './hooks_common.js'
@@ -15,8 +15,9 @@ import { loadConfig } from './config.js'
 import { normalizePath } from './paths.js'
 import { BUDGET_ESCALATION_MARKER, MANIFEST_PREAMBLE, MANIFEST_RECOVERY_PREAMBLE, buildManifest, buildRecoveryManifest, manifestPrintedPaths, summaryBudgetDirective } from './manifest.js'
 import { dropsPreCompactContext } from './harness_channels.js'
-import { MAX_PENDING_CONTEXT_BYTES, replacePendingContextBlock } from './pending_context.js'
-import { recordCompactDroppedPaths } from './compact_dropped.js'
+import { MAX_PENDING_CONTEXT_BYTES, queuePendingContext, replacePendingContextBlock } from './pending_context.js'
+import { droppedPathsNotice, recordCompactDroppedPaths } from './compact_dropped.js'
+import { readSessionStartRecord } from './session_start_owed.js'
 import { getContextPressure, getRollingCompactionDirective, loadSessionCache } from './compact.js'
 
 /** A subagent's manifest lists its own work; the main thread's merges every agent's. */
@@ -24,7 +25,7 @@ function manifestScope(event: HookEvent): { ownOnly: boolean } {
   return { ownOnly: event.agentId !== undefined }
 }
 
-/** Publishes the compaction epoch of the agent that compacted: its own key when the event names an agent, else the session's, which every agent reads. See session_store.ts::applySessionCompaction. Fail-soft: a write failure must never break PreCompact. */
+/** Publishes the compaction epoch of the agent that compacted: its own key when the event names an agent, else the session's, which every agent reads. See session_store.ts::loadSessionState. Fail-soft: a write failure must never break PreCompact. */
 function recordSessionCompaction(event: HookEvent, now: number): void {
   const p = sessionSidecarPath(event.sessionId ? sessionStateKey(event) : '', COMPACTED_AT_SUFFIX)
   if (!p) return
@@ -91,7 +92,18 @@ export function postCompactHandler(event: HookEvent): HookOutput {
   })
   const survived = kept.length
   // The count goes to the ledger; the names go to the resume packet, which is the one place the model coming out of this compaction can learn which files the summary forgot. No summary field means nothing was checked, so any earlier list is cleared rather than carried forward as this compaction's.
-  recordCompactDroppedPaths(sessionStateKey(event), typeof raw === 'string' ? sample.filter((p) => !kept.includes(p)) : null)
+  const droppedPaths = typeof raw === 'string' ? sample.filter((p) => !kept.includes(p)) : null
+  const stateKey = sessionStateKey(event)
+  // Claude Code runs PostCompact after SessionStart(compact) has answered, so a list written now would be read by the next compaction's packet. Once the session start of this compaction (finished at or after its epoch) is answered, the list goes out on the next tool call instead and no record is kept, so it is given once.
+  const epoch = readCompactedAtEpoch(stateKey)
+  const started = readSessionStartRecord(event)
+  const startAnswered = epoch > 0 && started !== null && started !== 'begun' && started.finishedAtMs >= epoch
+  if (droppedPaths !== null && droppedPaths.length > 0 && startAnswered) {
+    recordCompactDroppedPaths(stateKey, null)
+    queuePendingContext(stateKey, droppedPathsNotice(droppedPaths))
+  } else {
+    recordCompactDroppedPaths(stateKey, droppedPaths)
+  }
   const trigger = typeof event.raw['trigger'] === 'string' ? event.raw['trigger'] : 'unknown'
   const budget = loadConfig().compact_assist.summary_budget_chars
   // Characters against characters: the directive asks for a character count, so a summary carrying non-ASCII would overrun a byte comparison it never actually broke. `bytes` stays byte-length because the token estimate is derived from it.

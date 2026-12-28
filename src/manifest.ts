@@ -7,9 +7,10 @@ import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetch
 import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
-import { foldPath, toKB } from './util.js'
-import { gitFindings } from './git_hint.js'
+import { foldPath, runGit, toKB } from './util.js'
+import { findingsOfGitResult } from './git_hint.js'
 import type { GitFindings } from './git_hint.js'
+import type { GitResult } from './types.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { hasWebOutput } from './web_cache.js'
 import { loadConfig } from './config.js'
@@ -207,10 +208,18 @@ function gitDirtySignals(cwd: string): { pendingDiff: GitFindings; uncommitted: 
   // A directory outside every work tree has no dirty state to read; git would only exit 128 after a spawn that, past the short probe bound, is killed while its process may still hold `cwd` open.
   if (!insideGitWorkTree(cwd)) return { pendingDiff: 'clean', uncommitted: 'clean' }
   const timeoutMs = loadConfig().hints.git_hint_max_ms
-  return {
-    pendingDiff: gitFindings(['diff', '--no-color', '--stat', 'HEAD'], cwd, timeoutMs),
-    uncommitted: gitFindings(['status', '--porcelain'], cwd, timeoutMs),
+  // One `status` answers both: it compares content, where `diff --stat HEAD` lists a tracked file with only a stale index timestamp; a tracked change is any line not starting with `??`.
+  let result: GitResult
+  try {
+    result = runGit(['status', '--porcelain'], { cwd, timeoutMs })
+  } catch {
+    // runGit reports failures in its result; a throw (a cwd that is not a string) is a git that never answered.
+    return { pendingDiff: 'refused', uncommitted: 'refused' }
   }
+  const uncommitted = findingsOfGitResult(result)
+  if (uncommitted !== 'dirty') return { pendingDiff: uncommitted, uncommitted }
+  const tracked = result.stdout.split('\n').some((line) => line.trim() !== '' && !line.startsWith('??'))
+  return { pendingDiff: tracked ? 'dirty' : 'clean', uncommitted }
 }
 
 /** Extra manifest-char budget to add on top of the configured `compact_assist.max_manifest_chars` cap, driven by real git dirty state right before this compaction fires. Reuses `compact.ts`'s `computeAdaptiveBudget` -- ported from the Python predecessor's `build_manifest_adaptive` (see `eb119425`) but never wired to this, the real production PreCompact path, until now -- rather than reimplementing its bonus formula here. Calls it twice with identical cache/age/pressure inputs, toggling only the git-derived opts, and returns the *delta* between the two (in chars, at `estimateTokens`'s ~3 chars/token, floored at 0). Using the delta -- instead of using `computeAdaptiveBudget`'s absolute result as the cap outright -- guarantees the common case (a clean working tree: no pending diff, no uncommitted changes) adds exactly 0 and therefore reproduces today's fixed `max_manifest_chars` cap unchanged; a dirty tree only ever grows the cap, giving the compaction LLM more room for the "Pending Changes"-equivalent git context precisely when there is git state worth preserving, without ever shrinking below the configured default. No-op (zero chars) when `cwd` is unavailable (harness didn't send one) -- fails soft rather than guessing a working directory for the git spawns. `gitUnread` is true when a git probe was killed at the bound, so the caller can say the git-derived room is unknown instead of reading it as none. */

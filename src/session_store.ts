@@ -925,24 +925,27 @@ export function loadSessionState(sessionId: string): void {
   const pending = sessionId ? _pendingUnsavedBySession.get(sessionId) : undefined
   _pairsAtLoad = { webFetches: new Map(disk.webFetches), bashOutputs: new Map(disk.bashOutputs), grepQueries: new Map(disk.grepQueries ?? []), globQueries: new Map(disk.globQueries ?? []) }
   importSessionState(pending ? capFiles(mergeSessionState(disk, pending), MAX_FILES) : disk)
-  applySessionCompaction(sessionId)
+  // A PreCompact that names an agent stamps that agent's key (`<sid>:agent:<id>`) and a PreCompact without one stamps the session's, which every agent reads too, so a subagent's compaction resets only that subagent. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context.
+  const at = sessionId.indexOf(':agent:')
+  for (const key of at < 0 ? [sessionId] : [sessionId.slice(0, at), sessionId]) {
+    const epoch = readCompactedAtEpoch(key)
+    if (epoch > 0) markCompacted(epoch)
+  }
 }
 
 /** Sidecar holding the epoch of the latest compaction of a session, written by PreCompact whatever agent it carries. */
 export const COMPACTED_AT_SUFFIX = '.compacted-at'
 
-/** A PreCompact that names an agent stamps that agent's key (`<sid>:agent:<id>`) and a PreCompact without one stamps the session's, which every agent reads too, so a subagent's compaction resets only that subagent. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context. */
-function applySessionCompaction(stateKey: string): void {
-  const at = stateKey.indexOf(':agent:')
-  for (const key of at < 0 ? [stateKey] : [stateKey.slice(0, at), stateKey]) {
-    const p = sessionSidecarPath(key, COMPACTED_AT_SUFFIX)
-    if (!p) continue
-    try {
-      const epoch = Number(fs.readFileSync(p, 'utf8').trim())
-      if (Number.isFinite(epoch) && epoch > 0) markCompacted(epoch)
-    } catch {
-      // fail-soft: no sidecar means no compaction has been recorded for this key
-    }
+/** The epoch PreCompact stamped for `stateKey` (the `.compacted-at` sidecar), or 0 when none is readable. */
+export function readCompactedAtEpoch(stateKey: string): number {
+  const p = sessionSidecarPath(stateKey, COMPACTED_AT_SUFFIX)
+  if (!p) return 0
+  try {
+    const epoch = Number(fs.readFileSync(p, 'utf8').trim())
+    return Number.isFinite(epoch) && epoch > 0 ? epoch : 0
+  } catch {
+    // fail-soft: no sidecar means no compaction has been recorded for this key
+    return 0
   }
 }
 

@@ -165,12 +165,12 @@ describe('the manifest on a git that is slower than the hint budget', () => {
     return Number(match![1])
   }
 
-  it('says the git state is unknown when both probes are killed, instead of reading it as clean', () => {
+  it('says the git state is unknown when the probe is killed, instead of reading it as clean', () => {
     seedLongSession('manifest-killed')
     const manifest = buildManifest('manifest-killed', repoWithHead('ref: refs/heads/main\n'))
     expect(manifest).toMatch(/git did not answer in time/)
     expect(truncatedAt(manifest)).toBe(1600)
-    expect(git.calls.map((c) => [c.args[0], c.timeoutMs])).toEqual([['diff', HINT_BUDGET_MS], ['status', HINT_BUDGET_MS]])
+    expect(git.calls.map((c) => [c.args[0], c.timeoutMs])).toEqual([['status', HINT_BUDGET_MS]])
   })
 
   it('does not say it for a clean tree', () => {

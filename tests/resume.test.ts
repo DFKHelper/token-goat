@@ -158,7 +158,7 @@ describe('buildResumePacket', () => {
   })
 
   it('includes the git diff --stat section when runGitAsync succeeds with non-empty output', async () => {
-    runGitAsyncMock.mockResolvedValue({ unfinished: false, exitCode: 0, stdout: ' src/foo.ts | 2 +-\n', stderr: '' })
+    runGitAsyncMock.mockImplementation(async (...args: unknown[]) => ({ unfinished: false, exitCode: 0, stdout: (args[0] as string[])[0] === 'status' ? ' M src/foo.ts\0' : ' src/foo.ts | 2 +-\n', stderr: '' }))
     const sessionId = 'sid-git-diff-present'
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [] })).toBe(true)
 
@@ -231,7 +231,7 @@ describe('buildResumePacket', () => {
   it('truncates to MAX_RESUME_CHARS and appends a truncation marker when the packet is oversized', async () => {
     const sessionId = 'sid-truncation'
     // Only the first 10 edited paths and 8 top-read paths ever make it into the packet, so truncation has to come from the git-diff --stat section instead -- that's the one part of the packet with no length cap of its own.
-    runGitAsyncMock.mockResolvedValue({ unfinished: false, exitCode: 0, stdout: 'a'.repeat(9000), stderr: '' })
+    runGitAsyncMock.mockImplementation(async (...args: unknown[]) => ({ unfinished: false, exitCode: 0, stdout: (args[0] as string[])[0] === 'status' ? ' M a.ts\0' : 'a'.repeat(9000), stderr: '' }))
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [] })).toBe(true)
 
     const packet = await buildResumePacket(sessionId)
