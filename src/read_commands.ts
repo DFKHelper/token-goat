@@ -9,7 +9,7 @@ import { removeFileFromIndex } from './index_prune.js'
 import { querySymbols, queryRefCounts, getFileEntry } from './index_reader.js'
 import { indexedSourceText, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { sourceLines } from './source_lines.js'
-import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
+import { displaySafeText, normalizePath, displaySafeJson, realSpelling } from './paths.js'
 import { expandSpecPath, resolveSpecPath } from './spec_path.js'
 import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoundsDoc, treeSitterCoreAvailable, type DocCommentStyle } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
@@ -609,8 +609,9 @@ function readCreditSessionId(): string | null {
   return null
 }
 
+// The real spelling, because one command holds the path as typed and another the resolved one: a short Windows name, macOS `/var` or a linked folder would else be credited twice.
 function readCreditKey(filePath: string): string {
-  const resolved = path.resolve(filePath)
+  const resolved = realSpelling(path.resolve(filePath))
   return createHash('sha256').update(process.platform === 'win32' ? resolved.toLowerCase() : resolved).digest('hex').slice(0, 16)
 }
 
