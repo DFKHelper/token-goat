@@ -368,6 +368,13 @@ function holdsRowOlderThanWindow(db: SqliteDatabase, nowTs: number): boolean {
   return rolled.oldest !== null && rolled.oldest <= toLocalDateKey(new Date(cutoffTs * 1000))
 }
 
+const HOST_SILENCE_ROW_PREFIX = 'Hook activity ('
+
+/** Whether a row is the silent-host finding; no repair can create a hook call, so a repair run does not count it as a failed check. */
+export function isHostSilenceFailure(row: DoctorResult): boolean {
+  return row.status === 'fail' && row.name.startsWith(HOST_SILENCE_ROW_PREFIX)
+}
+
 /** FAIL for a wired host silent over an observed window, WARN when unknown; no row otherwise. */
 export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallReading, nowTs: number = Math.floor(Date.now() / 1000)): DoctorResult | null {
   if (wiring.refusal !== undefined || wiring.entries.length === 0) return null
@@ -383,7 +390,7 @@ export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallRea
   // A silent window needs the wiring a window old and a stats row that old; otherwise there is no row.
   if (!reading.windowObserved || !wiringOlderThanWindow(wiring.wiringFile, nowTs)) return null
   return {
-    name: `Hook activity (${wiring.label})`,
+    name: `${HOST_SILENCE_ROW_PREFIX}${wiring.label})`,
     status: 'fail',
     message: `${wiring.label}: hooks are wired, but no hook call was recorded in the last ${HOOK_STATS_RETENTION_DAYS} days, so they have not reached token-goat; start a session in that host and run doctor again to confirm`,
   }

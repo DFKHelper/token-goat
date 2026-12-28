@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `token-goat doctor --repair` (and so `token-goat upgrade`) no longer exits 1, or calls the repair unfinished, because a host you have wired but not used in 7 days has recorded no hook call; plain `doctor` still reports that row as a failure, and a host whose hooks are really broken still fails the repair.
 - On a host that refuses the command wrapper (Copilot CLI, opencode), a lone `npm run build`, `git log` or other command token-goat has a filter for now has its output shortened after the run; a failed command, a file read, `curl` and `gh api` are still passed whole, and a command that already ran wrapped is not shortened twice.
 - On Claude Code a wrapped foreground command that names no timeout now runs under the 7200 second bound instead of 600, so a long build or test run is not cut off; a `bash_compress.timeout_seconds` you wrote in config.toml still wins, and a call that names its own timeout and every other host keep what they had.
 - A command token-goat has already seen run is now wrapped for compression on its repeat instead of getting only the recall hint, which left that run raw; the hint is still given when the run cannot be wrapped (compression off, an inline opt-out, a VS Code or background call).

@@ -9,6 +9,9 @@ import * as repairModule from '../src/cli_doctor_repair.js'
 import * as embedRuntime from '../src/embed_runtime.js'
 import * as cliUpgrade from '../src/cli_upgrade.js'
 import * as cliDoctorProcess from '../src/cli_doctor_process.js'
+import * as doctorNative from '../src/cli_doctor_native.js'
+import { checkWiredHostSilence, type NativeWiring } from '../src/cli_doctor_native.js'
+import type { DoctorResult } from '../src/doctor_result.js'
 import * as configModule from '../src/config.js'
 import { recordCreatedConfig, takeCreatedConfig } from '../src/bridges/created_configs.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
@@ -937,6 +940,57 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(out).toContain('development checkout')
       expect(out).not.toContain('[!] Update available')
       expect(out).not.toContain('Run `token-goat upgrade`')
+    })
+  })
+
+  describe('a wired host that has not been used, under --repair', () => {
+    // HAND-DERIVED: a wiring a day past the window and no call from its harness is the silence checkWiredHostSilence reports; the broken row is a wiring the host cannot run, which a repair can mend.
+    let removeStandIn: (() => void) | undefined
+    afterEach(() => { removeStandIn?.(); removeStandIn = undefined })
+
+    function silentRow(): DoctorResult {
+      const wiringFile = path.join(userHome, 'wiring.json')
+      fs.writeFileSync(wiringFile, '{}')
+      const eightDaysAgo = Date.now() / 1000 - 8 * 86400
+      fs.utimesSync(wiringFile, eightDaysAgo, eightDaysAgo)
+      const wiring: NativeWiring = { label: 'Claude Code (user)', install: 'token-goat install', harnesses: ['claudecode'], entries: [{ words: ['token-goat', 'hook'] }], wiringFile }
+      const row = checkWiredHostSilence(wiring, { calls: new Map<string, number>(), windowObserved: true })
+      if (row === null) throw new Error('the fixture no longer produces a silent-host row')
+      return row
+    }
+
+    async function exitCodeWith(nativeRows: DoctorResult[], opts: { fix?: boolean; repair?: boolean }): Promise<{ code: number; out: string }> {
+      removeStandIn = tokenGoatOnPath('9.8.7')
+      const config = configModule.defaultConfig()
+      config.network.offline = false
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue(config)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+      vi.spyOn(doctorNative, 'checkNativeHooks').mockReturnValue(nativeRows)
+      const lines: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')) })
+      const code = await runDoctorAndExit({ rootDir: projectRoot, processes: [], ...opts })
+      return { code, out: lines.join('\n') }
+    }
+
+    it('exits 0 on --repair when the only failed row is a host with no hook call', async () => {
+      expect((await exitCodeWith([], { repair: true })).code, 'the scratch home alone must pass').toBe(0)
+      const { code, out } = await exitCodeWith([silentRow()], { repair: true })
+      expect(out, 'the row is still printed').toContain('no hook call was recorded')
+      expect(code).toBe(0)
+    })
+
+    it('exits 0 on --fix as well', async () => {
+      expect((await exitCodeWith([silentRow()], { fix: true })).code).toBe(0)
+    })
+
+    it('still exits 1 on plain doctor for the same row', async () => {
+      expect((await exitCodeWith([silentRow()], {})).code).toBe(1)
+    })
+
+    it('still exits 1 on --repair when a host hook is really broken beside the silent one', async () => {
+      const broken: DoctorResult = { name: 'Native hooks (Claude Code (user))', status: 'fail', message: 'hook shim is missing' }
+      expect((await exitCodeWith([silentRow(), broken], { repair: true })).code).toBe(1)
     })
   })
 

@@ -49,7 +49,7 @@ import { getDb } from './db.js'
 import { HOOK_PROBE_ENV, firstReceiptShownAt, patternCoverage, readUnmappedTools } from './stats.js'
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
-import { checkNativeHooks } from './cli_doctor_native.js'
+import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
 import { shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
@@ -1335,7 +1335,8 @@ export async function runDoctorAndExit(opts?: string | {
     }
   }
 
-  const checksFailed = results.some((r) => r.status === 'fail')
+  // A host that never called its hooks is no failure a repair could end, so after one it stays in the report without failing the run.
+  const checksFailed = results.some((r) => r.status === 'fail' && !(repairRan && isHostSilenceFailure(r)))
   if (repairErrors.length > 0) {
     throw new CliError([`${countNoun(repairErrors.length, 'repair')} failed:`, ...repairErrors.map((e) => `  ✕ ${displaySafeText(e)}`), ...(checksFailed ? ['doctor checks failed as well; see the report above.'] : [])])
   }
