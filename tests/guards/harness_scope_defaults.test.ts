@@ -51,7 +51,7 @@ interface CallSite {
 const CALL_RE = /\b(?:install|uninstall)([A-Z]\w*)\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g
 
 /** `install`-prefixed helpers that are not harness installers. Named individually rather than filtered by shape, and asserted to still exist below, so a rename empties this list loudly instead of quietly re-admitting a false positive. */
-const NOT_A_HARNESS: readonly string[] = ['VerificationNotice']
+const NOT_A_HARNESS: readonly string[] = ['VerificationNotice', 'EntryPath']
 
 function callSites(code: string): CallSite[] {
   const sites: CallSite[] = []

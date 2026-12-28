@@ -2270,7 +2270,10 @@ describe('read_commands', () => {
     // Control: with every file succeeding there is no errors key at all, so the merged payload is shaped exactly like a single-file one and a caller never has to branch on file count.
     it('omits errors entirely when every file succeeded', () => {
       mockQuerySymbols.mockImplementation(() => [{ name: 'sym', kind: 'function', filePath: 'a.ts', lineStart: 1, lineEnd: 2, body: '', docstring: '', parent: '' }] as never)
-      const { text } = runOutline({ file: 'a.ts,b.ts', json: true })
+      // Both files exist: a file gone from disk now adds a top-level `deleted` list, which this row is not about.
+      fs.writeFileSync(path.join(tempDir, 'a.ts'), '')
+      fs.writeFileSync(path.join(tempDir, 'b.ts'), '')
+      const { text } = runOutline({ file: 'a.ts,b.ts', json: true, projectRoot: tempDir })
       const payload = JSON.parse(text) as Record<string, unknown>
       expect(payload).not.toHaveProperty('errors')
       expect(Object.keys(payload)).toEqual(['items', 'truncated', 'totalCount'])

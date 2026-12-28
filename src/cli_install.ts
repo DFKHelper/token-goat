@@ -37,7 +37,7 @@ import { formatBytes, purgeDataDirectories } from './purge.js'
 import { recordStat } from './stats.js'
 import { CLAUDE_HOOKS_UNINSTALLED_KIND } from './hook_latency.js'
 import { err, formatCommandError, out } from './cli.js'
-import { UnquotablePathError } from './process_util.js'
+import { installEntryPath, UnquotablePathError } from './process_util.js'
 import { HookCommandRewriteError } from './hook_guard.js'
 import { HookSelftestError } from './hook_selftest.js'
 import { formatInstallIndexResult, queueInstallIndex } from './install_index.js'
@@ -217,7 +217,7 @@ export async function cmdInstall(opts: {
     }
     if (opts.auto !== true) return
   }
-  assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+  assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
 
   if (opts.auto === true) {
     const detected = detectEcosystems({ projectRoot: process.cwd() })

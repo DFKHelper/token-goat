@@ -48,6 +48,7 @@ import { installAntigravity, isAntigravityRewriteDue } from './bridges/antigravi
 import { disableVscodeClaudeHooks, vscodeHooksInstalled, vscodeRunsTokenGoatClaudeHooks } from './bridges/vscode_install.js'
 import { VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT } from './cli_doctor_platforms.js'
 import { assertHookEntryAllowed } from './install_entry.js'
+import { installEntryPath } from './process_util.js'
 import { HermesConfigParseError, hermesStatus, refreshHermesFiles } from './bridges/hermes_install.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 
@@ -195,7 +196,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
       const isStaleShim = fs.existsSync(userShim) && shimIsStale(userShim, COPILOT_CLI_HOOK_SCRIPT)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
-        assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+        assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
         repairCopilotCliHooks()
         repairs.push('Repaired Copilot CLI (user) hooks and shim')
       }
@@ -219,7 +220,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
       // A cloned repository can commit this hooks file, so a missing file it names is only rewritten when this machine wrote the config.
       const pointsAtMissing = hasCreatedConfig(projConfig) && wiringPointsAtMissingFile(wired)
       if (isStaleShim || hasOutdatedEntries || pointsAtMissing) {
-        assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+        assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
         repairCopilotCliHooks(copilotLocalOpts)
         repairs.push('Repaired Copilot CLI (project) hooks and shim')
       }
@@ -238,7 +239,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
       const isStaleShim = fs.existsSync(codexShim) && shimIsStale(codexShim, CODEX_HOOK_SCRIPT)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
-        assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+        assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
         installCodex()
         repairs.push('Repaired Codex CLI hooks and shim')
       }
@@ -257,7 +258,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
       const isStaleShim = fs.existsSync(grokShim) && shimIsStale(grokShim, GROK_HOOK_SCRIPT)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
-        assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+        assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
         installGrok()
         repairs.push('Repaired Grok CLI hooks and shim')
       }
@@ -276,7 +277,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
       const isStaleShim = fs.existsSync(kimiShim) && shimIsStale(kimiShim, KIMI_HOOK_SCRIPT)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
-        assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+        assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
         installKimi()
         repairs.push('Repaired Kimi Code hooks and shim')
       }
@@ -288,7 +289,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 8. Gemini CLI
   try {
     if (isGeminiRewriteDue()) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installGemini()
       if (!res.alreadyInstalled) repairs.push('Repaired Gemini CLI hooks')
     }
@@ -299,7 +300,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 9. Qwen Code
   try {
     if (isQwenRewriteDue()) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installQwen()
       if (!res.alreadyInstalled) repairs.push('Repaired Qwen Code hooks')
     }
@@ -310,7 +311,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 10. Opencode
   try {
     if (isOpencodeRewriteDue()) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installOpencode()
       if (!res.alreadyInstalled) repairs.push('Repaired opencode plugin')
     }
@@ -321,7 +322,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 11. OpenClaw
   try {
     if (isOpenclawRewriteDue()) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installOpenclaw()
       if (!res.alreadyInstalled) repairs.push('Repaired OpenClaw plugin')
     }
@@ -332,7 +333,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 12. Pi: each scope is checked on its own, so a stale user-scope extension never hides a stale project-scope one.
   try {
     if (isPiRewriteDue()) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installPi()
       if (!res.alreadyInstalled) repairs.push('Repaired pi extension')
     }
@@ -341,7 +342,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   }
   try {
     if (isPiRewriteDue({ local: true })) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installPi({ local: true })
       if (!res.alreadyInstalled) repairs.push('Repaired pi (project) extension')
     }
@@ -352,7 +353,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 13. Antigravity CLI
   try {
     if (isAntigravityRewriteDue()) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       const res = installAntigravity()
       if (!res.alreadyInstalled) repairs.push('Repaired Antigravity CLI integration')
     }
@@ -375,7 +376,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   try {
     const hermes = hermesStatus()
     if (hermes.hookCommands.length > 0 && hermes.shimPresent && hermes.pluginPresent && hermes.pluginEnabled && !hermes.filesCurrent) {
-      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
       if (refreshHermesFiles()) repairs.push('Repaired Hermes Agent shim and plugin')
     }
   } catch (e) {

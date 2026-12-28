@@ -360,7 +360,7 @@ function groupHasTokenGoat(
 
 /** Install token-goat hooks into the `scope` settings file. Reads the existing settings (creating an empty doc when absent), adds any missing current-format token-goat hook entries under each mapped event key, and writes the result atomically. A legacy-only entry for an event key (see {@link LEGACY_COMMAND_MARKERS}) does not count as already installed -- it is stripped and replaced with the current command, so an upgrade from a tokenwise/token_goat-era install ends up with exactly one, working, entry per event key rather than a dead leftover sitting next to a new one. `alreadyInstalled` is true when nothing had to change. */
 export function installHooks(scope: HookScope = 'user', opts: { dev?: boolean } = {}): InstallResult {
-  assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+  assertHookEntryAllowed(installEntryPath(),{ dev: opts.dev === true })
   // Decide before the shim exists: the decision writes the pointer, so a rolled-back shim is never named.
   nativeHookBinary(installEntryPath())
   const result = withInstallScope(hookScopeRoot(scope), () => installHooksRetrying(scope))

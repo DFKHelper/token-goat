@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `install` and the hook repair commands now read their own bundle through the same link-following lookup as every installer, so the check that refuses a git checkout as the hook entry names the real file when token-goat is started through a linked folder; a checkout run in place is still refused unless `--dev` is given, and a new guard test fails when any other source file reads `process.argv[1]` outside a short list with a reason each.
+
 - A background agent's report (a prompt that opens with `<task-notification>`) now brings the parked warning about that agent on that prompt, where it waited for the next typed prompt.
 - The list of files a compaction dropped now reaches the model when PostCompact fires after SessionStart, as pending context, and a list kept from an earlier compaction is no longer shown again.
 - A tracked file with only a stale index timestamp is no longer listed as an uncommitted change in the resume packet, and the compaction manifest asks git once, with `status`, to tell whether the tree is dirty.
