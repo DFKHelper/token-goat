@@ -568,7 +568,7 @@ export async function cmdInstall(opts: {
           ? `Neovim Lua integration (${nvimResult.scope} scope) already installed → ${displaySafePath(nvimResult.configPath)}`
           : `Installed token-goat Neovim Lua integration (${nvimResult.scope} scope) → ${displaySafePath(nvimResult.configPath)}`,
       )
-      if (nvimResult.scope === 'project') out(projectHooksCommitNote([nvimResult.configPath]))
+      if (nvimResult.note !== undefined) out(nvimResult.note)
     })
   }
 

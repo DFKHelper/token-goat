@@ -48,7 +48,7 @@ export function registerIntegrationCommands(
     .option('--zed', 'register token-goat as a Zed MCP context server (%APPDATA%\\Zed\\settings.json on Windows, ~/.config/zed/settings.json elsewhere, plus a generated shim script); Zed has no hooks API, so this is user scope only, no -p/--project support')
     .option('--cursor', 'register a Cursor MCP server (~/.cursor/mcp.json by default; -p/--project for <project>/.cursor/mcp.json); writes no Cursor hooks config -- Cursor already imports the Claude Code hooks `token-goat install` writes to ~/.claude/settings.json')
     .option('--jetbrains', 'configure a JetBrains Suite (WebStorm, IntelliJ, PyCharm, Rider) MCP server and Copilot routing guidance')
-    .option('--neovim', 'install Neovim Lua integration module (<project>/.nvim/token-goat.lua, or user plugin dir)')
+    .option('--neovim', 'install Neovim Lua integration module (user plugin dir; Neovim loads no project file)')
     .option('--aider', 'install Aider coding conventions (<project>/CONVENTIONS.md, or ~/.aider.conventions.md)')
     .option('--detect', 'inspect the current workspace and detect all IDEs and coding agent ecosystems')
     .option('--auto', 'automatically install token-goat across all detected developer ecosystems')

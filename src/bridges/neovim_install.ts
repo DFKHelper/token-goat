@@ -17,16 +17,12 @@ export interface NeovimScopeOptions {
 export interface NeovimInstallResult {
   readonly configPath: string;
   readonly alreadyInstalled: boolean;
-  readonly scope: 'project' | 'user';
+  readonly scope: 'user';
+  /** Set when the project flag was given: Neovim never loads a plugin file from a project folder. */
+  readonly note?: string;
 }
 
-function resolveScope(options: NeovimScopeOptions = {}): 'project' | 'user' {
-  if (options.project === true) return 'project';
-  const root = options.projectRoot ?? process.cwd();
-  if (fs.existsSync(path.join(root, '.nvim')) || fs.existsSync(path.join(root, 'init.lua'))) return 'project';
-  return 'user';
-}
-
+/** The path an older version wrote; Neovim never loads it, so it is only ever removed. */
 export function neovimProjectConfigPath(projectRoot: string = process.cwd()): string {
   return path.join(projectRoot, '.nvim', 'token-goat.lua');
 }
@@ -39,17 +35,19 @@ export function neovimUserConfigPath(): string {
   return path.join(home, '.config', 'nvim', 'after', 'plugin', 'token-goat.lua');
 }
 
-export function isNeovimInstalled(options: NeovimScopeOptions = {}): boolean {
-  const scope = resolveScope(options);
-  const root = options.projectRoot ?? process.cwd();
-  const cfgPath = scope === 'project' ? neovimProjectConfigPath(root) : neovimUserConfigPath();
+function hasNeovimMarker(cfgPath: string): boolean {
   if (!fs.existsSync(cfgPath)) return false;
   try {
-    const raw = readUserConfigFile(cfgPath);
-    return raw.includes('TOKEN_GOAT_NEOVIM_BEGIN');
+    return readUserConfigFile(cfgPath).includes('TOKEN_GOAT_NEOVIM_BEGIN');
   } catch {
     return false;
   }
+}
+
+/** True when the user file holds the block; with `project`, true when an older version's project file does. */
+export function isNeovimInstalled(options: NeovimScopeOptions = {}): boolean {
+  if (options.project === true) return hasNeovimMarker(neovimProjectConfigPath(options.projectRoot ?? process.cwd()));
+  return hasNeovimMarker(neovimUserConfigPath());
 }
 
 export function buildNeovimLuaModule(): string {
@@ -59,9 +57,15 @@ export function buildNeovimLuaModule(): string {
     'local M = {}',
     '',
     'M.search = function(query)',
-    '  local cmd = string.format("token-goat search %s --json", vim.fn.shellescape(query))',
-    '  local output = vim.fn.system(cmd)',
-    '  return vim.fn.json_decode(output)',
+    '  local ok, res = pcall(function()',
+    '    local done = vim.system({ "token-goat", "search", query, "--json" }, { text = true }):wait()',
+    '    return vim.json.decode(done.stdout)',
+    '  end)',
+    '  if not ok or type(res) ~= "table" then',
+    '    vim.notify("token-goat search failed", vim.log.levels.WARN)',
+    '    return nil',
+    '  end',
+    '  return res',
     'end',
     '',
     'M.symbol = function(name)',
@@ -89,17 +93,9 @@ export function buildNeovimLuaModule(): string {
   ].join('\n');
 }
 
-function installNeovimScoped(options: NeovimScopeOptions = {}): NeovimInstallResult {
-  const scope = resolveScope(options);
-  const root = options.projectRoot ?? process.cwd();
-  const cfgPath = scope === 'project' ? neovimProjectConfigPath(root) : neovimUserConfigPath();
-
-  if (scope === 'project') {
-    assertProjectScopeTarget(cfgPath, root);
-  }
-
-  const cfgDir = path.dirname(cfgPath);
-  ensureDirSync(cfgDir);
+export function installNeovim(options: NeovimScopeOptions = {}): NeovimInstallResult {
+  const cfgPath = neovimUserConfigPath();
+  ensureDirSync(path.dirname(cfgPath));
 
   let alreadyInstalled = false;
   if (fs.existsSync(cfgPath)) {
@@ -115,31 +111,11 @@ function installNeovimScoped(options: NeovimScopeOptions = {}): NeovimInstallRes
   const content = buildNeovimLuaModule();
   atomicWriteText(cfgPath, `${content}\n`);
 
-  return {
-    configPath: cfgPath,
-    alreadyInstalled,
-    scope,
-  };
+  const note = options.project === true ? 'Neovim loads plugins only from your user config, so the Neovim integration was installed there and nothing was written into the project.' : undefined;
+  return { configPath: cfgPath, alreadyInstalled, scope: 'user', ...(note === undefined ? {} : { note }) };
 }
 
-export function installNeovim(options: NeovimScopeOptions = {}): NeovimInstallResult {
-  const scope = resolveScope(options);
-  if (scope === 'project') {
-    const root = options.projectRoot ?? process.cwd();
-    return withInstallScope(root, () => installNeovimScoped(options));
-  }
-  return installNeovimScoped(options);
-}
-
-function uninstallNeovimScoped(options: NeovimScopeOptions = {}): boolean {
-  const scope = resolveScope(options);
-  const root = options.projectRoot ?? process.cwd();
-  const cfgPath = scope === 'project' ? neovimProjectConfigPath(root) : neovimUserConfigPath();
-
-  if (scope === 'project') {
-    assertProjectScopeTarget(cfgPath, root);
-  }
-
+function removeMarkedLuaFile(cfgPath: string): boolean {
   if (!fs.existsSync(cfgPath)) return false;
 
   try {
@@ -156,11 +132,16 @@ function uninstallNeovimScoped(options: NeovimScopeOptions = {}): boolean {
   }
 }
 
+/** Removes the user file and, when an older version wrote one, the project file. */
 export function uninstallNeovim(options: NeovimScopeOptions = {}): boolean {
-  const scope = resolveScope(options);
-  if (scope === 'project') {
-    const root = options.projectRoot ?? process.cwd();
-    return withInstallScope(root, () => uninstallNeovimScoped(options));
+  const root = options.projectRoot ?? process.cwd();
+  const legacyPath = neovimProjectConfigPath(root);
+  let removedLegacy = false;
+  if (fs.existsSync(legacyPath)) {
+    removedLegacy = withInstallScope(root, () => {
+      assertProjectScopeTarget(legacyPath, root);
+      return removeMarkedLuaFile(legacyPath);
+    });
   }
-  return uninstallNeovimScoped(options);
+  return removeMarkedLuaFile(neovimUserConfigPath()) || removedLegacy;
 }
