@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A CSS or SCSS at-rule head that spans lines (`@mixin foo($a,` then `$b) {`, or an `@include` call split the same way) no longer stores its tail (`$b)`) as a selector; a head whose brackets never close before the file ends is still read line by line.
 - A TypeScript or JavaScript file with a very deep expression (2,000 strings joined by `+`, say) now keeps its full symbol bodies and its references, where it fell back to one-line rows with no references; the symbol and reference walks no longer recurse. The walks for other languages still recurse.
 - `imports` on a JS or TS file now reads each `import` or `export` clause only up to the next quote, semicolon, equals sign, round bracket, backtick or `import` or `export` word, so a file of 70,000 `export const` lines takes milliseconds where it took 36 seconds, and a query inside a template string (``export const q = sql`select id from "users"` ``) is no longer listed as an import; a clause that spans many lines is still found.
 - A regex literal in a Vue, Svelte or Astro script, or in a Salesforce component script, such as `text.replace(/`/g, '')` or `/[/*]/`, is now read as a pattern, so its backtick, quote or comment opener no longer hides every declaration after it; a `/` after an operand is still a division, and a regex that does not close on its line is still read as plain text.
