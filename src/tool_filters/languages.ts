@@ -28,17 +28,28 @@ const NODE_INTERNAL_FRAME_RE = /^\s{4}at\s+(?:node:|.+\s+\(node:)/
 // Own pattern on purpose: it counts and names Node frames by their four-space `at` indent for this filter's note, not the shared dependency-directory test of stack_trace.ts.
 const NODE_MODULES_FRAME_RE = /^\s{4}at\s+.*[/\\]node_modules[/\\]/
 
+const NODE_EVAL_FLAGS = new Set(['-e', '--eval', '-p', '--print'])
+// Node options that take their value as the next word; the `--flag=value` spelling is one word and needs no entry. Source: the options `node --help` (v26.13.1) prints with a `=...` value; `--max-old-space-size` and other V8 options are written with `=` and so are one word.
+const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--input-type', '--env-file', '--env-file-if-exists', '--title'])
+
 export class NodeFilter extends ToolFilter {
   readonly name = 'node'
   override readonly binaries = new Set(['node', 'nodejs'])
 
-  /** Only match explicit eval/print probes; `node script.js` falls through. */
+  /** Only match explicit eval/print probes; `node script.js` falls through. Only flags before the script name are node's own: in `node server.js -p 3000` the `-p` belongs to the script, whose output must stay whole. */
   override matches(argv: string[]): boolean {
     if (!argv.length) return false
     const stem = pathStem(argv[0]!).toLowerCase()
     if (!this.binaries.has(stem)) return false
-    // positionalArgs strips flags, so check raw argv for the eval/print flags.
-    return argv.slice(1).some((a) => ['-e', '--eval', '-p', '--print'].includes(a))
+    const rest = argv.slice(1)
+    for (let i = 0; i < rest.length; i += 1) {
+      const a = rest[i]!
+      if (NODE_EVAL_FLAGS.has(a)) return true
+      // A bare `-` reads the script from stdin and `--` ends node's options: from there on the words belong to the script.
+      if (!a.startsWith('-') || a === '-' || a === '--') return false
+      if (NODE_VALUE_FLAGS.has(a)) i += 1
+    }
+    return false
   }
 
   override compress(stdout: string, stderr: string, exitCode: number, _argv: string[]): string {
