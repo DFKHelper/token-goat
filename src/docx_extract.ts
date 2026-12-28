@@ -74,27 +74,70 @@ function headingLevelsByStyleId(stylesPart: unknown): Map<string, number | null>
 }
 
 /** A tab in Word is not text: it is an empty `<w:tab/>` element sitting between `<w:t>` runs (`Section 1.<w:tab/>Definitions.`), and a line break inside a paragraph is `<w:br/>` (`<w:cr/>` the legacy form) the same way. The parse folds same-name siblings into one array per name, so once the part is a tree the element's position among the runs is gone -- `<w:t>A</w:t><w:tab/><w:t>B</w:t>` arrives as `{'w:t': ['A', 'B'], 'w:tab': ''}` -- and every reader glued the words on either side together. Rewriting each into a `<w:t>` run holding the character BEFORE the parse makes it a same-name sibling of the text it sits between, and those the parse does keep in order. Only the bare `<w:tab/>` is a tab character; `<w:tab w:val=".." w:pos=".."/>` under `w:tabs` is a tab-stop definition and always carries attributes. */
-function inlineRunSeparators(xml: string): string {
-  return xml.replace(/<w:tab\s*\/>/g, '<w:t>\t</w:t>').replace(/<w:noBreakHyphen\s*\/>/g, '<w:t>-</w:t>').replace(/<w:(?:br|cr)(?:\s[^/>]*)?\/>/g, '<w:t>\n</w:t>')
+export function inlineRunSeparators(xml: string): string {
+  return xml.replace(/<w:tab\s*\/>/g, '<w:t>\t</w:t>').replace(/<w:noBreakHyphen\s*\/>/g, '<w:t>-</w:t>').replace(/<w:(?:br|cr)(?:\s[^/<>]*)?\/>/g, '<w:t>\n</w:t>')
 }
 
 // Wingdings code points Word's Symbol dialog offers for ticks and boxes (ECMA-376 Part 1, 17.3.3.30 `w:sym`, `w:char` is the code point, 0xF000 added for a symbol font): 0xFC tick, 0xFB cross, 0xFE box with tick, 0xFD box with cross, 0xA8 empty box. Other symbols stay unprinted.
 const WINGDINGS_MARKS: Record<number, string> = { 0xfc: '\u2713', 0xfb: '\u2717', 0xfe: '\u2611', 0xfd: '\u2612', 0xa8: '\u2610' }
 
 /** A check box and a Wingdings mark are not text either: a legacy form-field check box is a `<w:checkBox>` inside a `fldChar`'s `ffData` (ECMA-376 Part 1, 17.16.5.7; ticked when `w:checked` is present and not off, else by `w:default`), and a tick or cross is an empty `<w:sym w:font="Wingdings" w:char="F0FC"/>`. Each becomes a `<w:t>` run holding its glyph before the parse, as inlineRunSeparators does for a tab. */
-function inlineCheckMarks(xml: string): string {
+export function inlineCheckMarks(xml: string): string {
   const isOn = (v: string | undefined): boolean => v === undefined || /^(?:1|true|on)$/i.test(v)
-  return xml
-    .replace(/<w:fldChar\b[^>]*>\s*<w:ffData>(?:(?!<\/w:ffData>)[\s\S])*?<w:checkBox>([\s\S]*?)<\/w:checkBox>[\s\S]*?<\/w:ffData>\s*<\/w:fldChar>/g, (_all, box: string) => {
-      const checked = /<w:checked(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
-      const dflt = /<w:default(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
-      const on = checked !== null ? isOn(checked[1]) : dflt !== null && isOn(dflt[1])
-      return `<w:t>${on ? '\u2611' : '\u2610'}</w:t>`
-    })
-    .replace(/<w:sym\b[^>]*\bw:font="Wingdings\d?"[^>]*\bw:char="([0-9A-Fa-f]{4})"[^>]*\/>/g, (all, hex: string) => {
-      const mark = WINGDINGS_MARKS[parseInt(hex, 16) & 0xff]
-      return mark === undefined ? all : `<w:t>${mark}</w:t>`
-    })
+  return inlineCheckBoxFields(xml, isOn).replace(/<w:sym\b[^<>]*>/g, (tag) => {
+    // One tag at a time: a `<` cannot sit inside a tag, so an opening that never closes ends at the next `<` and the scan stays linear.
+    if (!tag.endsWith('/>')) return tag
+    const font = /\bw:font="Wingdings\d?"/.exec(tag)
+    if (font === null) return tag
+    const hex = /\bw:char="([0-9A-Fa-f]{4})"/.exec(tag.slice(font.index + font[0].length))
+    if (hex === null) return tag
+    const mark = WINGDINGS_MARKS[parseInt(hex[1] as string, 16) & 0xff]
+    return mark === undefined ? tag : `<w:t>${mark}</w:t>`
+  })
+}
+
+/** Each `fldChar` that opens straight into an `ffData` whose first box closes before the `ffData` does, and whose `ffData` is followed by the `fldChar` end, becomes one glyph run. One pass: the open tags are found first, then each `ffData` body is bounded by the next `</w:ffData>` and searched inside, with every needle's next position remembered so no opening rescans text an earlier one scanned. */
+function inlineCheckBoxFields(xml: string, isOn: (v: string | undefined) => boolean): string {
+  const opens = /<w:fldChar\b[^<>]*>\s*<w:ffData>/g
+  const tail = /\s*<\/w:fldChar>/y
+  const nextFfEnd = nextOccurrence(xml, '</w:ffData>')
+  const nextBox = nextOccurrence(xml, '<w:checkBox>')
+  const nextBoxEnd = nextOccurrence(xml, '</w:checkBox>')
+  const out: string[] = []
+  let copied = 0
+  for (let open = opens.exec(xml); open !== null; open = opens.exec(xml)) {
+    const bodyStart = open.index + open[0].length
+    const bodyEnd = nextFfEnd(bodyStart)
+    if (bodyEnd === -1) break
+    const boxStart = nextBox(bodyStart)
+    if (boxStart === -1 || boxStart >= bodyEnd) continue
+    const innerStart = boxStart + '<w:checkBox>'.length
+    const innerEnd = nextBoxEnd(innerStart)
+    if (innerEnd === -1 || innerEnd >= bodyEnd) continue
+    tail.lastIndex = bodyEnd + '</w:ffData>'.length
+    const close = tail.exec(xml)
+    if (close === null) continue
+    const box = xml.slice(innerStart, innerEnd)
+    const checked = /<w:checked(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
+    const dflt = /<w:default(?:\s+w:val="([^"]*)")?\s*\/>/.exec(box)
+    const on = checked !== null ? isOn(checked[1]) : dflt !== null && isOn(dflt[1])
+    out.push(xml.slice(copied, open.index), `<w:t>${on ? '\u2611' : '\u2610'}</w:t>`)
+    copied = tail.lastIndex
+    opens.lastIndex = copied
+  }
+  if (copied === 0) return xml
+  out.push(xml.slice(copied))
+  return out.join('')
+}
+
+/** The first index of `needle` at or after `from`, for callers whose `from` never decreases: a hit still ahead of `from` is the answer again, and a miss stays a miss, so the text is walked once per needle however many openings ask. */
+function nextOccurrence(xml: string, needle: string): (from: number) => number {
+  let at = -2
+  return (from) => {
+    if (at === -1 || at >= from) return at
+    at = xml.indexOf(needle, from)
+    return at
+  }
 }
 
 /** What a .docx holds that docxText does not print: charts and SmartArt by count, and the header, footer, footnote, endnote and comment parts that carry text. Empty when there is none, so a plain document gets no closing line. */
