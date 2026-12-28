@@ -3,6 +3,7 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
 import { contextOutput, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
 import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
 import { type HookOutput } from './types.js'
@@ -499,7 +500,8 @@ async function maybeFoldCurlHtml(cmd: string, output: string, id: string): Promi
   if (!cfg.enabled || cfg.disabled_filters.includes('curl-html')) return null
   let cleaned: string
   try {
-    cleaned = await extractCleanText(output)
+    // Masked before the clip, so a secret the clip would split is still seen whole by the redactor.
+    cleaned = redactOrWithhold(await extractCleanText(output), true)
   } catch {
     return null
   }
