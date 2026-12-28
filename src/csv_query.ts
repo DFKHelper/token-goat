@@ -200,7 +200,8 @@ export function queryCsv(content: string, opts: CsvQueryOptions): CsvQueryResult
       throw new Error(`unknown column: ${c} (available: ${realHeader.join(', ')})`)
     }
   }
-  const wheres = (opts.wheres ?? []).map((w) => resolveWhereColumn(w, realHeader))
+  // Cells are trimmed by the parser, so an equal or not-equal value is trimmed too; the value is cut after the column is resolved because the raw spec text feeds that resolution.
+  const wheres = (opts.wheres ?? []).map((w) => resolveWhereColumn(w, realHeader)).map((w) => (w.op === '=' || w.op === '!=' ? { ...w, value: w.value.trim() } : w))
 
   for (const w of wheres) {
     if (!realHeader.includes(w.column)) {
@@ -253,6 +254,12 @@ export interface CsvColumnProfile {
   topValues?: Array<{ value: string; count: number }>
 }
 
+// Date.parse alone accepts text such as "SKU-1044" (V8 reads a trailing number as a date), so a value must also be shaped like ISO year-first, numeric day/month/year, or a month name beside a four-digit year.
+const DATE_FORM_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ].*)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?:[T ].*)?|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}(?: .*)?|\d{1,2} [A-Za-z]{3,9}\.?,? \d{4}(?: .*)?)$/
+function looksLikeDate(v: string): boolean {
+  return DATE_FORM_RE.test(v.trim()) && !Number.isNaN(Date.parse(v))
+}
+
 /** Per-column type inference + null/distinct counts + min/max (or top values for low-cardinality columns), so an agent can understand a CSV's shape without reading every row. */
 export function profileCsv(content: string, opts: { delimiter?: string; noHeader?: boolean } = {}): CsvColumnProfile[] {
   const { records, columns: allHeader } = parseRecords(content, opts)
@@ -265,7 +272,7 @@ export function profileCsv(content: string, opts: { delimiter?: string; noHeader
     const nonEmpty = values.filter((v) => v.trim() !== '')
     const distinct = new Set(nonEmpty)
     const isNumber = nonEmpty.length > 0 && nonEmpty.every((v) => v.trim() !== '' && !Number.isNaN(Number(v)))
-    const isDate = !isNumber && nonEmpty.length > 0 && nonEmpty.every((v) => !Number.isNaN(Date.parse(v)))
+    const isDate = !isNumber && nonEmpty.length > 0 && nonEmpty.every(looksLikeDate)
     const inferredType: CsvColumnProfile['inferredType'] = isNumber ? 'number' : isDate ? 'date' : 'string'
 
     const profile: CsvColumnProfile = { name: col, inferredType, nullCount, distinctCount: distinct.size }

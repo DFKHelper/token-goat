@@ -375,6 +375,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `csv-query` and `xlsx-query` now compare an equal or not-equal `--where` value without its outer spaces, so `--where "sku != SKU-1044"` no longer returns that row; `csv-profile` no longer labels a column such as `SKU-1044` a date, and still reads `2026-01-05`, `01/05/2026` and `2026-01-05T10:00:00Z` as dates.
 - When a Hermes, Codex or Kimi Code config file fails to parse, the install and doctor message now carries only the first line of the parser's error, with control characters escaped, instead of the lines around the typo, which could hold a secret; the file is still left untouched.
 - A `build-info.json` whose stamp or version is not a short run of letters, digits and `.`, `_`, `+` or `-` is now read as no stamp, so a hand-edited file can no longer put text into the stale-build note or the doctor Build row.
 - `token-goat uninstall --purge` now also removes the workspace evidence file, the skill cache, the write marks and the hook entry and hook broken markers, which it used to leave behind; any other file in the data directory that token-goat does not write is still kept.
