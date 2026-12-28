@@ -1209,6 +1209,13 @@ export interface GrepOptions {
   pathsAreLiteral?: boolean
 }
 
+/** The text `matcher` really matched on `line`, which `clipLongMatchLine` needs to centre its window: a regex source such as `NEEDLE-\d+` is not in the line, so cutting around the pattern text found nothing and left the row whole. Falls back to `fallback` when the matcher does not match or matches the empty string. */
+export function matchedLineText(matcher: RegExp | string, line: string, fallback: string): string {
+  if (typeof matcher === 'string') return line.includes(matcher) ? matcher : fallback
+  const found = new RegExp(matcher.source, matcher.flags.replace(/[gy]/g, '')).exec(line)
+  return found !== null && found[0] !== '' ? found[0] : fallback
+}
+
 interface GrepHit {
   file: string
   line: number
@@ -1446,7 +1453,7 @@ export function runGrep(opts: GrepOptions): number {
   const renderedHits: GrepHit[] = hits.map((hit) => {
     const text =
       hit.text.length > GREP_MAX_LINE_CHARS
-        ? clipLongMatchLine(hit.text, opts.pattern, GREP_MAX_LINE_CHARS)
+        ? clipLongMatchLine(hit.text, matchedLineText(matcher, hit.text, opts.pattern), GREP_MAX_LINE_CHARS)
         : hit.text
     if (hit.context === undefined) return { ...hit, text }
     return {
