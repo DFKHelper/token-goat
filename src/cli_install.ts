@@ -444,6 +444,7 @@ export async function cmdInstall(opts: {
       } else {
         out(`Installed token-goat OpenClaw integration → ${displaySafePath(openclawResult.configPath)}, ${displaySafePath(openclawResult.pluginPath)}`)
       }
+      for (const notice of openclawResult.notices) out(notice)
       printBridgeVerificationNotice('openclaw')
     })
   }
