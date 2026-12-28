@@ -45,7 +45,9 @@ export function decodeDataSource(buf: Buffer): string {
   const declared = /^<\?xml\s[^>]{0,200}?\bencoding\s*=\s*["']([A-Za-z0-9._:-]{1,40})["']/.exec(buf.subarray(0, 300).toString('latin1'))?.[1]
   if (declared !== undefined && !/^utf-?8$/i.test(declared)) {
     try {
-      return new TextDecoder(declared).decode(buf)
+      const decoder = new TextDecoder(declared)
+      // A declaration read one byte per letter proves the file is not UTF-16, so a two-byte label there is a wrong label.
+      if (!decoder.encoding.startsWith('utf-16')) return decoder.decode(buf)
     } catch {
       // An encoding Node does not know: fall through to the content check below.
     }

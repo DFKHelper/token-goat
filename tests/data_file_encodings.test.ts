@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { decodeSource, detectSourceEncoding, encodeSource } from '../src/encoding.js'
+import { decodeDataSource, decodeSource, detectSourceEncoding, encodeSource } from '../src/encoding.js'
 import { runCsvProfile, runCsvQuery, runXmlQuery } from '../src/read_structured_data.js'
 
 // Provenance: HAND-DERIVED. The bytes are written by hand: 0xF6 is o-umlaut and 0xE9 is e-acute in windows-1252 and ISO-8859-1 (the code charts at https://encoding.spec.whatwg.org/index-windows-1252.txt), and neither is a valid UTF-8 sequence on its own.
@@ -68,6 +68,35 @@ describe('data readers decode what the file says it is', () => {
     expect(plain.out).toContain('Köln')
     const marked = capture(() => runCsvQuery({ file: put('m.csv', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('name,city\nAnna,Köln\n')])), where: ['city=Köln'] }))
     expect(marked.out).toContain('Köln')
+  })
+})
+
+// Provenance: FORMAT-DERIVED. A label that the WHATWG Encoding Standard maps to UTF-16LE or UTF-16BE (https://encoding.spec.whatwg.org/#names-and-labels) sits on a first line of single-byte letters, which a UTF-16 file cannot have; the 0xF6 byte is o-umlaut in windows-1252, 0xB1 is a-ogonek in iso-8859-2, and 0x82 0xA0 is a hiragana letter in shift_jis (the same standard's index tables).
+describe('a UTF-16 label on bytes that are one per letter is not believed', () => {
+  const head = (label: string): Buffer => Buffer.from(`<?xml version="1.0" encoding="${label}"?>\n<root><city>`)
+  const tail = Buffer.from('</city></root>\n')
+  const doc = (label: string, middle: Buffer): Buffer => Buffer.concat([head(label), middle, tail])
+
+  it.each(['utf-16', 'UTF-16', 'utf-16le', 'utf-16be', 'unicode', 'ucs-2', 'iso-10646-ucs-2'])('label %s with ASCII bytes', (label) => {
+    expect(decodeDataSource(doc(label, Buffer.from('Cologne')))).toContain('<city>Cologne</city>')
+  })
+
+  it('label utf-16 with UTF-8 letters outside ASCII', () => {
+    expect(decodeDataSource(doc('utf-16', Buffer.from('Köln €')))).toContain('<city>Köln €</city>')
+  })
+
+  it('label utf-16 with windows-1252 bytes', () => {
+    expect(decodeDataSource(doc('utf-16', Buffer.from([0x4b, 0xf6, 0x6c, 0x6e])))).toContain('<city>Köln</city>')
+  })
+
+  it('a UTF-16 file with a mark reads as before', () => {
+    const body = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<?xml version="1.0" encoding="utf-16"?><root><city>Köln</city></root>', 'utf16le')])
+    expect(decodeDataSource(body)).toContain('<city>Köln</city>')
+  })
+
+  it('an iso-8859-2 or shift_jis label still counts', () => {
+    expect(decodeDataSource(doc('iso-8859-2', Buffer.from([0xb1])))).toContain('<city>\u0105</city>')
+    expect(decodeDataSource(doc('shift_jis', Buffer.from([0x82, 0xa0])))).toContain('<city>\u3042</city>')
   })
 })
 
