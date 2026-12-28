@@ -338,16 +338,34 @@ function runQueryCommand(
       const value = bounded ? node : redactReadTree(node, key)
       let valueText = bounded ? '' : writtenText ?? (opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value))
       let cut = bounded
-      if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
+      // Text under a key is capped by emitGuarded below; JSON cannot be cut mid-value, so it gets the outline the root gets.
+      if (!bounded && (isRoot || opts.json === true) && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
       if (cut) {
-        const outline = outlineJson(value)
-        valueText = opts.json === true ? displaySafeJson(outline, 0) : formatJsonOutline(outline)
+        let outline = outlineJson(value)
+        const render = (o: typeof outline): string => (opts.json === true ? displaySafeJson(o, 0) : formatJsonOutline(o))
+        valueText = render(outline)
+        // An object with thousands of keys has an outline as large as the value, so keep the first keys that fit the print limit.
+        if (outline.kind === 'object' && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) {
+          const all = outline.fields
+          let n = all.length
+          while (n > 1 && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) {
+            n = Math.floor(n / 2)
+            outline = { ...outline, fields: all.slice(0, n) }
+            valueText = render(outline)
+          }
+          if (opts.json !== true) valueText = `${valueText}\n(first ${n} of ${all.length} keys)`
+        }
         const shown = displaySafeText(opts.path)
-        const notice = `token-goat: ${shown} is over the ${PRINT_LIMIT_BYTES}-byte print limit, so it prints as an outline; query one key with ${guardTag} ${detail} ${quotedArg(`${shown}.<key>`)}`
+        // `..<key>` would search every level, so the root asks for one level and a nested value extends its own path.
+        const base = isRoot ? '' : shown
+        const keyPath = Array.isArray(node) ? `${base}[<index>]` : `${base}.<key>`
+        const target = opts.file === '-' ? '-' : quotedArg(detail)
+        const notice = `token-goat: ${shown} is over the ${PRINT_LIMIT_BYTES}-byte print limit, so it prints as an outline; query one key with token-goat ${guardTag} ${target} ${quotedArg(keyPath)}`
         if (opts.json === true) emitErr(notice)
         else valueText = `${valueText}\n${notice}`
       }
-      emit(valueText)
+      if (opts.json !== true && !cut) emitGuarded(valueText, guardTag)
+      else emit(valueText)
       recordReadStat(kind, fullSourceBytes, valueText, detail)
       return 0
     }

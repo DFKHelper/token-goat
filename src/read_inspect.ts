@@ -426,7 +426,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
       emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
       return 1
     }
-    emit(redactKeyedValue(leafKey, value))
+    emitGuarded(redactKeyedValue(leafKey, value), 'config-get')
     return 0
   }
 
@@ -441,7 +441,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
         emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
         return 1
       }
-      emit(redactReadJson(obj, 0, leafKey))
+      emitGuarded(redactReadJson(obj, 0, leafKey), 'config-get')
       return 0
     } catch {
       emitErr(formatCommandError(`Failed to parse JSON: ${echoedValue(opts.file)}`))
@@ -459,7 +459,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
       emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
       return 1
     }
-    emit(redactKeyedValue(leafKey, value))
+    emitGuarded(redactKeyedValue(leafKey, value), 'config-get')
     return 0
   }
 
@@ -470,7 +470,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
         emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
         return 1
       }
-      emit(redactKeyedValue(leafKey, toml))
+      emitGuarded(redactKeyedValue(leafKey, toml), 'config-get')
       return 0
     }
   }
@@ -489,7 +489,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
         emitErr(formatCommandError(`Key ${echoedValue(opts.key)} in ${echoedValue(opts.file)} spans several lines and the file is not valid TOML, so it cannot be read whole`))
         return 1
       }
-      emit(redactKeyedValue(leafKey, value))
+      emitGuarded(redactKeyedValue(leafKey, value), 'config-get')
       return 0
     }
   }
