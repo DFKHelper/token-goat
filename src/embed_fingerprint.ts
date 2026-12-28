@@ -9,7 +9,7 @@ export const EMBED_KIND_FINGERPRINTS: ReadonlyMap<string, string> = new Map([
   ['markdown', '55309ab6d60333cc'],
   ['pdf', '955ce12530afb95d'],
   ['pptx', 'f4c1e5ff6ee7ea43'],
-  ['xlsx', '8443ed006d08960b'],
+  ['xlsx', 'aa8da984ac7b581d'],
 ])
 
 // The single whole-set digest EMBED_FINGERPRINT carried before the split above, shipped by v2.9.18 and every release before it. Frozen as a literal in scripts/parser-fingerprint.mjs rather than computed, because the split edited embeddings.ts, one of the sources that digest hashed. ensureEmbeddingProvenance treats a database stamped with exactly this value, in the same vector space, as already agreeing with every stamp above, so the upgrade re-embeds nothing; any other stored digest is re-embedded as before.

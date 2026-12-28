@@ -94,6 +94,10 @@ function encodeCell(cell: { r: number; c: number }): string {
 
 // ExcelJS returns a native JS `Date` for date-formatted cells, and (unlike other cell types) its own `cell.text` getter does NOT apply the cell's number format for dates -- it just calls `.toString()` on the Date internally, so relying on `cell.text` here would still emit the same full locale string (e.g. "Wed Jan 01 2025 00:00:00 GMT+0000 (Coordinated Universal Time)") this fix exists to avoid. Format directly instead: a clean ISO date when the value carries no time-of-day component (the common case for a date-formatted cell), a full ISO datetime otherwise.
 function formatDateCell(d: Date): string {
+  // A serial below 1 is a time of day: the reader places it on day zero of either epoch (1899-12-31, or 1904-01-01 in a 1904 workbook), a day nobody means, so print the clock alone. Midnight on 1904-01-01 stays a date.
+  const dayZero1900 = d.getUTCFullYear() === 1899 && d.getUTCMonth() === 11 && d.getUTCDate() === 31
+  const dayZero1904 = d.getUTCFullYear() === 1904 && d.getUTCMonth() === 0 && d.getUTCDate() === 1 && d.getTime() % 86400000 !== 0
+  if (dayZero1900 || dayZero1904) return d.toISOString().slice(11, 19)
   const isDateOnly =
     d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0 && d.getUTCMilliseconds() === 0
   return isDateOnly ? d.toISOString().slice(0, 10) : d.toISOString()
