@@ -76,7 +76,7 @@ afterEach(async () => {
     }),
   )
   children = []
-  fs.rmSync(dir, { recursive: true, force: true })
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 }, 30_000)
 
 describe('callServer with slots held in synchronous work', () => {
