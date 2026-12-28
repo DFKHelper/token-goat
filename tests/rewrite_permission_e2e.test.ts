@@ -155,7 +155,8 @@ describe('image Read rewrites honor Claude Code Read rules (built bundle)', () =
 
 // HAND-DERIVED from https://code.claude.com/docs/en/permissions: a Read deny or ask rule applies to Claude Code's Read and Grep tools and to its recognized file commands in Bash (cat, head, sed), but never to a token-goat command those calls are pointed at instead.
 describe('read hints honor Claude Code Read rules (built bundle)', () => {
-  const lock = JSON.stringify({ name: 'p', lockfileVersion: 3, packages: { '': { name: 'p' } } }, null, 2)
+  // A whole file under 200 lines is let through without a hint, so the lock carries enough packages to run past it.
+  const lock = JSON.stringify({ name: 'p', lockfileVersion: 3, packages: { '': { name: 'p' }, ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`node_modules/p${i}`, { version: '1.0.0', resolved: `https://registry.npmjs.org/p${i}/-/p${i}-1.0.0.tgz` }])) } }, null, 2)
   const source = Array.from({ length: 400 }, (_, i) => `export function f${i}(a: number): number {\n  return a + ${i}\n}\n`).join('')
   let calls = 0
 
