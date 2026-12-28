@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A repeated MCP call that writes now runs instead of being refused as already answered: a statement in `sql`, `query`, `statement` or `cypher` that holds a writing word (`INSERT`, `UPDATE`, `DELETE`, `mutation`, and the like), and an `operation`, `action`, `method`, `command` or `mode` that does not start with a reading word, count as writes, and so do tool names with `mark`, `replace`, `edit`, `save`, `start`, `stop`, `switch`, `use`, `change`, `clear`, `enable`, `disable`, `install`, `assign`, `patch`, `put`, `clone`, `submit`, `reject`, `import`, `retry` or `publish`; a repeat of a plain read such as `get_issue`, `list_pull_requests` or `search_code` with the same input is still answered from the store, and a search text that merely holds a word such as "update" loses that saving.
 - Hook calls now start faster because about 73 KB less code is read before the first answer: the image shrink loads only when a Read names an image, and the MCP result packs load only when a large MCP result arrives.
 
 - `config set image_shrink.ocr_lang "fra,spa"` (the form the README gives) now works and saves `fra+spa`, the spelling the loader reads, and `config validate` no longer reports `TOKEN_GOAT_OCR_LANG=fra,spa` or the same text in `config.toml` or a project file as ignored; text with no known language is still refused or reported.
