@@ -544,7 +544,9 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
   const markerPath = workerHealthCheckMarkerPath(dir)
   try {
     const stat = fs.statSync(markerPath)
-    if (Date.now() - stat.mtimeMs < WORKER_HEALTHCHECK_MIN_INTERVAL_MS) return
+    // A marker dated more than a second ahead of the clock (clock set back, restored backup) is expired, never fresh; a smaller lead is timestamp rounding.
+    const markerAge = Date.now() - stat.mtimeMs
+    if (markerAge >= -1000 && markerAge < WORKER_HEALTHCHECK_MIN_INTERVAL_MS) return
   } catch {
     // No marker yet: first check ever for this data dir, proceed.
   }

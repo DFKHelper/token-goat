@@ -14,6 +14,7 @@ import {
   resolveSymlinkChain,
   tracingWrites,
   withFileLock,
+  withRetryOnLock,
 } from '../util.js'
 
 function ledgerPath(): string {
@@ -89,11 +90,35 @@ function withLedgerLock<T>(work: () => T): T {
   return ran ? (result as T) : work()
 }
 
+/** The entries to add to, or null when the ledger exists but could not be read (after the lock retry): a failed read is unknown, and writing back an empty list would erase every earlier entry. A missing file is an empty ledger and a malformed one starts fresh, as before. */
+function readLedgerForUpdate(): string[] | null {
+  let text = ''
+  try {
+    withRetryOnLock(() => {
+      text = fs.readFileSync(ledgerPath(), 'utf8')
+    })
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 /** Remember that token-goat created `filePath`. */
 export function recordCreatedConfig(filePath: string): void {
   const key = keyOf(filePath)
   withLedgerLock(() => {
-    const entries = readLedger()
+    const entries = readLedgerForUpdate()
+    if (entries === null) {
+      process.stderr.write(`token-goat: could not read ${ledgerPath()}; the record of created files was left as it is\n`)
+      return
+    }
     if (entries.some((entry) => foldKey(entry) === foldKey(key))) return
     writeLedger([...entries, key])
   })

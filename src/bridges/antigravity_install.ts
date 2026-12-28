@@ -160,8 +160,10 @@ export function installAntigravity(): AntigravityInstallResult {
   if (content !== undefined) {
     const existing = readShim()
     if (existing !== content) {
+      // A shim that exists but could not be read is not ours to record as created: only a file that is absent before the write is.
+      const absentBefore = !fs.existsSync(shimPath())
       atomicWriteText(shimPath(), content)
-      if (existing === undefined) recordCreatedConfig(shimPath())
+      if (existing === undefined && absentBefore) recordCreatedConfig(shimPath())
       changed = true
     }
   }

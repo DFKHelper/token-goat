@@ -3,9 +3,9 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { backupFile, ensureDirSync, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText } from '../util.js'
+import { backupFile, ensureDirSync, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { userConfigText } from '../util_config.js'
-import { hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedFile } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedBy, recordCreatedConfig, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty } from './created_configs.js'
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
@@ -187,7 +187,7 @@ function installVisualStudioScoped(opts: VisualStudioScopeOptions): VisualStudio
     noteRootKeyCreation(mcpPath, config)
     if (!mcpExisted || ownedAlready) recordCreatedConfig(mcpPath)
   }
-  const guidanceChanged = writeGuidance(instructionsPath)
+  const guidanceChanged = recordCreatedBy([instructionsPath], () => writeGuidance(instructionsPath))
   return { mcpPath, instructionsPath, alreadyInstalled: config.text === next && !guidanceChanged, scope }
 }
 
@@ -217,7 +217,7 @@ function uninstallVisualStudioScoped(opts: VisualStudioScopeOptions): boolean {
   const instructionsPath = visualStudioInstructionsPath(opts)
   if (stripDelimitedBlock(instructionsPath, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END)) {
     removed = true
-    if (readText(instructionsPath).trim() === '') removeFileInScope(instructionsPath)
+    removeCreatedIfEmpty(instructionsPath)
   }
   return removed
 }

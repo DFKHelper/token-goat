@@ -91,8 +91,9 @@ describe('the scanner that guards src/bridges', () => {
 // Files token-goat itself generates or keeps as state: each site reads bytes token-goat wrote, never a user's text. One site per entry.
 const GENERATED_SITES: ReadonlyMap<string, string> = new Map([
   ['antigravity_install.ts:127','the hook shim token-goat writes at shimPath() with atomicWriteText, read to compare its own content'],
-  ['created_configs.ts:41', 'the created-configs ledger, token-goat state in its data directory'],
-  ['created_configs.ts:52', 'the same ledger, read strictly to report a damaged file'],
+  ['created_configs.ts:42', 'the created-configs ledger, token-goat state in its data directory'],
+  ['created_configs.ts:53', 'the same ledger, read strictly to report a damaged file'],
+  ['created_configs.ts:98', 'the same ledger, read to add an entry, left as it is when the read fails'],
   ['openclaw_install.ts:122', 'the OpenClaw plugin script token-goat writes, compared exactly against OPENCLAW_PLUGIN_SCRIPT'],
 ])
 
