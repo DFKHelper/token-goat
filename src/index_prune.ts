@@ -219,12 +219,13 @@ export function pruneDeletedFiles(rootPrefix: string, dbPath: string = globalDbP
 }
 
 /** Remove every indexed row under a newly excluded root, whether or not the files still exist. `token-goat project exclude <path>` stopped future indexing but left whatever was already indexed exactly where it was, so a directory of credentials excluded after a first index stayed readable through `symbol` indefinitely. Existence-based pruning cannot do this job: the files are still on disk, which is the whole point -- they are excluded, not deleted. Same shape as {@link pruneSystemTempFiles}, whose rows are also stale regardless of what is on disk. Refuses a root shallow enough to span a drive, for the reason {@link isTooShallowToPrune} gives. Returns the paths removed. */
-export function pruneBlockedRoot(rootPrefix: string, dbPath: string = globalDbPath()): string[] {
+export function pruneBlockedRoot(rootPrefix: string, dbPath: string = globalDbPath(), limit?: number): string[] {
   // The caller is a CLI argument run through path.resolve, so on Windows it arrives with backslashes while every stored path is normalized. foldPath only lowercases, so without this the prefix match silently finds nothing and the command reports a clean purge of zero files.
   const normalized = normalizePath(rootPrefix)
   if (isTooShallowToPrune(normalized)) return []
   const db = getDb(dbPath)
-  const removed = removeFilesBestEffort(db, foldedPathsUnderRoot(normalized, dbPath))
+  const found = foldedPathsUnderRoot(normalized, dbPath)
+  const removed = removeFilesBestEffort(db, limit === undefined ? found : found.slice(0, limit))
   // Best-effort, like the row removal above: the config is already saved by the caller, so a refusal here must not turn a completed exclude into a thrown error. A cursor row left behind only names files of a project the index no longer holds, and sweepKnownRoots collects it once the project directory is gone.
   try {
     purgeReconcileCursors(db, normalized)
@@ -354,6 +355,9 @@ const ANOMALY_PRUNE_RATIO = 0.5
 // Paired with the ratio above so a small project losing e.g. 2 of its 3 files to normal editing churn never gets flagged as an anomaly -- only a genuinely large, suspicious drop does.
 const ANOMALY_MIN_COUNT = 20
 
+/** Most file rows one purge call of an excluded folder removes, so the sweep can refresh its heartbeat between batches. */
+export const BLOCKED_PURGE_BATCH = 200
+
 export interface KnownRootsSweepResult {
   readonly prunedRows: number
   readonly prunedRoots: readonly string[]
@@ -364,6 +368,18 @@ export interface KnownRootsSweepResult {
   readonly prunedOrphanVectors: number
   /** Paths whose retry counter outlived the file it was counting failures for -- see {@link findDeadRetryPaths}. */
   readonly prunedDeadRetryPaths: readonly string[]
+}
+
+/** Remove the rows under one excluded folder, {@link BLOCKED_PURGE_BATCH} at a time, calling `onBatch` after each batch so a long purge keeps the worker's heartbeat fresh. Stops when a batch removes nothing, which covers both an empty folder and a delete that was refused, so a refusal is retried by the next sweep and never spins. A dry run only counts. */
+function purgeExcludedFolder(folder: string, dbPath: string, dryRun: boolean, onBatch: (() => void) | undefined): number {
+  if (dryRun) return findFilesUnderBlockedRoot(folder, dbPath).length
+  let total = 0
+  for (;;) {
+    const removed = pruneBlockedRoot(folder, dbPath, BLOCKED_PURGE_BATCH).length
+    if (removed === 0) return total
+    total += removed
+    onBatch?.()
+  }
 }
 
 /** Auto-prune every known project root's dead file rows, safely, on a schedule. Before this, {@link pruneDeletedFiles} only ever ran via the manual `token-goat index [path]` CLI command -- nothing periodic existed, so a shared `global.db` could (and did) accumulate hundreds of dead rows indefinitely with no automatic recovery. This closes that gap while preserving the safety properties manual pruning already had: - A root that's merely unreachable this instant (sleeping external disk, disconnected network share, a drive not yet remounted) is never pruned on first sight -- {@link KNOWN_ROOT_MISSING_GRACE_MS} must elapse across sweeps before it's treated as genuinely gone, at which point every row under it is deleted (correct: the root itself no longer exists) and its {@link recordKnownRoot} tracking row is removed too, so known_roots doesn't accumulate dead entries forever. - A root that IS reachable but would still lose an anomalously large fraction of its rows in one pass ({@link ANOMALY_PRUNE_RATIO} / {@link ANOMALY_MIN_COUNT}) is flagged, not pruned -- that pattern means a mount point/subdirectory inside the root went offline, not that the files were actually deleted, and blindly pruning would wipe real index rows for content that's simply unreachable right now. Called from the worker daemon's existing periodic-sweep loop ({@link runWorkerLoop} in worker.ts) on a long cadence -- see KNOWN_ROOTS_SWEEP_INTERVAL_MS there, and on demand from `token-goat project prune`. Never throws. With `dryRun`, every branch below reaches the same decision and writes nothing: no row is deleted, no grace timestamp is stamped or cleared, and the two orphan passes are skipped because they mutate unconditionally. The result then reports what a real sweep would do. `prunedRows` is a count of rows found deletable rather than of deletes performed, which is the same number the real pass writes except where the recheck-before-delete in {@link removeDeletedFilesBestEffort} catches a file recreated in between -- so it is an upper bound, and the preview says "would" for exactly that reason. */
@@ -443,6 +459,17 @@ export function sweepKnownRoots(
         }
       }
       continue
+    }
+
+    // An excluded folder inside this live project can still hold rows: an index run wrote them after the purge, a lock refused the delete, or the folder was added to the setting by hand. Nothing else reaches them, since the project is not itself excluded. Costs nothing when no folder is excluded.
+    if (blockedRoots.length > 0) {
+      let purgedHere = 0
+      for (const excluded of blockedRoots) {
+        if (excluded === '' || !isUnderBlockedRoot(excluded, [root])) continue
+        purgedHere += purgeExcludedFolder(excluded, dbPath, dryRun, opts?.onRoot)
+      }
+      prunedRows += purgedHere
+      if (purgedHere > 0) prunedRoots.push(root)
     }
 
     const total = countFilesUnderRoot(root, dbPath)

@@ -14,7 +14,7 @@ import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtra
 import { redactSecrets } from './secret_redact.js'
 import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
-import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
+import { findFilesUnderBlockedRoot, findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
 import { listBlobs } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
@@ -584,19 +584,19 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
       cfg.worker.blocked_roots = [...cfg.worker.blocked_roots, target]
       return { changed: true, result: { added: true, blocked_roots: cfg.worker.blocked_roots } }
     })
-    if (!added) {
-      emit(`Already excluded: ${target}`)
-      return
-    }
-    // Excluding a path has to mean it is not readable, not merely that it will not be indexed again. Anything already indexed under it stays queryable through `symbol` forever otherwise, which is the opposite of what someone excluding a directory of credentials is asking for.
+    // Excluding a path has to mean it is not readable, not merely that it will not be indexed again. Anything already indexed under it stays queryable through `symbol` forever otherwise, which is the opposite of what someone excluding a directory of credentials is asking for. It runs when the folder was already excluded too: an index run can write rows after the first purge, a lock can refuse a delete, and the entry may have been added to the setting by hand.
     const purged = pruneBlockedRoot(target)
+    const left = findFilesUnderBlockedRoot(target).length
     if (opts.json === true) {
-      emit(displaySafeJson({ excluded: target, purgedFromIndex: purged.length, blocked_roots }))
+      emit(displaySafeJson({ excluded: target, alreadyExcluded: !added, purgedFromIndex: purged.length, leftInIndex: left, blocked_roots }))
       return
     }
-    emit(`Excluded: ${target}`)
+    emit(added ? `Excluded: ${target}` : `Already excluded: ${target}`)
     if (purged.length > 0) {
       emit(`Removed ${purged.length} already-indexed file${purged.length === 1 ? '' : 's'} under it from the index.`)
+    }
+    if (left > 0) {
+      emit(`${left} indexed file${left === 1 ? '' : 's'} under it could not be removed and can still be read; run this command again to retry.`)
     }
     return
   }
