@@ -51,7 +51,7 @@ import { loadConfig } from './config.js'
 import { pathSuffixClause } from './sql_path.js'
 import { extractErrorMessage, foldCaseForContainment } from './util.js'
 import { statThroughHandle } from './handle_stat.js'
-import { normalizePath, displaySafeJson } from './paths.js'
+import { normalizePath, displaySafeJson, displaySafeText } from './paths.js'
 import { expandSpecPath } from './spec_path.js'
 import { expandGlobs } from './cli_diagnostics.js'
 import { displaySafeFailureText } from './command_error.js'
@@ -102,25 +102,49 @@ function toRawCallToolResult(result: { text: string; code: number }): CallToolRe
   }
 }
 
+/** True when `text` is one JSON document that parses on its own. */
+function parsesAsJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Captures everything written to `process.stdout`/`process.stderr` during `fn()`, in call order, restoring the original write functions before returning (even if `fn` throws). `runRefs`/`runChanged`/`runGrep`/`runImports`/`runExports` -- unlike the `{ text, code }`- returning handlers `toCallToolResult` adapts above -- print their own output via `emit()`/`emitErr()` (raw `process.stdout`/`process.stderr` writes) and return only an exit code, matching what their CLI callers (`runExit` in cli.ts) expect. An MCP stdio server speaks JSON-RPC over that SAME stdout stream, so letting one of them write raw text straight to the real `process.stdout` here would corrupt every in-flight MCP message, not just this tool's response -- this capture is what stands in for that missing return value, without touching read_commands.ts's printing behavior (which the CLI still depends on byte-for-byte). */
 function captureOutput(fn: () => number): { code: number; text: string } {
   const chunks: string[] = []
-  // stdout carries the result, which may be a file's own lines; stderr carries only token-goat's notes, so those alone are worded for the MCP client. With `json: true` the notes leave the text entirely and ride in the call's second block, so the JSON document is never searched out of mixed text.
-  const call = callNotes.getStore()
-  const recorder = (word: (text: string) => string, apart: boolean) => (chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown): boolean => {
+  const outChunks: string[] = []
+  const errChunks: string[] = []
+  // stdout carries the result, which may be a file's own lines; stderr carries only token-goat's notes, so those alone are worded for the MCP client. Both go into one ordered text, which is the answer unless `json: true` splits them once the exit code is known.
+  const recorder = (word: (text: string) => string, own: string[]) => (chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown): boolean => {
     const text = word(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf-8'))
-    if (apart && call !== undefined) call.notes.push(text)
-    else chunks.push(text)
+    chunks.push(text)
+    own.push(text)
     const callback = typeof encodingOrCb === 'function' ? encodingOrCb : typeof maybeCb === 'function' ? maybeCb : undefined
     if (typeof callback === 'function') callback()
     return true
   }
   const origStdoutWrite = process.stdout.write.bind(process.stdout)
   const origStderrWrite = process.stderr.write.bind(process.stderr)
-  process.stdout.write = recorder((text) => text, false) as typeof process.stdout.write
-  process.stderr.write = recorder(forClient, call?.json === true) as typeof process.stderr.write
+  process.stdout.write = recorder((text) => text, outChunks) as typeof process.stdout.write
+  process.stderr.write = recorder(forClient, errChunks) as typeof process.stderr.write
   try {
     const code = fn()
+    const call = callNotes.getStore()
+    // With `json: true` the stderr notes leave the text and ride in the call's second block, so the document is never searched out of mixed text. That holds for a success, and for a failure that printed a document; a failure with none keeps its message in the first block, in call order, so toCallToolResult makes it safe.
+    if (call?.json === true && errChunks.length > 0) {
+      if (code === 0) {
+        call.notes.push(...errChunks)
+        return { code, text: outChunks.join('') }
+      }
+      const document = outChunks.join('')
+      if (parsesAsJson(document)) {
+        call.notes.push(mcpFriendlyText(stripUnsafeSuggestions(displaySafeFailureText(errChunks.join('')))))
+        return { code, text: document }
+      }
+    }
     return { code, text: chunks.join('') }
   } finally {
     process.stdout.write = origStdoutWrite
@@ -208,7 +232,7 @@ function isUnderRoot(filePath: string, root: string): boolean {
 
 /** The one line that says which project an inferred answer came from, so a caller who named no projectRoot can see the answer is not from the server's own project. */
 export function inferredRootNote(target: string, root: string): string {
-  return `token-goat: ${echoedValue(target)} was not found in this server's project, so the answer comes from the project at ${normalizePath(root)}\n`
+  return `token-goat: ${echoedValue(target)} was not found in this server's project, so the answer comes from the project at ${displaySafeText(normalizePath(root))}\n`
 }
 
 export function inferProjectRootFromTarget(target: string): string | null {
@@ -578,7 +602,7 @@ function withConfinedRead(pins: ReadonlyMap<string, string>, fn: () => CallToolR
   }
 }
 
-/** Splits one text into its JSON document and the notes around it, or null when the text holds no JSON document that parses on its own. */
+/** Adds the call's notes to its result: a second text block with `json: true`, else lines after the first block's text. */
 function withNotes(result: CallToolResult, call: CallNotes): CallToolResult {
   const notes = call.notes.join('\n').trim()
   const first = result.content?.[0]
@@ -633,8 +657,14 @@ export async function createMcpServer(): Promise<McpServer> {
       definition,
       (async (...a: unknown[]) => {
         const call: CallNotes = { json: typeof a[0] === 'object' && a[0] !== null && (a[0] as { json?: unknown }).json === true, notes: [] }
-        const result = (await callNotes.run(call, () => run(...a))) as CallToolResult
-        return withNotes(result, call)
+        try {
+          const result = (await callNotes.run(call, () => run(...a))) as CallToolResult
+          return withNotes(result, call)
+        } catch (err) {
+          // A throw becomes an isError result at the protocol layer with only its message; notes already said would be lost there, so they ride with it here.
+          if (call.notes.length === 0) throw err
+          return withNotes({ content: [{ type: 'text', text: displaySafeFailureText(extractErrorMessage(err)) }], isError: true }, call)
+        }
       }) as never,
     )
   }) as typeof server.registerTool
@@ -884,7 +914,7 @@ export async function createMcpServer(): Promise<McpServer> {
       )
       // The notices stay out of the result text on purpose: they are about the search, not part of it, so they ride in a block of their own.
       if (notices.length === 0) return answered
-      return { ...answered, content: [...answered.content, { type: 'text', text: forClient(notices.join('\n')) }] }
+      return { ...answered, content: [...answered.content, { type: 'text', text: forClient(displaySafeFailureText(notices.join('\n'))) }] }
     },
   )
 
