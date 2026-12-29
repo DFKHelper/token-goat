@@ -45,7 +45,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['r', '45cdbec1a828567d'],
   ['racket', 'cfddd607f0d5649a'],
   ['rpg', 'd9c76fefcd996933'],
-  ['salesforce_metadata', 'b80ff8941809e0a1'],
+  ['salesforce_metadata', 'c9409b6bbe671a91'],
   ['sas', '3f6c3f9d6783ac35'],
   ['scala', '8cdd2fa631ca81d0'],
   ['scheme', '1dc201f19b7c0193'],
