@@ -108,6 +108,34 @@ describe('harness detection', () => {
       expect(detectHarness()).toBe('openclaw')
     })
 
+    // Provenance: FORMAT-DERIVED from src/copilot_waste.ts, which reads COPILOT_AGENT_SESSION_ID as the Copilot CLI session id; the key-and-signal combinations are HAND-DERIVED from the case text.
+    describe('COPILOT_AGENT_SESSION_ID', () => {
+      it.each(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'])('is copilot_cli beside %s', (key) => {
+        process.env['COPILOT_AGENT_SESSION_ID'] = 'cp-1'
+        process.env[key] = 'sk-test'
+        expect(detectHarness()).toBe('copilot_cli')
+      })
+
+      it('is copilot_cli alone', () => {
+        process.env['COPILOT_AGENT_SESSION_ID'] = 'cp-1'
+        expect(detectHarness()).toBe('copilot_cli')
+      })
+
+      it('stays claudecode beside a Claude Code session signal', () => {
+        process.env['COPILOT_AGENT_SESSION_ID'] = 'cp-1'
+        process.env['CLAUDE_CODE_SESSION_ID'] = 'cc-1'
+        expect(detectHarness()).toBe('claudecode')
+      })
+
+      it('counts an empty value as absent', () => {
+        process.env['COPILOT_AGENT_SESSION_ID'] = ''
+        process.env['OPENAI_API_KEY'] = 'sk-test'
+        expect(detectHarness()).toBe('codex')
+        process.env['COPILOT_AGENT_SESSION_ID'] = '  '
+        expect(detectHarness()).toBe('codex')
+      })
+    })
+
     it('returns grok when GROK_SESSION_ID is set', () => {
       // Confirmed empirically (2026-07-09): grok 0.2.93 sets GROK_SESSION_ID on every hook subprocess it spawns (see registry.ts for the live capture this was verified against).
       process.env['GROK_SESSION_ID'] = 'g-1'
