@@ -656,8 +656,8 @@
   },
   "read_refs.ts": {
     "reads": 0,
-    "accessors": 7,
-    "reason": "guarded at read_refs.ts:collectRefs: dropDeniedRows filters rows, and both unbounded re-queries (after a denied row took a slot, and after the type check emptied a full page) are filtered by the same call; probes print path, name, kinds"
+    "accessors": 8,
+    "reason": "guarded at read_refs.ts:collectRefs: dropDeniedRows filters rows, and both unbounded re-queries (after a denied row took a slot, and after the type check emptied a full page) are filtered by the same call; probes print path, name, kinds; read_refs.ts:fileTextNamesIdentifier reads one file through readFileText only to answer whether a name occurs in it, prints none of the text, and treats a refused read as a yes"
   },
   "read_section.ts": {
     "reads": 0,

@@ -5,14 +5,14 @@ import { deliveredOutputBytes } from './delivery_cap.js'
 import { emit, emitErr } from './emit.js'
 import { refBlindKindVerdict } from './graph_commands.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
-import { querySymbols, queryRefs, countRefs, DEFAULT_QUERY_LIMIT } from './index_reader.js'
+import { querySymbols, queryRefs, countRefs, getFileEntry, DEFAULT_QUERY_LIMIT } from './index_reader.js'
 import { detectLanguageOfFile, type RefEntry, type SymbolEntry } from './parser_types.js'
 import { displaySafeJson, displaySafeText, toDisplayPath } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
-import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
+import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, readFileText, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
 import { fallbackNoticeForSpec, confinedProjectRoot,confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
@@ -259,6 +259,10 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   const lines: string[] = []
   const refRows: RefEntry[] = []
   const noticed = new Set<string>()
+  for (const { file, symbol } of targets) {
+    const lacking = refuseNameFileLacks(file, symbol, opts)
+    if (lacking !== undefined) return lacking
+  }
   for (const { file, symbol, key } of targets) {
     if (file !== undefined) printFallbackNotice(`${file}::${symbol}`, opts, noticed)
     const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles } = settledRefs(() => collectRefs(symbol, file, opts), opts)
@@ -435,10 +439,39 @@ function printFallbackNotice(spec: string, opts: RefsOptions, seen: Set<string>)
   else emit(notice)
 }
 
+// limit: a file over this size is never scanned for a re-export, so a name in it is never refused. revisit-when: a refused name turns out to be re-exported from a file this large.
+const NAME_SCAN_MAX_CHARS = 2_000_000
+
+/** True when the file's text holds the identifier as a whole word, or cannot be read: the index keeps no row for an import or a re-export, so the text is the only witness, and an unreadable or oversized file is no reason to refuse. */
+function fileTextNamesIdentifier(filePath: string, name: string): boolean {
+  try {
+    const text = readFileText(filePath)
+    if (text === null || text.length > NAME_SCAN_MAX_CHARS) return true
+    return text.split(/[^\w$]+/).includes(name)
+  } catch {
+    return true
+  }
+}
+
+/** Refuse a `file::name` whose indexed file holds no symbol of that name, in the words `callers` uses, instead of listing every same-named reference in the project. Left alone: a bare name, a file not indexed or not on disk, a dotted `Class.method` name, and a file whose text names it, as an import or a re-export does. */
+function refuseNameFileLacks(file: string | undefined, symbol: string | undefined, opts: RefsOptions): number | undefined {
+  if (file === undefined || symbol === undefined || symbol.includes('.')) return undefined
+  const root = opts.projectRoot ?? process.cwd()
+  if (fallbackNoticeForSpec(`${file}::${symbol}`, opts.projectRoot) !== null) return undefined
+  const fileHint = resolveSpecPath(file, root)
+  if (getFileEntry(fileHint) === null) return undefined
+  if (querySymbols({ name: symbol, filePath: fileHint, limit: 1 }).length > 0) return undefined
+  if (fileTextNamesIdentifier(fileHint, symbol)) return undefined
+  emitErr(formatCommandError(`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`))
+  return 1
+}
+
 /** Handle ``token-goat refs file::symbol``. */
 function runRefsSingle(opts: RefsOptions): number {
   const { file, symbol } = parseReadSpec(opts.spec)
   if (symbol !== undefined) printFallbackNotice(opts.spec, opts, new Set<string>())
+  const lacking = refuseNameFileLacks(file, symbol, opts)
+  if (lacking !== undefined) return lacking
   // A qualified `file::Parent.method` resolves to the method's own name plus its one definition, so refs are keyed by the real name and the typed tier knows which declaration is meant.
   const qualified = resolveQualifiedSpec(opts.spec, opts.projectRoot ?? process.cwd())
   // An overloaded `Class.method` is a real symbol with several definitions: list them with their @line picks, as `read` does, instead of reporting a literal dotted name as not found.
