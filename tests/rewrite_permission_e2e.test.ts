@@ -307,8 +307,10 @@ describe('rewrites in every permission mode (built bundle)', () => {
 
   it('the Agent prompt rewrite defers in default mode, is approved in bypassPermissions only with no hidden rule source, and is skipped in auto', () => {
     const box = sandbox('matrix-agent')
-    const spawnAgent = (mode: string, extra: NodeJS.ProcessEnv = {}): Outcome => outcome(hook(box, 'Agent', { subagent_type: 'general-purpose', description: 'd', prompt: 'find the failing test in the parser module' }, mode, claudeEnv(box, extra)))
-    // Each spawn gets the subagent briefing, and each later one the near-duplicate advisory as well: either way the prompt is rewritten.
+    // One brief per mode: 2bccf5c33 answers a near-duplicate of an outstanding spawn with a notice to the parent and no briefing, which is not a rewrite.
+    const briefs: Record<string, string> = { default: 'find the failing test in the parser module', auto: 'summarize the open lint warnings across the repository', 'bypassPermissions-hidden': 'draft release notes covering the recent fixes', bypassPermissions: 'locate the slowest vitest files on this machine' }
+    const spawnAgent = (mode: string, extra: NodeJS.ProcessEnv = {}): Outcome => outcome(hook(box, 'Agent', { subagent_type: 'general-purpose', description: 'd', prompt: briefs[extra['CLAUDE_PID'] === undefined ? mode : `${mode}-hidden`] }, mode, claudeEnv(box, extra)))
+    // Each spawn gets the subagent briefing, so the prompt is rewritten.
     expect(spawnAgent('default')).toBe('rewrite')
     expect(spawnAgent('auto')).toBe('skip')
     expect(spawnAgent('bypassPermissions', { CLAUDE_PID: disallowPid })).toBe('skip')
@@ -328,7 +330,9 @@ describe('rewrites in every permission mode (built bundle)', () => {
       agent: ['Agent', { subagent_type: 'general-purpose', description: 'd', prompt: 'find the failing test in the parser module' }],
     }
     for (const [name, [tool, input]] of Object.entries(calls)) {
-      const run = (agentType: string): Outcome => outcome(hook(box, tool, input, 'bypassPermissions', claudeEnv(box), { agent_id: 'a1', agent_type: agentType }))
+      // One brief per caller: a near-duplicate of an outstanding spawn is answered with a notice to the parent and no briefing (2bccf5c33), which is not the rewrite this row measures.
+      const briefOf: Record<string, string> = { Explore: 'find the failing test in the parser module', builder: 'summarize the open lint warnings across the repository', 'file-name': 'draft release notes covering the recent fixes', custom: 'locate the slowest vitest files on this machine' }
+      const run = (agentType: string): Outcome => outcome(hook(box, tool, tool === 'Agent' ? { ...input, prompt: briefOf[agentType] } : input, 'bypassPermissions', claudeEnv(box), { agent_id: 'a1', agent_type: agentType }))
       expect(run('Explore'), name).toBe('approve')
       expect(run('builder'), name).toBe('approve')
       expect(run('file-name'), name).toBe('skip')
