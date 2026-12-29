@@ -31,30 +31,31 @@ describe('answer tests-for on a name defined in several files', () => {
   it('refuses with one command per non-test file, and answers for the sole source file when the other copy is a test', () => {
     const a = join(resolve('.'), '.tg-w288-shared-a.ts')
     const b = join(resolve('.'), '.tg-w288-shared-b.ts')
+    const c = join(resolve('.'), '.tg-w288-shared-c.ts')
     const t = join(resolve('tests'), '.tg-w288-shared.test.ts')
     const solo = join(resolve('.'), '.tg-w288-solo.ts')
     const soloTest = join(resolve('tests'), '.tg-w288-solo.test.ts')
     try {
       writeFileSync(a, 'export function zzW288Shared(): number {\n  return 1\n}\n')
       writeFileSync(b, 'export function zzW288Shared(): number {\n  return 2\n}\n')
+      writeFileSync(c, 'export function zzW288Shared(): number {\n  return 4\n}\n')
       writeFileSync(t, 'export function zzW288Shared(): number {\n  return 3\n}\n')
       writeFileSync(solo, 'export function zzW288Solo(): number {\n  return 1\n}\n')
       writeFileSync(soloTest, 'export function zzW288Solo(): number {\n  return 2\n}\n')
-      for (const f of [a, b, t, solo, soloTest]) indexFileSync(normalizePath(f))
+      for (const f of [a, b, c, t, solo, soloTest]) indexFileSync(normalizePath(f))
 
       const shared = ask('tests for zzW288Shared')
       expect(shared.code).toBe(1)
       expect(shared.out).toBe('')
-      expect(shared.err).toContain('definitions')
-      expect(shared.err).toContain('token-goat answer "tests for .tg-w288-shared-a.ts"')
-      expect(shared.err).toContain('token-goat answer "tests for .tg-w288-shared-b.ts"')
-      expect(shared.err).not.toContain('tg-w288-shared.test.ts"')
+      expect(shared.err.trim()).toBe(
+        'token-goat: cannot answer deterministically: "zzW288Shared" has 3 definitions in this project (.tg-w288-shared-a.ts, .tg-w288-shared-b.ts, .tg-w288-shared-c.ts); try: token-goat answer "tests for .tg-w288-shared-a.ts"; or: token-goat answer "tests for .tg-w288-shared-b.ts"; or: token-goat answer "tests for .tg-w288-shared-c.ts"; or: token-goat search "zzW288Shared" -p',
+      )
 
       const one = ask('tests for zzW288Solo')
       expect(one.err).not.toContain('definitions')
       expect(one.out.split('\n')[0]).toBe('via: token-goat test-for .tg-w288-solo.ts')
     } finally {
-      for (const f of [a, b, t, solo, soloTest]) rmSync(f, { force: true })
+      for (const f of [a, b, c, t, solo, soloTest]) rmSync(f, { force: true })
     }
   })
 })

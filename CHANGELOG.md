@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `answer "tests for <name>"` on a name defined in several files now prints one command per file in the same `try: ...; or: ...` form as every other refusal, and a search ranks a definition under a top-level `test/` or `tests/` folder, or a root `test_` file, after the non-test ones.
+
 - The worker embeds the files a reconcile sweep left without vectors after a full dirty queue was turned into a sweep request, instead of waiting for a restart; a finished pass over an unchanged project still runs once.
 - `answer "tests for <name>"` on a name defined in several files outside tests now refuses and lists one command per file instead of silently using the first, while a name defined once in source and again in a test file still answers for the source file.
 - `search` for a one-word query lists a symbol spelled exactly that word first, one outside a test file before one inside, and `semantic --exclude-tests` now fetches as many candidates as `--grep` does, so a small `--limit` no longer ends in "nothing matched" when test files took the top rows.

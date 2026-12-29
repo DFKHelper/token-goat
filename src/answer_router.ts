@@ -269,9 +269,10 @@ function refuseAmbiguousDefs(subject: string, picks: DefinitionPick[], rootDir: 
 function refuseAmbiguousTestsFor(subject: string, files: string[], rootDir: string): number {
   const shown = files.slice(0, 5).map((f) => displaySafeText(toDisplayPath(rootDir, f)))
   const more = files.length - shown.length
-  const ask = (display: string): string => `token-goat answer ${quotedArg(`tests for ${display}`)}`
-  const commands = shown.map(ask)
-  return refuse('ambiguous', `${echoedValue(subject)} has ${files.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, commands.join('\n     or: '), `token-goat search ${quotedArg(subject)} -p`)
+  // One runnable command per file, joined as `refusal` joins its own: `try: first; or: next; or: ...; or: search`.
+  const commands = shown.map((display) => `token-goat answer ${quotedArg(`tests for ${display}`)}`)
+  const [first = '', ...rest] = commands
+  return refuse('ambiguous', `${echoedValue(subject)} has ${files.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, first, [...rest, `token-goat search ${quotedArg(subject)} -p`].join('; or: '))
 }
 
 /** The bare name's definitions as pickable specs. */

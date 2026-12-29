@@ -117,6 +117,8 @@ describe('runSemantic --exclude-tests (embeddings branch)', () => {
     expect(code).toBe(0)
     expect(text).toContain('src/lowRanked.ts')
     expect(text).not.toContain('tests/t0.ts')
+    // The dense half is asked for the widest window, since the filter runs after the fetch: a limit of 1 would otherwise fetch a handful of rows and see only tests.
+    expect(searchSemanticMock.mock.calls[0]?.[2]).toBe(MAX_OVER_FETCH)
   })
 
   it('composes with --grep: a hit must satisfy both filters', async () => {

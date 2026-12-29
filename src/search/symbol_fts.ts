@@ -33,7 +33,7 @@ interface ExactNameTerms {
 }
 
 // A path that isTestFile (util.ts) accepts, as a LIKE pattern list for the stored forward-slash path; `!` escapes the underscore wildcard.
-const TEST_PATH_SQL = "(s.file_path LIKE '%/test/%' OR s.file_path LIKE '%/tests/%' OR s.file_path LIKE '%.test.%' OR s.file_path LIKE '%.spec.%' OR s.file_path LIKE '%!_test.%' ESCAPE '!' OR s.file_path LIKE '%/test!_%' ESCAPE '!')"
+export const TEST_PATH_SQL = "(s.file_path LIKE '%/test/%' OR s.file_path LIKE '%/tests/%' OR s.file_path LIKE 'test/%' OR s.file_path LIKE 'tests/%' OR s.file_path LIKE 'test!_%' ESCAPE '!' OR s.file_path LIKE '%.test.%' OR s.file_path LIKE '%.spec.%' OR s.file_path LIKE '%!_test.%' ESCAPE '!' OR s.file_path LIKE '%/test!_%' ESCAPE '!')"
 
 // For a one-word query a symbol spelled that word comes first, one outside a test file before one inside; every other row keeps the order of TIE_ORDER.
 const EXACT_FIRST = `CASE WHEN TG_LOWER(s.name) IN (SELECT value FROM json_each(?)) THEN (CASE WHEN ${TEST_PATH_SQL} THEN 1 ELSE 0 END) ELSE 2 END, `
