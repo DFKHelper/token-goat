@@ -598,6 +598,19 @@ export function extractExitCode(raw: Record<string, unknown>): number | null {
   return null
 }
 
+const RUNNER_FULL_OUTPUT_LINE_RE = /^\[token-goat\] full output: token-goat bash-output ([0-9a-f]{16}) --full\b/gm
+
+/** The recall id the runner (bash_runner.ts) printed for a run it shortened: its own `[token-goat] full output:` line, the last such line in the tail of the text, whose id names a stored entry filed under this very command. A same-shaped line the command printed sits earlier than the runner's own, names no stored entry, or names another command's, and none of those is believed. Null keeps the caller's own store-and-name path. */
+export function runnerRecallId(output: string, cmd: string, rawCmd: string): string | null {
+  const tail = output.slice(-4096)
+  let id: string | null = null
+  for (const m of tail.matchAll(RUNNER_FULL_OUTPUT_LINE_RE)) id = m[1] ?? id
+  if (id === null) return null
+  const stored = getBashOutput(id)
+  if (stored === null || (stored.command !== cmd && stored.command !== rawCmd)) return null
+  return id
+}
+
 /** True when Claude Code moved a foreground command that ran past its limit to the background: the answer holds `backgroundTaskId` and the command has not finished. Copilot CLI sends no such field, so nothing changes there. */
 export function movedToBackground(raw: Record<string, unknown>): boolean {
   const resp = raw['tool_response']
@@ -1043,9 +1056,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       Buffer.byteLength(output, 'utf-8') >= cacheMinBytes
     ) {
       const testFailHash = bashRecallKey(cmd, runDir, env)
-      const testFailId = await storeBashOutput(cmd, output, exitCode, runDir)
+      // A wrapped run's runner already stored the whole output and printed its id: name that copy, store no second one, and size the record by it.
+      const runnerId = runnerRecallId(output, cmd, unwrapCompressCommand(rawCmdRaw) ?? rawCmd)
+      const testFailId = runnerId ?? (await storeBashOutput(cmd, output, exitCode, runDir))
       if (testFailId !== null) {
-        recordBashOutput(testFailHash, testFailId, Buffer.byteLength(output, 'utf-8'))
+        recordBashOutput(testFailHash, testFailId, runnerId === null ? Buffer.byteLength(output, 'utf-8') : (getBashOutput(runnerId)?.sizeBytes ?? Buffer.byteLength(output, 'utf-8')))
         recordStat('session_hint', 0, 0)
         return contextOutput(`[token-goat] Tests failed. Run \`token-goat bash-output ${testFailId} --full | token-goat failures\` to see just the failing blocks instead of the full output.`)
       }

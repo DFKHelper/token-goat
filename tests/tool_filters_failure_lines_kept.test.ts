@@ -71,6 +71,18 @@ describe('Go failure kept inside a long run', () => {
     const result = goTestFilter.apply(text, '', 0, ['go', 'test', '-json', './...'], CAP)
     expect(result.text).toBe(text)
   })
+
+  // HAND-DERIVED from Go's flag package rules (https://pkg.go.dev/flag): `--json` and `-json=true` equal `-json`; `-json=false` is off; arguments after `-args` belong to the test binary.
+  const events = Array.from({ length: 300 }, (_, i) => JSON.stringify({ Action: i % 2 ? 'pass' : 'run', Package: 'example.com/mod', Test: `TestN${i}` })).join('\n')
+  it.each([
+    [['go', 'test', '--json', './...'], true],
+    [['go', 'test', '-json=true', './...'], true],
+    [['go', 'test', '-json=false', './...'], false],
+    [['go', 'test', './...', '-args', '-json'], false],
+  ])('go test argv %j passes whole: %s', (argv, whole) => {
+    const result = goTestFilter.apply(events, '', 0, argv, CAP)
+    expect(result.text === events).toBe(whole)
+  })
 })
 
 describe('Jest failure kept inside long output', () => {

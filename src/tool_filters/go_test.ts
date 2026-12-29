@@ -28,7 +28,20 @@ const PASSING_PKG_RE = /^(?:ok\s+\S+\s+(?:\d|\(cached\))|\?\s+\S+\s+\[no test fi
 const NO_TEST_PKG_RE = /^\?\s/
 const COVERAGE_RE = /\bcoverage:/
 const MAX_PASSING_PKG_LINES = 20
-const PANIC_RE =/^(?:panic:|fatal error:)/
+// Go's flag package reads -json, --json and -json=<bool> (strconv.ParseBool spellings) alike, stops at -args, and the last json flag wins.
+const JSON_FLAG_RE = /^--?json(?:=(.*))?$/
+const GO_TRUE_RE = /^(?:1|t|T|true|TRUE|True)$/
+
+function isJsonRun(argv: string[]): boolean {
+  const end = argv.indexOf('-args')
+  let json = false
+  for (const arg of end === -1 ? argv : argv.slice(0, end)) {
+    const m = JSON_FLAG_RE.exec(arg)
+    if (m !== null) json = m[1] === undefined || GO_TRUE_RE.test(m[1])
+  }
+  return json
+}
+const PANIC_RE = /^(?:panic:|fatal error:)/
 
 const MAX_RACE_GOROUTINE_FRAMES = 5
 
@@ -45,12 +58,12 @@ export class GoTestFilter extends ToolFilter {
   }
 
   protected override keepsAllLines(argv: string[]): boolean {
-    return argv.includes('-json')
+    return isJsonRun(argv)
   }
 
   override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     // `go test -json` is already compact and machine-readable; compressing it would corrupt the JSON stream. Pass through.
-    if (argv.includes('-json')) return this.combineOutput(stdout, stderr)
+    if (isJsonRun(argv)) return this.combineOutput(stdout, stderr)
 
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
