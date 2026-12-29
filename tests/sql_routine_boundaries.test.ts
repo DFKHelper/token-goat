@@ -141,6 +141,21 @@ describe('a routine ends at its own terminator, not at an inner END', () => {
     expect(got).toContain('sql_procedure two 6-9')
   })
 
+  it('Oracle: a loose block after the slash line is not part of the routine', () => {
+    const got = spans([
+      'CREATE OR REPLACE PROCEDURE hello IS', // 1
+      'BEGIN', // 2
+      '  NULL;', // 3
+      'END;', // 4
+      '/', // 5
+      'BEGIN', // 6
+      '  hello;', // 7
+      'END;', // 8
+      '/', // 9
+    ])
+    expect(got).toEqual(['sql_procedure hello 1-4'])
+  })
+
   it('keeps a PostgreSQL function in dollar quotes', () => {
     const got = spans([
       'CREATE FUNCTION f() RETURNS int AS $$', // 1

@@ -50,7 +50,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['scala', '8cdd2fa631ca81d0'],
   ['scheme', '1dc201f19b7c0193'],
   ['solidity', '38f0891fdd94b79e'],
-  ['sql', 'de36a1cc2651063d'],
+  ['sql', '39a7c190f0467a40'],
   ['swift', '3456487138886500'],
   ['terraform', '87556716929c9ddd'],
   ['thrift', 'a75fb15567dd0a2c'],

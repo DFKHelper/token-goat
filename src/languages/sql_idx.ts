@@ -524,6 +524,9 @@ function plsqlStructure(
       const lastBefore = bareAll.filter((e) => (e.index ?? 0) < boundary).pop()
       if (lastBefore === undefined || /\S/.test(tail.slice((lastBefore.index ?? 0) + lastBefore[0].length, boundary))) {
         endIndex = Math.max(0, tail.slice(0, boundary).trimEnd().length - 1)
+      } else {
+        // A later bare END belongs to a loose block after the terminator.
+        endIndex = lastBefore.index
       }
     }
     if (endIndex === undefined) continue
