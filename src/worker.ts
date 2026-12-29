@@ -17,7 +17,7 @@ export const DAEMON_EMBED_THREADS = 1
 import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueueKey, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
 import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
@@ -71,6 +71,29 @@ const PRUNE_EVERY_N_DRAINS = 30
 
 /** Most queued paths one {@link drainOnce} cycle hands to processing. A cycle's claimed queue used to go through one synchronous batch, so a 2,700-path queue held every tree-sitter tree it produced until the event loop turned: RSS rose to about 2.5 GB in one cycle (mem_probe runs, sync whole-set parse 2557 MB vs 286 MB with a yield every 100 files). The remainder goes back to the live queue before the claimed file is cleared, and the loop takes the next cycle without its poll sleep, so no path is lost and throughput is unchanged. */
 const DRAIN_BATCH_MAX_PATHS = 100
+
+/** Paths whose last attempt failed and were put back on the live queue: the next batch takes them only after the rest of the queue, so a path that keeps failing cannot hold up the backlog. Memory only, so a restarted worker takes them in queue order; an entry goes when its path is next taken. */
+const retryHeldKeys = new Set<string>()
+
+/** Pick one cycle's batch from queue text (oldest line first): the newest entries first, a path named twice counted at its last occurrence, a quarter of the batch kept for the oldest entries so edits that keep coming cannot starve the backlog (with at most `budget` new edits per cycle the backlog still loses a quarter of a batch each cycle), and paths put back after a failure last. `rest` is what stays queued, oldest first. */
+function pickDrainBatch(raw: string, budget: number): { take: string[]; rest: string[] } {
+  const newestFirst = parseDirtyQueueLines(raw.split('\n').reverse().join('\n'))
+  if (budget <= 0) return { take: [], rest: newestFirst.reverse() }
+  const fresh = newestFirst.filter((p) => !retryHeldKeys.has(dirtyQueueKey(p)))
+  const held = newestFirst.filter((p) => retryHeldKeys.has(dirtyQueueKey(p)))
+  const reserve = budget >= 4 ? Math.floor(budget / 4) : 0
+  const take = fresh.slice(0, budget - reserve)
+  const older = fresh.slice(budget - reserve)
+  const oldest = reserve > 0 ? older.slice(Math.max(0, older.length - reserve)) : []
+  take.push(...oldest)
+  const heldTaken = held.slice(0, Math.max(0, budget - take.length))
+  for (const p of heldTaken) retryHeldKeys.delete(dirtyQueueKey(p))
+  take.push(...heldTaken)
+  const rest = [...older.slice(0, older.length - oldest.length), ...held.slice(heldTaken.length)]
+  // The batch itself runs in queue order, as it always did; only which paths make it in changed.
+  const chosen = new Set(take)
+  return { take: newestFirst.filter((p) => chosen.has(p)).reverse(), rest: rest.reverse() }
+}
 
 /** How often a drain in progress re-reads the pid file to see whether its daemon must retire. A drain runs synchronously and can take far longer than the startup grace, so the retirement check has to happen inside it, not only between cycles; this bounds the reads to a few per second however many paths the batch holds. */
 const RETIRE_PROBE_INTERVAL_MS = 100
@@ -988,6 +1011,7 @@ export function drainOnce(
   const requeueFn = (requeueDir: string, absPath: string, stamp?: PreHashStamp): void => {
     if (!bumpAndCheckRetry(requeueDir, absPath, stamp)) return
     retryPendingAfterDrain = true
+    retryHeldKeys.add(dirtyQueueKey(absPath))
     deferAppend(absPath)
   }
   // Unreached paths of a retiring drain go straight to the live queue, never through the transient retry budget.
@@ -1034,16 +1058,11 @@ export function drainOnce(
     })
   }
   // Every fresh file's paths go through one deduplicated batch: a path two files both name (a duplicate left by an earlier requeue) is processed and charged a retry once per cycle, not once per file.
-  const freshPaths = new Set<string>()
-  for (const recovered of recoveredDraining) {
-    if (recovered.fresh) {
-      for (const p of parseDirtyQueueLines(recovered.content)) freshPaths.add(p)
-    }
-  }
+  const freshRaw = recoveredDraining.filter((recovered) => recovered.fresh).map((recovered) => recovered.content).join('\n')
   // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): paths past the cap go to the live queue before the batch runs and before the recovered files are cleared, so a crash in between leaves them queued. A failed append keeps the recovered files for the next cycle.
-  const freshList = [...freshPaths]
-  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
-  const freshBatch = freshList.slice(0, DRAIN_BATCH_MAX_PATHS)
+  const freshPick = pickDrainBatch(freshRaw, DRAIN_BATCH_MAX_PATHS)
+  if (freshPick.rest.length > 0 && !appendToDirtyQueue(dir, freshPick.rest)) handBackPersistenceFailed = true
+  const freshBatch = freshPick.take
   if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
   // Stage (b) gets only what this cycle has left, so both stages together never exceed DRAIN_BATCH_MAX_PATHS.
   const stageBBudget = DRAIN_BATCH_MAX_PATHS - freshBatch.length
@@ -1089,10 +1108,10 @@ export function drainOnce(
       }
       if (readOk) {
         // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): the paths past the cap go back to the live queue before this batch runs, so a crash in between leaves them queued (a duplicate of the claimed file's tail is harmless, since an unchanged sha is skipped). A failed append hands the claimed file back to the next cycle instead of clearing it.
-        const claimedPaths = parseDirtyQueueLines(claimedContent)
-        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
+        const claimedPick = pickDrainBatch(claimedContent, stageBBudget)
+        if (claimedPick.rest.length > 0 && !appendToDirtyQueue(dir, claimedPick.rest)) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
-        processed += processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+        processed += processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
         try {
           const recheck = fs.readFileSync(claimTarget, 'utf8')

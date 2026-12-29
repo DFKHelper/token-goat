@@ -7,6 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Fixed
 
 - `index` now puts the files it has parsed but not embedded on the worker's queue every 300 files while it walks, so a run that is stopped keeps them queued instead of losing the list; each owed file is still queued once, and a batch whose write failed is tried again with the next one.
+- The worker now indexes the newest queued edits first, so a file you just edited is indexed in the next cycle even behind a long backlog; a quarter of each batch is kept for the oldest queued paths so the backlog still drains, and a path that failed is tried again behind the rest.
 - `test-for` and `coverage-gaps` now count a call inside a Rust `#[cfg(test)]` item of the same file as a test, and `test-for` names that file.
 - `test-for` no longer lists a test file that only shares a name with the target: one that does not import the target is skipped when it defines that name itself (an ambient `declare` does not count) or is written in a language that cannot call the target (TypeScript and JavaScript count as one family, C and C++ as another), and a test that imports the target is still listed.
 - `dead` now prints a note on stderr, naming the kinds the index does hold, when it finds no symbol of the scanned kind (a Java or C# project has no `function` symbols), so "No dead symbols found." is no longer read as a clean result.

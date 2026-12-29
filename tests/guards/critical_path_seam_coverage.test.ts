@@ -22,7 +22,7 @@ const DECISIONS: Record<string, Decision> = {
     exempt: {
       reason: 'the only production caller is drainOnce, which passes its own index/remove/dir/requeue explicitly; these defaults are reached by direct-call tests only, and drainOnce\'s defaults (covered below) are what ships',
       file: 'src/worker.ts',
-      marker: 'processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
+      marker: 'processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
   'src/parser.ts::indexFileSync::around': {
@@ -32,14 +32,14 @@ const DECISIONS: Record<string, Decision> = {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies it on every production call',
       file: 'src/worker.ts',
-      marker: 'processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
+      marker: 'processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
   'src/worker.ts::processDirtyBatch::requeue': {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies its own requeueFn so the deferred-requeue ordering holds',
       file: 'src/worker.ts',
-      marker: 'processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
+      marker: 'processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
   'src/index_prune.ts::sweepKnownRoots::opts': {
