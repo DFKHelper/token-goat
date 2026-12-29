@@ -7,7 +7,7 @@ export const EMBED_FINGERPRINT = '152431091d6d3fce'
 export const EMBED_KIND_FINGERPRINTS: ReadonlyMap<string, string> = new Map([
   ['docx', 'cd89f5431bccd64d'],
   ['markdown', 'eea2ed69f7cf7994'],
-  ['pdf', '1d14ca95fdda08df'],
+  ['pdf', 'e1017b19196b32cd'],
   ['pptx', 'e00b4f531d2ebf3e'],
   ['xlsx', '0618fc8d03738c5a'],
 ])

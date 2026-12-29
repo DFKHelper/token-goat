@@ -25,6 +25,7 @@ const REDACTING_FENCE_HELPERS: ReadonlyArray<{ file: string; fn: string }> = [
   { file: 'fence_cap.ts', fn: 'guardAndFenceFileText' },
   { file: 'fence_cap.ts', fn: 'redactReadText' },
   { file: 'fence_cap.ts', fn: 'redactDiffHunks' },
+  { file: 'fence_cap.ts', fn: 'redactCutPieces' },
 ]
 
 const REDACT_TERMINALS: readonly string[] = ['redactSecrets(', ...REDACTING_FENCE_HELPERS.map((h) => `${h.fn}(`)]

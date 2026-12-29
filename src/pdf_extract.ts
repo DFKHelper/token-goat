@@ -17,6 +17,8 @@ export interface PdfExtractResult {
   text: string
   pageCount: number
   pagesExtracted: number
+  /** Each page's text, joined by a blank line to make `text`, so a caller can redact each page alone. */
+  pageTexts?: string[]
   /** Set when the --pages range ran past the last page; see {@link pagesPastEndNote}. */
   pagesNote?: string
 }
@@ -469,7 +471,7 @@ export async function extractPdfText(data: Uint8Array, pagesSpec?: string, layou
     const text = pages.join('\n\n')
     assertPdfTextWithinBounds(text)
     const pagesNote = pagesPastEndNote(range, doc.numPages)
-    return { text, pageCount: doc.numPages, pagesExtracted: end - start + 1, ...(pagesNote !== undefined ? { pagesNote } : {}) }
+    return { text, pageTexts: pages, pageCount: doc.numPages, pagesExtracted: end - start + 1, ...(pagesNote !== undefined ? { pagesNote } : {}) }
   })
 }
 

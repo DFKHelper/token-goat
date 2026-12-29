@@ -18,7 +18,7 @@ import {
   runPdfOutline,
 } from './read_commands.js'
 import { withSettingsRead } from './config.js'
-import { fenceResultCell, guardAndFenceFileText, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
+import { fenceResultCell, guardAndFenceFileText, redactCutPieces, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { parseShareUrl, resolveLocalPath } from './sharepoint_resolve.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -72,7 +72,7 @@ export async function cmdPdfExtract(
 ): Promise<void> {
   assertReadAllowed(file)
   const result = await runPdfExtractText(file, opts.pages, opts.layout === true)
-  const text = redactSecrets(result.text).text
+  const text = redactCutPieces(result.pageTexts ?? [result.text]).join('\n\n')
   const printed = _applyFiltersAndPrint(text, opts, true, UNTRUSTED_FILE_TAG)
   // On stderr after the body, as the recall filters' own notes are: stdout is fenced document text, where a token-goat line would read as part of the document.
   if (result.pagesNote !== undefined) emitErr(result.pagesNote)
