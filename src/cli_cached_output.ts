@@ -7,6 +7,7 @@ import { CliError, err, formatCommandError, out } from './cli.js'
 import { requireNonNegativeInt } from './cli_dispatch.js'
 import { MAX_CAPTURE_BYTES } from './constants.js'
 import { redactIfDotenv } from './dotenv_redact.js'
+import { detectSourceEncoding } from './encoding.js'
 import { UNTRUSTED_TOOL_TAG, UNTRUSTED_WEB_TAG } from './injection_scan.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { noMatchMessage, queryJson } from './json_query.js'
@@ -227,12 +228,19 @@ function readFileEnd(file: string, size: number, end: { side: 'tail' | 'head'; c
   const want = Number.parseInt(end.count, 10)
   const len = Math.min(size, RECALL_END_WINDOW_BYTES)
   const buf = Buffer.alloc(len)
+  const mark = Buffer.alloc(4)
   const fd = fs.openSync(file, 'r')
   let got: number
   try {
+    fs.readSync(fd, mark, 0, 4, 0)
     got = fs.readSync(fd, buf, 0, len, end.side === 'tail' ? size - len : 0)
   } finally {
     fs.closeSync(fd)
+  }
+  // A window cut from a wide-text file has no byte-order mark and its bytes split at 0x0a are not lines, so it would print NUL-filled text that no mask matches: such a file keeps the refusal.
+  const encoding = detectSourceEncoding(mark)
+  if (encoding !== 'utf8' && encoding !== 'utf8-bom') {
+    throw new CliError(`--file ${echoedValue(file)} is ${size} bytes, over the ${MAX_CAPTURE_BYTES}-byte capture limit (${MAX_CAPTURE_BYTES / (1024 * 1024)} MiB), and its ${encoding} text cannot be cut at one end`)
   }
   const window = buf.subarray(0, got)
   const cut = end.side === 'tail' ? window.indexOf(0x0a) + 1 : window.lastIndexOf(0x0a)

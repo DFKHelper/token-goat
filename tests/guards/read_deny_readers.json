@@ -160,9 +160,9 @@
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },
   "cli_cached_output.ts": {
-    "reads": 3,
+    "reads": 4,
     "accessors": 0,
-    "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read and before readFileEnd, its only caller"
+    "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read and before readFileEnd, its only caller, whose two reads (the first four bytes, then the window) are both behind it"
   },
   "cli_diagnostics.ts": {
     "reads": 4,

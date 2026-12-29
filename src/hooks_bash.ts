@@ -163,6 +163,8 @@ function codexLeavesAlone(body: string): boolean {
 /** Qwen Code's foreground shell limit when a call sends no `timeout`, in milliseconds (DEFAULT_FOREGROUND_TIMEOUT_MS in packages/core/src/tools/shell.ts), and how many seconds under its limit the wrapper ends. */
 const QWEN_DEFAULT_TIMEOUT_MS = 120000
 const QWEN_TIMEOUT_MARGIN_SECONDS = 5
+/** A Qwen Code call whose own `timeout` is at or under this many milliseconds is not wrapped, as the margin above would leave the wrapper under a second. */
+const QWEN_UNWRAPPED_TIMEOUT_MS = 10000
 
 /** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound, and so does a Claude Code call that names none while the user set no value of their own. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
@@ -184,6 +186,9 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   if (event.raw['_tg_harness'] === 'vscode') return null
   // A background call is never wrapped, as a call ending in `&` is not: the wrapper holds all output until the process ends, so a dev server or watcher would show nothing; the poll hooks shorten what is read back.
   if (isBackgroundCall(event.toolInput)) return null
+  // Qwen Code ends a call at its own `timeout`, and the wrapper must end earlier to print what it captured; a call with ten seconds or less leaves no room for that, so it runs unwrapped rather than ending at one second.
+  const ownTimeoutMs = event.toolInput['timeout']
+  if (event.raw['_tg_harness'] === 'qwen' && typeof ownTimeoutMs === 'number' && ownTimeoutMs > 0 && ownTimeoutMs <= QWEN_UNWRAPPED_TIMEOUT_MS) return null
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null

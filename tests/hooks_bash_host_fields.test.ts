@@ -82,7 +82,19 @@ describe('the wrapper limit under Qwen Code stays below the host limit', () => {
   it('a Qwen call with its own timeout gets a limit under that timeout', () => {
     expect(limitOf('qwen', { timeout: 900000 })).toBeLessThan(900)
     expect(limitOf('qwen', { timeout: 900000 })).toBeGreaterThan(880)
-    expect(limitOf('qwen', { timeout: 3000 })).toBeLessThan(3)
+  })
+
+  // The 3 s case wrapped at 1 s before and ended the call a host allowing 3 s; HAND-DERIVED boundary: 10000 ms is the last unwrapped value.
+  it.each([3000, 10000])('a Qwen call with timeout %i runs unwrapped', (timeout) => {
+    expect(() => limitOf('qwen', { timeout })).toThrow(/not wrapped/)
+  })
+
+  it.each([10001, 60000])('a Qwen call with timeout %i is still wrapped', (timeout) => {
+    expect(limitOf('qwen', { timeout })).toBeGreaterThan(0)
+  })
+
+  it('other hosts still wrap a call with a short timeout', () => {
+    expect(limitOf('claude', { timeout: 3000 })).toBeGreaterThan(0)
   })
 
   it.each(['claude', 'gemini', 'copilot_cli'])('%s keeps the limit it had', (harness) => {

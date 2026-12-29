@@ -107,3 +107,57 @@ describe('bash-output --file over the capture limit', () => {
     expect(stdout.join('')).toBe('')
   })
 })
+
+// Fixture provenance: HAND-DERIVED. UTF-16 marks are FF FE (little endian) and FE FF (big endian) per the Unicode standard section 3.10 (BOM); the made-up password and the byte offsets are computed here, not by the reader.
+/** A file one MiB over the limit holding `head` at its start and `tail` at its end, zero bytes between, plus optional bytes at an offset from the file's end. */
+function overLimitBytes(name: string, head: Buffer, tail: Buffer, extra?: { fromEnd: number; bytes: Buffer }): string {
+  const file = path.join(home, name)
+  const size = MAX_CAPTURE_BYTES + 1024 * 1024
+  const fd = fs.openSync(file, 'w')
+  try {
+    fs.ftruncateSync(fd, size)
+    fs.writeSync(fd, head, 0, head.length, 0)
+    fs.writeSync(fd, tail, 0, tail.length, size - tail.length)
+    if (extra !== undefined) fs.writeSync(fd, extra.bytes, 0, extra.bytes.length, size - extra.fromEnd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  return file
+}
+
+describe('bash-output --file over the capture limit, by encoding', () => {
+  const secret = 'API_TOKEN=hunter2-hunter2-hunter2'
+  const tail = Buffer.from(`\nnote one\n${secret}\n`, 'utf16le')
+
+  it.each([
+    ['little endian', Buffer.from([0xff, 0xfe]), tail],
+    ['big endian', Buffer.from([0xfe, 0xff]), Buffer.from(tail).swap16()],
+  ])('refuses --tail on a UTF-16 file (%s) and prints nothing of it', (_n, mark, body) => {
+    const file = overLimitBytes('wide.txt', mark, body)
+    expect(() => cmdBashOutput(undefined, { file, tail: '5' })).toThrow(/capture limit/)
+    expect(stdout.join('')).toBe('')
+  })
+
+  it('refuses --head on a UTF-16 file too', () => {
+    const file = overLimitBytes('wide-head.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('first\n', 'utf16le')]), tail)
+    expect(() => cmdBashOutput(undefined, { file, head: '1' })).toThrow(/capture limit/)
+  })
+
+  it.each([
+    ['without a mark', Buffer.alloc(0)],
+    ['with a mark', Buffer.from([0xef, 0xbb, 0xbf])],
+  ])('a UTF-8 file %s still shows its end', (_n, mark) => {
+    const file = overLimitBytes('utf8.txt', mark, Buffer.from('\nplain one\nlast line\n'))
+    cmdBashOutput(undefined, { file, tail: '2' })
+    expect(stdout.join('')).toContain('last line')
+  })
+
+  it('a window that starts inside a multi-byte character still shows whole lines', () => {
+    // The window is the last 4 MiB, so its first byte is the second byte of the two-byte character written to end at that offset.
+    const file = overLimitBytes('split.txt', Buffer.alloc(0), Buffer.from('\nkept one\nkept two\n'), { fromEnd: 4 * 1024 * 1024 + 1, bytes: Buffer.from('\u00e9') })
+    cmdBashOutput(undefined, { file, tail: '2' })
+    const shown = stdout.join('')
+    expect(shown).toContain('kept two')
+    expect(shown).not.toContain('\ufffd')
+  })
+})
