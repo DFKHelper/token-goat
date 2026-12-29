@@ -1,5 +1,6 @@
 /** Lua symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: `function` declarations (top-level and nested), local functions, function-value assignments (`local cb = function()`, `M.foo = function()`), and `local` variable declarations. Lua's table-based class patterns are not extracted (no distinct OOP syntax, just conventions). */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import {
   stripStringLiterals,
@@ -116,6 +117,7 @@ export function extractLua(
   let wrappedHead: { closer: RegExp; left: number } | undefined
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 

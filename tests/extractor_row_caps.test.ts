@@ -20,6 +20,10 @@ function generatedText(): string {
       `h${i}.example.com {`,
       '  respond ok',
       '}',
+      `let f${i} x = x`,
+      `function g${i}() end`,
+      `server { listen ${i}; }`,
+      `def e${i}, do: 1`,
     )
   }
   return out.join('\n') + '\n'
@@ -32,7 +36,7 @@ describe('the row cap of every registered extractor', () => {
     expect(Object.keys(ADAPTER_EXTRACTORS).length).toBeGreaterThan(40)
   })
 
-  for (const name of ['csharp', 'dart', 'apache', 'caddy'] as const) {
+  for (const name of ['csharp', 'dart', 'apache', 'caddy', 'fsharp', 'ocaml', 'lua', 'nginx', 'elixir'] as const) {
     it(`${name} returns exactly the cap on ${ROWS} generated declarations`, () => {
       expect(ADAPTER_EXTRACTORS[name](text, `/x/file.${name}`)).toHaveLength(MAX_SYMBOLS_PER_FILE)
     })

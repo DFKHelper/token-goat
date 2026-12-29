@@ -1,5 +1,6 @@
 /** Elixir symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: modules (defmodule), protocols (defprotocol), protocol implementations (defimpl), functions (def/defp/defdelegate), macros (defmacro/defmacrop), guards (defguard/defguardp), and structs (defstruct/defexception). Private and macro forms are extracted with a 'function' kind (no separate private variant). */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import {
   stripLineComment,
@@ -139,6 +140,7 @@ export function extractElixir(
   }
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
