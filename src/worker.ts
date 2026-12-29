@@ -8,7 +8,7 @@ import { dataDir, globalDbPath } from './constants.js'
 import { type CpuClock, CpuSaturationGuard, type CpuSaturationSample, DutyCycleThrottle, isSqliteLockError, type LockStormAdvice, LockStormBreaker, type LockStormBreakerOptions, resolveBacklogMaxCores, resolveDrainMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedExcludedSecretFile, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
@@ -480,7 +480,7 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
   // Dispatches the actual embed call once a global slot is available, releasing it as soon as that call settles (success or failure) so it frees up for the next queued file regardless of outcome. Release is attached as a sibling `.then(release, release)` on the SAME promise `indexFileEmbeddings` returns (rather than wrapped via `.finally()` into a new promise that `runEmbed` then returns) so it costs no extra microtask hop on the chain the rest of this function builds on top of `runEmbed()`'s return value -- preserving indexFileEmbeddings' previous direct-call timing (including for tests that assert on it without awaiting extra ticks) for the common case where a slot is immediately free. Only when the global cap is already saturated does this queue in embedSlotWaiters, deferring dispatch until a running embed elsewhere finishes and calls its release closure.
   const dispatchEmbed = (): Promise<unknown> => {
     // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back, and refuse the queue behind it in the same step.
-    if (modelDownloadHeld()) {
+    if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) {
       makeReleaseEmbedSlot(true)()
       return Promise.resolve(undefined)
     }
@@ -727,7 +727,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
         return parseUnchanged ? false : undefined
       }
       // Embeddings are fired and forgotten here, never awaited: the worker's drain loop is synchronous by design (drainOnce/processDirtyBatch must return instantly so the dirty queue clears promptly), and chunk/vector freshness can safely lag a beat behind symbol freshness since semantic search tolerates staleness in a way exact symbol lookups do not. indexFileEmbeddings already swallows its own errors internally, and embedFileSerialized ends its chain with a .catch so the promise returned here can never reject -- that backstop lives there, not on this line, and removing it would leave this un-awaited call able to take the daemon down with an unhandled rejection. Returning the promise (rather than voiding it) lets a caller that wants to - such as a test - await it explicitly instead of racing it. Routed through embedFileSerialized so two overlapping drains of the same rapidly re-edited file chain onto one another instead of racing -- see its doc comment for the stale-overwrite bug this closes. The model is not on this machine and its download is held (offline, or failed moments ago): an embed now would only fail again. The file keeps a NULL embed_sha, so runWorkerLoop's backlog sweep embeds it once embeddingsReady turns true.
-      if (modelDownloadHeld()) return parseUnchanged ? false : undefined
+      if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) return parseUnchanged ? false : undefined
       return embedFileSerialized(absPath, dbPath, sha, configRoot)
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.

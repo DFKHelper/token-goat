@@ -92,7 +92,7 @@ const _LOG_FILE_RE = /\.log(?:\.\d+)?$/
 
 // hook_name...(no files to check)Passed   or just hook_name...Passed
 const _PRECOMMIT_RESULT_RE =
-  /^(?<hook>\S.*?)\.{3,}(?:\([^)]*\))?\s*(?<status>Passed|Failed|Skipped|Pre-commit hook failed)\s*$/
+  /^(?<hook>\S(?:[^.]|\.(?!\.))*)\.{3,}(?:\([^)]*\))?\s*(?<status>Passed|Failed|Skipped|Pre-commit hook failed)\s*$/
 // [INFO] Initializing environment...
 const _PRECOMMIT_INFO_RE = /^\[INFO\]\s+(Initializing|Installing|Restored|Cloning)/
 
@@ -103,7 +103,7 @@ const _BANDIT_TEST_RESULTS_RE = /^Test results:/
 const _BANDIT_ISSUE_SEVERITY_RE = /^>>\s+Issue:\s+\[/i
 const _BANDIT_CODE_SCANNED_RE = /^Code scanned:/
 const _BANDIT_TOTAL_ISSUES_RE = /^Total issues \(by/
-const _BANDIT_STAT_LINE_RE = /^\s+\|?\s*\d/
+const _BANDIT_STAT_LINE_RE = /^\s+(?:\|\s*)?\d/
 const _BANDIT_TESTING_RE = /^testing\s/
 // The dashed rule bandit prints between findings. It belongs to the block it closes, so when a LOW block is collapsed the rule that follows it is left orphaned next to the previous block's own rule, and the report shows two dashed rules in a row with nothing between them.
 const _BANDIT_SEPARATOR_RE = /^-{10,}\s*$/
@@ -455,6 +455,30 @@ export class GhRunLogFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- GhFilter ---------------------------------------------------------------------------
 
+/** Strip repeated `gh` CLI hint/tip boilerplate (such as `gh event listen` suggestions) from stderr without touching stdout payloads. */
+function stripGhCliHints(stderr: string): string {
+  if (!stderr) return stderr
+  const lines = stderr.split('\n')
+  const kept: string[] = []
+  let skippingEventBlock = false
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (skippingEventBlock) {
+      if (!trimmed || /^\s/.test(line) || /^`?gh event listen\b/.test(trimmed)) continue
+      skippingEventBlock = false
+    }
+    if (/\bgh event listen\b/.test(line) && /^(?:Tip:|Hint:|Note:|Use |Wait |Watch |To wait )/i.test(trimmed)) {
+      skippingEventBlock = true
+      continue
+    }
+    if (/^\$?\s*gh event listen\b/.test(trimmed)) {
+      continue
+    }
+    kept.push(line)
+  }
+  return kept.join('\n').trim()
+}
+
 export class GhFilter extends ToolFilter {
   readonly name = 'gh'
   override readonly binaries = new Set(['gh'])
@@ -466,10 +490,11 @@ export class GhFilter extends ToolFilter {
 
   override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     const redactedStdout = redactGhBase64Content(stdout)
+    const cleanedStderr = stripGhCliHints(stderr)
     const positionals = positionalArgs(argv.slice(1), GH_GLOBAL_VALUE_FLAGS)
     const subcommand = positionals[0] ?? ''
     const action = positionals[1] ?? ''
-    const merged = this.combineOutput(redactedStdout, stderr)
+    const merged = this.combineOutput(redactedStdout, cleanedStderr)
 
     if (subcommand === 'run' && action === 'view') {
       return compressGhRunView(merged)

@@ -73,7 +73,7 @@ function devShmCwdDataDir(): string | undefined {
   return devShmDirUsable(dir) ? dir : undefined
 }
 
-function devShmEphemeralDir(): string {
+export function devShmEphemeralDir(): string {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
   return path.join('/dev/shm', `token-goat-ephemeral-${uid}`)
 }

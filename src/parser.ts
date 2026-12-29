@@ -1067,7 +1067,7 @@ export function isEmbedFresh(
 }
 
 /** Secret-named files are never embedded; a dotenv file stays redacted, but a document never does. */
-function isEmbedExcludedSecretFile(filePath: string): boolean {
+export function isEmbedExcludedSecretFile(filePath: string): boolean {
   return isSecretFileName(filePath) && (isEmbeddableDocument(filePath) || !isDotenvPath(filePath))
 }
 

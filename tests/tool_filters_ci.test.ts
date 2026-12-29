@@ -569,6 +569,30 @@ describe('GhFilter gh pr view passthrough', () => {
     expect(out).toContain('Body: bar')
     expect(out).not.toContain('[token-goat:')
   })
+
+  it('strips gh event listen tip boilerplate from stderr while keeping real errors and stdout', () => {
+    const f = new GhFilter()
+    const stderr = [
+      'Tip: Use gh event listen to wait for updates instead of polling:',
+      '  gh event listen --resource https://github.com/o/r/pull/1 --event com.github.pull_request.review.submitted.v1',
+      '',
+      'Warning: network retry succeeded',
+    ].join('\n')
+    const stdout = 'Title: PR mentioning gh event listen\nBody: Tip: keep stdout intact'
+    const out = apply(f, stdout, ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).toContain('Title: PR mentioning gh event listen')
+    expect(out).toContain('Body: Tip: keep stdout intact')
+    expect(out).toContain('Warning: network retry succeeded')
+    expect(out).not.toContain('Tip: Use gh event listen')
+    expect(out).not.toContain('--event com.github.pull_request.review.submitted.v1')
+  })
+
+  it('strips standalone gh event listen command hints from stderr', () => {
+    const f = new GhFilter()
+    const stderr = '$ gh event listen --resource https://github.com/o/r/pull/1\n'
+    const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1', '--json', 'title'], { stderr })
+    expect(out).toBe('{"title":"ok"}')
+  })
 })
 
 // --------------------------------------------------------------------------- ActFilter — dispatch ---------------------------------------------------------------------------

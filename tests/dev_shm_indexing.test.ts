@@ -66,6 +66,31 @@ describe('persistent indexing of /dev/shm paths', () => {
     await expect(cmdIndex('/dev/shm', { dbPath })).rejects.toThrow('/dev/shm root')
     expect(fs.existsSync(dbPath)).toBe(false)
   })
+
+  it.skipIf(process.platform === 'linux')('rejects --ephemeral outside Linux with a clear error', async () => {
+    await expect(cmdIndex(process.cwd(), { ephemeral: true })).rejects.toThrow('--ephemeral requires /dev/shm on Linux')
+  })
+
+  it.skipIf(process.platform !== 'linux')('suggests --ephemeral when refusing a /dev/shm subdirectory into persistent storage', async () => {
+    const dbPath = createPersistentTestDbPath()
+    const sub = fs.mkdtempSync(path.join('/dev/shm', 'tg-eph-refuse-'))
+    try {
+      await expect(cmdIndex(sub, { dbPath })).rejects.toThrow('--ephemeral')
+      expect(fs.existsSync(dbPath)).toBe(false)
+    } finally {
+      fs.rmSync(sub, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform !== 'linux')('indexes a /dev/shm subdirectory with --ephemeral without touching persistent storage', async () => {
+    const sub = fs.mkdtempSync(path.join('/dev/shm', 'tg-eph-ok-'))
+    fs.writeFileSync(path.join(sub, 'sample.ts'), 'export function ephSample() { return 42 }\n')
+    try {
+      await cmdIndex(sub, { walk: true, ephemeral: true })
+    } finally {
+      fs.rmSync(sub, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('the stale-embed walk drops indexed /dev/shm rows the queue can never index', () => {
