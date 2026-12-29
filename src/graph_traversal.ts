@@ -66,46 +66,53 @@ export function looksLikeTypeClass(body: string): boolean {
 /** Caller function signature for the BFS helper. Receives a symbol name, returns the names of its direct callers. */
 export type CallersOfFn = (name: string) => string[]
 
-/** BFS over the caller relation starting from `start`. Returns every unique chain as a string[]. Cycle-safe: a cycle inserts a `(cycle:name)` sentinel and stops that branch. Depth is bounded by `maxDepth` hops from the start node. */
-export function bfsCallChains(start: string, callersOf: CallersOfFn, maxDepth: number): string[][] {
-  if (maxDepth <= 0) return [[start]]
+/** A step of a call chain that is told apart from other steps of the same name: `key` is its identity, `label` is what a chain prints for it. */
+export interface ChainNode {
+  key: string
+  label: string
+}
+
+/** BFS over the caller relation from `start`, with steps told apart by `key` rather than by their printed `label`, so two same-named functions in different files are two steps. Returns every unique chain as labels. Cycle-safe: a cycle inserts a `(cycle:label)` sentinel and stops that branch. Depth is bounded by `maxDepth` hops from the start node. */
+export function bfsCallChainNodes<T extends ChainNode>(start: T, callersOf: (node: T) => T[], maxDepth: number): string[][] {
+  if (maxDepth <= 0) return [[start.label]]
   const complete: string[][] = []
-  const queue: string[][] = [[start]]
-  const globalVisited = new Set<string>([start])
+  const queue: Array<{ nodes: T[]; labels: string[] }> = [{ nodes: [start], labels: [start.label] }]
+  const globalVisited = new Set<string>([start.key])
 
   while (queue.length > 0) {
     const chain = queue.shift()
     if (chain === undefined) break
-    const tip = chain[chain.length - 1]
+    const tip = chain.nodes[chain.nodes.length - 1]
     if (tip === undefined) continue
     const callers = callersOf(tip)
     if (callers.length === 0) {
-      complete.push(chain)
+      complete.push(chain.labels)
       continue
     }
-    if (chain.length > maxDepth) {
-      complete.push([...chain, '(depth-limit)'])
+    if (chain.nodes.length > maxDepth) {
+      complete.push([...chain.labels, '(depth-limit)'])
       continue
     }
-    let expanded = false
     for (const caller of callers) {
-      if (chain.includes(caller)) {
-        complete.push([...chain, `(cycle:${caller})`])
-        expanded = true
+      if (chain.nodes.some((n) => n.key === caller.key)) {
+        complete.push([...chain.labels, `(cycle:${caller.label})`])
         continue
       }
-      if (globalVisited.has(caller)) {
-        complete.push([...chain, `(visited:${caller})`])
-        expanded = true
+      if (globalVisited.has(caller.key)) {
+        complete.push([...chain.labels, `(visited:${caller.label})`])
         continue
       }
-      globalVisited.add(caller)
-      queue.push([...chain, caller])
-      expanded = true
+      globalVisited.add(caller.key)
+      queue.push({ nodes: [...chain.nodes, caller], labels: [...chain.labels, caller.label] })
     }
-    if (!expanded) complete.push(chain)
   }
   return complete
+}
+
+/** {@link bfsCallChainNodes} over bare names: a step is its name. */
+export function bfsCallChains(start: string, callersOf: CallersOfFn, maxDepth: number): string[][] {
+  const node = (name: string): ChainNode => ({ key: name, label: name })
+  return bfsCallChainNodes(node(start), (n) => callersOf(n.label).map(node), maxDepth)
 }
 
 /** Well-known entry-point names excluded from dead-symbol analysis. */

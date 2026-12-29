@@ -47,8 +47,8 @@ import {
   DEFAULT_REF_QUERY_LIMIT,
   UNBOUNDED_REF_LIMIT,
   enclosingSymbol,
-  type CallersOfFn,
-  bfsCallChains,
+  bfsCallChainNodes,
+  type ChainNode,
   resolveGraphSpec,
   parseGraphSymbolSpec,
   scopeRefsToDefinition,
@@ -316,35 +316,65 @@ export function runCallChain(opts: CallChainOptions): number {
   let suppressedCount = 0
   const setAside: TypedSetAside = { rows: 0 }
 
-  const callersOf: CallersOfFn = (n: string): string[] => {
-    if (fileHint === undefined || n !== name) {
-      const names = new Set<string>()
+  // A step is told apart from other steps of the same name by its definition: a name with several definitions in the project has its refs scoped to the definition being expanded, so a chain never walks from one into the callers of another. A name defined once keeps the call-graph lookup by name.
+  interface ChainStep extends ChainNode {
+    name: string
+    file: string | undefined
+    def: SymbolEntry | undefined
+    scoped: boolean
+  }
+  const stepKeyOf = (name: string, file: string | undefined, def: SymbolEntry | undefined, scoped: boolean): string =>
+    scoped && file !== undefined ? (def !== undefined ? `${def.filePath}|${def.parent ?? ''}|${def.name}|${def.lineStart}` : `${file}|${name}`) : name
+  const makeStep = (name: string, file: string | undefined, def: SymbolEntry | undefined, scoped: boolean): ChainStep =>
+    ({ key: stepKeyOf(name, file, def, scoped), label: name, name, file, def, scoped })
+  const sharedNames = new Map<string, boolean>()
+  const isSharedName = (n: string): boolean => {
+    let shared = sharedNames.get(n)
+    if (shared === undefined) {
+      shared = querySymbols({ name: n, rootDir, limit: 2 }).length > 1
+      sharedNames.set(n, shared)
+    }
+    return shared
+  }
+  const stepAt = (name: string, file: string, def: SymbolEntry | undefined): ChainStep => makeStep(name, file, def, isSharedName(name))
+  const deniedNoted = new Set<string>()
+
+  const callersOf = (step: ChainStep): ChainStep[] => {
+    const n = step.name
+    if (!step.scoped || step.file === undefined) {
+      const found = new Map<string, ChainStep>()
       for (const caller of queryCallGraphCallers({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })) {
         if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, caller.file))) {
           suppressedCount += 1
           continue
         }
-        if (caller.caller !== '(module scope)') names.add(caller.caller)
+        if (caller.caller === '(module scope)') continue
+        // Only a name shared by several definitions needs its own definition looked up; a unique name never costs a per-file symbol query.
+        const own = isSharedName(caller.caller) ? getSyms(caller.file).filter((s) => s.name === caller.caller) : []
+        const next = stepAt(caller.caller, caller.file, own.length === 1 ? own[0] : undefined)
+        if (!found.has(next.key)) found.set(next.key, next)
       }
-      return [...names]
+      return [...found.values()]
     }
 
-    const refs = mergeDefaultImportRefs(queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(n, fileHint))
+    const refs = dropDeniedRows(mergeDefaultImportRefs(queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(n, step.file)), (r) => r.filePath, deniedNoted)
     if (refs.length === 0) return []
-    const scoped = scopeRefsToDefinition(refs, n, fileHint, getSyms, def, setAside)
-    const names = new Set<string>()
+    const scoped = scopeRefsToDefinition(refs, n, step.file, getSyms, step.def, setAside)
+    const found = new Map<string, ChainStep>()
     for (const ref of scoped) {
       if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, ref.filePath))) {
         suppressedCount += 1
         continue
       }
       const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
-      if (enc !== null) names.add(enc.name)
+      if (enc === null) continue
+      const next = stepAt(enc.name, ref.filePath, enc)
+      if (!found.has(next.key)) found.set(next.key, next)
     }
-    return [...names]
+    return [...found.values()]
   }
 
-  const chains = bfsCallChains(name, callersOf, maxDepth)
+  const chains = bfsCallChainNodes(makeStep(name, fileHint, def, fileHint !== undefined), callersOf, maxDepth)
   // Every step is a row of the index, so a chain from a partly indexed project is a floor on what calls the function: the line says how much of the project it rests on.
   const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
   if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
@@ -447,12 +477,13 @@ export function runImpact(opts: ImpactOptions): number {
   const queue: Array<{ name: string; depth: number; def?: SymbolEntry }> = [{ name: rootName, depth: 0 }]
   const expandedDefs = new Set<string>()
   const refsByName = new Map<string, RefEntry[]>()
+  const deniedNoted = new Set<string>()
   const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
   const sharedNames = new Map<string, boolean>()
   const refsOf = (name: string): RefEntry[] => {
     let refs = refsByName.get(name)
     if (refs === undefined) {
-      refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
+      refs = dropDeniedRows(queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir }), (r) => r.filePath, deniedNoted)
       refsByName.set(name, refs)
     }
     return refs

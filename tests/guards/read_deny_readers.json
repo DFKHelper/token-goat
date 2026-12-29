@@ -396,8 +396,8 @@
   },
   "graph_commands.ts": {
     "reads": 1,
-    "accessors": 17,
-    "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows; runCallers only takes the answering file's path from resolveSymbolSpec as a lookup hint, and its rows go through resolveCallers' denied-row drop"
+    "accessors": 18,
+    "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows; runCallers only takes the answering file's path from resolveSymbolSpec as a lookup hint, and its rows go through resolveCallers' denied-row drop; runCallChain and runImpact drop denied rows from the references they walk, and the shared-name probe in runCallChain only counts the definitions it finds"
   },
   "graph_inspection.ts": {
     "reads": 1,
