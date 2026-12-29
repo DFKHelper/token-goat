@@ -299,7 +299,7 @@ function readQueryInput(file: string, decode?: (bytes: Buffer) => string): strin
 }
 
 /** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing; a secret name earlier on the path is returned in its place, since everything below it is hidden (`users[1].password.child` names `password`). The key-anchored redaction patterns need it, since the value alone carries no name. */
-function queriedKey(spec: string): string {
+export function queriedKey(spec: string): string {
   let ops: ReturnType<typeof parseJsonPath>
   try {
     ops = parseJsonPath(spec)

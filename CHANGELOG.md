@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `mcp-output --file ... --json-query` no longer prints a password, token or other value that sits under a secret-named key in the queried JSON, as one value, a whole table, or a wildcard list, as text or `--json`; it masks the value the way `json-query` does, and a harmless key prints as before.
+- `replace`, when old_string is not found in an env file (`.env`, `.env.*`, `.envrc`, `prod.env`), no longer prints the file's real values in its closest-match text, including a value continued from an earlier line; an ordinary source file still shows its exact text.
+- `logfold` on a named env file (`.env`, `.envrc`, `prod.env`) now masks its values; standard input has no name, so it is still masked by shape only, and an ordinary log prints as before.
 - A failed edit in a second file, or with a different old string, is now advised like the first one: the repeat-failure ledger keys a failed edit that has advice to give by its file and old string as well as the error text, which on Copilot CLI names no file; the identical failed edit sent twice is still advised once.
 - The near-miss advice for a failed edit now says when the printed on-disk lines hold more text than old_string matched (text after it, or text or indentation before it), so the new string must keep that text; a whole-line match keeps its wording.
 - When the fence around the on-disk text in a failed-edit answer escaped something (a zero-width character, or the text `[tg]`), the answer names those lines and tells the model to read them in the file, and no longer says to copy them exactly; the unescaped text is still never printed, and an ordinary span keeps the wording to copy it exactly.
