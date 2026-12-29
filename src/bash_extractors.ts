@@ -312,6 +312,49 @@ function writesBackSamePath(cmd: string, filePath: string, methods: string): boo
 
 const NODE_WRITE_METHODS = 'writeFileSync|appendFileSync'
 const PS_WRITE_METHODS = 'WriteAllText|WriteAllLines|WriteAllBytes|AppendAllText|AppendAllLines'
+
+const PS_WRITE_CMDLET_RE = /(?:^|[\s|;&(])(?:Set-Content|Add-Content|Out-File|Tee-Object|sc|ac|tee)(?=\s)/gi
+const PS_WRITE_PATH_FLAGS = new Set(['-path', '-literalpath', '-filepath'])
+// Parameters of the write cmdlets that take a value which is not the target, so the value is not read as a positional path.
+const PS_WRITE_VALUE_FLAGS = new Set(['-value', '-encoding', '-width', '-stream', '-inputobject', '-variable', '-delimiter'])
+const PS_REDIRECT_RE = />>?[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s|;&"']+))/g
+
+function samePsPath(token: string, filePath: string): boolean {
+  const norm = (p: string): string => p.replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\.\//, '')
+  return norm(token) === norm(filePath)
+}
+
+/** True when a PowerShell write cmdlet (Set-Content, Add-Content, Out-File, Tee-Object, or a `>`/`>>` redirect) targets `filePath`, named positionally or by -Path, -LiteralPath or -FilePath. A variable as the target (`Set-Content $p`) is not the same path: its value is unknown here. */
+function psCmdletWritesPath(cmd: string, filePath: string): boolean {
+  for (const m of cmd.matchAll(PS_WRITE_CMDLET_RE)) {
+    const rest = cmd.slice((m.index ?? 0) + m[0].length)
+    const stage = /^[^|;&]*/.exec(rest)?.[0] ?? ''
+    const tokens = stage.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+    let named: string | undefined
+    let positional: string | undefined
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i] ?? ''
+      if (t.startsWith('-')) {
+        const flag = t.toLowerCase()
+        if (PS_WRITE_PATH_FLAGS.has(flag)) named = tokens[++i]
+        else if (PS_WRITE_VALUE_FLAGS.has(flag)) i++
+      } else if (positional === undefined) {
+        positional = t
+      }
+    }
+    const target = named ?? positional
+    if (target !== undefined && samePsPath(target, filePath)) return true
+  }
+  for (const m of cmd.matchAll(PS_REDIRECT_RE)) {
+    if (samePsPath(m[1] ?? m[2] ?? m[3] ?? '', filePath)) return true
+  }
+  return false
+}
+
+/** The PowerShell form of {@link writesBackSamePath}: the .NET write methods plus the write cmdlets and redirects. */
+function psWritesBackSamePath(cmd: string, filePath: string): boolean {
+  return writesBackSamePath(cmd, filePath, PS_WRITE_METHODS) || psCmdletWritesPath(cmd, filePath)
+}
 // A temp-path read only floods context when the file is large; a small scratch read stays silent.
 export const PS_TEMP_READ_FLOOD_BYTES = 16 * 1024
 
@@ -355,7 +398,7 @@ export function extractPowerShellFileMethodRead(cmd: string, event?: HookEvent):
   if (!m?.[1]) return null
   const filePath = m[1]
   if (isOrchestratorStateFile(filePath)) return null
-  if (writesBackSamePath(inner, filePath, PS_WRITE_METHODS)) return null
+  if (psWritesBackSamePath(inner, filePath)) return null
   if (isTempPath(filePath)) {
     if (!commandPathIsTouchable(filePath, event)) return null
     if (!isLargeFileOnDisk(filePath, PS_TEMP_READ_FLOOD_BYTES)) return null
@@ -1017,6 +1060,14 @@ export function extractGetContentSelectFirst(cmd: string): { filePath: string; i
   if (!/\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|sql|sh|ps1|psm1|xml|dtsx|ampkg|xaml)$/i.test(filePath)) return null
   const { isDoc, isConfig, isSql, isXml } = classifyDocConfig(filePath)
   return { filePath, isDoc, isConfig, isSql, isXml, n }
+}
+
+/** True when a counted Get-Content (`-TotalCount N`, or `| Select-Object -First N`) is the whole command, or is followed only by `Out-String`, which joins the lines it was given without dropping any. A later `Select-Object -Skip 200`, `Where-Object`, `Select-String` or a redirect shows other lines than the first N, so the count is no proof of what was shown. */
+export function countedReadIsAlone(cmd: string, shape: 'head' | 'select'): boolean {
+  const bare = cmd.replace(/\s2>&1/g, '').replace(/\s*\|\s*Out-String(?:\s+-\w+(?:\s+\d+)?)*\s*$/i, '')
+  if (/[<>;&`]|\$\(/.test(bare)) return false
+  const pipes = bare.split('|').length - 1
+  return pipes === (shape === 'select' ? 1 : 0)
 }
 
 // Extracts file path from `Get-Content <path> -TotalCount N` / `-Head N` / `-First N` (PowerShell).

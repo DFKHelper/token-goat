@@ -78,6 +78,7 @@ import {
   extractGetContentTail,
   extractGetContentSelectFirst,
   extractGetContentHead,
+  countedReadIsAlone,
   extractCurlUrl,
   extractTgSurgicalRead,
   extractTgImageProbe,
@@ -298,7 +299,7 @@ async function maybeCollapseIdenticalRead(
         }
       }
       // Either fold withholds lines the model has never been shown, from a delivery whose whole window is already on record as served when it is a `sed`/`awk` range, which preBashHandler records before the command runs, or a `head`, which recordBashFileReadsForSessionCache records as lines 1..n before this rewrite is chosen. The Read a comment-fold notice names would then be refused as lines already read, so take the record back, file-wide for the reason forgetPersistedLineRangeReads gives. A `cat` is on record as a whole-file read instead, and a `tail` as no range at all.
-      if (rewrite !== null && (extractLineRangeRead(cmd) !== null || extractHeadFile(cmd) !== null)) resetFileLineRanges(fileKey)
+      if (rewrite !== null && (extractLineRangeRead(cmd) !== null || extractHeadFile(cmd) !== null || bookedCountedRead(cmd) !== null)) resetFileLineRanges(fileKey)
     }
 
     // Exactly what the model was shown, never what the command printed. A later read of this file is matched against this copy, so storing a rewrite the net-benefit gate went on to decline would record lines as withheld that the reader actually received.
@@ -681,12 +682,13 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null, 
   }
   const gcSelect = extractGetContentSelectFirst(cmd)
   if (gcSelect !== null) {
-    record(gcSelect.filePath, (file) => recordFileLineRange(file, 1, gcSelect.n))
+    // A stage after the count (`| Select-Object -Skip 200`, `| Where-Object`) shows other lines than 1..n, so only a counted read that is alone, or ends in Out-String, is booked.
+    if (countedReadIsAlone(cmd, 'select')) record(gcSelect.filePath, (file) => recordFileLineRange(file, 1, gcSelect.n))
     return
   }
   const gcHead = extractGetContentHead(cmd)
   if (gcHead !== null) {
-    record(gcHead.filePath, (file) => recordFileLineRange(file, 1, gcHead.n))
+    if (countedReadIsAlone(cmd, 'head')) record(gcHead.filePath, (file) => recordFileLineRange(file, 1, gcHead.n))
     return
   }
   const head = extractHeadFile(cmd)
@@ -712,7 +714,15 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null, 
   // An inline interpreter read (`python -c`, `node -e`, PowerShell `[IO.File]::ReadAllText`) is deliberately absent: what reaches the conversation is whatever the script printed, and of 217 such commands measured in real transcripts about 203 printed a key, a count or a slice. Recorded as a full read, one printed key armed the Read hook's unchanged-file denies against a file the model had never seen.
 }
 
-const OUTPUT_SHAPING_STAGE_RE = /^(?:cut|head|tail|fold|nl|expand|cat)(?:\s|$)/
+/** The counted PowerShell read recordBashFileReadsForSessionCache books as lines 1..n, or null when the command is not one or a later stage means nothing was booked. */
+function bookedCountedRead(cmd: string): { filePath: string } | null {
+  const select = extractGetContentSelectFirst(cmd)
+  if (select !== null) return countedReadIsAlone(cmd, 'select') ? select : null
+  const head = extractGetContentHead(cmd)
+  return head !== null && countedReadIsAlone(cmd, 'head') ? head : null
+}
+
+const OUTPUT_SHAPING_STAGE_RE =/^(?:cut|head|tail|fold|nl|expand|cat)(?:\s|$)/
 
 /** True for a line-range read whose later pipeline stages only trim or reshape its lines (`sed -n 1,120p f | cut -c1-200`, `| head -50`); any other stage, such as `grep` or `wc`, is not. The range extractors stay strict about such stages because they drop or rewrite lines, which a served-lines record must not assume. */
 function isRangeReadThroughOutputStages(cmd: string): boolean {
@@ -1056,7 +1066,8 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
         if (compound !== null) {
           // The rewrite withholds lines the pre-hook booked as shown, so a Read of them must not be refused as already read.
           forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
-          for (const hf of [extractHeadFile(cmd)]) if (hf !== null) resetFileLineRanges(resolveIndexPath(hf.filePath, runDir ?? process.cwd()))
+          const headed = extractHeadFile(cmd) ?? bookedCountedRead(cmd)
+          if (headed !== null) resetFileLineRanges(resolveIndexPath(headed.filePath, runDir ?? process.cwd()))
           return compound
         }
       }

@@ -152,7 +152,8 @@ describe('a Bash read of a file that is not there is never put on record', () =>
 
     fs.writeFileSync(path.join(root, 'x.ts'), BODY)
     const present = newSession()
-    await runBash(present, root, command, pi(BODY))
+    // A ranged command prints its 40 lines, not the file: the 300-line body for a `| Select-Object -First 40` pipeline was output the compound rewrite shortens, and a rewrite takes the booking back.
+    await runBash(present, root, command, pi(kind === 'range' ? LINES.slice(0, 40).join('\n') : BODY))
     loadSessionState(present)
     if (kind === 'range') expect(getFileLineRanges(file)).toEqual([[1, 40]])
     if (kind === 'full') expect(wasFileReadThisSession(file)).toBe(true)
