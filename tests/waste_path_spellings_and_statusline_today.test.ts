@@ -58,6 +58,47 @@ describe('neverTouchedAgain recognizes the other spellings of a path', () => {
   it('an unrelated command still leaves the read untouched', () => {
     expect(flagged(cwd, abs, 'ls')).toEqual([abs])
   })
+
+  it('a relative path written with ./ in front counts as touched', () => {
+    expect(flagged(cwd, abs, 'cat ./src/a.ts')).toEqual([])
+  })
+
+  it('a relative path with Windows separators, with or without .\\ in front, counts as touched', () => {
+    expect(flagged(cwd, abs, 'type src\\a.ts')).toEqual([])
+    expect(flagged(cwd, abs, 'type .\\src\\a.ts')).toEqual([])
+  })
+
+  it('the Git Bash drive form /c/... of a Windows path counts as touched', () => {
+    expect(flagged('C:\\proj', 'C:\\proj\\src\\a.ts', 'cat /c/proj/src/a.ts')).toEqual([])
+  })
+
+  it('a drive letter written in the other case counts as touched, in either separator', () => {
+    expect(flagged('C:\\proj', 'C:\\proj\\src\\a.ts', 'cat c:/proj/src/a.ts')).toEqual([])
+    expect(flagged('C:\\proj', 'C:\\proj\\src\\a.ts', 'type c:\\proj\\src\\a.ts')).toEqual([])
+    expect(flagged('c:\\proj', 'c:\\proj\\src\\a.ts', 'cat C:/proj/src/a.ts')).toEqual([])
+  })
+
+  it('src/a.ts is not touched by lib/src/a.ts, ../src/a.ts or ..\\src\\a.ts', () => {
+    for (const later of ['cat lib/src/a.ts', 'cat ../src/a.ts', 'cat ../../src/a.ts', 'type ..\\src\\a.ts', 'cat x./src/a.ts']) expect(flagged(cwd, abs, later)).toEqual([abs])
+  })
+
+  it('serializes each call input once for the whole run, however many files were read', () => {
+    const file = path.join(dir, 'count.jsonl')
+    const reads = ['a', 'b', 'c'].map((n) => path.join(cwd, 'src', `${n}.ts`))
+    const lines = [
+      ...reads.flatMap((p, i) => [use(`r${i}`, 'Read', { file_path: p }, cwd), result(`r${i}`)]),
+      ...[1, 2, 3, 4].flatMap((i) => [use(`b${i}`, 'Bash', { command: `echo ${i}` }, cwd), result(`b${i}`)]),
+    ]
+    fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+    const costs = costPerCall(parseTranscript(file))
+    let serializations = 0
+    for (const c of costs) {
+      const original = c.input
+      c.input = { toJSON: () => (serializations++, original) }
+    }
+    expect(neverTouchedAgain(costs)).toHaveLength(3)
+    expect(serializations).toBeLessThanOrEqual(costs.length)
+  })
 })
 
 describe('tokensSavedToday counts from local midnight', () => {
