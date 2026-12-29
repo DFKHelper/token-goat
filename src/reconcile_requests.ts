@@ -4,12 +4,31 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor } from './dirty_queue.js'
-import { isIndexedRoot } from './indexed_roots.js'
+import { getDb } from './db.js'
+import { isIndexedRoot, nearestIndexedRoot } from './indexed_roots.js'
+import { commonGitDir } from './nested_worktrees.js'
 import { reconcileProjectWith } from './reconcile.js'
 import { readGitMark } from './reconcile_stamp.js'
 import { listTrackedFilesAsync } from './repomap.js'
+import { projectScopeClause } from './sql_path.js'
 import { foldPath, runGitAsyncLazy } from './util.js'
 import { appendWorkerErrorLog, writeDrainHeartbeat } from './worker_lifecycle.js'
+
+/** Whether `root` is a submodule or nested clone of an indexed project that the index already holds a file of. A repository of its own is not an indexed root, but the worker indexes its edited files under the outer project, so a request for it is swept when that happened; one the index holds no file of was never indexed, and a linked worktree of the outer repository (same common git directory) has its own copy of every file, which the outer index must not take. */
+function isIndexedSubmodule(root: string, dbPath: string): boolean {
+  try {
+    const outer = nearestIndexedRoot(root, dbPath)
+    if (outer === undefined) return false
+    const own = commonGitDir(root)
+    const outerCommon = commonGitDir(outer)
+    // A submodule's git directory has no commondir, so it reads null here; only a checkout sharing the outer repository's directory is refused.
+    if (own !== null && outerCommon !== null && foldPath(path.resolve(own)) === foldPath(path.resolve(outerCommon))) return false
+    const scope = projectScopeClause('path')
+    return getDb(dbPath).prepare(`SELECT 1 FROM files WHERE ${scope.clause} LIMIT 1`).get(...scope.params(root)) !== undefined
+  } catch {
+    return false
+  }
+}
 
 /** What became of one requested project, for the worker's error log. */
 function logOutcome(dir: string, projectDir: string, outcome: string): void {
@@ -246,7 +265,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         requeue.push(projectDir)
         continue
       }
-      if (!isIndexedRoot(root, dbPath)) {
+      if (!isIndexedRoot(root, dbPath) && !isIndexedSubmodule(root, dbPath)) {
         logOutcome(dir, projectDir, `dropped, ${root} was not indexed on purpose`)
         continue
       }
