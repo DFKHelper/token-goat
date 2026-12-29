@@ -110,19 +110,18 @@ export function installAider(options: AiderScopeOptions = {}): AiderInstallResul
 function uninstallAiderScoped(options: AiderScopeOptions = {}): boolean {
   const scope = resolveScope(options)
   const root = options.projectRoot ?? process.cwd()
-  const conventionsPath = scope === 'project' ? aiderProjectConventionsPath(root) : aiderUserConventionsPath()
-
-  if (scope === 'project') {
-    assertProjectScopeTarget(conventionsPath, root)
+  // Install writes to whichever of the two project files exists when it runs, so a block can sit in the one that is not chosen now (or in both).
+  const candidates = scope === 'project' ? [path.join(root, 'CONVENTIONS.md'), path.join(root, '.aider.conventions.md')] : [aiderUserConventionsPath()]
+  let any = false
+  for (const conventionsPath of candidates) {
+    if (scope === 'project') assertProjectScopeTarget(conventionsPath, root)
+    if (!fs.existsSync(conventionsPath)) continue
+    if (!stripDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END)) continue
+    // Deleted only when this machine's install created the file and nothing but whitespace is left; a file the user already had stays.
+    removeCreatedIfEmpty(conventionsPath)
+    any = true
   }
-
-  if (!fs.existsSync(conventionsPath)) return false
-  const removed = stripDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END)
-  if (!removed) return false
-
-  // Deleted only when this machine's install created the file and nothing but whitespace is left; a file the user already had stays.
-  removeCreatedIfEmpty(conventionsPath)
-  return true
+  return any
 }
 
 export function uninstallAider(options: AiderScopeOptions = {}): boolean {
