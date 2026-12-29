@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `coverage-report-gaps --file src/app/index.ts` no longer returns the gaps of a root-level `index.ts` that merely ends the same way; a report path shorter than the query now matches only when the query is an absolute path, and then the longest matching report path wins. A bare file name such as `index.ts` still matches every report path that ends with it.
+- `pr-slice` now accepts the pull request URL its help text names (`https://github.com/owner/name/pull/123`, with an optional `/files`, query or fragment), taking the repository and number from it and running both through the same checks as before; a URL on another host, a URL that is not a pull request, or one naming a different repository than `--repo` is refused with exit 1 and says which.
+- `transcript` on a file that holds no cues at all now prints the message `transcript-outline` prints (`no cues found (not a valid .vtt/.srt file?)`) and exits 1; a real transcript whose `--speaker`, `--from`, `--to` or `--grep` finds nothing still prints `no cues match` and exits 0.
 - `pack` now names every path it leaves out because it is a folder or other non-regular entry, on stderr with the reason, and exits 1 without writing `--output` when nothing at all was packed; a folder beside a file still lets the file through with exit 0.
 - A glob given to `pack`, `tokens`, `budget`, `search` and the MCP path arguments no longer lists files under folders the indexer skips (`node_modules`, `dist`, `build`, `.git` and the rest of that list) unless the glob names that folder itself, and `pack` leaves the file named by `--output` out of its own input.
 - `pack --format md` now fences each file with more backticks than the longest run inside it, so a Markdown file holding its own code block can no longer close the fence early; a file without backticks keeps the three-backtick fence.

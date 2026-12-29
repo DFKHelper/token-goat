@@ -59,6 +59,7 @@ import {
   PR_COMMENTS_PAGE_ROWS,
   PR_FILES_LIST_ROWS,
   formatDescriptionSlice,
+  parsePrUrl,
 } from './pr_slice.js'
 import { extractPdfMeta, extractPdfOutline, extractPdfText, locatePdfPages, readPdfFileWithinBounds, type PdfExtractResult, type PdfLocateResult, type PdfMeta, type PdfOutlineEntry } from './pdf_extract.js'
 import { canShrinkFormat, decoderRefusal, isImagePath, probeImageMeta, shrinkImage, ImageDecodeError, visionTokens } from './image_shrink.js'
@@ -967,6 +968,25 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
   if (parsed === null) {
     emitErr(formatCommandError(`Invalid slice ${echoedValue(opts.slice)} -- expected one of: files, diff:<path>, comments, description`))
     return 1
+  }
+
+  if (/^https?:\/\//i.test(opts.pr.trim())) {
+    const url = parsePrUrl(opts.pr)
+    if (!url.ok) {
+      emitErr(
+        formatCommandError(
+          url.reason === 'host'
+            ? `${echoedValue(opts.pr)} is on host ${echoedValue(url.host)}, not github.com -- pr-slice reads GitHub pull requests only`
+            : `${echoedValue(opts.pr)} is not a pull request URL -- expected https://github.com/owner/name/pull/123`,
+        ),
+      )
+      return 1
+    }
+    if (opts.repo !== undefined && opts.repo.toLowerCase() !== url.repo.toLowerCase()) {
+      emitErr(formatCommandError(`the pull request URL names ${echoedValue(url.repo)} but --repo is ${echoedValue(opts.repo)} -- drop one or make them agree`))
+      return 1
+    }
+    opts = { ...opts, pr: url.pr, repo: url.repo }
   }
 
   if (!isGhAvailable()) {

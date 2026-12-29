@@ -484,8 +484,8 @@ function endsWithPathBoundaryLocal(full: string, suffix: string): boolean {
 
 /** Filters a report down to the one file matching `filePathQuery`. Both sides are run through `normalizePath` (backslash/forward-slash + drive-letter-case normalization) before comparing, then matched exactly or as a path-boundary suffix in either direction -- a relative query (`src/foo.ts`) matches an absolute report path (`/home/x/project/src/foo.ts`), and vice versa for a report that happens to store relative paths against an absolute `--file` argument. */
 export function filterCoverageGapsByFile(report: CoverageGapsReport, filePathQuery: string): CoverageGapsReport {
-  const files = report.files.filter((f) => pathMatchesQuery(f.filePath, filePathQuery))
-  return { format: report.format, files }
+  const hits = report.files.filter((f) => pathMatchesQuery(f.filePath, filePathQuery))
+  return { format: report.format, files: keepLongestSuffixHits(hits, filePathQuery) }
 }
 
 /** True when the report names a path matching `filePathQuery` (same rule as {@link filterCoverageGapsByFile}), even one with no gaps. A report built by hand, not parsed, is judged by its listed files. */
@@ -503,7 +503,31 @@ function pathMatchesQuery(reportPath: string, filePathQuery: string): boolean {
   // normalizePath only lowercases the drive letter, not the rest of the path, so a case-insensitive filesystem (Windows/macOS) match like `C:/Repo/src/Foo.ts` vs `c:/repo/src/foo.ts` needs an explicit fold on top -- reuse util.ts's foldPath, the codebase's established platform-gated case-fold helper (see read_commands.ts's identical foldPath(file)/foldPath(s.filePath) pattern), rather than mutating normalizePath itself, which would change behavior for every other caller.
   const query = foldPath(normalizePath(filePathQuery))
   const candidate = foldPath(normalizePath(reportPath))
-  return candidate === query || endsWithPathBoundaryLocal(candidate, query) || endsWithPathBoundaryLocal(query, candidate)
+  if (candidate === query || endsWithPathBoundaryLocal(candidate, query)) return true
+  // A report path shorter than the query (a root-level `index.ts` for `src/app/index.ts`) is another file unless the query is absolute, where the report holds paths relative to some root.
+  return isAbsoluteQuery(normalizePath(filePathQuery)) && reportPathIsSuffixOfQuery(candidate, query)
+}
+
+/** True when the (normalized) query is an absolute path: rooted at `/`, or at a drive letter. */
+function isAbsoluteQuery(query: string): boolean {
+  return query.startsWith('/') || /^[a-zA-Z]:\//.test(query)
+}
+
+/** True when `candidate` is a strictly shorter report path that the query ends with, the one direction only an absolute query may use. */
+function reportPathIsSuffixOfQuery(candidate: string, query: string): boolean {
+  return candidate !== query && endsWithPathBoundaryLocal(query, candidate)
+}
+
+/** For an absolute query, drops hits that are only a suffix of the query when a longer hit exists: `app/index.ts` and `index.ts` lose to `src/app/index.ts`. Any other query keeps every hit. */
+function keepLongestSuffixHits(hits: readonly FileCoverageGaps[], filePathQuery: string): FileCoverageGaps[] {
+  const normalized = normalizePath(filePathQuery)
+  if (!isAbsoluteQuery(normalized)) return [...hits]
+  const query = foldPath(normalized)
+  const suffixHits = hits.filter((f) => reportPathIsSuffixOfQuery(foldPath(normalizePath(f.filePath)), query))
+  if (suffixHits.length === 0) return [...hits]
+  const longest = suffixHits.reduce((most, f) => Math.max(most, normalizePath(f.filePath).length), 0)
+  const dropped = new Set(suffixHits.filter((f) => normalizePath(f.filePath).length < longest))
+  return hits.filter((f) => !dropped.has(f))
 }
 
 // ---- formatting -----------------------------------------------------------------

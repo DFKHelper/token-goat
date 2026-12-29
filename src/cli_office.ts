@@ -453,6 +453,8 @@ export async function cmdDocxText(
   recordDocStat('docx_text', file, printed)
 }
 
+const NO_CUES_FOUND = 'no cues found (not a valid .vtt/.srt file?)'
+
 export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): void {
   assertReadAllowed(file)
   const cues = readTranscript(file)
@@ -460,7 +462,7 @@ export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): vo
     if (opts.json === true) {
       out(displaySafeJson({ durationSeconds: 0, speakers: [], markers: [] }))
     } else {
-      out('no cues found (not a valid .vtt/.srt file?)')
+      out(NO_CUES_FOUND)
     }
     return
   }
@@ -483,6 +485,12 @@ export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): vo
 export function cmdTranscript(file: string, opts: { speaker?: string; from?: string; to?: string; grep?: string }): void {
   assertReadAllowed(file)
   const cues = readTranscript(file)
+  if (cues.length === 0) {
+    // A file with no cue at all is no transcript, which a filter that matched nothing is not: say so in the outline's words and fail.
+    out(NO_CUES_FOUND)
+    process.exitCode = 1
+    return
+  }
   const sliceOpts = parseSliceOptions(opts)
   const sliced = sliceTranscript(cues, sliceOpts)
   if (sliced.length === 0) {
