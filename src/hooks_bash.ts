@@ -858,17 +858,21 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (tgRead !== null) {
     const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd, tgRead.filePath, runDir) + cliReadFileStamp(tgRead.filePath)
     const notes = []
+    const marks: string[] = []
     if (wasCliReadThisSession(cliKey) && !wasHintShown('cli_repeat::' + cliKey)) {
-      markHintShown('cli_repeat::' + cliKey)
+      marks.push('cli_repeat::' + cliKey)
       notes.push('You already ran this exact `token-goat ' + tgRead.sub + '` query earlier this session — check your context above before re-running it.')
     }
     if (tgRead.filePath !== null && wasFileFullyReadThisSession(tgRead.filePath) && !wasHintShown('file_read_covered::' + quotedArg(tgRead.filePath))) {
-      markHintShown('file_read_covered::' + quotedArg(tgRead.filePath))
+      marks.push('file_read_covered::' + quotedArg(tgRead.filePath))
       notes.push(sentenceStart(fileSubject('', displaySafePath(tgRead.filePath))) + ' was already fully read via the Read tool this session — that content may already cover this.')
     }
     if (notes.length > 0) {
       recordHintStat()
-      return pathHint(tgRead.filePath !== null ? [tgRead.filePath] : [], notes.join(' '))
+      const advice = pathHint(tgRead.filePath !== null ? [tgRead.filePath] : [], notes.join(' '))
+      // Notes quiet hours dropped are not spent, so the same repeat after the window still gets them.
+      if (advice.hookType !== 'pass') for (const mark of marks) markHintShown(mark)
+      return advice
     }
     return passOutput()
   }
@@ -880,11 +884,13 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
 
     const key = `test-run-budget:${event.sessionId}:${shortFingerprint(cmd)}`
     if (!wasHintShown(key)) {
-      markHintShown(key)
       recordHintStat()
-      return adviceOutput(
+      const advice = adviceOutput(
         'This test command has no targeted selector or explicit timeout. Prefer a focused test path/name or the runner’s supported timeout before starting a potentially unbounded suite; run the full suite deliberately when it is needed.',
       )
+      // A note quiet hours dropped is not spent, so the same command after the window still gets it.
+      if (advice.hookType !== 'pass') markHintShown(key)
+      return advice
     }
   }
 

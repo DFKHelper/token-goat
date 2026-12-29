@@ -8,7 +8,7 @@ import { applyHintTracking, classifyReadHint, logSuppressedDetection, meetsSavin
 import { displaySafePath, hostPathOfIndexKey, normalizePath, toDisplayPath } from './paths.js'
 import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard.js'
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
-import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
+import { IDENTICAL_READ_MIN_BODY_BYTES, isWithinQuietHours, statSize } from './util.js'
 import { decodeSource } from './encoding.js'
 import { loadConfig } from './config.js'
 import { clearFileTruncated, clearWholeReadFolded, markWholeReadFolded, confirmFileReadDelivered, toolUseIdOf, unrecordFailedRead, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
@@ -232,9 +232,10 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
           } else {
             // Advisory only -- the read is not blocked, so nothing was saved here either.
             recordStat('session_hint', 0, 0)
-            markHintShown(repeatKey)
             // A ranged read was not a full read, so there is nothing to "re-read"; it is paging that the structural commands replace.
             const instead = deliveredWhole ? 'instead of a future full re-read' : 'instead of paging through it'
+            // A note quiet hours drops is not spent, so the next read of the file after the window still gets it.
+            if (!isWithinQuietHours(config.hints.quiet_hours)) markHintShown(repeatKey)
             return quietContextOutput(
               'This file is ' + lineCount + ' lines. Use `token-goat skeleton ' + quotedArg(shown) + '` or `token-goat outline ' + quotedArg(shown) + '` for structural navigation ' + instead + '.',
             )

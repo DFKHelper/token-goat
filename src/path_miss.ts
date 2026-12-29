@@ -134,17 +134,24 @@ export function pathMissAfterFailure(event: HookEvent, failure: { toolName: stri
     const rootDir = resolveProjectRoot({ project: cwd })
     const seen = readSeen(target)
     const lines: string[] = []
+    const answered: string[] = []
     for (const missing of named.slice(0, MAX_MISSING_PATHS)) {
       const signature = signatureOf(cwd, missing)
       if (seen.includes(signature)) continue
-      seen.push(signature)
       const fenced = suggestPaths(missing, cwd, rootDir).map(fencedCandidate).filter((c): c is string => c !== null)
-      if (fenced.length === 0) continue
+      if (fenced.length === 0) {
+        seen.push(signature)
+        continue
+      }
+      answered.push(signature)
       lines.push(`[token-goat] ${echoedValue(missing)} does not exist. Existing paths that look like it:`, ...fenced)
     }
+    const advice = lines.length === 0 ? null : adviceOutput(lines.join('\n'))
+    // A hint quiet hours dropped is not spent: its path is left unmarked so the same miss after the window is answered.
+    if (advice === null || advice.hookType !== 'pass') seen.push(...answered)
     writeSeen(target, seen)
-    if (lines.length === 0) return null
-    const out = applyHintTracking(event, adviceOutput(lines.join('\n')), uncorrelatedHint('path_miss'))
+    if (advice === null) return null
+    const out = applyHintTracking(event, advice, uncorrelatedHint('path_miss'))
     return out.hookType === 'context' ? out.context : null
   } catch {
     return null

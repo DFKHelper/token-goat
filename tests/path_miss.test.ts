@@ -322,4 +322,12 @@ describe('hints.quiet_hours on the missing-path nudge', () => {
     if (mark === '') expect(out).toBe('')
     else expect(out).toContain(mark)
   })
+
+  it('a path missed inside the window is still answered when it is missed again outside it', async () => {
+    const session = { session_id: `path-miss-quiet-${process.pid}` }
+    pinClockAndWindow(new Date(2026, 0, 15, 12, 0, 0), 'inside')
+    expect(await fail(CAPTURED_BASH, session)).toBe('')
+    pinClockAndWindow(new Date(2026, 0, 15, 12, 0, 0), 'outside')
+    expect(await fail(CAPTURED_BASH, session)).toContain('"nonexistent_dir" does not exist.')
+  })
 })

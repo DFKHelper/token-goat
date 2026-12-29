@@ -198,12 +198,14 @@ function markdownSectionHint(event: HookEvent, normalized: string): HookOutput {
       const escapedPath = displaySafePath(normalized).replace(/`/g, '\\`').replace(/"/g, '\\"')
       // The index row for this file was just queued stale, so hintTarget reads the heading off the written file's first bytes. The path goes in as the correlator, so hint-stats credits a `section` on any heading of it, as it did when this printed a placeholder.
       const heading = hintTarget(normalized, 'section')
-      markHintShown(repeatKey)
       const command = sectionOrRangeCommand(displaySafePath(normalized), heading)
-      return adviceOutput(
+      const advice = adviceOutput(
         leadWithCommand(command, 'to re-read a specific section rather than the full file', sentenceStart(fileSubject(command, displaySafePath(normalized), normalized)) + ' was edited.'),
         [escapedPath],
       )
+      // A note quiet hours dropped is not spent, so the next edit after the window still gets it.
+      if (advice.hookType !== 'pass') markHintShown(repeatKey)
+      return advice
     }
   }
 
