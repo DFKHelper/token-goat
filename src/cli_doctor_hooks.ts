@@ -47,7 +47,7 @@ import { installPi, isPiRewriteDue } from './bridges/pi_install.js'
 import { installAntigravity, isAntigravityRewriteDue } from './bridges/antigravity_install.js'
 import { disableVscodeClaudeHooks, vscodeHooksInstalled, vscodeRunsTokenGoatClaudeHooks } from './bridges/vscode_install.js'
 import { VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT } from './cli_doctor_platforms.js'
-import { assertHookEntryAllowed } from './install_entry.js'
+import { assertHookEntryAllowed, commandForEntry } from './install_entry.js'
 import { installEntryPath } from './process_util.js'
 import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
@@ -138,7 +138,7 @@ function namesOnlyLaunchersOfOtherMachines(strings: readonly string[]): boolean 
 
 /** The notice for a project hook file of someone else, left as it is. */
 function foreignProjectFileNotice(file: string): string {
-  return `Left ${displaySafeText(file)} as it is: token-goat did not create it on this machine and the hooks in it name no launcher of this machine. If they are yours, run \`token-goat install --project\` to rewrite them.`
+  return `Left ${displaySafeText(file)} as it is: token-goat did not create it on this machine and the hooks in it name no launcher of this machine. If they are yours, run \`${commandForEntry('token-goat install --project')}\` to rewrite them.`
 }
 
 /** One warn row naming the harness hosts `repairHarnessHooks` would rewrite (Gemini, Qwen, Antigravity, opencode, OpenClaw, pi), by the same rewrite-due tests. Reads only; null when none is due. */
@@ -163,7 +163,7 @@ export function checkHarnessRewriteDue(): DoctorResult | null {
   return {
     name: 'Harness hooks',
     status: 'warn',
-    message: `${due.map(([label]) => label).join(', ')} ${due.length === 1 ? 'has' : 'have'} token-goat wiring that no longer matches this install (a Node binary, bundle or hook entry is gone or missing); run ${fencedCommand('token-goat doctor --repair')} to rewrite it.`,
+    message: `${due.map(([label]) => label).join(', ')} ${due.length === 1 ? 'has' : 'have'} token-goat wiring that no longer matches this install (a Node binary, bundle or hook entry is gone or missing); run ${fencedCommand(commandForEntry('token-goat doctor --repair'))} to rewrite it.`,
   }
 }
 

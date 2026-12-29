@@ -106,6 +106,14 @@ describe.runIf(NATIVE)('nativeHookBinary when the first attempt fails for a tran
     expect(stderr.join('')).toContain('npm run build:native')
   })
 
+  // HAND-DERIVED: a checkout is a package root holding `.git`; its repair is the dev form (src/install_entry.ts commandForEntry).
+  it('names the dev repair when the entry is a checkout', () => {
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true })
+    faults.selftests = ['timeout', 'timeout']
+    expect(nativeHookBinary(entry)).toBeUndefined()
+    expect(stderr.join('')).toContain('`token-goat doctor --repair --dev`')
+  })
+
   it('does not write to stderr when doctor asks without syncing', () => {
     faults.selftests = ['timeout', 'timeout']
     expect(nativeHookBinary(entry, { sync: false })).toBeUndefined()

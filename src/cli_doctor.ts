@@ -1168,6 +1168,11 @@ function collectDoctorRows(
 }
 
 /** Format and print doctor results to stdout. */
+/** The line under the missing-pregen notice: the install that writes pregen.json, in the form the running build accepts. */
+export function pregenRemediationLine(): string {
+  return `Remediation: ${commandForEntry('token-goat install')} (it writes pregen.json from the skills that carry a compact marker)`
+}
+
 export function printDoctorResults(results: DoctorResult[]): void {
   console.log('\ntoken-goat doctor\n')
 
@@ -1275,12 +1280,12 @@ export function printDoctorResults(results: DoctorResult[]): void {
     for (const cmd of restrictiveTips) {
       console.log(`    ${cmd}`)
     }
-    console.log("  Or run: token-goat doctor --repair")
+    console.log(`  Or run: ${commandForEntry('token-goat doctor --repair')}`)
   }
 
   if (hasRepairable) {
     console.log('\nAuto-repair available:')
-    console.log("  Run `token-goat doctor --repair` to automatically resolve fixable warnings.")
+    console.log(`  Run \`${commandForEntry('token-goat doctor --repair')}\` to automatically resolve fixable warnings.`)
   }
 
   console.log()
@@ -1384,7 +1389,7 @@ export async function runDoctorAndExit(opts?: string | {
         const skills = [...skillsSeen]
         if (skills.length > 0) {
           console.log(`Missing from pregen.json: ${displaySafeText(skills.join(', '))}`)
-          console.log(`Remediation: token-goat install (it writes pregen.json from the skills that carry a compact marker)\n`)
+          console.log(pregenRemediationLine() + '\n')
         }
       }
     } catch {

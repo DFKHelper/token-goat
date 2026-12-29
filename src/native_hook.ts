@@ -10,6 +10,7 @@ import { emitErr } from './emit.js'
 import { noopFor } from './hook_adapters.js'
 import { buildGuardedCommand, parseGuardedCommand, HookCommandRewriteError } from './hook_guard.js'
 import { clearHookBroken, hookBrokenPath, writeHookPointer } from './hook_pointer.js'
+import { commandForEntry } from './install_entry.js'
 import { displaySafeText } from './paths.js'
 import { installEntryPath, installNodePath, plainWindowsPath } from './process_util.js'
 import { nativeBuildAnswer, newerBuild, type BuildAnswer } from './native_build_stamp.js'
@@ -146,7 +147,7 @@ function restoreDest(aside: string, dest: string): void {
     } catch {
       // a partial copy that cannot be removed stays for doctor to report
     }
-    emitErr(`token-goat: could not put the previous native hook client back at ${dest} (${displaySafeText(e instanceof Error ? e.message : String(e))}); the copy is at ${aside}. Run \`token-goat install\` to rewrite it.`)
+    emitErr(`token-goat: could not put the previous native hook client back at ${dest} (${displaySafeText(e instanceof Error ? e.message : String(e))}); the copy is at ${aside}. Run \`${commandForEntry('token-goat install')}\` to rewrite it.`)
   }
 }
 
@@ -167,7 +168,7 @@ export function syncNativeCopy(src: string, dest: string, env: ReclaimEnv = {}):
   if (newer?.unchecked === true) {
     emitErr(
       `token-goat: the new native hook client could not be checked, so the working client at ${dest} (build ${newer.kept}) was kept. ` +
-        'Run `token-goat install` again to try the new one.',
+        `Run \`${commandForEntry('token-goat install')}\` again to try the new one.`,
     )
     return true
   }
@@ -358,7 +359,7 @@ export function nativeHookBinary(entryPath: string | undefined = installEntryPat
     const expected = packagedNativePath(entryPath)
     if (expected !== undefined) why = `the packaged binary ${expected} is missing (a dev checkout builds it with npm run build:native)`
   }
-  if (bin === undefined && sync && why !== undefined && why !== COPY_STALE) emitErr(`token-goat: wrote the Node form of the hooks, not the native hook client, because ${why}. Run \`token-goat doctor --repair\` (or install again) to retry.`)
+  if (bin === undefined && sync && why !== undefined && why !== COPY_STALE) emitErr(`token-goat: wrote the Node form of the hooks, not the native hook client, because ${why}. Run \`${commandForEntry('token-goat doctor --repair', entryPath)}\` (or install again) to retry.`)
   if (sync) writeEntryPointer(entryPath, bin)
   _decisions.set(key, bin ?? null)
   if (sync) _decisions.set(`false\0${entryPath}`, bin ?? null)

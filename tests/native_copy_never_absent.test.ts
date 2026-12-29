@@ -109,6 +109,29 @@ describe('a failed sync never leaves the copy absent', () => {
     }
     expect(fs.existsSync(dest) ? fs.readFileSync(dest, 'utf8') : 'old').toBe('old')
   })
+
+  // HAND-DERIVED: a checkout is a package root holding `.git` (src/install_entry.ts isDevCheckoutEntry), so its install is the dev form.
+  it('names the dev install when the running build is a checkout', () => {
+    const dest = path.join(root, 'native', 'abc', 'tg-hook.exe')
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, 'old')
+    fs.mkdirSync(path.join(root, 'pkg', 'dist'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'pkg', '.git'), { recursive: true })
+    const entry = path.join(root, 'pkg', 'dist', 'token-goat.mjs')
+    fs.writeFileSync(entry, 'bundle')
+    const saved = process.argv[1]
+    process.argv[1] = entry
+    state.failRename = (_from, to) => to === dest
+    state.failCopy = true
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      syncNativeCopy(source('new'), dest)
+      expect(err.mock.calls.map((c) => String(c[0])).join('')).toContain('`token-goat install --dev` to rewrite it')
+    } finally {
+      err.mockRestore()
+      process.argv[1] = saved as string
+    }
+  })
 })
 
 describe('reclaiming leftovers', () => {

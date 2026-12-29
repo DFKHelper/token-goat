@@ -8,7 +8,7 @@ import { DEV_CHECKOUT_ADVICE, updateAdvice } from '../src/cli_upgrade.js'
 import { checkHookEntryBuild } from '../src/cli_doctor_build.js'
 import { nativeWirings } from '../src/cli_doctor_native.js'
 import { checkClaudeHookEvents } from '../src/cli_doctor_platforms.js'
-import { checkCopilotCli, checkHookShim } from '../src/cli_doctor.js'
+import { checkCopilotCli, checkHookShim, pregenRemediationLine, printDoctorResults } from '../src/cli_doctor.js'
 import { cmdCacheAudit } from '../src/cache_session_commands.js'
 import { checkHookBroken } from '../src/cli_doctor_native.js'
 import { hookBrokenPath } from '../src/hook_pointer.js'
@@ -152,5 +152,36 @@ describe('a command printed for a checkout is one the refusal check accepts ther
     expect(fallback()).toContain('`token-goat install`')
     expect(fallback()).not.toContain('--dev')
     expect(audit()).toMatch(/run: token-goat install$/)
+  })
+})
+
+// HAND-DERIVED: the doctor footer and the pregen line print a repair or install a user pastes; from a checkout each must end in the dev form the refusal check accepts.
+describe('the doctor footer and the pregen line follow the build that prints them', () => {
+  function footer(): string {
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      printDoctorResults([
+        { name: 'Security mcp roots', status: 'ok', message: 'reads are confined (restrictive mode; restore permissive default with: token-goat config set mcp.confine_reads_to_project_root false)' },
+        { name: 'Hooks', status: 'warn', message: 'hooks stale; run token-goat doctor --repair' },
+      ])
+      return spy.mock.calls.map((c) => c.map(String).join(' ')).join('\n')
+    } finally {
+      spy.mockRestore()
+    }
+  }
+
+  it('both footer lines and the pregen line carry the dev flag from a checkout and stay plain from an installed package', () => {
+    process.argv[1] = bundleIn('checkout', { checkout: true })
+    const fromCheckout = footer()
+    expect(fromCheckout).toContain('Or run: token-goat doctor --repair --dev')
+    expect(fromCheckout).toContain('Run `token-goat doctor --repair --dev` to automatically resolve')
+    expect(pregenRemediationLine()).toContain('Remediation: token-goat install --dev (')
+    expect(refusal('token-goat doctor --repair --dev', process.argv[1])).toBeNull()
+    process.argv[1] = bundleIn('installed', { checkout: false })
+    const fromInstalled = footer()
+    expect(fromInstalled).toContain('Or run: token-goat doctor --repair')
+    expect(fromInstalled).toContain('Run `token-goat doctor --repair` to automatically resolve')
+    expect(fromInstalled).not.toContain('--dev')
+    expect(pregenRemediationLine()).toContain('Remediation: token-goat install (')
   })
 })
