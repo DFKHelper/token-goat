@@ -1383,12 +1383,17 @@ export function runGrep(opts: GrepOptions): number {
   const hits: GrepHit[] = []
   let totalHits = 0
   let deniedSkipped = 0
+  let unreadableSkipped = 0
 
   function searchFile(filePath: string): void {
     try {
       // Pin-aware: consults `activePins` when this exact path was validated and pinned by the MCP confinement gate (see readFileText), so an explicitly-requested `path` argument gets the same swap-between-validate-and-read protection every other surgical-read command gets. Files discovered by searchDir's own recursion below were never individually pinned by the gate -- their protection is the realpath boundary check in searchDir, not this identity check, which only fires for paths the gate itself validated.
       const text = readFileText(filePath)
-      if (text === null) return
+      if (text === null) {
+        // A file nobody could read is counted, never taken for one without a match.
+        unreadableSkipped++
+        return
+      }
       // A lone CR ends a line for the index and the readers, so it is made a line feed before the scan and before the redacted view is cut, keeping both line numberings the index's.
       const scanText = /\r(?!\n)/.test(text) ? text.replace(/\r(?!\n)/g, '\n') : text
       const scanned = scanGrepText(scanText, matcher, maxLines - hits.length, contextLines, beforeContextLines, afterContextLines)
@@ -1484,6 +1489,7 @@ export function runGrep(opts: GrepOptions): number {
 
   // A path that is missing or not a regular file is reported and the others are still searched, so one bad name does not discard the matches of the rest; the exit code is 1 at the end.
   let badPaths = 0
+  let namedUnreadable = 0
   for (const searchPath of searchPaths) {
     if (!pathExists(searchPath)) {
       emitErr(formatCommandError(`Path not found: ${echoedValue(searchPath)}`))
@@ -1515,7 +1521,15 @@ export function runGrep(opts: GrepOptions): number {
       visitedRealDirs = new Set<string>()
       searchDir(searchPath, boundaryReal)
     } else if (stat.isFile()) {
+      const unreadableBefore = unreadableSkipped
       searchFile(searchPath)
+      if (unreadableSkipped > unreadableBefore) {
+        // The named file is reported the way the sibling commands report one, and not counted among the files a folder search skipped.
+        unreadableSkipped = unreadableBefore
+        namedUnreadable++
+        emitErr(formatCommandError(couldNotReadError(searchPath)))
+        badPaths++
+      }
     } else {
       emitErr(formatCommandError(`Not a regular file: ${echoedValue(searchPath)}`))
       badPaths++
@@ -1525,6 +1539,12 @@ export function runGrep(opts: GrepOptions): number {
   if (deniedSkipped > 0) {
     emitErr(`[tg] ${countNoun(deniedSkipped, 'file')} skipped: denied by the host's Read rules`)
   }
+  if (unreadableSkipped > 0) {
+    emitErr(`[tg] ${countNoun(unreadableSkipped, 'file')} skipped: could not be read`)
+  }
+
+  // The named file's own error is already out: a second line saying nothing matched would read as a clean search of it.
+  if (totalHits === 0 && namedUnreadable > 0 && searchPaths.length === 1) return 1
 
   if (totalHits === 0) {
     const singleTargetFile = searchPaths.length === 1 && fileExists(searchPaths[0] as string) ? (searchPaths[0] as string) : undefined
@@ -1577,7 +1597,7 @@ export function runGrep(opts: GrepOptions): number {
 
   if (opts.json === true) {
     // Same {items, truncated, totalCount} envelope guardJsonRows uses for symbol/refs/skeleton/ outline's --json mode -- a bare truncated array here would silently hand a JSON consumer fewer hits than actually matched with no way to tell "capped by --max-lines" apart from "there just weren't more".
-    const payload: JsonRowCapResult<GrepHit> = { items: renderedHits, truncated: totalHits > maxLines, totalCount: totalHits }
+    const payload: JsonRowCapResult<GrepHit> & { unreadableSkipped?: number } = { items: renderedHits, truncated: totalHits > maxLines, totalCount: totalHits, ...(unreadableSkipped > 0 ? { unreadableSkipped } : {}) }
     emit(redactReadJson(payload))
     return badPaths > 0 ? 1 : 0
   }
