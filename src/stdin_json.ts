@@ -62,6 +62,8 @@ export function readStdinJson(
             return
           }
           finish(() => {
+            // Release the pipe too: a harness that holds it open keeps a referenced stdin alive after the answer is written, so the process never exits.
+            process.stdin.destroy()
             const done = completeDocument(chunks)
             if (done !== undefined) resolve(done.value)
             else reject(new Error('readStdinJson: timed out waiting for stdin'))

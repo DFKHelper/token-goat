@@ -652,7 +652,7 @@ function lockAbandoned(lockPath: string, staleMs: number): boolean {
   return age > staleMs && (age > Math.max(staleMs, LOCK_LIVE_HOLDER_MAX_MS) || !lockHolderAlive(readFileSync(lockPath, 'utf8')))
 }
 
-/** Removes an abandoned lock at `lockPath`, one waiter at a time. Two waiters that both judged the same lock abandoned would otherwise each unlink it, and the second unlink could land on the lock the first had just created, letting two holders in. So the steal runs only under a `.steal` guard file, and the lock is judged again under it before the unlink. Returns false when another waiter holds the guard; a guard older than `staleMs` was left by a waiter that crashed mid-steal and is removed for the next attempt. */
+/** Removes an abandoned lock at `lockPath`, one waiter at a time. Two waiters that both judged the same lock abandoned would otherwise each unlink it, and the second unlink could land on the lock the first had just created, letting two holders in. So the steal runs only under a `.steal` guard file, and the lock is judged again under it before the unlink. Returns true only when the lock is gone afterwards (removed here, or already gone), so a caller that retries at once has something new to find; it returns false when another waiter holds the guard, when the lock was judged live under the guard, or when the unlink was refused (EPERM or EBUSY while another process holds the file open on Windows). A guard older than `staleMs` was left by a waiter that crashed mid-steal and is removed for the next attempt. */
 function stealAbandoned(lockPath: string, staleMs: number): boolean {
   const guardPath = `${lockPath}.steal`
   try {
@@ -665,10 +665,15 @@ function stealAbandoned(lockPath: string, staleMs: number): boolean {
     }
     return false
   }
+  let gone = false
   try {
-    if (lockAbandoned(lockPath, staleMs)) unlinkSync(lockPath)
-  } catch {
-    // already released or replaced; the retried create sorts it out
+    if (lockAbandoned(lockPath, staleMs)) {
+      unlinkSync(lockPath)
+      gone = true
+    }
+  } catch (err) {
+    // Already released (ENOENT) is a free lock; any other refusal removed nothing, and the caller must pause and watch its deadline.
+    gone = errnoCode(err) === 'ENOENT'
   } finally {
     try {
       unlinkSync(guardPath)
@@ -676,7 +681,7 @@ function stealAbandoned(lockPath: string, staleMs: number): boolean {
       // a guard left behind ages out and is removed by the next waiter
     }
   }
-  return true
+  return gone
 }
 
 /** Runs `fn` while holding an exclusive lock at `lockPath`, so the same critical section never runs concurrently across separate OS processes. The mutex primitive is an atomic exclusive-create write (`wx`), which behaves identically on Windows and POSIX, unlike advisory `flock`. If another process already holds the lock, this waits (backoff style mirrors atomicWriteCore's rename retry) for up to `waitMs` before giving up. A lock file whose mtime is older than `staleMs` is treated as abandoned by a holder that crashed without releasing it and is stolen, so one crashed process can never permanently wedge every future caller of this critical section. A lock whose holder is still running (see lockHolderAlive above) is not stolen at staleMs, so a live holder -- even one whose fn() blocks the thread for longer than staleMs -- is never mistaken for a crashed one. Returns `undefined` -- without ever calling `fn` -- if the lock could not be acquired in time. `onContended`, when given, is called just before that return when the cause is another holder outlasting the wait, and not when the lock could not be created at all, so a caller that must never write unlocked can tell "held by someone" from "cannot lock here". Callers whose own persistence must never block forever should treat that as "proceed without the lock" (e.g. fall back to an unprotected write), not as a hard failure. */
@@ -720,7 +725,7 @@ export function withFileLock<T>(
       if (errnoCode(err) === 'ENOENT') continue
       stale = false
     }
-    if (stale && stealAbandoned(lockPath, staleMs)) continue // no sleep: the steal made forward progress
+    if (stale && stealAbandoned(lockPath, staleMs)) continue // no sleep: the lock is gone, so the next create is new information
     if (Date.now() >= deadline) {
       opts.onContended?.()
       return undefined
