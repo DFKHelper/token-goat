@@ -193,11 +193,19 @@ export function setAsideNotice(rows: number, subject: string, detail: SetAsideDe
 }
 
 /** The --json field for set-aside rows: absent when none were set aside, so an unchanged answer keeps its shape. */
-export function setAsideJson(setAside: TypedSetAside): { setAside?: { rows: number; typed: number; sameFile: number; language: number } } {
-  if (setAside.rows <= 0) return {}
+export function setAsideJson(setAside: TypedSetAside): { setAside?: { rows: number; typed: number; sameFile: number; language: number }; nameOnly?: { files: number } } {
+  const nameOnly = setAside.nameOnly !== undefined && setAside.nameOnly > 0 ? { nameOnly: { files: setAside.nameOnly } } : {}
+  if (setAside.rows <= 0) return nameOnly
   const sameFile = setAside.sameFile ?? 0
   const language = setAside.language ?? 0
-  return { setAside: { rows: setAside.rows, typed: setAside.rows - sameFile - language, sameFile, language } }
+  return { setAside: { rows: setAside.rows, typed: setAside.rows - sameFile - language, sameFile, language }, ...nameOnly }
+}
+
+/** The stderr line for a name matched in more files than the type check handles: empty when the check ran, else says the rows are name matches only and which narrower command to run. */
+export function nameOnlyNotice(detail: TypedSetAside | undefined, subject: string): string {
+  const files = detail?.nameOnly ?? 0
+  if (files <= 0) return ''
+  return `The callers of ${subject} are name matches only: the name occurs in ${files} files, more than the type check covers, so a call of another symbol of that name may be listed. Narrow it with the same command and --exclude-tests or --grep <text>.`
 }
 
 export function buildFileSymCache(): (fp: string) => SymbolEntry[] {

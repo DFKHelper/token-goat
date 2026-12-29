@@ -14,7 +14,7 @@ import {
   renderContextWindow,
 } from './util_context.js'
 import { resolveCallers, type CallerEntry } from './graph_commands.js'
-import { setAsideJson, setAsideNotice } from './graph_traversal.js'
+import { nameOnlyNotice, setAsideJson, setAsideNotice } from './graph_traversal.js'
 import type { TypedSetAside } from './ts_refs.js'
 import { resolveProjectRoot } from './project.js'
 import { globalDbPath } from './constants.js'
@@ -126,6 +126,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, match.kind === 'method' ? match : undefined, briefReport)
   }
   if (briefReport.setAsideRows > 0) emitErr(setAsideNotice(briefReport.setAsideRows, echoedValue(match.name), briefReport.setAsideDetail))
+  if (nameOnlyNotice(briefReport.setAsideDetail, echoedValue(match.name)) !== '') emitErr(nameOnlyNotice(briefReport.setAsideDetail, echoedValue(match.name)))
   const testFiltered = excludeTests ? allCallers.filter((c) => !isTestFile(toDisplayPath(rootDir, c.file))) : allCallers
   const hiddenByExcludeTests = excludeTests ? allCallers.length - testFiltered.length : 0
   // --grep narrows by the caller's enclosing symbol NAME, same field/convention as runCallers'/call-chain's own --grep -- runs after the exclude-tests drop so both filters compose (grep sees the already test-filtered set, matching runCallers' ordering).

@@ -57,6 +57,7 @@ import {
   queryCallGraphCallers,
   refBlindKindVerdict,
   setAsideNotice,
+  nameOnlyNotice,
   setAsideJson,
 } from './graph_traversal.js'
 import { compareImpactHops } from './impact_order.js'
@@ -142,6 +143,7 @@ export function runCallers(opts: CallersOptions): number {
   const sqlTruncated = windowFull && (!fullScan || allowedCallers.length > requestedLimit)
   const resolved = windowFull ? (fullScan ? allowedCallers : probed).slice(0, requestedLimit) : probed
   if (report.setAsideRows > 0) emitErr(setAsideNotice(report.setAsideRows, echoedValue(opts.symbol), report.setAsideDetail))
+  if (nameOnlyNotice(report.setAsideDetail, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(report.setAsideDetail, echoedValue(opts.symbol)))
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
   let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
@@ -329,6 +331,7 @@ export function runCallChain(opts: CallChainOptions): number {
 
   const chains = bfsCallChains(name, callersOf, maxDepth)
   if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
+  if (nameOnlyNotice(setAside, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(setAside, echoedValue(opts.symbol)))
   const noCallers = chains.length === 1 && chains[0]?.length === 1 && chains[0][0] === name
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const filteredChains = matchesGrep !== undefined && !noCallers ? chains.filter((chain) => chain.some((n) => matchesGrep(n))) : chains
@@ -472,6 +475,7 @@ export function runImpact(opts: ImpactOptions): number {
     }
   }
   if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
+  if (nameOnlyNotice(setAside, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(setAside, echoedValue(opts.symbol)))
 
   function expandNode(depth: number, scoped: RefEntry[]): void {
     for (const ref of scoped) {

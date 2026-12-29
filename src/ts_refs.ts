@@ -37,7 +37,10 @@ export function resolveTypedRefs(input: ResolveTypedRefsInput, setAside?: TypedS
 
   const candidateFiles = new Set<string>()
   for (const c of input.candidates) candidateFiles.add(c.filePath)
-  if (candidateFiles.size > MAX_CANDIDATE_FILES) return null
+  if (candidateFiles.size > MAX_CANDIDATE_FILES) {
+    if (setAside !== undefined) setAside.nameOnly = Math.max(setAside.nameOnly ?? 0, candidateFiles.size)
+    return null
+  }
 
   const rootNames = Array.from(new Set([input.defFile, ...candidateFiles]))
 
@@ -63,6 +66,8 @@ export interface TypedSetAside {
   rows: number
   sameFile?: number
   language?: number
+  /** The most files a name was matched in when the type check was skipped for being over the file limit; the rows for it are name matches only. */
+  nameOnly?: number
 }
 
 /** A run-scoped typed-refs resolver for a caller that asks in several rounds, such as `impact` expanding one hop at a time. */
