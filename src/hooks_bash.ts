@@ -160,10 +160,16 @@ function codexLeavesAlone(body: string): boolean {
   return process.platform === 'win32' && CMD_BUILTIN_RE.test(body)
 }
 
+/** Qwen Code's foreground shell limit when a call sends no `timeout`, in milliseconds (DEFAULT_FOREGROUND_TIMEOUT_MS in packages/core/src/tools/shell.ts), and how many seconds under its limit the wrapper ends. */
+const QWEN_DEFAULT_TIMEOUT_MS = 120000
+const QWEN_TIMEOUT_MARGIN_SECONDS = 5
+
 /** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound, and so does a Claude Code call that names none while the user set no value of their own. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
   if (event.raw['_tg_harness'] === 'codex') return COMPRESS_TIMEOUT_MAX
   const ms = event.toolInput['timeout']
+  // Qwen Code ends a foreground command at its `timeout` (milliseconds, 120000 when the call has none), which would take the wrapper and everything it captured with it, so the wrapper's limit sits under that.
+  if (event.raw['_tg_harness'] === 'qwen') return Math.max(1, Math.min(COMPRESS_TIMEOUT_MAX, Math.floor((typeof ms === 'number' && ms > 0 ? ms : QWEN_DEFAULT_TIMEOUT_MS) / 1000) - QWEN_TIMEOUT_MARGIN_SECONDS))
   if (typeof ms !== 'number' && event.raw['_tg_harness'] === 'claude' && !isBashCompressTimeoutExplicit()) return COMPRESS_TIMEOUT_MAX
   return typeof ms === 'number' ?Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }

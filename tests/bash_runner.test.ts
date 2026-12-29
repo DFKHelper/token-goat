@@ -464,3 +464,18 @@ describe('bash_runner.run — unstored full copy names no recall id', () => {
     expect(out).toContain('row 0150 ')
   })
 })
+
+// A command that prints past the 32 MiB capture limit is ended by token-goat, and the output now opens with a line saying so, as the timeout and signal branches do. HAND-DERIVED: MAX_CAPTURE_BYTES in src/constants.ts is 32 MiB; the producer below writes without end, so only the runner's own kill can stop it.
+describe('bash_runner.run — a command ended at the capture limit says so before its output', () => {
+  it('opens with a notice that token-goat stopped the command and it did not finish', async () => {
+    const s = script('endless.js', "const chunk = 'overflow-line-'.padEnd(1023, 'x') + '\\n'\nconst pump = () => { while (process.stdout.write(chunk)) { /* fill the pipe */ } process.stdout.once('drain', pump) }\npump()\nsetTimeout(() => process.exit(0), 120000).unref()\n")
+    let out = ''
+    const code = await run(nodeCmd(s), { filterName: 'generic', writeStdout: (x) => (out += x) })
+    expect(code).toBe(143)
+    const notice = out.indexOf('did not finish')
+    expect(notice, 'the notice is printed').toBeGreaterThanOrEqual(0)
+    expect(out.slice(0, notice)).not.toContain('overflow-line-')
+    expect(out).toContain('overflow-line-')
+    expect(out).toContain('32 MiB')
+  }, 60000)
+})

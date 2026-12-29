@@ -64,6 +64,37 @@ describe('the post hook knows a Qwen or Gemini background call has not finished'
   })
 })
 
+// Qwen Code ends a foreground shell command at `timeout` milliseconds, 120000 when the call has none (DEFAULT_FOREGROUND_TIMEOUT_MS and the `params.timeout ?? ...` fallback in packages/core/src/tools/shell.ts, qwen-code 0.34.0 on main, read 2026-12-28), so the wrapper must end first to print what it captured.
+describe('the wrapper limit under Qwen Code stays below the host limit', () => {
+  function limitOf(harness: string, toolInput: Record<string, unknown>): number {
+    const answer = preBashHandler(pre(harness, { command: 'rg "TODO" src/foo.ts', ...toolInput }))
+    if (answer.hookType !== 'rewriteInput') throw new Error(`not wrapped: ${answer.hookType}`)
+    const m = / --timeout (\d+) /.exec(String(answer.updatedInput['command']))
+    if (m === null) throw new Error('no --timeout in the wrapped command')
+    return Number(m[1])
+  }
+
+  it('a Qwen call with no timeout gets a limit under 120 s', () => {
+    expect(limitOf('qwen', {})).toBeLessThan(120)
+    expect(limitOf('qwen', {})).toBeGreaterThan(100)
+  })
+
+  it('a Qwen call with its own timeout gets a limit under that timeout', () => {
+    expect(limitOf('qwen', { timeout: 900000 })).toBeLessThan(900)
+    expect(limitOf('qwen', { timeout: 900000 })).toBeGreaterThan(880)
+    expect(limitOf('qwen', { timeout: 3000 })).toBeLessThan(3)
+  })
+
+  it.each(['claude', 'gemini', 'copilot_cli'])('%s keeps the limit it had', (harness) => {
+    expect(limitOf(harness, { timeout: 900000 })).toBe(900)
+  })
+
+  // HAND-DERIVED from compressTimeoutSeconds: the 600 s config default, and the 7200 s bound for a host that sends no timeout of its own.
+  it.each([['claude', 7200], ['gemini', 600], ['copilot_cli', 600]])('%s with no timeout keeps %i s', (harness, seconds) => {
+    expect(limitOf(harness, {})).toBe(seconds)
+  })
+})
+
 describe('serializeOutput for a rewritten Bash command', () => {
   const rewrite: HookOutput = { hookType: 'rewriteInput', updatedInput: { command: "token-goat compress -c 'npm test'", timeout: 5000 }, approve: false }
 

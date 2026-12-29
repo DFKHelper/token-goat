@@ -475,7 +475,8 @@ async function wrapAndCompress(
   let stdoutText = stdoutSink.text()
   let stderrText = stderrSink.text()
   if (overflowed) {
-    stdoutText += `\n[token-goat: capture capped at ${MAX_CAPTURE_BYTES / (1024 * 1024)} MiB]`
+    const mib = MAX_CAPTURE_BYTES / (1024 * 1024)
+    stdoutText = `[token-goat: the command printed over ${mib} MiB and was stopped; it did not finish, and the output below is only what came before]\n${stdoutText}\n[token-goat: capture capped at ${mib} MiB]`
   }
 
   if (spawnError !== null && child.pid === undefined && isRefusedStart(spawnError)) return runWithoutCapture(command, timeout, opts)
