@@ -267,25 +267,38 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         targets = [repoRoot]
       }
       // Several requested directories can sit in one repository (a subdirectory and its top-level); one sweep covers them all.
-      const rootKey = foldPath(path.resolve(targets[0] as string))
-      if (seenRoots.has(rootKey)) continue
-      seenRoots.add(rootKey)
+      let perPackage = false
       if (!walk && !isIndexedRoot(repoRoot, dbPath) && !isIndexedSubmodule(repoRoot, dbPath)) {
-        // `index` run inside a package records the package, and the request may name the top level or the package: every indexed root at or below the top level is swept, the one holding the request first, up to a bound.
+        // `index` run inside a package records the package: a request that names a package (or a folder in it) sweeps that package alone, and one for the top level sweeps the indexed folders below it, the ones swept longest ago first, up to a bound. The folders it leaves go back as requests of their own.
         const own = nearestIndexedRoot(projectDir, dbPath)
-        const below = indexedRootsUnder(repoRoot, dbPath).sort((a, b) => Number(own !== undefined && foldPath(b) === foldPath(own)) - Number(own !== undefined && foldPath(a) === foldPath(own)))
+        const all = indexedRootsUnder(repoRoot, dbPath)
+        // An indexed root above this repository (the project a submodule sits in) holds no package of it, so only a root among those below counts as the request's own.
+        const named = own === undefined ? undefined : all.find((r) => foldPath(r) === foldPath(own))
+        const below = named !== undefined ? [named] : all.sort((a, b) => (lastSweptMs.get(sweepKey(dir, a)) ?? -Infinity) - (lastSweptMs.get(sweepKey(dir, b)) ?? -Infinity))
         if (below.length === 0) {
           logOutcome(dir, projectDir, `dropped, ${repoRoot} was not indexed on purpose`)
           continue
         }
+        perPackage = true
         targets = below.slice(0, MAX_SWEEPS_PER_REQUEST)
-        if (below.length > targets.length) logOutcome(dir, projectDir, `${below.length} indexed folders under ${repoRoot}, ${targets.length} swept, left for a later request: ${below.slice(targets.length).join(', ')}`)
+        if (below.length > targets.length) {
+          const left = below.slice(targets.length)
+          logOutcome(dir, projectDir, `${below.length} indexed folders under ${repoRoot}, ${targets.length} swept, left for a later request: ${left.join(', ')}`)
+          requeue.push(...left)
+        }
       }
-      rootOfRequest.set(requestKey(dir, projectDir), targets[0] as string)
+      // Keyed by the folder swept: two packages of one repository are two sweeps, and one folder asked for twice is swept once.
+      targets = targets.filter((t) => !seenRoots.has(foldPath(path.resolve(t))))
+      if (targets.length === 0) continue
+      for (const t of targets) seenRoots.add(foldPath(path.resolve(t)))
+      if (targets.length === 1) rootOfRequest.set(requestKey(dir, projectDir), targets[0] as string)
+      else rootOfRequest.delete(requestKey(dir, projectDir))
       for (const root of targets) {
         if (sweptWithinWindow(dir, root)) {
-          deferSweep(dir, root, projectDir)
-          requeue.push(projectDir)
+          // A package comes back as its own request, so one still in its window never holds back the rest of the top level's.
+          const again = perPackage ? root : projectDir
+          deferSweep(dir, root, again)
+          requeue.push(again)
           continue
         }
         // Read before the listing, so a switch during it leaves a stamp the next start does not trust.
