@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `trace` on an uncaught Node error now names the error (`TypeError: boom`) and no longer the `file:///`, drive-path or `node:internal` location line Node prints above it, takes the error line below a log line such as `INFO: starting`, and keeps a Java stack that sits just above a Node stack; a line that is not an error name or a location is still taken as the header when no error line follows it.
+- `trace` on a Java stack now drops library frames and keeps the frames of files in the index, matched by the package and file of each frame (an inner class counts as its outer file); when no frame matches an indexed file, all frames are still kept.
 - A very large Zig, R, Lightning Web Component, Aura, Vue, Svelte or Astro file no longer returns more than 10,000 symbol or reference rows from one file; Swift, Scala and the template dialects already stopped there.
 - A long function in a Vue, Svelte or Astro script, an Apex method, or a SQL function or procedure now folds on a first read, as a function in other languages already did; an Apex constructor, a class and a type stay unfolded.
 - A Solidity contract now lists its state variables (a mapping, a constant, an immutable, one with an initial value, one wrapped over two lines), and no local variable of a function, struct member, event parameter or modifier-line of a wrapped function header; a state variable of a user-defined type that is wrapped so its first line has no `;` or `=` is still not listed.

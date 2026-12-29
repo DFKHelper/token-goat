@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'node:url'
 import { ALL_SYMBOLS_IN_FILE_LIMIT, enclosingSymbol } from './graph_commands.js'
+import { indexedFileList } from './indexed_file_names.js'
 import { querySymbols } from './index_reader.js'
 import { displaySafeText, normalizeDarwinSystemAlias, resolveIndexPath, displaySafeJson } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
@@ -104,9 +105,15 @@ const FRAME_SHAPE_RE = /^\s+at\s/
 const NODE_ERROR_NAME_RE = /^[A-Za-z_$][\w$.]*(?: \[[\w-]+\])?:/
 const NODE_MESSAGE_LOOKAHEAD = 20
 
+// The location line Node prints above an uncaught error (`file:///C:/app/a.mjs:1`, `C:\app\a.js:1`, `node:internal/x:1210`) names a place, not the exception.
+const NODE_LOCATION_LINE_RE = /^(?:file:|node:|[A-Za-z]:[\\/]|\/).*:\d+$/
+
+// A line naming an error or exception type, which may replace a header that names neither while no frame is held.
+const NODE_THROWABLE_NAME_RE = /^(?=[A-Za-z_$])[\w$.]*(?:Error|Exception)(?: \[[\w-]+\])?:/
+
 function parseNodeBlock(lines: string[], start: number): TraceParseResult | null {
-  const header = (lines[start] ?? '').trim()
-  if (header === '' || FRAME_SHAPE_RE.test(lines[start] ?? '')) return null
+  let header = (lines[start] ?? '').trim()
+  if (header === '' || FRAME_SHAPE_RE.test(lines[start] ?? '') || NODE_LOCATION_LINE_RE.test(header)) return null
   const frames: TraceFrame[] = []
   let i = start + 1
   const messageLimit = NODE_ERROR_NAME_RE.test(header) ? start + 1 + NODE_MESSAGE_LOOKAHEAD : start + 1
@@ -116,6 +123,7 @@ function parseNodeBlock(lines: string[], start: number): TraceParseResult | null
     if (f !== null) frames.push(f)
     else if (!FRAME_SHAPE_RE.test(line)) {
       if (frames.length > 0 || i >= messageLimit) break
+      if (!NODE_THROWABLE_NAME_RE.test(header) && NODE_THROWABLE_NAME_RE.test(line.trim())) header = line.trim()
     }
     i++
   }
@@ -244,9 +252,9 @@ function parseTracebacks(text: string): TraceBlock[] {
     const result =
       parsePythonBlock(lines, i) ??
       parseRustBlock(lines, i) ??
-      parseNodeBlock(lines, i) ??
       parseJvmBlock(lines, i) ??
-      parseDotnetBlock(lines, i)
+      parseDotnetBlock(lines, i) ??
+      parseNodeBlock(lines, i)
     if (result === null) { i++; continue }
     if (result.block !== null) blocks.push(result.block)
     i = result.nextIndex
@@ -294,6 +302,31 @@ function isProjectFrame(rawFramePath: string, cwd: string): boolean {
   if (framePath.includes('.cargo/registry') || framePath.includes('.cargo\\registry')) return false
   if (!path.isAbsolute(framePath) && !framePath.startsWith('..')) return true
   return false
+}
+
+const JVM_SOURCE_FILE_RE = /^[^/\\:]+\.(?:java|kt|scala|groovy)$/i
+
+// A JVM frame holds only a file name, so its project path is built from the class: `com.acme.Order$Inner.run` in `Order.java` is `com/acme/Order.java`, an inner class belonging to its outer file.
+function jvmFramePath(frame: TraceFrame): string | null {
+  if (!JVM_SOURCE_FILE_RE.test(frame.file)) return null
+  const method = frame.func.lastIndexOf('.')
+  if (method <= 0) return null
+  const cls = frame.func.slice(frame.func.lastIndexOf('/') + 1, method)
+  const dollar = cls.indexOf('$')
+  const outer = dollar >= 0 ? cls.slice(0, dollar) : cls
+  const pkg = outer.lastIndexOf('.') >= 0 ? outer.slice(0, outer.lastIndexOf('.')).replace(/\./g, '/') + '/' : ''
+  return foldPath(pkg + frame.file)
+}
+
+// The frames of one trace that belong to the project. A JVM frame counts when an indexed file ends with its built path; when no JVM frame of the trace matches, all are kept, as the index may not hold the project.
+function projectFramesOf(frames: TraceFrame[], cwd: string, indexedPaths: () => string[]): TraceFrame[] {
+  const candidates = frames.filter((f) => isProjectFrame(f.file, cwd))
+  const jvmPaths = candidates.map((f) => jvmFramePath(f))
+  if (jvmPaths.every((p) => p === null)) return candidates
+  const indexed = indexedPaths()
+  const matches = jvmPaths.map((p) => p !== null && indexed.some((i) => i === p || i.endsWith('/' + p)))
+  if (!matches.some(Boolean)) return candidates
+  return candidates.filter((_f, idx) => jvmPaths[idx] === null || matches[idx] === true)
 }
 
 function resolveFrameSymbol(frame: TraceFrame, projectRoot: string): { key: string; name: string; kind: string; filePath: string; lineStart: number; lineEnd: number; body: string } | null {
@@ -360,9 +393,15 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
   const cwd = process.cwd()
   const keepN = opts.keep !== undefined ? requireNonNegativeStrictInt('--keep', opts.keep) : 0
 
-  const filtered = blocks.map((b) => {
-    let frames = b.frames
-      .filter((f) => isProjectFrame(f.file, cwd))
+  let indexedCache: string[] | null = null
+  const indexedPaths = (): string[] => {
+    indexedCache ??= indexedFileList(cwd).map((f) => foldPath(f.filePath).replace(/\\/g, '/'))
+    return indexedCache
+  }
+  const projectFrames = blocks.map((b) => projectFramesOf(b.frames, cwd, indexedPaths))
+
+  const filtered = blocks.map((b, blockIndex) => {
+    let frames = (projectFrames[blockIndex] ?? [])
       .map((f) => ({ ...f, file: frameLocalPath(f.file) ?? f.file }))
     if (keepN > 0 && frames.length > keepN) {
       frames = b.innermostFirst === true ? frames.slice(0, keepN) : frames.slice(frames.length - keepN)
@@ -409,7 +448,7 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
 
   for (const [blockIndex, block] of filtered.entries()) {
     process.stdout.write('Traceback (most recent call last):\n')
-    const projectFrameCount = blocks[blockIndex]?.frames.filter((f) => isProjectFrame(f.file, cwd)).length ?? 0
+    const projectFrameCount = projectFrames[blockIndex]?.length ?? 0
     const droppedByKeep = projectFrameCount - block.frames.length
     if (droppedByKeep > 0) {
       process.stdout.write(`  ...(${countNoun(droppedByKeep, 'more frame')} elided; use a higher --keep to see more)\n`)
