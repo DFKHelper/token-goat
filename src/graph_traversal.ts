@@ -128,6 +128,14 @@ export function isSyntaxInvokedName(name: string): boolean {
   return SYNTAX_INVOKED_NAME.test(name)
 }
 
+// Go's test runner calls `Test*`, `Benchmark*`, `Fuzz*` and `Example*` functions of a `_test.go` file by name, and `TestMain` too; the rule is that the character after the prefix is not a lower-case letter, so `TestFoo`, `Test_foo` and `Test1` run and `Testify` does not.
+const GO_TEST_RUNNER_NAME = /^(?:Test|Benchmark|Fuzz|Example)(?![\p{Ll}])/u
+
+/** True for a function the Go test runner starts by name, which no call site ever names. */
+export function isGoTestRunnerEntry(name: string, kind: string, filePath: string): boolean {
+  return kind === 'function' && filePath.endsWith('_test.go') && GO_TEST_RUNNER_NAME.test(name)
+}
+
 /** Return true when a symbol with the given name and reference count is dead. */
 export function isDeadSymbol(name: string, refCount: number): boolean {
   if (ENTRY_NAMES.has(name) || isSyntaxInvokedName(name)) return false

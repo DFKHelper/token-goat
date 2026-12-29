@@ -30,6 +30,7 @@ import {
   enclosingNamedScope,
   looksLikeTypeClass,
   isDeadSymbol,
+  isGoTestRunnerEntry,
   buildFileSymCache,
   filterRefsForSymbol,
   typedRefsForDefs,
@@ -46,6 +47,7 @@ import { formatCommandError } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { couldNotReadError } from './could_not_read.js'
 import { readDenial } from './read_deny.js'
+import { isIgnoredIndexPath } from './baseline.js'
 
 // ---- dead -------------------------------------------------------------------
 
@@ -111,7 +113,10 @@ export function runDead(opts: DeadOptions): number {
   }
   const scannedFiles = [...new Set(scanned.map((s) => s.filePath))]
   const deniedFiles = new Set(scannedFiles.filter((f) => readDenial(f) !== null))
-  const syms = scanned.filter((s) => !deniedFiles.has(s.filePath))
+  const allowedRows = scanned.filter((s) => !deniedFiles.has(s.filePath))
+  // A row the index holds out of band (a hook indexed a file under node_modules or dist) is not the project's own function, so it is counted, never listed.
+  const syms = allowedRows.filter((s) => !isIgnoredIndexPath(s.filePath, rootDir))
+  const ignoredRows = allowedRows.length - syms.length
   const getSyms = buildFileSymCache()
   // A function reached only through a default import under another name is used: the marker rows are read once for the whole scan.
   const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
@@ -129,6 +134,7 @@ export function runDead(opts: DeadOptions): number {
       continue
     }
     if (opts.includePrivate !== true && sym.name.startsWith('_')) continue
+    if (isGoTestRunnerEntry(sym.name, sym.kind, sym.filePath)) continue
     const viaDefaultImport = defaultImports.refsFor(sym.name, sym.filePath)
     let fetched = mergeDefaultImportRefs(queryRefs({ name: sym.name, limit: DEFAULT_REF_QUERY_LIMIT, rootDir }), viaDefaultImport)
     let refs = fetched.filter((r) => isAllowed(r.filePath))
@@ -179,6 +185,7 @@ export function runDead(opts: DeadOptions): number {
   // Every answer here is made of rows, so a file the index does not hold cannot show up as used or as defined; the line says how much of the project the list rests on.
   const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
   if (partialLine !== undefined && opts.json !== true) emitErr(partialLine)
+  if (ignoredRows > 0 && opts.json !== true) emitErr(ignoredPathsNote(ignoredRows, 'symbol'))
 
   const preGrepCount = results.length
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
@@ -202,6 +209,7 @@ export function runDead(opts: DeadOptions): number {
       ...(blindKinds.length > 0 ? { excludedKinds: blindKinds, excludedKindsReason: REF_BLIND_KIND_REASON } : {}),
       ...(refBlindByLanguage > 0 ? { unassessableByLanguage: refBlindByLanguage } : {}),
       ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}),
+      ...(ignoredRows > 0 ? { hiddenByIgnoredPath: ignoredRows } : {}),
     }))
     return 0
   }
@@ -224,10 +232,21 @@ export function runDead(opts: DeadOptions): number {
     emit(`${countNoun(sliced.length, 'dead symbol')} (${excludeTestsHiddenNote(suppressed)})`)
   }
 
-  for (const r of sliced) {
+  // Without --top the text lists DEAD_TEXT_DEFAULT_ROWS rows and then says how many there are; the JSON stays whole.
+  const shown = opts.top === undefined ? sliced.slice(0, DEAD_TEXT_DEFAULT_ROWS) : sliced
+  for (const r of shown) {
     emit(redactReadText(`${displaySafeText(r.name)}\t${displaySafeText(toDisplayPath(rootDir, r.file))}:${r.line}`))
   }
+  if (shown.length < sliced.length) emit(`Showing ${shown.length} of ${sliced.length} dead symbols; pass --top ${sliced.length} to list them all.`)
   return 0
+}
+
+/** Rows a text listing of `dead` prints when --top is not given. */
+const DEAD_TEXT_DEFAULT_ROWS = 100
+
+/** The line that says rows of vendored or generated directories were left out of a list. */
+function ignoredPathsNote(count: number, noun: string): string {
+  return `${countNoun(count, noun)} in vendored or generated directories (node_modules, dist, build and the like) not listed.`
 }
 
 // ---- deps -------------------------------------------------------------------
@@ -429,10 +448,17 @@ export function runTypes(opts: TypesOptions): number {
   const results: SymbolEntry[] = []
   let suppressed = 0
   const isAllowed = deniedFileFilter()
+  // A named file is asked for by name and listed whatever directory it is in; a project-wide listing leaves out rows held out of band under node_modules, dist and the like, and counts them.
+  let ignoredRows = 0
+  const leaveOutIgnored = (r: SymbolEntry): boolean => {
+    if (filePath !== undefined || !isAllowed(r.filePath) || !isIgnoredIndexPath(r.filePath, rootDir)) return false
+    ignoredRows += 1
+    return true
+  }
 
   for (const k of TYPE_KINDS) {
     const rows = querySymbols({ kind: k, ...fpOpt, limit: TYPES_SCAN_LIMIT, rootDir })
-    const syms = rows.filter((r) => isAllowed(r.filePath))
+    const syms = rows.filter((r) => isAllowed(r.filePath) && !leaveOutIgnored(r))
     for (const sym of syms) {
       if (excludeTests && isTestFile(toDisplayPath(rootDir, sym.filePath))) {
         suppressed += 1
@@ -443,7 +469,7 @@ export function runTypes(opts: TypesOptions): number {
   }
 
   const classRows = querySymbols({ kind: 'class', ...fpOpt, limit: TYPES_SCAN_LIMIT, rootDir })
-  const classes = classRows.filter((r) => isAllowed(r.filePath))
+  const classes = classRows.filter((r) => isAllowed(r.filePath) && looksLikeTypeClass(r.body) && !leaveOutIgnored(r))
   for (const cls of classes) {
     if (!looksLikeTypeClass(cls.body)) continue
     if (excludeTests && isTestFile(toDisplayPath(rootDir, cls.filePath))) {
@@ -456,6 +482,7 @@ export function runTypes(opts: TypesOptions): number {
   results.sort(
     (a, b) => a.filePath.localeCompare(b.filePath, 'en') || a.lineStart - b.lineStart,
   )
+  if (ignoredRows > 0 && opts.json !== true) emitErr(ignoredPathsNote(ignoredRows, 'type declaration'))
 
   if (results.length === 0) {
     if (opts.file !== undefined && !fs.existsSync(opts.file)) {
@@ -508,6 +535,7 @@ export function runTypes(opts: TypesOptions): number {
       totalCount: eligibleCount,
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(excludeTests && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
+      ...(ignoredRows > 0 ? { hiddenByIgnoredPath: ignoredRows } : {}),
     }))
     return 0
   }
