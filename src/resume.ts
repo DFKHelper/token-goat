@@ -2,12 +2,12 @@
 import { readFile } from 'node:fs/promises'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
-import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile, sessionFileStem } from './session_store.js'
+import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, listSiblingSessionStates, readSessionStateFile, sessionFileStem } from './session_store.js'
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { resolveProjectRoot } from './project.js'
-import { runGitAsyncLazy, safeSlice } from './util.js'
+import { foldPath, runGitAsyncLazy, safeSlice } from './util.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { listSkills, extractChecklistSection } from './skill_cache.js'
 import { redactSecrets } from './secret_redact.js'
@@ -112,13 +112,17 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
 
   const isAgentKey = sessionId.includes(AGENT_SALT_SEPARATOR)
   const editedStamp = (f: Record<string, unknown>): number => (typeof f['lastEditedAt'] === 'number' ? f['lastEditedAt'] : 0)
-  // Newest edit first: the cap below keeps the ten most recent, not the ten stored first.
-  const editedPaths = filesArr
-    .filter((f) => f['wasEdited'] === true)
-    .sort((a, b) => editedStamp(b) - editedStamp(a))
-    .map((f) => (typeof f['path'] === 'string' ? f['path'] : ''))
-    .filter(Boolean)
-    .slice(0, 10)
+  // Newest edit first: the cap below keeps the ten most recent, not the ten stored first. The session's own key lists its subagents' edits too, as the manifest does: one scan of the sibling state files (a subagent's own packet lists only its own), each file read once.
+  const siblingFiles = isAgentKey ? [] : listSiblingSessionStates(sessionId).flatMap((s) => s.files as unknown as Array<Record<string, unknown>>)
+  const newestEditByPath = new Map<string, Record<string, unknown>>()
+  for (const f of [...filesArr, ...siblingFiles]) {
+    if (f['wasEdited'] !== true || typeof f['path'] !== 'string' || f['path'] === '') continue
+    const key = foldPath(f['path'])
+    const prev = newestEditByPath.get(key)
+    if (prev === undefined || editedStamp(f) > editedStamp(prev)) newestEditByPath.set(key, f)
+  }
+  const allEdited = [...newestEditByPath.values()].sort((a, b) => editedStamp(b) - editedStamp(a))
+  const editedPaths = allEdited.map((f) => f['path'] as string).slice(0, 10)
   if (editedPaths.length > 0) {
     lines.push(isAgentKey ? '## Edited files' : "## Edited files (the whole session's, newest first; may include other agents' work, and a subagent follows its own task, not this list)")
     for (const p of editedPaths) lines.push(row(p))
