@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat index --ephemeral` run from outside `/dev/shm` no longer starts a background worker or says one will download the model and embed the files, since no worker reads an ephemeral index; it now says so and prints the command to run, `token-goat index --ephemeral --embed` with the quoted folder you typed (a run without `--ephemeral` prints and starts what it did before).
 - `makeIndexer` and `dispatchEmbed` now still pass secret-named files through `indexFileEmbeddings` while `modelDownloadHeld()` is true, because the secret-file stamp writes no vectors and never touches the embedding model.
 - A folder named by its real path under a temp folder that is itself reached through a link is now recognised as temporary, so the dirty queue, the hooks and `project prune` refuse it as they refuse the linked spelling; a project outside the temp folder is still indexed, and when the temp folder's real path cannot be read the answer stays the one the spelled path gives.
 - `token-goat trace` now keeps a traceback frame that names the project through a link (a linked home or temp folder, a macOS `/var` alias or a short Windows name) when the shell reports the folder by its real path, where it used to drop the frame as outside the project.

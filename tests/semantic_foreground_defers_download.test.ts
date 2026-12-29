@@ -7,6 +7,7 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { invalidateConfigCache } from '../src/config.js'
+import { closeDb } from '../src/db.js'
 import { modelDir } from '../src/embed_model.js'
 import { nodeFetchHonoursEnvProxy } from '../src/env_proxy.js'
 import { canonicalize } from '../src/project.js'
@@ -38,7 +39,7 @@ vi.mock('../src/worker_lifecycle.js', async (importOriginal) => {
   return { ...actual, ensureWorkerAlive }
 })
 
-const { run } = await import('../src/cli.js')
+const { run, cmdIndex } = await import('../src/cli.js')
 const { WARM_COMMAND } = await import('../src/embed_preflight.js')
 const { downloadFailureRecordPath } = await import('../src/model_download_gate.js')
 
@@ -120,6 +121,30 @@ describe.skipIf(!nodeFetchHonoursEnvProxy())('semantic with a proxy the process 
     expect(stderr).toContain('1 file not embedded yet')
     expect(stderr).toContain(WARM_COMMAND)
     expect(fs.existsSync(downloadFailureRecordPath())).toBe(false)
+  })
+
+  // HAND-DERIVED: an ephemeral index lives outside the data folder, where no worker reads it (queueTargetsCurrentDataDir in cli.ts), so the notice may promise no worker and must name a command that indexes the folder the user typed, with --ephemeral.
+  it('index --ephemeral outside the data folder starts no worker and names the command to run with the folder', async () => {
+    const dbDir = fs.mkdtempSync(path.join(TMP, 'eph-'))
+    const stderr: string[] = []
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr.push(String(chunk))
+      return true
+    })
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const dbPath = path.join(dbDir, 'global.db')
+    try {
+      await cmdIndex(INDEXABLE, { walk: true, ephemeral: true, dbPath })
+    } finally {
+      closeDb(dbPath)
+      err.mockRestore()
+      out.mockRestore()
+    }
+    const text = stderr.join('')
+    expect(ensureWorkerAlive).not.toHaveBeenCalled()
+    expect(text).not.toContain('background worker downloads it')
+    expect(text).toContain(`token-goat index --ephemeral --embed "${INDEXABLE}"`)
+    expect(text).toContain(WARM_COMMAND)
   })
 })
 
