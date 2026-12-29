@@ -14,6 +14,7 @@ import {
 import { run, spawnTarget } from '../src/bash_runner.js'
 import { canRunPowerShell, resolvePowerShell } from '../src/shell.js'
 import { parseWithPowerShell, powershellForParsing } from './helpers/powershell_parse.js'
+import { withPrivateCache } from './helpers/pwsh_private_cache.js'
 
 // The texts a rewrite carries as base64 or as the `-c` loader's hex argument, decoded.
 function decodedBodies(adapted: string): string[] {
@@ -378,10 +379,11 @@ describe('PowerShell Heredoc and Inline Script Adaptation', () => {
     afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 
     const lines = (out: string): string[] => out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-    const direct = (cmd: string) => spawnCaptured(resolvePowerShell(), ['-NoProfile', '-NonInteractive', '-Command', cmd], env)
+    // Each start has a cache folder of its own: rows here end two or three pwsh together, and pwsh rewrites its start-up profile at exit without a lock.
+    const direct = (cmd: string) => withPrivateCache((cache) => spawnCaptured(resolvePowerShell(), ['-NoProfile', '-NonInteractive', '-Command', cmd], { ...env, ...cache }))
     const wrapped = (cmd: string) => {
       const t = spawnTarget(cmd, undefined, 'pwsh')
-      return spawnCaptured(t.file, t.args, { ...env, ...t.cmdEnv })
+      return withPrivateCache((cache) => spawnCaptured(t.file, t.args, { ...env, ...cache, ...t.cmdEnv }))
     }
 
     // Provenance: HAND-DERIVED expected lines, from PowerShell's quoting rules (a double-quoted string expands $name, $env:X and $(...), reads a backtick escape and a doubled quote, and keeps backslashes; a single-quoted one keeps everything but a doubled quote) and what Python prints for the resulting script. The direct `pwsh -Command` run of each line is captured live alongside the wrapper, and the two must agree.

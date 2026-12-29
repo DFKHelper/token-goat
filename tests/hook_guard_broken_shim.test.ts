@@ -10,6 +10,7 @@ import { buildGuardedCommand, type GuardShell } from '../src/hook_guard.js'
 import { spawnOwned } from '../src/process_tree.js'
 import { powerShellCommandArgs, resolvePowerShell, resolveWindowsBash } from '../src/shell.js'
 import { killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
+import { withPrivateCache } from './helpers/pwsh_private_cache.js'
 
 // Provenance: HAND-DERIVED. Node's own failure exits are 1 (uncaught error, syntax error), 9, 13 and signals.
 const WIN = process.platform === 'win32'
@@ -39,6 +40,11 @@ function prog(shell: GuardShell): Prog | null {
 }
 
 const SHELLS = (['sh', 'powershell', 'cmd'] as const).filter((s) => prog(s) !== null)
+
+// The rows run concurrently, and pwsh rewrites its start-up profile at exit without a lock, so each PowerShell start gets a cache folder of its own.
+function withShellEnv<T>(shell: GuardShell, use: (base: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
+  return shell === 'powershell' ? withPrivateCache(use) : use(process.env)
+}
 
 const SHIMS: Record<string, string> = {
   truncated: 'const x = ;\n',
@@ -161,9 +167,9 @@ async function run(
   const pathDirs = extra.pathFirst === undefined ? shellDirs : [extra.pathFirst, ...shellDirs]
   return withSlot(
     () =>
-      new Promise<RunResult>((resolve, reject) => {
+      withShellEnv(shell, (base) => new Promise<RunResult>((resolve, reject) => {
         const owned = spawnOwned(p.program, p.args(shell === 'powershell' ? psPrefix + command : command), {
-          env: { ...process.env, ...extra.env, PATH: pathDirs.join(path.delimiter) },
+          env: { ...base, ...extra.env, PATH: pathDirs.join(path.delimiter) },
           windowsHide: true,
           cwd: dir,
           windowsVerbatimArguments: p.verbatim === true,
@@ -200,7 +206,7 @@ async function run(
           }
           resolve({ status, stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), bytes, marker })
         })
-      }),
+      })),
   )
 }
 
@@ -532,10 +538,10 @@ interface MarkerOptions {
 
 // Runs the guard round a route written by `body`; releases the route on reading the marker line on stdout.
 function runMarkerShim(shell: GuardShell, body: string, opts: MarkerOptions = {}): Promise<MarkerRun> {
-  return withSlot(() => runMarkerRound(shell, body, opts))
+  return withSlot(() => withShellEnv(shell, (base) => runMarkerRound(shell, body, opts, base)))
 }
 
-async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptions): Promise<MarkerRun> {
+async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptions, base: NodeJS.ProcessEnv): Promise<MarkerRun> {
   const dir = path.join(root, `m${String(n++)}`)
   fs.mkdirSync(dir)
   const tmp = path.join(dir, 'tmp')
@@ -551,7 +557,7 @@ async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptio
   const p = prog(shell)!
   const child = spawn(p.program, p.args(command), {
     cwd: dir,
-    env: { ...process.env, TMPDIR: tmp },
+    env: { ...base, TMPDIR: tmp },
     windowsHide: true,
     windowsVerbatimArguments: p.verbatim === true,
     detached: !WIN,

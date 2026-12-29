@@ -8,6 +8,6 @@ export async function withPrivateCache<T>(use: (env: NodeJS.ProcessEnv) => Promi
   try {
     return await use({ ...process.env, XDG_CACHE_HOME: dir })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 }
