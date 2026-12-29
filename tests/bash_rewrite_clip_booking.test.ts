@@ -77,9 +77,9 @@ describe('a rewrite that would be cut at the delivery cap', () => {
   it('names the stored id of the full current output when the original is over the cap', async () => {
     const first = await postBashHandler(postEvent("sed -n '1,120p' README.md", slice(1, 120), 'clip-b'))
     expect(first.hookType).not.toBe('rewriteOutput')
-    const second = slice(1, 420)
+    const second = slice(1, 900)
 
-    const out = await postBashHandler(postEvent("sed -n '1,420p' README.md", second, 'clip-b'))
+    const out = await postBashHandler(postEvent("sed -n '1,900p' README.md", second, 'clip-b'))
 
     expect(out.hookType).toBe('rewriteOutput')
     const body = out.hookType === 'rewriteOutput' ? out.updatedOutput : ''

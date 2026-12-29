@@ -195,12 +195,12 @@ function foldShellReadStructure(cmd: string, filePath: string, output: string, f
 const REWRITE_CLIP_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap; the pointer above recalls the untouched output]'
 
 /** Fence a body this file composed, clipped so that the fence still closes. The single place the tool-output fence is applied to a Bash rewrite, so no call site restates either half of the rule. Both halves are load-bearing: - The fence goes on because these bodies are SUBSTITUTIONS: token-goat splices its own notices in beside bytes it did not write, so the model needs to see where one voice ends. A pure pass-through owes no fence and does not come through here (see {@link maybeStripAnsiOnly}). - The clip goes on because the harness truncates a result from the END and PERSISTS the substitute. An over-long fenced rewrite would therefore ship with its closing tag and its recall pointer cut off, leaving the model an unterminated fence and no route back to the original. Overhead is measured off a real fence call rather than assumed, because `fenceUntrustedSpans` returns the body unchanged when injection fencing is switched off. The caller prices what this RETURNS, never the unfenced body: pricing the body and then fencing it is how a fence silently pushes a rewrite under its own net-benefit gate, at which point the rewrite is declined and the bytes ship unfenced anyway. */
-function fenceRewriteWithinCap(spans: readonly FenceSpan[], originalBytes?: number): string | null {
+function fenceRewriteWithinCap(spans: readonly FenceSpan[], originalBytes?: number, countsOriginalLines = false): string | null {
   const joined = spans.map((s) => s.text).join('')
   const fenced = fenceUntrustedSpans(spans, UNTRUSTED_TOOL_TAG)
   // Fencing switched off: nothing was wrapped around the body, so there is no closing tag to lose and the cap behaves exactly as it did before this fence existed.
   if (fenced === joined) return joined
-  const overhead = Buffer.byteLength(fenced, 'utf-8') - Buffer.byteLength(joined, 'utf-8') + Buffer.byteLength(CLIP_RECALL_NOTE, 'utf-8') + 2 * 48
+  const overhead = Buffer.byteLength(fenced, 'utf-8') - Buffer.byteLength(joined, 'utf-8') + Buffer.byteLength(clipRecallNote({ from: 99_999_999, to: 999_999_999 }), 'utf-8') + 2 * 48
   const cut = clipToDeliveryCap(joined, overhead)
   if (!cut.clipped) return fenced
   // The host would have shown the original whole, so a cut rewrite is worse than no rewrite: decline it and let the original through.
@@ -214,12 +214,55 @@ function fenceRewriteWithinCap(spans: readonly FenceSpan[], originalBytes?: numb
     kept.push(s.text.length <= left ? s : { ...s, text: s.text.slice(0, left) })
     left -= s.text.length
   }
-  return fenceUntrustedSpans(kept, UNTRUSTED_TOOL_TAG) + (originalBytes === undefined ? REWRITE_CLIP_NOTE : CLIP_RECALL_NOTE)
+  return fenceUntrustedSpans(kept, UNTRUSTED_TOOL_TAG) + (originalBytes === undefined ? REWRITE_CLIP_NOTE : clipRecallNote(countsOriginalLines ? missingLineRange(spans, kept) : null))
 }
 
 /** Stands in for the stored id in a clipped rewrite's note until {@link fillClipRecall} has stored the full current output. */
 const CLIP_ID_TOKEN = '@@TG_RECALL_ID@@'
-const CLIP_RECALL_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap; the full current output is stored as ' + CLIP_ID_TOKEN + ' -- recall it with `token-goat bash-output ' + CLIP_ID_TOKEN + ' --full`]'
+const CLIP_NOTE_PREFIX = '\n[token-goat: rewrite clipped to the harness delivery cap; '
+const CLIP_NOTE_END = ' --full`]'
+
+/** The note for a clipped rewrite. With the range of original output lines the cut removed, it names a command for those lines alone, because the cut text is a rewrite and the model otherwise has to pull the whole output back to find them. */
+function clipRecallNote(missing: { from: number; to: number } | null): string {
+  const only = missing === null ? '' : missing.to - missing.from + 1 + ' lines (' + missing.from + '-' + missing.to + ') of the output are not shown; recall just those with `token-goat bash-output ' + CLIP_ID_TOKEN + ' --lines ' + missing.from + '-' + missing.to + '`, or '
+  return CLIP_NOTE_PREFIX + (missing === null ? 'the full current output is stored as ' + CLIP_ID_TOKEN + ' -- recall it with' : only + 'the full current output is stored as ' + CLIP_ID_TOKEN + ' -- recall all of it with') + ' `token-goat bash-output ' + CLIP_ID_TOKEN + CLIP_NOTE_END
+}
+
+// One served-run notice: the lines of the original output it stands in for come from its recall range, else from the lines it names. Linear: the lazy gap is bounded by the line.
+const SERVED_NOTICE_RE = /(?:lines (\d+)-(\d+)|(\d+) lines here) were already served verbatim[^\n]*?(?:--lines (\d+)-(\d+)|--full)/g
+
+/** How many lines of the original output a span stands for, or null when a notice in it cannot be read. */
+function originalLinesOf(span: FenceSpan, isFirst: boolean): number | null {
+  const pieces = span.text.split('\n').length - (!isFirst && span.text.startsWith('\n') ? 1 : 0)
+  if (span.own !== true) return pieces
+  let total = 0
+  let notices = 0
+  for (const m of span.text.matchAll(SERVED_NOTICE_RE)) {
+    notices++
+    if (m[4] !== undefined && m[5] !== undefined) total += Number(m[5]) - Number(m[4]) + 1
+    else if (m[1] !== undefined && m[2] !== undefined) total += Number(m[2]) - Number(m[1]) + 1
+    else total += Number(m[3])
+  }
+  return notices === pieces && notices > 0 ? total : null
+}
+
+/** The original output lines a clip dropped, counted from the spans so a withheld run counts as the lines it replaced. Null when any span cannot be counted or the cut dropped nothing countable. */
+function missingLineRange(spans: readonly FenceSpan[], kept: readonly FenceSpan[]): { from: number; to: number } | null {
+  let total = 0
+  for (let i = 0; i < spans.length; i++) {
+    const n = originalLinesOf(spans[i] as FenceSpan, i === 0)
+    if (n === null) return null
+    total += n
+  }
+  let keptLines = 0
+  for (let i = 0; i < kept.length; i++) {
+    const k = kept[i] as FenceSpan
+    const whole = (spans[i] as FenceSpan).text.length === k.text.length
+    if (whole) keptLines += originalLinesOf(k, i === 0) ?? 0
+    else if (k.own !== true && k.text.length > 0) keptLines += originalLinesOf(k, i === 0) ?? 0
+  }
+  return keptLines < total ? { from: keptLines + 1, to: total } : null
+}
 
 const CLIP_UNSTORED_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap]'
 
@@ -228,7 +271,11 @@ async function fillClipRecall(text: string, cmd: string, output: string, exitCod
   if (!text.includes(CLIP_ID_TOKEN)) return text
   const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
   // Not stored: no id exists to recall, so the note says only that the output was clipped.
-  if (id === null) return text.split(CLIP_RECALL_NOTE).join(CLIP_UNSTORED_NOTE)
+  if (id === null) {
+    const at = text.lastIndexOf(CLIP_NOTE_PREFIX)
+    const end = at < 0 ? -1 : text.indexOf(CLIP_NOTE_END, at)
+    return end < 0 ? text : text.slice(0, at) + CLIP_UNSTORED_NOTE + text.slice(end + CLIP_NOTE_END.length)
+  }
   return text.split(CLIP_ID_TOKEN).join(id)
 }
 
@@ -284,7 +331,7 @@ async function maybeCollapseIdenticalRead(
     let rewrite: { text: string; reason: string; kind: string; detail?: string } | null = null
     if (elided !== null) {
       // Priced AFTER fencing, deliberately: see fenceRewriteWithinCap.
-      const fenced = fenceRewriteWithinCap(elided, originalBytes)
+      const fenced = fenceRewriteWithinCap(elided, originalBytes, true)
       if (fenced !== null && priced(fenced)) rewrite = { text: fenced, reason: 'already-served file lines withheld', kind: 'bash_compress:served-elide' }
     } else {
       // Structural replacement ahead of the body fold, matching the order postReadHandler applies to the identical bytes arriving through the Read tool. It is also the coarser of the two and the only one that works without an index: the body fold needs symbol spans written by the current parser build, and measured on a real index that stamp sits stale on 95% of this project's rows, so on most first reads it plans nothing at all.
@@ -361,7 +408,7 @@ async function maybeElideServedGenericOutput(
   if (priorIds.length > 0) {
     const elided = elideServedShellLines(cmd, output, priorIds, true)
     // Fenced before it is priced, for the reason spelled out on fenceRewriteWithinCap: this body is the command's own rows with token-goat's `[token-goat] N lines ... withheld` notices spliced between them, which is a substitution and owes a fence.
-    const fenced = elided === null ? null : fenceRewriteWithinCap(elided, originalBytes)
+    const fenced = elided === null ? null : fenceRewriteWithinCap(elided, originalBytes, true)
     if (fenced !== null && isRewriteWorthwhile({ originalBytes, rewrittenBytes: Buffer.byteLength(fenced, 'utf-8'), noticeBytes: 0, minNetSavingsBytes: resolveMinNetSavingsBytes() })) {
       rewrittenText = fenced
     }

@@ -424,12 +424,26 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'claudeCodeCapFromEnv',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'delivery_cap.ts reads BASH_MAX_OUTPUT_LENGTH as a whole number and clamps it between two constants; it shortens no string, it returns a number.',
+    },
+  ],
+  [
+    'clipRecallNote',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'hooks_bash_post.ts builds the clip note from constants and two line numbers; it cuts no text, the clip itself is clipToDeliveryCap above.',
+    },
+  ],
+  [
     'bashOutputCapBytes',
     {
       bucket: 'shortens-a-count-or-a-digest-not-free-text',
       reason:
         'delivery_cap.ts returns a harness-specific numeric byte-cap CONSTANT ' +
-        '(`harness === "claudecode" ? CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES : null`) -- it shortens no ' +
+        '(`harness === "claudecode" ? claudeCodeCapFromEnv() : null`) -- it shortens no ' +
         'string at all, it only looks up a number a real capping function elsewhere then uses.',
     },
   ],

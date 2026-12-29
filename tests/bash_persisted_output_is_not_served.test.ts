@@ -49,11 +49,11 @@ afterEach(() => {
   fs.rmSync(fakeHome, { recursive: true, force: true })
 })
 
-/** What the harness sends for a result it persisted: the full text on disk, a 20,000-char head inline. */
+/** What the harness sends for a result it persisted: the full text on disk, a 30,000-char head inline. */
 function persistedEvent(command: string, output: string) {
   const file = path.join(toolResultsDir, `b${Math.abs(command.length * 7919 + output.length)}.txt`)
   fs.writeFileSync(file, output)
-  const toolResponse = { stdout: output.slice(0, 20_000), exitCode: 0, persistedOutputPath: file, persistedOutputSize: Buffer.byteLength(output, 'utf-8') }
+  const toolResponse = { stdout: output.slice(0, 30_000), exitCode: 0, persistedOutputPath: file, persistedOutputSize: Buffer.byteLength(output, 'utf-8') }
   return makeHookEvent({ eventName: 'post_tool_use', toolName: 'Bash', toolInput: { command }, sessionId: SESSION_ID, raw: { cwd: REPO, tool_name: 'Bash', tool_input: { command }, tool_response: toolResponse } })
 }
 
@@ -63,9 +63,9 @@ function inlineEvent(command: string, output: string) {
 
 describe('a persisted Bash result is not recorded as served', () => {
   it('ships a later file read in full when the read containing it was persisted', async () => {
-    const wide = rows('line', 1, 400)
-    expect(Buffer.byteLength(wide, 'utf-8')).toBeGreaterThan(20_000)
-    await postBashHandler(persistedEvent("sed -n '1,400p' LICENSE", wide))
+    const wide = rows('line', 1, 800)
+    expect(Buffer.byteLength(wide, 'utf-8')).toBeGreaterThan(30_000)
+    await postBashHandler(persistedEvent("sed -n '1,800p' LICENSE", wide))
 
     const narrow = rows('line', 208, 250)
     const out = await postBashHandler(inlineEvent("sed -n '208,250p' LICENSE", narrow))
@@ -98,8 +98,8 @@ const LICENSE = path.join(REPO, 'LICENSE')
 describe('a persisted Bash read does not count as a read of the lines in it', () => {
   // The pre-hook records a line-range read before the output exists, so the post-hook is the first place that knows the model got a preview.
   it('takes back the line range the pre-hook recorded when the read was persisted', async () => {
-    preBashHandler(preEvent("sed -n '1,400p' LICENSE"))
-    await postBashHandler(persistedEvent("sed -n '1,400p' LICENSE", rows('line', 1, 400)))
+    preBashHandler(preEvent("sed -n '1,800p' LICENSE"))
+    await postBashHandler(persistedEvent("sed -n '1,800p' LICENSE", rows('line', 1, 800)))
     expect(getFileLineRanges(LICENSE)).toEqual([])
   })
 
@@ -113,7 +113,7 @@ describe('a persisted Bash read does not count as a read of the lines in it', ()
   it('records no whole-file read for a persisted cat, and does for an inline one', async () => {
     // A source file, since the whole-file extractor recognises a file by its extension and LICENSE has none.
     const source = path.join(REPO, 'src', 'env.ts')
-    await postBashHandler(persistedEvent('cat src/env.ts', rows('line', 1, 400)))
+    await postBashHandler(persistedEvent('cat src/env.ts', rows('line', 1, 800)))
     expect(wasFileReadThisSession(source)).toBe(false)
     await postBashHandler(inlineEvent('cat src/env.ts', rows('line', 1, 60)))
     expect(wasFileReadThisSession(source)).toBe(true)

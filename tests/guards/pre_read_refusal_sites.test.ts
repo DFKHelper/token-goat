@@ -146,7 +146,7 @@ const rereadAfterFillers = (name: string, session: string, content: string, chan
 }
 
 const COVERED: Row[] = [
-  { site: 'isNodeModulesPath(normalized) => denyOutput', label: 'a Read under node_modules is refused as noise', expect: 'node_modules is typically noise', run: readOf('node_modules/left-pad/index.js', 'refusal-sites-nm') },
+  { site: "event.toolName !== 'Grep' && isNodeModulesPath(normalized) => denyOutput", label: 'a Read under node_modules is refused once with a command for that file; a Grep there passes', expect: 'node_modules is typically noise', run: readOf('node_modules/left-pad/index.js', 'refusal-sites-nm') },
   { site: 'isLockFile(basename) && !exemptFromEarlyRefusal(event, normalized) => denyOutput', label: 'a first Read of a lock file is refused', expect: 'Lock files are rarely useful', run: readOf('package-lock.json', 'refusal-sites-lock') },
   {
     site: 'isLockFile(basename) && !exemptFromEarlyRefusal(event, normalized) => denyOutput',

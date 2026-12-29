@@ -1636,20 +1636,25 @@ content here` },
     expect(result.hookType).toBe('pass')
   })
 
-  it('also blocks Grep calls on node_modules paths', () => {
+  // Changed from refusing a Grep here: a search inside a dependency is how a caller finds the one line it needs, and the refusal named no command that searches. A Read is still refused once with a runnable command.
+  it('lets a Grep on a node_modules path through', () => {
     const result = preReadHandler(grepEvent('/project/node_modules/package/file.js'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  it('names a command for the file itself when it refuses a Read under node_modules', () => {
+    const result = preReadHandler(readEvent('/project/node_modules/lodash/index.js'))
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
-      expect(result.message).toContain('node_modules is typically noise')
+      expect(result.message).toContain('token-goat read "/project/node_modules/lodash/index.js" "1-200"')
+      expect(result.message).not.toContain('token-goat section')
+      expect(result.message).not.toContain('::symbol-name')
     }
   })
 
-  it('resolves the real Grep tool schema field ("path", not "file_path") so the Grep registration actually gates instead of being a no-op', () => {
+  it('resolves the real Grep tool schema field ("path", not "file_path") and lets that Grep through too', () => {
     const result = preReadHandler(grepPathEvent('/project/node_modules/package/file.js'))
-    expect(result.hookType).toBe('deny')
-    if (result.hookType === 'deny') {
-      expect(result.message).toContain('node_modules is typically noise')
-    }
+    expect(result.hookType).toBe('pass')
   })
 
   it('passes through when a Grep call has neither "path" nor "file_path"', () => {

@@ -952,10 +952,11 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
   }
 
-  if (isNodeModulesPath(normalized)) {
+  // A Grep passes: a search inside a dependency is how a caller finds the one line it needs, and nothing here names a command that searches. A Read is refused once, with a command for that file (a section or symbol spec fails on a plain .js file, so the range form is the one named).
+  if (event.toolName !== 'Grep' && isNodeModulesPath(normalized)) {
     return denyOutput(
       'node_modules is typically noise; use npm ls, npm outdated, or npm audit instead for dependency info. ' +
-      'To force access, use: token-goat read node_modules/package/file.js::symbol-name or token-goat section node_modules/package/file.js::heading',
+      'To read this file anyway, run: token-goat read ' + quotedArg(displaySafePath(normalized)) + ' "1-200"',
     )
   }
 

@@ -137,11 +137,11 @@ describe('postBashHandler: the rewrite it delivers is fenced', () => {
     const first = await postBashHandler(postEvent("sed -n '1,120p' README.md", slice(1, 120), 'fence-c'))
     expect(first.hookType).not.toBe('rewriteOutput')
 
-    // ~420 lines at ~70 bytes each is comfortably past the 20,000-byte cap even after the elision withholds the first 120, so this exercises the clip rather than merely fitting.
-    const second = slice(1, 420)
+    // ~900 lines at ~70 bytes each is comfortably past the 30,000-byte cap even after the elision withholds the first 120, so this exercises the clip rather than merely fitting.
+    const second = slice(1, 900)
     expect(Buffer.byteLength(second, 'utf-8')).toBeGreaterThan(CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES)
 
-    const out = await postBashHandler(postEvent("sed -n '1,420p' README.md", second, 'fence-c'))
+    const out = await postBashHandler(postEvent("sed -n '1,900p' README.md", second, 'fence-c'))
     expect(out.hookType).toBe('rewriteOutput')
     const body = delivered(out, second)
 
