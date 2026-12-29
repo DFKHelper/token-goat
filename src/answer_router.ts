@@ -621,11 +621,11 @@ function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
     }
     if (cls.intent === 'exports') {
       emit(`via: token-goat exports ${viaArg(displaySafeText(display))}`)
-      return routed('exports', runExports({ file }))
+      return routed('exports', runExports({ file: display, projectRoot: rootDir }))
     }
     if (cls.intent === 'importers') return answerImporters(file, display)
     emit(`via: token-goat imports ${viaArg(displaySafeText(display))}`)
-    return routed('imports', runImports({ file }))
+    return routed('imports', runImports({ file: display, projectRoot: rootDir }))
   }
 
   if (resolved.kind === 'file') {

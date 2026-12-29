@@ -5,7 +5,7 @@ import { globalDbPath } from '../constants.js';
 import { DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD } from '../embeddings.js'
 import { searchSemantic } from '../semantic_query.js';
 import { currentChunkRange, mergeNearbyHits } from '../semantic_merge.js';
-import { checkSemanticReadiness } from '../embed_preflight.js';
+import { checkSemanticReadiness, foregroundDownloadDeferred, modelDownloadHeld, WARM_COMMAND } from '../embed_preflight.js';
 import { getOwnProjectFileEntries } from '../index_reader.js';
 import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
@@ -244,6 +244,15 @@ async function searchSemanticChannel(query: string, limit: number, rootDir?: str
     const preflight = await checkSemanticReadiness(rootDir !== undefined ? { projectRoot: rootDir } : undefined);
     if (preflight.status !== 'ready') {
       return { hits: [], degradedReason: `Semantic indexing not ready: ${preflight.summary}` };
+    }
+    // A held or proxy-bypassing download is not made here: searchSemantic would try it in this process, fail, and record a hold, so the channel says why it is off and the worker does the download.
+    if (foregroundDownloadDeferred()) {
+      return {
+        hits: [],
+        degradedReason: modelDownloadHeld()
+          ? `Matching on meaning is on hold: the embedding model download is held by offline mode or a recent failure; run \`${WARM_COMMAND}\` to try it now`
+          : `Matching on meaning waits for the background worker: this process would go around the proxy in HTTPS_PROXY to download the embedding model, so the worker downloads it instead; run \`${WARM_COMMAND}\` to download it now`,
+      };
     }
     const db = getReadDb(globalDbPath());
     const relevance = assessDenseRelevance(await searchSemantic(db, query, limit * 2, DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD, rootDir));

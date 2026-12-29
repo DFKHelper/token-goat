@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `search` no longer downloads the embedding model itself when the download is left to the background worker or held; its semantic channel reports the cause as degraded and the other channels answer.
+- `answer` for the exports or imports of a file now works in a project whose folder name holds a comma, where before it gave a read error for each half of the name.
 - `semantic --json` now gives `windowStartLine` and `windowEndLine` for the lines the preview came from when several nearby chunks of a file were merged into one hit, where before they were counted from the first line of the whole group.
 - `semantic` no longer falls back to cached entries of earlier reads when matching on meaning is switched off or the model download is left to the background worker, so it no longer loads or downloads the model there; with it on, it leaves out an entry whose file your Read deny rules cover (or whose path cannot be judged), drops entries beyond `semantic.max_distance`, so an unrelated question answers `no matches` with exit 1 as it does without cached entries, marks a weak match (`lowConfidence` in `--json`), and embeds at most 200 entries without a stored vector per search, newest first, saying how many it left out.
 - The MCP `semantic` tool now returns the notices the command prints on stderr (keyword search alone, results that may be unrelated, a changed file left out, "Showing N of M") in a second text block, where before they went to the server's own stderr and never reached the model; the `semantic` command still prints them on stderr as before.
