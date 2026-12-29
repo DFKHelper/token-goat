@@ -94,7 +94,7 @@ describe('re-read dedup survives the process boundary', () => {
     expect(fs.existsSync(path.join(tgHome, 'sessions', 'e2e-read.json'))).toBe(true)
 
     // The host ran the Read: its PostToolUse (process 2) is what turns the booking into a delivered read. FORMAT-DERIVED: post Read payload shape as in tests/hook_registry_policy_spawns_e2e.test.ts.
-    expect(runHook('post_tool_use', { ...payload, tool_response: { file: { content: '{}' } } }).status).toBe(0)
+    expect(runHook('post_tool_use', { ...payload, tool_response: { file: { content: fs.readFileSync(tsconfig, 'utf8') } } }).status).toBe(0)
 
     // Second read (process 3, cold memory): must see the prior read via disk.
     const second = runHook('pre_tool_use', payload)
