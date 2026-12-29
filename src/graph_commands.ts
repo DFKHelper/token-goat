@@ -213,6 +213,9 @@ export function runCallers(opts: CallersOptions): number {
 
   warnIfFilesStale(entries.map((e) => e.file), 'callers')
   const contextLines = opts.context ?? 0
+  // The list is made of index rows, so a file the index never saw cannot show up in it: a short list from a partly indexed project says so.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (partialLine !== undefined && opts.json !== true) emitErr(partialLine)
 
   if (opts.json === true) {
     const withContext = contextLines > 0
@@ -232,6 +235,7 @@ export function runCallers(opts: CallersOptions): number {
       ...(report.setAsideDetail !== undefined ? setAsideJson(report.setAsideDetail) : {}),
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(opts.excludeTests === true && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
+      ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}),
     }))
     return 0
   }
@@ -341,6 +345,8 @@ export function runCallChain(opts: CallChainOptions): number {
   }
 
   const chains = bfsCallChains(name, callersOf, maxDepth)
+  // Every step is a row of the index, so a chain from a partly indexed project is a floor on what calls the function: the line says how much of the project it rests on.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
   if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
   if (nameOnlyNotice(setAside, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(setAside, echoedValue(opts.symbol)))
   const noCallers = chains.length === 1 && chains[0]?.length === 1 && chains[0][0] === name
@@ -360,10 +366,12 @@ export function runCallChain(opts: CallChainOptions): number {
       ...(refBlindKinds.length > 0 ? { refBlindKinds } : {}),
       ...(refBlindLanguage !== undefined ? { refBlindLanguage } : {}),
       ...setAsideJson(setAside),
+      ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}),
     }))
     return 0
   }
 
+  if (partialLine !== undefined) emitErr(partialLine)
   if (noCallers) {
     if (opts.excludeTests === true && suppressedCount > 0) {
       emit(`${name}  (no non-test callers; ${excludeTestsHiddenNote(suppressedCount)})`)
@@ -580,6 +588,9 @@ export function runImpact(opts: ImpactOptions): number {
   }
 
   warnIfFilesStale(sorted.map(([, , file]) => file), 'impact')
+  // The JSON answer is a bare array with no room for a field, so the line goes to stderr in both modes.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (partialLine !== undefined) emitErr(partialLine)
   if (opts.json === true) {
     const items = sorted.map(([symbol, h]) => ({ symbol, hops: h }))
     emit(redactReadJson(items))

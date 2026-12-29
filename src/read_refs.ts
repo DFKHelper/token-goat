@@ -45,6 +45,11 @@ export interface RefsOptions {
 }
 
 // The ONE place every `refs` output path -- text rows, --top summaries, --json payloads, and the --grep filter -- turns a stored absolute path into the path a caller sees. It takes no root argument on purpose: the previous shape passed a root per call site, so runRefsSingle rendered root-relative while the multi-symbol and cross-file paths passed `undefined` and rendered absolute (the same path spelled two ways depending only on how many symbols you asked for), and a filter handed a different root than its renderer silently tested a string the caller could not see (the `--grep "^src/"` matches-nothing bug). Sourcing the root here makes both divergences unrepresentable rather than merely fixed.
+/** The coverage line for an answer made of index rows: only when files of the project are not indexed, since a complete index needs no note. */
+function partialCoverageLine(queryRoot: string | undefined, opts: RefsOptions): string | undefined {
+  return indexCoverageLine(globalDbPath(), queryRoot ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), true)
+}
+
 function refsDisplayPath(p: string): string {
   return toDisplayPath(getDisplayRoot(), p)
 }
@@ -269,6 +274,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   const lines: string[] = []
   const refRows: RefEntry[] = []
   const noticed = new Set<string>()
+  let coverageRoot: string | undefined
   for (const { file, symbol } of targets) {
     const lacking = refuseNameFileLacks(file, symbol, opts)
     if (lacking !== undefined) return lacking
@@ -288,6 +294,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       missReasons.push(verdict.message)
       if (verdict.partialNote !== undefined) missReasons.push(verdict.partialNote)
     }
+    coverageRoot = queryOpts.rootDir
     if (results.length > 0) anyFound = true
     else if (opts.grep !== undefined && preGrepCount > 0) anyFilteredByGrep = true
     // A loop, not a spread: spreading a row-count-sized array into push throws past ~140k rows.
@@ -343,6 +350,9 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   }
   warnIfFilesStale(refRows.map((r) => r.filePath), 'refs', opts.top === undefined ? refRows.length : STALE_CHECK_FILE_CAP)
   const fullSourceBytes = refsSearchBaselineBytes(refRows)
+  // The JSON answer is a map keyed by symbol, so the line goes to stderr in both modes; once for the call, only when an answer was found.
+  const partialLine = anyFound ? partialCoverageLine(coverageRoot, opts) : undefined
+  if (partialLine !== undefined) emitErr(partialLine)
   if (opts.json === true) {
     const text = redactReadJson(jsonOut)
     emit(text)
@@ -552,6 +562,8 @@ function runRefsSingle(opts: RefsOptions): number {
 
   warnIfFilesStale(results.map((r) => r.filePath), 'refs', opts.top === undefined ? results.length : STALE_CHECK_FILE_CAP)
   const fullSourceBytes = refsSearchBaselineBytes(results)
+  const partialLine = partialCoverageLine(queryOpts.rootDir, opts)
+  if (partialLine !== undefined && opts.json !== true) emitErr(partialLine)
 
   if (opts.json === true) {
     let payload: RefsJsonEntry
@@ -565,7 +577,7 @@ function runRefsSingle(opts: RefsOptions): number {
     }
     // Same omit-when-zero `hiddenByGrep` as the filtered-to-empty branch above, so a partially filtered page carries the count too rather than only the fully emptied one. Spread onto the emitted object rather than into `payload` so both `--top` and per-reference envelopes get it without either shape's interface growing an optional field the other never sets.
     const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
-    const text = redactReadJson({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...setAsideJson(nameOnlyDetail) })
+    const text = redactReadJson({ ...payload,...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...setAsideJson(nameOnlyDetail), ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}) })
     emit(text)
     recordReadStat('symbol_read', fullSourceBytes, text, symName)
     return 0
