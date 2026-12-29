@@ -455,6 +455,22 @@ export class GhRunLogFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- GhFilter ---------------------------------------------------------------------------
 
+/** The index after the `hint: ... instead of polling:` block gh prints (cli/cli pkg/cmd/event/shared/hint.go) that starts at `at`, or `at` when none starts there. The block is the hint line, an indented `gh event listen` line, then bullets up to and including the `See ... for other event types.` one, at most five. String tests, not regexes, so a long run of blanks costs one pass. */
+function ghHintBlockEnd(lines: readonly string[], at: number): number {
+  const head = (lines[at] as string).trim()
+  if (!head.toLowerCase().startsWith('hint:') || !head.endsWith('instead of polling:')) return at
+  const command = lines[at + 1]
+  if (command === undefined || !/^\s/.test(command) || !command.trim().startsWith('gh event listen ')) return at
+  let end = at + 2
+  for (let n = 0; n < 5 && end < lines.length; n++) {
+    const bullet = lines[end] as string
+    if (!bullet.startsWith('  - ')) break
+    end += 1
+    if (bullet.trimEnd().endsWith(' for other event types.') && bullet.startsWith('  - See ')) break
+  }
+  return end
+}
+
 /** Strip repeated `gh` CLI hint/tip boilerplate (such as `gh event listen` suggestions) from stderr without touching stdout payloads. */
 function stripGhCliHints(stderr: string): string {
   if (!stderr) return stderr
@@ -463,8 +479,17 @@ function stripGhCliHints(stderr: string): string {
   let inTip = false
   let continued = false
   let removed = false
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string
     const trimmed = line.trim()
+    const blockEnd = ghHintBlockEnd(lines, i)
+    if (blockEnd > i) {
+      i = blockEnd - 1
+      removed = true
+      inTip = false
+      continued = false
+      continue
+    }
     if (inTip) {
       const isCommand = /^`?\$?\s*gh event listen\b/.test(trimmed)
       const isFlag = /^\s+--?[A-Za-z]/.test(line)

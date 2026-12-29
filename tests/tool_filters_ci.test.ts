@@ -624,6 +624,67 @@ describe('GhFilter gh pr view passthrough', () => {
     expect(out).toContain('error: token expired')
   })
 
+  // FORMAT-DERIVED: https://github.com/cli/cli/blob/trunk/pkg/cmd/event/shared/hint.go (printListenHint and its two listenHint values, PrintListenHint and PrintChecksListenHint), read this run; backticks are the Docf %[1]s argument.
+  const ghHintBlock = (purpose: string, events: string, readNote: string, snapshot: string): string[] => [
+    `hint: ${purpose}, use this instead of polling:`,
+    `    gh event listen --resource https://github.com/o/r/pull/1 --event ${events}`,
+    '  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.',
+    '  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.',
+    `  - ${readNote}`,
+    `  - It misses changes made before it starts, so read ${snapshot} once it is running.`,
+    '  - See `gh event listen --help` for other event types.',
+  ]
+  const ghPrHint = ghHintBlock(
+    'if you need to wait for this pull request to be reviewed, merged, or closed before continuing',
+    'com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1',
+    'Events carry no details; read the pull request to see what changed.',
+    'the pull request',
+  )
+  const ghChecksHint = ghHintBlock(
+    'if you need to wait for the checks of this pull request to finish before continuing',
+    'com.github.pull_request.check_suite.status.changed.v1',
+    'Each check suite, such as a workflow run, sends its own event with its conclusion when it completes; after each event, read the checks with `gh pr checks https://github.com/o/r/pull/1`, and if any are still pending, run the listener again.',
+    'the checks',
+  )
+
+  it.each([
+    ['pull request', ghPrHint],
+    ['checks', ghChecksHint],
+  ])('drops the whole gh event listen hint block printed for the %s', (_name, block) => {
+    const f = new GhFilter()
+    const stderr = ['error: before', ...block, 'error: after'].join('\n')
+    const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).toContain('error: before')
+    expect(out).toContain('error: after')
+    expect(out).not.toContain('hint:')
+    expect(out).not.toContain('gh event listen')
+    expect(out).not.toContain('It prints the first event')
+    expect(out).not.toContain('--timeout')
+    expect(out).not.toContain('It misses changes')
+    expect(out).not.toContain('Events carry no details')
+    expect(out).not.toContain('Each check suite')
+    expect(out).toContain('{"title":"ok"}')
+  })
+
+  it('keeps an indented error line and a later bullet that follow a gh event listen hint block', () => {
+    const f = new GhFilter()
+    const stderr = [...ghPrHint, '  error: token expired', '  - not part of the hint'].join('\n')
+    const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).toContain('error: token expired')
+    expect(out).toContain('- not part of the hint')
+    expect(out).not.toContain('hint: if you need')
+    expect(out).not.toContain('It misses changes')
+  })
+
+  it('keeps a hint line that is not followed by the gh event listen command', () => {
+    const f = new GhFilter()
+    const stderr = ['hint: use this instead of polling:', '  - It prints the first event as a JSON line', 'error: real'].join('\n')
+    const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).toContain('hint: use this instead of polling:')
+    expect(out).toContain('It prints the first event as a JSON line')
+    expect(out).toContain('error: real')
+  })
+
   it('returns stderr text unchanged when no gh event listen tip is in it', () => {
     const f = new GhFilter()
     const stderr = '\n  indented warning\n\nerror: nope\n'

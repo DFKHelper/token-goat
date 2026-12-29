@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `GhFilter` now drops the whole `hint: ... use this instead of polling:` block that `gh` prints, up to its `See ... for other event types.` bullet, where before only its command line went; a `hint:` line without the command after it, an error line before or after the block, and a bullet after the `See` bullet are still kept.
 - The offline and temp-folder notices of `token-goat index --ephemeral` now end with `token-goat index --ephemeral --embed "<folder>"` instead of a bare `token-goat index`, as does the not-handed-to-worker notice; the persistent-index text is unchanged.
 - `GhFilter` drops only the tip line of a `gh event listen` hint, its command line, and that command's flag and backslash-continuation lines; an indented error line after the tip is now kept, and stderr with no tip is returned as it came.
 - `token-goat index --ephemeral` run from outside `/dev/shm` no longer starts a background worker or says one will download the model and embed the files, since no worker reads an ephemeral index; it now says so and prints the command to run, `token-goat index --ephemeral --embed` with the quoted folder you typed (a run without `--ephemeral` prints and starts what it did before).
