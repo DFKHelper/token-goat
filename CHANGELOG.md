@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `pr-slice` now accepts a pull request URL with an upper-case scheme (`HTTPS://github.com/o/r/pull/5`) and the `www.github.com` host; any other host, such as `gitlab.com` or `github.com.evil.test`, is still refused.
+- `pack`, `tokens`, `budget` and a `grep` path glob now say when every match of a pattern was left out because it lies in an installed-packages or build-output folder such as `node_modules`, name that folder, and say that naming the folder in the pattern includes it; a pattern with no match at all still says that no files matched.
 - `csv-query`, `xlsx-head` and `xlsx-query` now read `--columns` as one CSV line, so a column named `last, first` is selected as `"last, first"` instead of being cut at its comma, and the "available" list in an unknown-column error quotes such a name so it can be pasted back; a plain list such as `a, b` means what it did. Upgrading reindexes, because the embedding fingerprint changed.
 - A workbook cell holding a whole number too big for a JavaScript number (such as `1234567890123456789`) now shows the digits the file wrote in `xlsx-head`, `xlsx-query` and the other workbook readers, so two ids that differ in the last digit stay two ids and an `=` or `>` filter on them answers exactly; a date, a decimal and an exponent such as `1E+20` read as before.
 - `csv-query --where` with `>`, `<`, `>=` or `<=` now compares two whole numbers as whole numbers, so ids around `9007199254740993` no longer round onto each other; a decimal, a currency amount or a text value is compared as before. Upgrading reindexes, because the embedding fingerprint changed.

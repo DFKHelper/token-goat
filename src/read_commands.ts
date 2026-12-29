@@ -37,7 +37,7 @@ import { guardThenFence, redactDiffHunks, redactReadJson, redactReadLines, redac
 import { trimToBudget, capJsonRows, type JsonRowCapResult, type TrimResume } from './overflow_guard.js'
 import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
-import { expandGlobs } from './cli_diagnostics.js'
+import { expandGlobs, skippedFolderNotice } from './cli_diagnostics.js'
 import { extractSignature } from './read_signature.js'
 import { clipLongMatchLine, clipPlainLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
 import {
@@ -1352,14 +1352,21 @@ export function runGrep(opts: GrepOptions): number {
         : [opts.path]
   const rootDir = opts.projectRoot ?? process.cwd()
   const searchPaths: string[] = []
+  let skippedGlobs = 0
   for (const raw of rawPaths) {
     if (opts.pathsAreLiteral !== true && (raw.includes('*') || raw.includes('?') || raw.includes('{'))) {
       // Under MCP confinement, globs are not allowed to expand to paths outside the root
-      const globbed = expandGlobs(rootDir, [raw])
+      const dropped: string[] = []
+      const globbed = expandGlobs(rootDir, [raw], undefined, dropped)
       if (globbed.length > 0) {
         for (const g of globbed) {
           searchPaths.push(anchorSearchPath(g))
         }
+        continue
+      }
+      if (dropped.length > 0) {
+        emitErr(formatCommandError(`${echoedValue(raw)}: ${skippedFolderNotice(dropped)}`))
+        skippedGlobs++
         continue
       }
     }
@@ -1482,7 +1489,7 @@ export function runGrep(opts: GrepOptions): number {
   }
 
   // A path that is missing or not a regular file is reported and the others are still searched, so one bad name does not discard the matches of the rest; the exit code is 1 at the end.
-  let badPaths = 0
+  let badPaths = skippedGlobs
   for (const searchPath of searchPaths) {
     if (!pathExists(searchPath)) {
       emitErr(formatCommandError(`Path not found: ${echoedValue(searchPath)}`))
