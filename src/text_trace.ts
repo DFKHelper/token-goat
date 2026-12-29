@@ -278,6 +278,16 @@ function frameLocalPath(framePath: string): string | null {
   }
 }
 
+function isUnderRootByRealPath(framePath: string, cwd: string): boolean {
+  try {
+    const realRoot = normalizeDarwinSystemAlias(foldPath(canonicalize(fs.realpathSync.native(cwd))))
+    const realFrame = normalizeDarwinSystemAlias(foldPath(canonicalize(fs.realpathSync.native(path.resolve(cwd, framePath)))))
+    return isPathUnderRoot(realFrame, realRoot)
+  } catch {
+    return false
+  }
+}
+
 function isProjectFrame(rawFramePath: string, cwd: string): boolean {
   if (rawFramePath.startsWith('node:')) return false
   if (rawFramePath === '' || rawFramePath === 'Native Method' || rawFramePath === 'Unknown Source') return false
@@ -289,6 +299,8 @@ function isProjectFrame(rawFramePath: string, cwd: string): boolean {
   if (isPathUnderRoot(normalAbs, normalCwd)) {
     return true
   }
+  // A frame typed through a link (a linked temp or home, a macOS alias, a short Windows name) names the same file as a cwd the OS reports by its real path, so judge the real spelling of both.
+  if (isUnderRootByRealPath(framePath, cwd)) return true
   if (framePath.includes('site-packages') || framePath.includes('lib/python')) return false
   if (framePath.includes('/rustc/')) return false
   if (framePath.includes('.cargo/registry') || framePath.includes('.cargo\\registry')) return false
