@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A large image Read on Claude Code in auto permission mode no longer runs the shrink (decode, re-encode, cache entry, temporary copy) only to throw the copy away, since auto mode never takes a rewritten Read; default and bypass modes and Copilot CLI shrink as before.
 - A Grep of a `.tsbuildinfo` file, a bounded line window of it the session has not been served, and a read after the file changed are no longer refused, as for a lock file; a plain whole Read of it is still refused, and so is a repeat of a window already served.
 - `token-goat lockdeps` on an npm v1 `package-lock.json` no longer calls every top-level package direct: the direct ones come from the `package.json` beside it, and with no readable `package.json` (missing, malformed or denied by your Read rules) a top-level package counts as direct only when no other entry requires it; the same names now start the "depended on by" search, and v2 and v3 lock files are unchanged.
 - `token-goat skeleton` on an INI or env file with more than 200 entries now says how many it left out and the `read` command that shows them, and its JSON sets `truncated`, `totalCount` and `leftOut`, as `outline` already did; the left-out count is now also right for a UTF-16 file, which `outline` had counted as plain UTF-8.

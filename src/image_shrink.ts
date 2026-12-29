@@ -558,6 +558,8 @@ export async function preReadImageHandler(event: HookEvent): Promise<HookOutput>
   if ((harness === 'claudecode' || harness === 'copilot_cli') && !vscodePathAllowed(filePath, getCwd(event))) return passOutput()
   // Before any shrink work, so a harness whose Read the copy cannot replace is not handed a megabyte of base64 text beside the original either.
   if (!shrinkCanReplaceRead(harness)) return passOutput()
+  // Claude Code's auto mode always skips a rewrite (decideRewrite in rewrite_permission.ts), whatever the copy holds, so the shrink would run and be thrown away.
+  if (harness === 'claudecode' && event.raw['permission_mode'] === 'auto') return passOutput()
 
   pruneShrinkCache()
 
