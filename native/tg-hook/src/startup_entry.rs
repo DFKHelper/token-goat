@@ -70,37 +70,91 @@ pub fn run(mut command: Vec<OsString>, started: Instant, call: &Call, limit: Opt
         let framed: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>> = Default::default();
         let framed_here = framed.clone();
         let worker_command = command.clone();
+        let (woke_tx, woke_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let command = worker_command;
-            let result = execute(&command, epoch, deadline, &framed_here).map(|(candidate, diagnostics, wake)| {
-                if wake && Instant::now() < deadline {
-                    // This is the existing index daemon, not an unbounded
-                    // bootstrap. It claims its own ordinary lifecycle slot.
-                    if std::env::var_os("TOKEN_GOAT_NO_WORKER_SPAWN").is_none_or(|value| value != "1") {
-                        let _ = crate::startup_process::wake_worker(&command[0], &command[3]);
+            let result = execute(&command, epoch, deadline, &framed_here);
+            let wake = matches!(&result, Ok((_, _, true)));
+            // The answer goes to the main loop first: a slow wake must never hold it back.
+            let _ = tx.send(result.map(|(candidate, diagnostics, _)| (candidate, diagnostics)));
+            if wake && Instant::now() < deadline {
+                // This is the existing index daemon, not an unbounded
+                // bootstrap. It claims its own ordinary lifecycle slot.
+                if std::env::var_os("TOKEN_GOAT_NO_WORKER_SPAWN").is_none_or(|value| value != "1") {
+                    let _ = crate::startup_process::wake_worker(&command[0], &command[3]);
+                }
+            }
+            let _ = woke_tx.send(());
+        });
+        let stamp_framed = framed.clone();
+        let stamp = move || {
+            // The lock waits out a stamp the worker has half written.
+            if let Ok(slot) = stamp_framed.lock()
+                && let Some(bytes) = slot.as_ref()
+            {
+                crate::session_begun::stamp(bytes);
+            }
+        };
+        let fell_back = match pump(
+            &rx,
+            &woke_rx,
+            deadline,
+            crate::out::emit,
+            |text| {
+                let _ = crate::out::stderr_diagnostic(text.as_bytes());
+            },
+            stamp,
+        ) {
+            Pump::Delivered => return 0,
+            Pump::Relay(error) => error,
+            Pump::Stopped => return fail_open("installed startup worker stopped"),
+            Pump::Expired => return fail_open("installed startup overall deadline exceeded"),
+        };
+        fall_back(&command, &framed, deadline, call, &fell_back)
+    }
+}
+
+/// How the main loop ended.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, PartialEq)]
+enum Pump {
+    Delivered,
+    Relay(String),
+    Stopped,
+    Expired,
+}
+
+type Answer = Result<(serde_json::Value, Vec<u8>), String>;
+
+/// Delivers the answer the moment it is waiting, even at an expired deadline, then waits for the worker wake until the deadline. With no answer by the deadline it stamps the start begun; the caller prints `{}`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pump(answers: &std::sync::mpsc::Receiver<Answer>, woke: &std::sync::mpsc::Receiver<()>, deadline: Instant, emit: impl FnOnce(&str), note: impl FnOnce(&str), stamp: impl FnOnce()) -> Pump {
+    use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+    loop {
+        match answers.try_recv() {
+            Ok(Ok((candidate, diagnostics))) => {
+                deliver(&candidate, &diagnostics, emit, note);
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    match woke.recv_timeout(left.min(Duration::from_millis(50))) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        _ => break,
                     }
                 }
-                (candidate, diagnostics)
-            });
-            let _ = tx.send(result);
-        });
-        loop {
-            if Instant::now() >= deadline {
-                return fail_open("installed startup overall deadline exceeded");
+                return Pump::Delivered;
             }
-            match rx.try_recv() {
-                Ok(Ok((candidate, diagnostics))) => {
-                    deliver(&candidate, &diagnostics, crate::out::emit, |text| {
-                        let _ = crate::out::stderr_diagnostic(text.as_bytes());
-                    });
-                    return 0;
-                }
-                Ok(Err(error)) => return fall_back(&command, &framed, deadline, call, &error),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return fail_open("installed startup worker stopped"),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-            std::thread::sleep(Duration::from_millis(2));
+            Ok(Err(error)) => return Pump::Relay(error),
+            Err(TryRecvError::Disconnected) => return Pump::Stopped,
+            Err(TryRecvError::Empty) => {}
         }
+        if Instant::now() >= deadline {
+            stamp();
+            return Pump::Expired;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -178,9 +232,9 @@ fn execute(command: &[OsString], epoch: u64, deadline: Instant, framed: &std::sy
         }
     };
     // The payload arrived, so this start has an identity: stamp it begun before any relay work, so a start the budget cuts off anywhere after this point is delivered by the first tool call (a start that settles replaces the stamp with its own marker).
-    crate::session_begun::stamp(&payload);
     let stamped = payload.clone();
     if let Ok(mut slot) = framed.lock() {
+        crate::session_begun::stamp(&payload);
         *slot = Some(payload.clone());
     }
     // The relay itself is atomically owned too: killing the installed entry
@@ -298,6 +352,91 @@ mod tests {
         let framed = std::sync::Mutex::new(Some(b"{}".to_vec()));
         assert_eq!(fall_back(&node_route, &framed, deadline, &call, "relay died"), 2);
         assert!(framed.lock().unwrap().is_none(), "the payload is taken once");
+    }
+}
+
+#[cfg(test)]
+mod pump_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::mpsc::channel;
+
+    // HAND-DERIVED: channels fed by the test itself; the deadline is an Instant already passed or an hour away, so no row races the clock.
+    fn past() -> Instant {
+        Instant::now()
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(3600)
+    }
+
+    #[test]
+    fn a_waiting_answer_at_an_expired_deadline_is_delivered() {
+        let (tx, rx) = channel::<Answer>();
+        let (_woke_tx, woke_rx) = channel::<()>();
+        tx.send(Ok((serde_json::json!({"notes": 1}), b"diag".to_vec()))).unwrap();
+        let log = RefCell::new(Vec::new());
+        let stamps = RefCell::new(0);
+        let outcome = pump(&rx, &woke_rx, past(), |text| log.borrow_mut().push(text.to_string()), |_| {}, || *stamps.borrow_mut() += 1);
+        assert_eq!(outcome, Pump::Delivered);
+        assert_eq!(log.into_inner(), vec!["{\"notes\":1}".to_string()]);
+        assert_eq!(stamps.into_inner(), 0);
+    }
+
+    #[test]
+    fn a_wake_that_never_returns_does_not_hold_the_answer_back() {
+        let (tx, rx) = channel::<Answer>();
+        let (_woke_tx, woke_rx) = channel::<()>();
+        tx.send(Ok((serde_json::json!({"a": 1}), Vec::new()))).unwrap();
+        let log = RefCell::new(Vec::new());
+        // The wake sender stays alive and silent; the answer is out before the loop waits on it.
+        let outcome = pump(&rx, &woke_rx, past(), |text| log.borrow_mut().push(text.to_string()), |_| {}, || {});
+        assert_eq!(outcome, Pump::Delivered);
+        assert_eq!(log.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_answer_in_good_time_is_followed_by_the_wake() {
+        let (tx, rx) = channel::<Answer>();
+        let (woke_tx, woke_rx) = channel::<()>();
+        tx.send(Ok((serde_json::json!({"a": 1}), Vec::new()))).unwrap();
+        let order = std::sync::Mutex::new(Vec::new());
+        let order_ref = &order;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // The wake is only released once the answer was emitted.
+                while order_ref.lock().unwrap().is_empty() {
+                    std::thread::yield_now();
+                }
+                order_ref.lock().unwrap().push("wake");
+                woke_tx.send(()).unwrap();
+            });
+            let outcome = pump(&rx, &woke_rx, far(), |_| order_ref.lock().unwrap().push("emit"), |_| {}, || {});
+            assert_eq!(outcome, Pump::Delivered);
+        });
+        assert_eq!(*order.lock().unwrap(), vec!["emit", "wake"]);
+    }
+
+    #[test]
+    fn no_answer_at_the_deadline_stamps_the_start_begun() {
+        let (_tx, rx) = channel::<Answer>();
+        let (_woke_tx, woke_rx) = channel::<()>();
+        let stamps = RefCell::new(0);
+        let log = RefCell::new(Vec::new());
+        let outcome = pump(&rx, &woke_rx, past(), |text| log.borrow_mut().push(text.to_string()), |_| {}, || *stamps.borrow_mut() += 1);
+        assert_eq!(outcome, Pump::Expired);
+        assert_eq!(stamps.into_inner(), 1);
+        assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_relay_error_and_a_stopped_worker_are_reported() {
+        let (tx, rx) = channel::<Answer>();
+        let (_woke_tx, woke_rx) = channel::<()>();
+        tx.send(Err("boom".into())).unwrap();
+        assert_eq!(pump(&rx, &woke_rx, far(), |_| {}, |_| {}, || {}), Pump::Relay("boom".into()));
+        drop(tx);
+        assert_eq!(pump(&rx, &woke_rx, far(), |_| {}, |_| {}, || {}), Pump::Stopped);
     }
 }
 
