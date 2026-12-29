@@ -414,6 +414,8 @@ function installedConfigText(paths: HermesPaths, backup: string): string | undef
   try {
     const desired = desiredHooks(paths.shimPath, { sync: false })
     const config = readConfig(backup)
+    // A backup that already holds token-goat rows is no pre-install copy: restoring it would bring them back while the shim they call is deleted.
+    if (Object.keys(tokenGoatEntries(backup, config, paths.shimPath)).length > 0) return undefined
     return installConfigText(backup, rebuildConfig(backup, config, paths.shimPath, desired), desired, installBase(backup, config, paths.shimPath))
   } catch {
     return undefined
@@ -451,6 +453,7 @@ export function uninstallHermes(): boolean {
   const current = fs.existsSync(paths.configPath) ? readConfigText(paths.configPath) : undefined
   let configChanged = false
   let configRestored = false
+  // Only a backup without token-goat rows is restored (installedConfigText gives none for one that holds them).
   if (backup !== undefined && current !== undefined && current === installedConfigText(paths, backup)) {
     const restored = fs.readFileSync(backup)
     configChanged = !restored.equals(Buffer.from(current, 'utf8'))
@@ -476,6 +479,8 @@ export function uninstallHermes(): boolean {
   if (backup !== undefined && !configRestored) keepConfigBackups(paths.configPath)
   else removeCreatedBackups(paths.configPath)
   const cacheRemoved = removePluginCache(paths.pluginDir)
+  // Backups of the shim and plugin files held only token-goat's own older copies; they go before the folders they sit in.
+  for (const file of [paths.shimPath, paths.pluginYamlPath, paths.pluginInitPath]) removeCreatedBackups(file)
   removeCreatedTree([paths.configPath, paths.pluginDir, path.dirname(paths.shimPath)])
   return configChanged || shimRemoved || yamlRemoved || initRemoved || cacheRemoved
 }
