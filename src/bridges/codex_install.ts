@@ -10,7 +10,7 @@ import { parse, stringify } from 'smol-toml'
 import {
   recordCreatedBy, removeCreatedBackupsKeepingComments, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
-import { codexHomeDir, codexConfigPath, removeHookTargetFile } from '../purge.js'
+import { codexHomeDir, codexConfigPath, codexUnresolvedHomeDir, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { installEntryPath, powershellHookLine } from '../process_util.js'
@@ -415,6 +415,9 @@ function installCodexFiles(): CodexInstallResult {
   const hooks: NonNullable<CodexConfig['hooks']> = config.hooks ?? {}
   // Taken before the groups are rewritten below: a strip moves a user group to a lower index, and Codex keys its trust by that index.
   const userHookKeysBefore = userHookTrustKeys(configPath, hooks)
+  // An older install keyed its trust under the unresolved CODEX_HOME, where Codex never looks; the entries it wrote for token-goat's own hooks leave, the user's own stay.
+  const unresolvedHome = codexUnresolvedHomeDir()
+  const unresolvedPlan = unresolvedHome === null ? null : planStateCleanup(path.join(unresolvedHome, 'config.toml'), structuredClone(hooks) as Record<string, unknown>)
 
   let hooksChanged = false
   // State keys carrying a group's own real array position (see the write loop near the end of this function) go stale the moment that position changes; the migration cleanup below records the exact key of every token-goat entry it strips so the stale-key purge further down can drop it instead of leaving orphaned trust hashes behind.
@@ -486,6 +489,16 @@ function installCodexFiles(): CodexInstallResult {
     if (key in hooksState) {
       delete hooksState[key]
       hooksChanged = true
+    }
+  }
+  if (unresolvedPlan !== null && unresolvedHome !== null) {
+    const unresolvedPrefix = `${path.join(unresolvedHome, 'config.toml')}:`
+    for (const [key, entry] of Object.entries(hooksState)) {
+      if (!key.startsWith(unresolvedPrefix)) continue
+      if (unresolvedPlan.ownKeys.has(key) || (typeof entry?.trusted_hash === 'string' && unresolvedPlan.ownHashes.has(entry.trusted_hash))) {
+        delete hooksState[key]
+        hooksChanged = true
+      }
     }
   }
   // After the purge above: a moved user entry can land on a stale key's slot, and the purge must not delete it.

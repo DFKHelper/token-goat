@@ -271,8 +271,25 @@ export function formatBytes(bytes: number): string {
 /** Codex CLI's config directory: `$CODEX_HOME` when set and non-empty, else `~/.codex`. Codex itself resolves it the same way (`find_codex_home` in codex-rs/utils/home-dir/src/lib.rs, https://github.com/openai/codex), so an install that ignored the variable would write a valid config to a directory Codex never reads and every hook would silently never fire. Only an empty value counts as unset, as in Codex. */
 export function codexHomeDir(): string {
   const override = process.env['CODEX_HOME']
-  if (override !== undefined && override !== '') return path.resolve(override)
+  if (override !== undefined && override !== '') return realCodexHome(path.resolve(override))
   return path.join(os.homedir(), '.codex')
+}
+
+/** The real path of a Codex home that exists, which is the spelling Codex looks its trust keys up under; the given path when it does not exist yet or cannot be resolved. */
+function realCodexHome(resolved: string): string {
+  try {
+    return fs.realpathSync.native(resolved)
+  } catch {
+    return resolved
+  }
+}
+
+/** The `$CODEX_HOME` spelling an older install keyed its trust entries under (the variable made absolute, links and case left alone), or null when it is unset or already the real path. */
+export function codexUnresolvedHomeDir(): string | null {
+  const override = process.env['CODEX_HOME']
+  if (override === undefined || override === '') return null
+  const unresolved = path.resolve(override)
+  return unresolved === realCodexHome(unresolved) ? null : unresolved
 }
 
 /** Absolute path to `config.toml` in the Codex home. */

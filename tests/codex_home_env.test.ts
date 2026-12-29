@@ -16,6 +16,8 @@ vi.mock('node:os', async (importOriginal) => {
 
 import * as os from 'node:os'
 
+import { parse, stringify } from 'smol-toml'
+
 import { codexAgentsPath, codexConfigPath, codexHomeDir, codexHookScriptPath, installCodex, isCodexInstalled, uninstallCodex } from '../src/bridges/codex_install.js'
 
 let base: string
@@ -63,5 +65,64 @@ describe('Codex home resolution', () => {
     expect(codexHomeDir()).toBe(path.join(userHome, '.codex'))
     installCodex()
     expect(fs.existsSync(path.join(userHome, '.codex', 'config.toml'))).toBe(true)
+  })
+})
+
+// FORMAT-DERIVED: Codex resolves CODEX_HOME to its real path (`find_codex_home` in codex-rs/utils/home-dir/src/lib.rs, rust-v0.180.0) and keys a hook's trust `<config path>:<event>:<group>:<handler>` under it, so a key written under the unresolved spelling is never found. The link, the spellings and every trust entry are HAND-DERIVED.
+describe('a CODEX_HOME reached through a link', () => {
+  const stateOf = (): Record<string, { trusted_hash?: string }> => {
+    const config = parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')) as { hooks?: { state?: Record<string, { trusted_hash?: string }> } }
+    return config.hooks?.state ?? {}
+  }
+  const linkTo = (): string => {
+    const link = path.join(base, 'link')
+    fs.symlinkSync(codexHome, link, 'junction')
+    return link
+  }
+  // Rewrites every trust key of the config the way an install that kept the link spelling wrote them, and adds one entry of the user's own under that spelling.
+  const asOldInstallWrote = (link: string): { userKey: string } => {
+    const file = path.join(codexHome, 'config.toml')
+    const real = fs.realpathSync.native(codexHome)
+    const config = parse(fs.readFileSync(file, 'utf8')) as { hooks: { state: Record<string, { trusted_hash?: string }> } }
+    const moved: Record<string, { trusted_hash?: string }> = {}
+    for (const [key, value] of Object.entries(config.hooks.state)) moved[key.replace(real, link)] = value
+    const userKey = `${path.join(link, 'config.toml')}:pre_tool_use:40:0`
+    moved[userKey] = { trusted_hash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000' }
+    config.hooks.state = moved
+    fs.writeFileSync(file, stringify(config))
+    return { userKey }
+  }
+
+  it('install keys the trust under the real path', () => {
+    const link = linkTo()
+    process.env['CODEX_HOME'] = link
+    installCodex()
+    const real = fs.realpathSync.native(codexHome)
+    const keys = Object.keys(stateOf())
+    expect(keys.length).toBeGreaterThan(0)
+    for (const key of keys) expect(key.startsWith(`${path.join(real, 'config.toml')}:`), key).toBe(true)
+  })
+
+  it('a reinstall removes the keys an older install left under the link and keeps the user\'s own', () => {
+    const link = linkTo()
+    process.env['CODEX_HOME'] = codexHome
+    installCodex()
+    const { userKey } = asOldInstallWrote(link)
+    process.env['CODEX_HOME'] = link
+    installCodex()
+    const keys = Object.keys(stateOf())
+    expect(keys.filter((k) => k.startsWith(`${path.join(link, 'config.toml')}:`) && k !== userKey)).toEqual([])
+    expect(keys).toContain(userKey)
+    expect(keys.some((k) => k.startsWith(`${path.join(fs.realpathSync.native(codexHome), 'config.toml')}:`))).toBe(true)
+  })
+
+  it('an uninstall after an install by the old spelling leaves no key of ours', () => {
+    const link = linkTo()
+    process.env['CODEX_HOME'] = codexHome
+    installCodex()
+    const { userKey } = asOldInstallWrote(link)
+    process.env['CODEX_HOME'] = link
+    uninstallCodex()
+    expect(Object.keys(stateOf())).toEqual([userKey])
   })
 })
