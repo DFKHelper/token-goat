@@ -61,6 +61,11 @@ function standInNpm(): { file: string; prefix: string[] } {
   return { file: process.execPath, prefix: ['-e', script, '--'] }
 }
 
+/** The running copy as the upgrade sees it when the copy in npm's global folder is the one running, which is the only case npm replaces it and the upgrade goes ahead. */
+function runningCopy(): string {
+  return path.join(root, 'token-goat')
+}
+
 describe('removePackageLeftovers', () => {
   it('removes a real folder named .token-goat-<letters and digits> that holds the token-goat package.json', () => {
     const ours = plantFolder(root, '.token-goat-FYEwHQvB', 'token-goat')
@@ -125,7 +130,7 @@ describe('removePackageLeftovers', () => {
 describe('performUpgrade and the old package folder', () => {
   it('removes the leftover after npm succeeds and prints nothing about it', async () => {
     const ours = plantFolder(root, '.token-goat-FYEwHQvB', 'token-goat')
-    const result = await performUpgrade(async () => undefined, standInNpm())
+    const result = await performUpgrade(async () => undefined, standInNpm(), runningCopy())
     expect(result).toEqual({ ok: true })
     expect(fs.existsSync(ours)).toBe(false)
     expect(errors.filter((line) => line.includes('.token-goat-'))).toEqual([])
@@ -134,7 +139,7 @@ describe('performUpgrade and the old package folder', () => {
   it('names a leftover it cannot remove on stderr and still succeeds', async () => {
     const ours = plantFolder(root, '.token-goat-FYEwHQvB', 'token-goat')
     lock.on = true
-    const result = await performUpgrade(async () => undefined, standInNpm())
+    const result = await performUpgrade(async () => undefined, standInNpm(), runningCopy())
     expect(result, 'a leftover turned the upgrade into a failure').toEqual({ ok: true })
     const lines = errors.filter((line) => line.includes(ours))
     expect(lines).toEqual([`token-goat: an old copy of token-goat is still on disk at ${ours} because an open session still uses the old version. Close that session and run \`token-goat upgrade\` again to clear it.`])
@@ -142,7 +147,7 @@ describe('performUpgrade and the old package folder', () => {
 
   it('names a folder whose package.json is gone and leaves it', async () => {
     const gone = plantFolder(root, '.token-goat-NoPkgJson', null)
-    const result = await performUpgrade(async () => undefined, standInNpm())
+    const result = await performUpgrade(async () => undefined, standInNpm(), runningCopy())
     expect(result).toEqual({ ok: true })
     expect(fs.existsSync(gone)).toBe(true)
     expect(errors.filter((line) => line.includes(gone))).toEqual([`token-goat: ${gone} looks like a leftover of an old token-goat copy but holds no package.json, so it was left in place. Delete it yourself once no session uses it.`])
