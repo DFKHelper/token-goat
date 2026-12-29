@@ -118,8 +118,8 @@ function markerExists(current: string, marker: string): boolean {
   }
 }
 
-/** Walk up from cwd looking for a project marker. */
-export function findProject(cwd: string): Project | null {
+/** Walk up from cwd looking for a project marker. A root holding three or more cloned repositories is skipped as a mere container unless `nearestMarked` is set, which the notes use so a note set at such a root keeps its place. */
+export function findProject(cwd: string, options: { nearestMarked?: boolean } = {}): Project | null {
   let p: string;
   try {
     p = canonicalize(cwd);
@@ -148,7 +148,7 @@ export function findProject(cwd: string): Project | null {
 
     for (const marker of PROJECT_MARKERS) {
       if (markerExists(current, marker)) {
-        if (!isRepoContainer(current)) {
+        if (options.nearestMarked === true || !isRepoContainer(current)) {
           return {
             root: current,
             hash: projectHash(current),

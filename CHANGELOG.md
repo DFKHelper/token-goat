@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Project notes now belong to the repository's main checkout: a session in a linked git worktree or in a nested package is shown the notes of the main checkout, and `note set`, `list`, `get`, `unset` and `clear` use the same place (notes stored earlier under the worktree or package folder are still read and removed; a nested repository, a submodule and a folder without git keep their own notes), and a folder holding three or more cloned repositories keeps the notes set there instead of the notes of a folder above it.
 - A skill's compact slice is now handed over inline at its first load when it is at least a quarter smaller than the body (it was half) and no larger than 24000 bytes; a slice over three quarters of the body, or over the byte limit, is still withheld and the headings or a pointer are given instead.
 - On Copilot CLI, an oversized project skill is no longer refused at its first load when the home folder holds a different skill of the same name, because the command the refusal names would have printed the other skill; a project skill with no home copy, or a home copy with the same bytes, is still refused.
 - The restart packet no longer prints `--section DoD` for a skill with no checklist, an option `skill-body` does not have; it prints `skill-body "<name>"`.

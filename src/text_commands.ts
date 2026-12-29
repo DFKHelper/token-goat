@@ -14,7 +14,7 @@ import { displaySafeText, toDisplayPath, displaySafeJson } from './paths.js'
 import { autoNoteAnchor, resolveNoteAnchor } from './cli_file_ops.js'
 import { anchorStatus } from './note_anchor.js'
 import { findProject, getDisplayRoot, type Project } from './project.js'
-import { anchorLabel, clearAll, detailsLabel, loadDatedEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, oneLineNoteValue, setEntry, unsetEntry, type NoteDetailsInput, type NoteEntry } from './project_memory.js'
+import { anchorLabel, clearScope, detailsLabel, loadScopeEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, notesScopeFor, oneLineNoteValue, setEntry, unsetScopeEntry, type NoteDetailsInput, type NoteEntry, type NotesScope } from './project_memory.js'
 import { getSessionFiles } from './session.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { decodeSource } from './encoding.js'
@@ -527,8 +527,11 @@ function resolveProject(): Project {
   return project
 }
 
-function resolveProjectHash(): string {
-  return resolveProject().hash
+/** The notes scope of the project holding the working directory: the same one the session-start hook reads, so list, get and delete agree with what a session is shown. */
+function resolveNotesScope(): NotesScope {
+  const scope = notesScopeFor(process.cwd())
+  if (scope === null) throw new Error('No project root found from cwd. Is this inside a project (git repo, package.json, etc.)?')
+  return scope
 }
 
 /** A note value as the human-facing note lines print it: one line, with control characters escaped. A note can hold text copied from a page or a tool's output, so an ESC sequence in it would otherwise reach the terminal from `note set` and `note list`; `note get` stays byte-verbatim for scripts. */
@@ -555,12 +558,11 @@ export function cmdNote(
   }
 
   if (act === 'list') {
-    const project = resolveProject()
-    const hash = project.hash
+    const project = resolveNotesScope()
     if (opts.json === true) {
-      process.stdout.write(displaySafeJson(Object.fromEntries(Object.entries(loadDatedEntries(hash)).map(([k, note]) => [k, noteJsonView(note)]))) + '\n')
+      process.stdout.write(displaySafeJson(Object.fromEntries(Object.entries(loadScopeEntries(project)).map(([k, note]) => [k, noteJsonView(note)]))) + '\n')
     } else {
-      const pairs = Object.entries(loadDatedEntries(hash))
+      const pairs = Object.entries(loadScopeEntries(project))
       if (pairs.length === 0) {
         process.stdout.write('(no notes set)\n')
       } else {
@@ -575,16 +577,14 @@ export function cmdNote(
   }
 
   if (act === 'clear') {
-    const hash = resolveProjectHash()
-    clearAll(hash)
+    clearScope(resolveNotesScope())
     process.stdout.write('Cleared all notes for this project.\n')
     return
   }
 
   if (act === 'get') {
     if (key === undefined) throw new Error('note get requires a key')
-    const hash = resolveProjectHash()
-    const note = ownGet(loadDatedEntries(hash), key)
+    const note = ownGet(loadScopeEntries(resolveNotesScope()), key)
     if (note === undefined) throw new Error(`Key not found: ${echoedValue(key)}`)
     process.stdout.write(note.value + '\n')
     // On stderr so stdout stays exactly the value for scripts; a person at a terminal still sees the marker the session-start block shows.
@@ -595,8 +595,7 @@ export function cmdNote(
 
   if (act === 'unset') {
     if (key === undefined) throw new Error('note unset requires a key')
-    const hash = resolveProjectHash()
-    if (!unsetEntry(hash, key)) throw new Error(`Key not found: ${echoedValue(key)}`)
+    if (!unsetScopeEntry(resolveNotesScope(), key)) throw new Error(`Key not found: ${echoedValue(key)}`)
     process.stdout.write(`Unset: ${key}\n`)
     return
   }
@@ -605,7 +604,7 @@ export function cmdNote(
     if (key === undefined) throw new Error('note set requires a key')
     if (value === undefined) throw new Error('note set requires a value')
     const details = normalizeNoteDetails(opts)
-    const project = resolveProject()
+    const project = resolveNotesScope()
     // An explicit anchor that does not resolve is an error; one found in the note's own text is a convenience, and the note is set either way.
     const anchor = opts.anchor !== undefined ? resolveNoteAnchor(opts.anchor, project.root) : autoNoteAnchor(value, project.root) ?? undefined
     const { previous, evicted } = setEntry(project.hash, key, value, anchor, details)
