@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `gcloud logging read`, `logging tail` and `logs read` (app, functions, run services) now keep their log entries instead of folding them into one line that says a resource description was there; a repeated `list --format=yaml` of resources is still folded.
+- `terraform show` of a saved plan now keeps every `# address must be replaced` style header and the `Plan:` total like `terraform plan` does, instead of the first 20 and last 10 lines; showing a state file is cut as before.
+- An `aws` result is now cut as a table only when it draws a table border line, so a log line holding one pipe character no longer loses its newest lines; a real `--output table` result is still cut after 25 rows.
+- A JSON list in `aws` and `az` output is now cut to its first items only when the cut saves 1,000 bytes or more, so a short list of names stays whole; a list of 200 long items is still cut.
 - Token-goat now assumes Claude Code delivers 30,000 characters of a Bash result before it saves the rest to a file, not 20,000, which is what 200 recorded sessions show; `BASH_MAX_OUTPUT_LENGTH` set to a smaller positive whole number lowers that limit (never under 4,000), and any other value is ignored.
 - When a rewritten Bash answer is cut to fit that limit, the note now says how many lines were left out and names `token-goat bash-output <id> --lines A-B` for just those lines, next to `--full` for all of it; when the lines cannot be counted the note names the whole output as before.
 - `token-goat read <missing path> 1-5` now says `Could not read` for the missing file, as the `::1-5` form does, instead of `Invalid spec` and a silently ignored range; a bare name that is not a path keeps its answer, and the exit code is unchanged.

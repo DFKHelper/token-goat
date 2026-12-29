@@ -20,7 +20,7 @@ function _tryCompressJsonArray(text: string, threshold: number, keep: number): s
   const shrink = (value: unknown, depth: number): unknown => {
     if (value === null || typeof value !== 'object' || depth > _JSON_ARRAY_MAX_DEPTH) return value
     if (Array.isArray(value)) {
-      const kept = value.length > threshold ? value.slice(0, keep) : value
+      const kept = value.length > threshold && _cutSaves(value, keep) ? value.slice(0, keep) : value
       const out = kept.map((item) => shrink(item, depth + 1))
       if (kept === value) return out
       changed = true
@@ -36,6 +36,17 @@ function _tryCompressJsonArray(text: string, threshold: number, keep: number): s
 }
 
 const _JSON_ARRAY_MAX_DEPTH = 6
+// A cut that saves less than this costs the model a whole call to get the items back, so a short list stays whole.
+const _JSON_ARRAY_MIN_SAVING = 1000
+
+function _cutSaves(items: unknown[], keep: number): boolean {
+  let bytes = 0
+  for (let i = keep; i < items.length; i++) {
+    bytes += Buffer.byteLength(JSON.stringify(items[i]) ?? 'null', 'utf8') + 4
+    if (bytes >= _JSON_ARRAY_MIN_SAVING) return true
+  }
+  return false
+}
 
 // --------------------------------------------------------------------------- AwsFilter  (simpler JSON list truncation — registered AFTER AwsCliFilter) ---------------------------------------------------------------------------
 
@@ -152,7 +163,7 @@ export class AwsCliFilter extends ToolFilter {
       )
       if (compressed !== null) {
         text = compressed
-      } else if (text.includes('\n') && text.includes('|')) {
+      } else if (text.includes('\n') && text.includes('|') && _TABLE_BORDER_RE.test(text)) {
         // A JSON document skips the input clip (consumesWholeJson), so bound its lines before the line-oriented table pass sees them.
         text = clipWideLines(text)
         // `--output table` results (e.g. `aws ec2 describe-instances --output table`) are not JSON, so _tryCompressJsonArray never fires. AwsCliFilter always wins dispatch over AwsFilter for real aws commands (see CLOUD_FILTERS ordering), so this fallback must live here; AwsFilter keeps its own copy for `--filter aws`, which selects it by name.
@@ -265,6 +276,9 @@ export const awsCliFilter = new AwsCliFilter()
 
 // --------------------------------------------------------------------------- `--output table` row-truncation helper, used by both AwsCliFilter and AwsFilter below. ---------------------------------------------------------------------------
 
+// A line of dashes or a `+---+` rule: the border every `aws --output table` result draws, which a log line holding a pipe does not.
+const _TABLE_BORDER_RE = /^[+-][-+]{3,}\r?$/m
+
 /** Truncate an `--output table`-shaped result to `maxRows` rows, with an AWS-specific narrowing hint (`--query`/`--max-items`, not kubectl's `--selector`/`-l` -- see {@link truncateTableRows}'s doc comment for why that distinction is load-bearing here). */
 function _compressTable(text: string, maxRows = 10): string {
   return truncateTableRows(text, maxRows, 'use --query or --max-items to narrow')
@@ -282,6 +296,19 @@ const _GCLOUD_STRUCTURED_CHARS = new Set(['{', ':', '[', ']', '-', '}'])
 // `gcloud ... list --format=yaml` prints one `---`-prefixed YAML document per resource (real, documented gcloud printer behaviour), so 2+ separator lines reliably means "multiple repeated resource blocks" -- the only shape this filter should ever collapse. A single `describe`'s YAML document has none: it's one coherent answer (status/zone/networkInterfaces/etc.), not noise.
 const _GCLOUD_DOC_SEPARATOR_RE = /^---\s*$/
 const _GCLOUD_MIN_REPEATED_BLOCKS = 2
+// gcloud's documented global flags that take a separate value token, so a `logs`/`read` word held in one is not taken for a command word.
+const _GCLOUD_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--project', '--account', '--format', '--filter', '--configuration', '--billing-project', '--impersonate-service-account', '--verbosity', '--flags-file', '--sort-by', '--limit', '--page-size', '--zone', '--region',
+])
+
+/** True for the commands that read log entries (`logging read|tail`, `app|functions|run services logs read|tail`): their output is the log text itself, never a resource description to fold. */
+function _isGcloudLogRead(argv: string[]): boolean {
+  const words = positionalArgs(argv.slice(1), _GCLOUD_VALUE_FLAGS)
+  for (let i = 0; i + 1 < words.length; i++) {
+    if ((words[i] === 'logging' || words[i] === 'logs') && (words[i + 1] === 'read' || words[i + 1] === 'tail')) return true
+  }
+  return false
+}
 
 export class GcloudFilter extends ToolFilter {
   readonly name = 'gcloud'
@@ -292,9 +319,9 @@ export class GcloudFilter extends ToolFilter {
     stdout: string,
     stderr: string,
     _exitCode: number,
-    _argv: string[],
+    argv: string[],
   ): string {
-    let text = this._compressGcloud(stdout)
+    let text = this._compressGcloud(stdout, !_isGcloudLogRead(argv))
     if (stderr.trim()) {
       text = text.trim()
         ? `${text.replace(/\s+$/, '')}\n---\n${stderr.replace(/\s+$/, '')}`
@@ -303,7 +330,7 @@ export class GcloudFilter extends ToolFilter {
     return text
   }
 
-  private _compressGcloud(text: string): string {
+  private _compressGcloud(text: string, foldResources: boolean): string {
     const lines = text.split('\n')
     let kept: string[] = []
     let spinnersDropped = 0
@@ -315,7 +342,7 @@ export class GcloudFilter extends ToolFilter {
       kept.push(line)
     }
 
-    kept = this._maybeCollapseStructured(kept)
+    if (foldResources) kept = this._maybeCollapseStructured(kept)
 
     const notes: string[] = []
     maybeNote(notes, spinnersDropped, `dropped ${countNoun(spinnersDropped, 'spinner line')}`)

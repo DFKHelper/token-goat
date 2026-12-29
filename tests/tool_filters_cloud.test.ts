@@ -377,7 +377,7 @@ describe('AwsCliFilter', () => {
   })
 
   it('compresses large generic JSON array', () => {
-    const arr = Array.from({ length: 20 }, (_, i) => ({ id: i }))
+    const arr = Array.from({ length: 400 }, (_, i) => ({ id: i }))
     const payload = JSON.stringify(arr)
     const { text } = apply(f, payload, '', 0, ['aws', 'ec2', 'describe-snapshots'])
     expect(text).toContain('items (showing first')
@@ -545,7 +545,7 @@ describe('AzureCliFilter', () => {
   it('does not match gcloud', () => expect(f.matches(['gcloud', 'projects', 'list'])).toBe(false))
 
   it('compresses large JSON array', () => {
-    const arr = Array.from({ length: 15 }, (_, i) => ({ id: `vm-${i}`, name: `vm-${i}` }))
+    const arr = Array.from({ length: 80 }, (_, i) => ({ id: `vm-${i}`, name: `vm-${i}` }))
     const { text } = apply(f, JSON.stringify(arr), '', 0, ['az', 'vm', 'list'])
     expect(text).toContain('items (showing first')
   })

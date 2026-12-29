@@ -43,6 +43,11 @@ const _TF_PLAN_ADDRESS_HDR_RE = /^\s*#\s+[A-Za-z_]\S*\.\S/
 // A line that says what a destroy, test or run-all plan will do to a resource, or a module's plan total: cut from the middle of a long output these are the lines the run was made to show.
 const _TF_ACTION_LINE_RE = /will be destroyed|must be replaced|will be replaced|\bPlan: \d+ to (?:add|change|destroy|import)/
 
+/** True when any line is a plan's per-resource action header or its `Plan: N to add` total; a state file has neither. */
+function _looksLikePlan(text: string): boolean {
+  return text.split('\n').some((ln) => _TF_PLAN_ACTION_HDR_RE.test(ln) || _TF_PLAN_SUMMARY_RE.test(ln))
+}
+
 // `terraform state list` shows this many addresses: the first HEAD and the last TAIL.
 const TF_STATE_LIST_HEAD = 80
 const TF_STATE_LIST_TAIL = 20
@@ -98,6 +103,9 @@ export class TerraformFilter extends ToolFilter {
     } else if (subcommand === 'state' && positionals[1] === 'list') {
       const nonEmpty = text.split('\n').filter((ln) => ln.trim())
       text = headTailCompress(nonEmpty, TF_STATE_LIST_HEAD, TF_STATE_LIST_TAIL, 'line')
+    } else if (subcommand === 'show' && _looksLikePlan(text)) {
+      // `terraform show <planfile>` prints the same rendering as `plan`, so its headers need the same care.
+      text = this._compressPlan(text)
     } else if (subcommand === 'show' || subcommand === 'state') {
       text = this._compressShow(text)
     } else if (

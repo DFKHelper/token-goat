@@ -62,7 +62,7 @@ describe('aws and az keep a JSON document with a wide string value parseable', (
   })
 
   it('`--filter aws` picks the plain aws filter, which truncates the same wide document', () => {
-    const stdout = JSON.stringify({ Reservations: items(30) }, null, 4) + '\n'
+    const stdout = JSON.stringify({ Reservations: items(60) }, null, 4) + '\n'
     const filter = filterByName('aws')
     expect(filter?.name).toBe('aws')
     const out = filter!.apply(stdout, '', 0, ['aws', 'ec2', 'describe-instances'])
@@ -117,9 +117,11 @@ describe('a whole JSON document is clipped before the per-line regexes see it', 
   it.each([
     ['aws-cli', () => new AwsCliFilter()],
     ['aws', () => filterByName('aws')!],
-  ])('%s table pass', (_name, make) => {
+  ])('%s table pass', (name, make) => {
     const filter = make()
-    const widest = widestLineTested(() => filter.apply(tableDoc, '', 0, ['aws', 'iam', 'get-policy-version']), (re) => re === TABLE_ROW_ANOMALY_RE)
+    // aws-cli only runs the table pass on a result that draws a table border, so its document carries one.
+    const doc = name === 'aws-cli' ? `${'-'.repeat(40)}\n${tableDoc}` : tableDoc
+    const widest = widestLineTested(() => filter.apply(doc, '', 0, ['aws', 'iam', 'get-policy-version']), (re) => re === TABLE_ROW_ANOMALY_RE)
     expect(widest, 'the anomaly regex never ran; this case proves nothing').toBeGreaterThan(0)
     expect(widest).toBeLessThanOrEqual(INPUT_MAX_LINE_CHARS + 64)
   })
