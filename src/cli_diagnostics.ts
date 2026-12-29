@@ -161,6 +161,22 @@ function redactPackResult(result: PackResult): PackResult {
 // `markdown` stays accepted: it was the long name of the default style before the value was checked.
 const PACK_FORMATS: readonly string[] = ['md', 'markdown', 'xml', 'text']
 
+/** `p` with the links on its existing part followed and the missing tail kept as typed, so a file named through a link to its folder and the same file found under the real path compare equal; a file not written yet still gets a key. */
+function realKey(p: string): string {
+  const missing: string[] = []
+  let at = path.resolve(p)
+  for (;;) {
+    try {
+      return foldPath(path.join(fs.realpathSync.native(at), ...missing))
+    } catch {
+      const parent = path.dirname(at)
+      if (parent === at) return foldPath(path.resolve(p))
+      missing.unshift(path.basename(at))
+      at = parent
+    }
+  }
+}
+
 export function cmdPack(
   patterns: string[] | undefined,
   opts: {
@@ -191,10 +207,10 @@ export function cmdPack(
     return { pattern, files: expandGlobs(root, [pattern], undefined, dropped), dropped }
   })
   // The file --output writes is never its own input: a second pack over `**/*.md` would otherwise take the first run's bundle in.
-  const outputKey = opts.output !== undefined ? foldPath(path.resolve(root, opts.output)) : undefined
+  const outputKey = opts.output !== undefined ? realKey(path.resolve(root, opts.output)) : undefined
   const expandedList = perPattern
     .flatMap((entry) => entry.files)
-    .filter((file) => outputKey === undefined || foldPath(path.resolve(root, file)) !== outputKey)
+    .filter((file) => outputKey === undefined || realKey(path.resolve(root, file)) !== outputKey)
   // A literal path expands to itself whether or not it exists, so "matched" is judged on disk, before anything is written.
   if (patternList.length > 0 && !expandedList.some((file) => fs.existsSync(file))) {
     const droppedAll = perPattern.flatMap((entry) => entry.dropped)

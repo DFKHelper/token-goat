@@ -84,6 +84,29 @@ describe('pack glob scope', () => {
     expect(text.split('Packed context').length - 1).toBe(1)
     expect(text.split('alpha-note').length - 1).toBe(1)
   })
+
+  // Provenance: HAND-DERIVED. A folder reached through a link is the same folder, so the output named through the link is the file the glob finds under the real path (macOS reaches its temp folder through such a link).
+  it('a second pack over its own output, named through a link to the folder, does not take the output in', async () => {
+    const real = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pack-link-real-')))
+    const link = `${real}-link`
+    fs.symlinkSync(real, link, 'junction')
+    try {
+      fs.mkdirSync(path.join(real, 'notes'))
+      fs.writeFileSync(path.join(real, 'notes', 'a.md'), 'alpha-note\n')
+      const dest = path.join(link, 'notes', 'bundle.md')
+      const at = (args: string[]): ReturnType<typeof runBatched> => runBatched(args, { cwd: real })
+      const first = await at(['pack', 'notes/**/*.md', '--output', dest])
+      expect(first.status, first.stderr).toBe(0)
+      const second = await at(['pack', 'notes/**/*.md', '--output', dest])
+      expect(second.status, second.stderr).toBe(0)
+      const text = fs.readFileSync(dest, 'utf8')
+      expect(text.split('Packed context').length - 1).toBe(1)
+      expect(text.split('alpha-note').length - 1).toBe(1)
+    } finally {
+      fs.rmSync(link, { force: true })
+      fs.rmSync(real, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('pack Markdown fence', () => {
