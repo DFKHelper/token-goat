@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A skill's compact slice is now handed over inline at its first load when it is at least a quarter smaller than the body (it was half) and no larger than 24000 bytes; a slice over three quarters of the body, or over the byte limit, is still withheld and the headings or a pointer are given instead.
 - On Copilot CLI, an oversized project skill is no longer refused at its first load when the home folder holds a different skill of the same name, because the command the refusal names would have printed the other skill; a project skill with no home copy, or a home copy with the same bytes, is still refused.
 - The restart packet no longer prints `--section DoD` for a skill with no checklist, an option `skill-body` does not have; it prints `skill-body "<name>"`.
 - A skill whose first load was refused (its slice or headings handed over instead of the text) is now named by the restart packet and the pre-compact manifest with the `skill-body` command that loads it, where a compaction made the model ask for it again; the next load of it is still judged as a first load, a later successful load lists it once, a subagent's refusal stays out of its parent's packet, and a session keeps at most twelve such records.

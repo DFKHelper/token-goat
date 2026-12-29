@@ -173,8 +173,8 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
           if (compact !== null) {
           // The compact slice is already in hand here, so denying with a pointer to `skill-body --compact` costs an extra agent turn (reasoning + Bash call + that command's echo) to re-fetch content this handler just computed. Inline it instead whenever it is genuinely smaller than the body and under COMPACT_INLINE_MAX_BYTES. This used to reuse the oversize gate as the inline bound, which put every slice between 6 KB and the body's size on the deny path -- the agent paid the round trip and received exactly the same bytes anyway, which is why that branch's stat shows real traffic and zero savings. With no marker, a slice no smaller than the body, or a read failure, the original pointer deny stands verbatim.
             const compactBytes = Buffer.byteLength(compact, 'utf-8');
-            // At least half the body has to disappear for inlining to beat pointing. "Any saving at all" is too weak a test: a marker placed at the very end makes the slice the whole body minus the marker line, which passes a bare `compactBytes < bodyBytes` while handing over every byte and booking it as a saving. Past that ratio the pointer is the better trade, because the agent may not need the body at all.
-            if (compactBytes * 2 <= bodyBytes && compactBytes <= COMPACT_INLINE_MAX_BYTES) {
+            // At least a quarter of the body has to disappear for inlining to beat pointing. "Any saving at all" is too weak a test: a marker placed at the very end makes the slice the whole body minus the marker line, which passes a bare `compactBytes < bodyBytes` while handing over every byte and booking it as a saving. Past that ratio the pointer is the better trade, because the agent may not need the body at all.
+            if (compactBytes * 4 <= bodyBytes * 3 && compactBytes <= COMPACT_INLINE_MAX_BYTES) {
               const savedBytes = bodyBytes - compactBytes;
               recordStat('skill_compact_inlined', savedBytes, savedTokensFromBytes(savedBytes));
               await recordRefusedSkill(stateKey, skillName, sourcePath);

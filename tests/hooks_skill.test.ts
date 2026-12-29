@@ -756,17 +756,17 @@ describe('preSkillHandler -- an oversized skill whose compact slice is too large
     expect(bareDetail).toContain('marker=none');
   });
 
-  // The credit has to price the counterfactual this arm actually had. The body was never going to be delivered here -- the pointer deny already stopped it -- so crediting body-minus-tree would book bytes nothing was ever going to send. The marker sits at ~60% in this fixture precisely so the two candidate numbers are far apart; on a real skill the marker sits near the end and they land within a few percent of each other, which is what would have made the wrong one look right.
+  // The credit has to price the counterfactual this arm actually had. The body was never going to be delivered here -- the pointer deny already stopped it -- so crediting body-minus-tree would book bytes nothing was ever going to send. The marker sits at ~88% in this fixture precisely so the two candidate numbers are far apart; on a real skill the marker sits near the end and they land within a few percent of each other, which is what would have made the wrong one look right.
   it('credits the slice the old pointer named, not the body that was already being withheld', async () => {
     const paragraph = 'p'.repeat(1200);
     const sections = Array.from({ length: 8 }, (_, i) => '## Section ' + i + String.fromCharCode(10) + paragraph);
-    const slice = sections.slice(0, 5).join(String.fromCharCode(10, 10));
-    const body = slice + String.fromCharCode(10) + '<!-- COMPACT_END -->' + String.fromCharCode(10) + sections.slice(5).join(String.fromCharCode(10, 10));
+    const slice = sections.slice(0, 7).join(String.fromCharCode(10, 10));
+    const body = slice + String.fromCharCode(10) + '<!-- COMPACT_END -->' + String.fromCharCode(10) + sections.slice(7).join(String.fromCharCode(10, 10));
     const bodyBytes = await installSkillBody('credit-counterfactual', body);
     const sliceBytes = Buffer.byteLength(slice, 'utf-8');
-    // Past the inline ratio (so this takes the tree arm) but well short of the whole body (so the two counterfactuals are distinguishable).
-    expect(sliceBytes * 2).toBeGreaterThan(bodyBytes);
-    expect(sliceBytes).toBeLessThan(bodyBytes * 0.8);
+    // Past the inline ratio (a slice over three quarters of the body, so this takes the tree arm; it was a 62% slice before the ratio moved) but short of the whole body (so the two counterfactuals are distinguishable).
+    expect(sliceBytes * 4).toBeGreaterThan(bodyBytes * 3);
+    expect(sliceBytes).toBeLessThan(bodyBytes * 0.95);
 
     const out = await preSkillHandler(skillPreEvent('credit-counterfactual', 'sess-credit'));
     expect(out.hookType).toBe('deny');
