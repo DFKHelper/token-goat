@@ -104,6 +104,8 @@ interface SemanticOptions {
   preflight?: boolean
   /** Warm up the embedding model session in memory before query execution. */
   warm?: boolean
+  /** Where the notices go when the caller wants them instead of stderr: each is appended here and none is printed. The CLI leaves it unset and keeps printing; the MCP server collects them so they reach the model. */
+  noticeSink?: string[]
 }
 
 // Ported from cli.ts's cmdSemantic, which used to throw a CliError (caught by the generic `guard` wrapper, which prefixes it with "token-goat: " before printing to stderr) on a no-matches miss instead of returning a code. The "token-goat: " prefix is baked into the returned text here so the CLI's output stays byte-identical to that historical path. Reciprocal Rank Fusion constant (score = sum over lists of 1/(RRF_K + rank)) -- the conventional k=60, chosen because RRF needs only each list's RANK (not its raw score), which sidesteps having to normalize dense cosine/L2 distance against BM25's unbounded score on incomparable scales.
@@ -160,6 +162,9 @@ function semanticDegradedFields(preflight: EmbeddingPreflightResult, searchSeman
 }
 
 export async function runSemantic(query: string, opts: SemanticOptions): Promise<{ text: string; code: number }> {
+  // Every notice goes through one of these two, so a caller that passes a sink gets all of them and a caller that does not sees today's stderr output unchanged.
+  const warn = (message: string): void => (opts.noticeSink !== undefined ? void opts.noticeSink.push(message) : console.warn(message))
+  const warnLine = (message: string): void => (opts.noticeSink !== undefined ? void opts.noticeSink.push(message) : emitErr(message))
   // Same reasoning as runSymbol in read_symbol.ts: a limit of 0 (or negative) would silently query for zero results instead of surfacing a clear "you asked for nothing" error.
   if (opts.limit !== undefined && opts.limit <= 0) {
     const message = (shown: string): string => `--limit must be a positive number, got: ${shown}`
@@ -236,15 +241,15 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   const embeddingsEnabled = loadConfig().indexing?.embeddings_enabled ?? true
 
   if (embeddingsEnabled && !embeddingModelAvailable()) {
-    console.warn(
+    warn(
       `Matching on meaning is off (${embeddingBackendLoadError()?.message ?? 'the inference runtime could not start'}); these results come from keyword search alone. ${RUNTIME_UNAVAILABLE_ADVICE}`,
     )
   } else if (!embeddingsEnabled) {
-    console.warn(
+    warn(
       'Matching on meaning is off (indexing.embeddings_enabled / TOKEN_GOAT_EMBEDDINGS_ENABLED is disabled); these results come from keyword search alone.',
     )
   } else if (preflight.status !== 'ready') {
-    console.warn(
+    warn(
       `Matching on meaning is degraded (${preflight.summary}); these results come from keyword search alone.${preflight.actionRequired ? ` Action: ${preflight.actionRequired}` : ''}`,
     )
   }
@@ -257,7 +262,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   const deferred = embeddingsEnabled && foregroundDownloadDeferred()
   if (deferred && !modelDownloadHeld()) {
     ensureWorkerAlive()
-    console.warn(`The embedding model is not downloaded yet. This process would go around the proxy in HTTPS_PROXY to fetch it, so the background worker downloads it through the proxy instead; these results come from keyword search alone until then. To download it now, run \`${WARM_COMMAND}\`.`)
+    warn(`The embedding model is not downloaded yet. This process would go around the proxy in HTTPS_PROXY to fetch it, so the background worker downloads it through the proxy instead; these results come from keyword search alone until then. To download it now, run \`${WARM_COMMAND}\`.`)
   }
   if (embeddingsEnabled && !deferred) {
     try {
@@ -272,7 +277,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     } catch (e) {
       searchSemanticError = extractErrorMessage(e)
       if (preflight.status === 'ready') {
-        console.warn(
+        warn(
           `Matching on meaning is off (${searchSemanticError}); these results come from keyword search alone.`,
         )
       }
@@ -287,7 +292,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   const floorNearestRejected = relevance.nearestRejected
   const floorEmptied = floorEmptiedPhrase(relevance)
   if (floorEmptied !== null) {
-    console.warn(
+    warn(
       `Matching on meaning found ${floorEmptied}; ` +
         `these results come from keyword search alone. Raise semantic.max_distance to see weaker matches.`,
     )
@@ -317,7 +322,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
         ? getEmbeddingCoverage(globalDbPath(), rootDir)
         : { indexedFiles: 0, embeddedFiles: 0 }
       if (indexedFiles > 0 && embeddedFiles < indexedFiles) {
-        console.warn(
+        warn(
           `Matching on meaning found nothing, and only ${embeddedFiles} of ${countNoun(indexedFiles, 'indexed file')} in this ` +
             `project have embeddings — these results come from keyword search alone. Run \`token-goat doctor\` for why.`,
         )
@@ -355,7 +360,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     return [current === h ? h : { ...h, startLine: current.startLine, endLine: current.endLine }]
   })
   if (outdatedChunks > 0) {
-    console.warn(`Left out ${countNoun(outdatedChunks, 'match')} whose indexed text no longer matches the file on disk (outdated until the worker reindexes it).`)
+    warn(`Left out ${countNoun(outdatedChunks, 'match')} whose indexed text no longer matches the file on disk (outdated until the worker reindexes it).`)
   }
   // The silent filter above already removed every denied hit; this is the checked backstop before a stored chunk can become a preview.
   const mergedHits = keepAllowedRows(mergeNearbyHits(currentHits), (h) => h.filePath)
@@ -485,11 +490,11 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     const text = guardText(blocks.join('\n\n'), 'semantic')
     // stderr rather than appended to `text`: this function returns its text to callers that route it to stdout (and to the MCP server in-process), so a notice folded into the payload would become part of the search result itself.
     if (hits.length < eligibleCount) {
-      emitErr(`Showing ${hits.length} of ${candidatesClipped ? 'at least ' : ''}${countNoun(eligibleCount, 'match', 'matches')} (raise --limit to see the rest).`)
+      warnLine(`Showing ${hits.length} of ${candidatesClipped ? 'at least ' : ''}${countNoun(eligibleCount, 'match', 'matches')} (raise --limit to see the rest).`)
     }
     // Names the query because a multi-query call prints every block's stderr ahead of the blocks themselves.
     if (weakPhrase !== null) {
-      console.warn(
+      warn(
         `Matching on meaning found nothing close for ${echoedValue(query)} (${weakPhrase}); these results may be unrelated. ` +
           `For a known name try token-goat symbol --grep <pattern> or rg, or rephrase the query.`,
       )

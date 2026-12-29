@@ -865,9 +865,11 @@ export async function createMcpServer(): Promise<McpServer> {
     async (args) => {
       const { query, limit, grep, excludeTests, preflight, warm, json, projectRoot } = args
       const root = resolveToolRoot(projectRoot)
-      return noteOmittedProjectRoot(
+      const notices: string[] = []
+      const answered = noteOmittedProjectRoot(
         toCallToolResult(
           await runSemantic(query, {
+            noticeSink: notices,
             ...(limit !== undefined ? { limit } : {}),
             ...(grep !== undefined ? { grep } : {}),
             ...(excludeTests === true ? { excludeTests: true } : {}),
@@ -880,6 +882,9 @@ export async function createMcpServer(): Promise<McpServer> {
         root,
         projectRoot === undefined,
       )
+      // The notices stay out of the result text on purpose: they are about the search, not part of it, so they ride in a block of their own.
+      if (notices.length === 0) return answered
+      return { ...answered, content: [...answered.content, { type: 'text', text: forClient(notices.join('\n')) }] }
     },
   )
 
