@@ -58,13 +58,30 @@ function direct(sb: Sandbox, host: Host, input: string, env: Record<string, stri
   })
 }
 
+/** The direct command with its stdin held by the test: bytes go in with `write`, and the sender's end stays open until `end`. `env` carries the direct reader's idle window, which a row passes in rather than waiting out the five seconds a real hook gives a silent sender. */
+function directHeld(sb: Sandbox, host: Host, env: Record<string, string>): { run: Promise<Run>; write: (text: string) => void; end: () => void } {
+  const start = performance.now()
+  const child = spawn(process.execPath, [sb.bundle, 'hook', EVENT, ...host.flags], { cwd: sb.proj, env: { ...sb.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
+  sb.children.push(child)
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (d: Buffer) => (stdout += d.toString('utf8')))
+  child.stderr.on('data', (d: Buffer) => (stderr += d.toString('utf8')))
+  child.stdin.on('error', () => undefined)
+  const run = new Promise<Run>((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', (status) => resolve({ status, stdout, stderr, ms: performance.now() - start }))
+  })
+  return { run, write: (text) => void child.stdin.write(text), end: () => child.stdin.end() }
+}
+
 /** What the same call prints with the server switched off, the answer every path must reproduce. It runs under another session id than the call it is compared with: a second refusal of one call in one session prints a shorter repeat text, so one session id would make the two differ. */
 function coldRun(sb: Sandbox, host: Host, session: string): Run {
   return cold(sb, ['hook', EVENT, ...host.flags], { input: host.payload(`${session}-cold`, sb.proj) })
 }
 
-/** A server on slot 0 that takes the hello, proves the key, takes the request and drops the connection without answering. */
-async function startDyingServer(sb: Sandbox): Promise<{ requests: () => number }> {
+/** A server on slot 0 that takes the hello, proves the key, takes the request and drops the connection without answering, or with `replyBody` answers it with that body. */
+async function startDyingServer(sb: Sandbox, replyBody?: string): Promise<{ requests: () => number }> {
   const key = crypto.randomBytes(32)
   fs.mkdirSync(sb.dataDir, { recursive: true })
   fs.writeFileSync(serverKeyPath(sb.dataDir), key, { mode: 0o600 })
@@ -72,16 +89,18 @@ async function startDyingServer(sb: Sandbox): Promise<{ requests: () => number }
   const server = net.createServer((socket) => {
     socket.on('error', () => undefined)
     let nc = ''
+    let ns = ''
     readFrames(
       socket,
       (msg) => {
         if (msg['t'] === 'hello') {
           nc = String(msg['nc'])
-          const ns = crypto.randomBytes(16).toString('hex')
+          ns = crypto.randomBytes(16).toString('hex')
           writeFrame(socket, { t: 'challenge', v: PROTOCOL_VERSION, ns, mac: mac(key, 'S', nc, ns) })
         } else if (msg['t'] === 'req') {
           requests++
-          socket.destroy()
+          if (replyBody === undefined) socket.destroy()
+          else writeFrame(socket, { t: 'res', mac: mac(key, 'R', nc, ns, replyBody), body: replyBody })
         }
       },
       () => socket.destroy(),
@@ -121,6 +140,43 @@ describe.each(HOSTS)('token-goat hook called directly by $name', (host) => {
     const run = await direct(sb, host, host.payload('direct-pieces', sb.proj), {}, 2)
     expectSameRun(run, expected)
     await expectServedTotal(sb, 1)
+  })
+
+  // The next three rows run for the Claude Code and Copilot CLI payload shapes only; the shape plays no part in the reading they cover, and a held stdin costs a child its idle window.
+  const shapeRows = it.runIf(HOSTS.indexOf(host) < 2)
+
+  // HAND-DERIVED: a sender that keeps its end open is how a host that holds its pipe, or a starved process that has not yet seen the pipe's end, looks to the reader; the expected bytes are the local run of the same payload with the server switched off.
+  shapeRows('exits by itself after answering a whole payload whose sender keeps its end open', async () => {
+    const sb = sandbox()
+    const expected = coldRun(sb, host, 'direct-open')
+    const held = directHeld(sb, host, { TG_DIRECT_STDIN_IDLE_MS: '200' })
+    try {
+      held.write(host.payload('direct-open', sb.proj))
+      // Resolves on the child's own exit event, with the sender's end still open.
+      expectSameRun(await held.run, expected)
+    } finally {
+      held.end()
+    }
+  })
+
+  shapeRows('hands the local hook the whole payload when the first half was read before the hand-over', async () => {
+    const sb = sandbox()
+    const expected = coldRun(sb, host, 'direct-half')
+    if (host.denies) expect(expected.stdout).toContain('xargs grep -l')
+    // A one-millisecond idle window makes the direct reader give up between the two pieces that `direct` writes; the answer must be the local hook's own either way.
+    const run = await direct(sb, host, host.payload('direct-half', sb.proj), { TG_DIRECT_STDIN_IDLE_MS: '1' }, 2)
+    expectSameRun(run, expected)
+  })
+
+  // HAND-DERIVED: a reply body of the JSON `null` parses in hook_client.ts, and runDirectHook then reads `.ok` of it, which throws after stdin was read to its end.
+  shapeRows('runs the hook locally on the whole payload when the answer throws after stdin was read', async () => {
+    const sb = sandbox()
+    const expected = coldRun(sb, host, 'direct-throw')
+    if (host.denies) expect(expected.stdout).toContain('xargs grep -l')
+    const odd = await startDyingServer(sb, 'null')
+    const run = await direct(sb, host, host.payload('direct-throw', sb.proj))
+    expect(odd.requests()).toBe(1)
+    expectSameRun(run, expected)
   })
 
   it('answers locally and starts no server when none runs', async () => {

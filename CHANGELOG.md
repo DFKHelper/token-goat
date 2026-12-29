@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat hook <event>` called directly now hands the local hook the real stdin, with the bytes it had already read put back in front, when it did not see the end of stdin (a sender that keeps its end open, or a starved process), so the hook acts on the whole payload; a payload that ends normally is still answered by a running server, and a payload over 64 MB is still refused by the local hook. A failure after stdin was read now runs the hook on the whole payload rather than an empty one. `TG_DIRECT_STDIN_IDLE_MS` (a positive integer, default 5000) sets how long that read waits for silence.
 - `doctor --fix` and `--repair` now save the settings they repair through the same locked writer as `config set`, so a `config.toml` that does not parse is left byte for byte as it was and named in the error instead of being overwritten with defaults.
 - `doctor` now compares every distinct token-goat bundle the Claude Code hooks run with the PATH CLI build, not only the first, and names each one that differs or is missing together with the settings file that wires it.
 - A Node.js without the built-in `node:sqlite` module (older than the `engines` range in package.json) now gets one line naming the running and the required version and exit code 1, where it got a raw stack; a hook run on such a Node still answers `{}` and exits 0 on Claude Code, Copilot CLI and Codex, and the hook server exits with that one line.
