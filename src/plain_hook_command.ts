@@ -113,6 +113,19 @@ export function isPlainTokenGoatHook(command: string, args?: readonly string[]):
   return isPlainWords(words)
 }
 
+/** The entry script and event of a command that runs Node on an absolute entry path followed by `hook <event>`, with `NAME=value` words in front and any words after the event, or undefined for anything else. The caller still checks the entry is token-goat's and the event one it wires, so a command that only prints or greps the path, or runs another tool, never reads as this shape. */
+export function surroundedNativeHook(command: string): { entry: string; event: string } | undefined {
+  const text = command.trim()
+  const call = text.startsWith('& ') && text.endsWith(POWERSHELL_EXIT_SUFFIX) ? text.slice(2, text.length - POWERSHELL_EXIT_SUFFIX.length) : text
+  const words = plainShellWords(call)
+  if (words === undefined) return undefined
+  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift()
+  const [node, entry, verb, event] = words
+  if (node === undefined || entry === undefined || event === undefined) return undefined
+  if (!NODE_WORD.test(baseName(node)) || !ABSOLUTE_PATH.test(entry) || verb !== 'hook' || !EVENT_WORD.test(event)) return undefined
+  return { entry, event }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

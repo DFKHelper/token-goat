@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { GEMINI_TOOL_NAME_MAP } from '../hooks_cli.js'
 import { toolMatcherFor } from '../hook_registry.js'
 import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
+import { surroundedNativeHook } from '../plain_hook_command.js'
 import type { HookEventName } from '../types.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
@@ -139,6 +140,14 @@ function isGeminiTokenGoatCommand(command: string): boolean {
   return GEMINI_LEGACY_MARKER_PATTERN.test(command)
 }
 
+/** True when `command` is one Gemini hook of token-goat's that an uninstall removes: one {@link isGeminiTokenGoatCommand} accepts, or token-goat's entry path followed by `hook` and one of the events this bridge wires with text before or after it (a variable in front, an argument behind). Install keeps the strict check; a command that only prints or greps the path, or runs another tool, is not ours. */
+export function isGeminiHookToRemove(command: string): boolean {
+  if (typeof command !== 'string') return false
+  if (isGeminiTokenGoatCommand(command)) return true
+  const surrounded = surroundedNativeHook(command)
+  return surrounded !== undefined && GEMINI_ENTRY_PATH_MARKER_PATTERN.test(surrounded.entry) && Object.values(GEMINI_EVENT_ARG).includes(surrounded.event)
+}
+
 /** True when `command` is exactly `desiredCommand`, the *current* exec-path-hardened form {@link geminiHookCommand} produces for this event -- never the legacy bare `token-goat hook <event>` form, and never a same-shape command whose baked entry path is stale (an `npm install -g` reinstall, or switching between a local dev checkout and a global install, changes `process.argv[1]` -- a prior install's baked path still matches the generic {@link GEMINI_ENTRY_PATH_MARKER_PATTERN} marker, so only an exact string comparison against the freshly-computed command can tell current from stale). Distinguishing this from {@link isGeminiTokenGoatCommand} (which matches ANY token-goat entry, legacy or stale-path or current) lets {@link installGemini} tell "already upgraded and current" apart from "still on the old, `.cmd`-shim-unsafe command, or pointing at a path that no longer exists" so a re-install actually repairs a stale/legacy entry instead of treating it as sufficient to skip. */
 function isCurrentGeminiTokenGoatCommand(command: string, desiredCommand: string): boolean {
   if (typeof command !== 'string') return false
@@ -230,8 +239,11 @@ export function uninstallGemini(): boolean {
   const p = geminiSettingsPath()
   // Strict, as install reads it: a file that is there but cannot be read or parsed may still hold token-goat's hooks, so uninstall stops with it and its backups as they were.
   const settings = readGeminiSettings(p, { strict: true, command: 'uninstall' })
-  const removed = settings.hooks !== undefined && stripOwnHooksFromMap(settings.hooks, isGeminiTokenGoatCommand)
-  const result = finishHookUninstall(p, settings, removed, (file, next) => writeSettingsKeepingComments(file, next, { allowTrailingComma: false }))
+  const chained: string[] = []
+  const removed = settings.hooks !== undefined && stripOwnHooksFromMap(settings.hooks, isGeminiHookToRemove, (command) => {
+    if (!isGeminiTokenGoatCommand(command)) chained.push(command)
+  })
+  const result = finishHookUninstall(p, settings, removed, (file, next) => writeSettingsKeepingComments(file, next, { allowTrailingComma: false }), chained)
   removeCreatedTree([p])
   return result
 }

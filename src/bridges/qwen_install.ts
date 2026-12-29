@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
+import { surroundedNativeHook } from '../plain_hook_command.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
 import { installEntryPath, POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
@@ -116,6 +117,14 @@ function isQwenTokenGoatCommand(command: string): boolean {
   return QWEN_LEGACY_MARKER_PATTERN.test(command)
 }
 
+/** True when `command` is one Qwen hook of token-goat's that an uninstall removes: one {@link isQwenTokenGoatCommand} accepts, or token-goat's entry path followed by `hook` and one of the events this bridge wires with text before or after it (a variable in front, an argument behind). Install keeps the strict check; a command that only prints or greps the path, or runs another tool, is not ours. */
+export function isQwenHookToRemove(command: string): boolean {
+  if (typeof command !== 'string') return false
+  if (isQwenTokenGoatCommand(command)) return true
+  const surrounded = surroundedNativeHook(command)
+  return surrounded !== undefined && QWEN_ENTRY_PATH_MARKER_PATTERN.test(surrounded.entry) && Object.values(QWEN_EVENT_ARG).includes(surrounded.event)
+}
+
 /** A Qwen hook entry for `command`; on Windows it names PowerShell, because the host's default shell there is cmd.exe, which mangles the quoted paths. */
 function qwenHookEntry(command: string): QwenHookEntry {
   return process.platform === 'win32' ? { type: 'command', command, shell: 'powershell' } : { type: 'command', command }
@@ -178,8 +187,11 @@ export function uninstallQwen(): boolean {
   const p = qwenSettingsPath()
   // Strict, as install reads it: a file that is there but cannot be read or parsed may still hold token-goat's hooks, so uninstall stops with it and its backups as they were.
   const settings = readQwenSettings(p, { strict: true, command: 'uninstall' })
-  const removed = settings.hooks !== undefined && stripOwnHooksFromMap(settings.hooks, isQwenTokenGoatCommand)
-  const result = finishHookUninstall(p, settings, removed, (file, next) => writeSettingsKeepingComments(file, next, { allowTrailingComma: false }))
+  const chained: string[] = []
+  const removed = settings.hooks !== undefined && stripOwnHooksFromMap(settings.hooks, isQwenHookToRemove, (command) => {
+    if (!isQwenTokenGoatCommand(command)) chained.push(command)
+  })
+  const result = finishHookUninstall(p, settings, removed, (file, next) => writeSettingsKeepingComments(file, next, { allowTrailingComma: false }), chained)
   removeCreatedTree([p])
   return result
 }
