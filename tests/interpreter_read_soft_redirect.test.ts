@@ -86,13 +86,14 @@ describe('inline interpreter file reads run capped instead of refused', () => {
     expect(capHint(command)).toContain('token-goat json-outline "r.json"')
   })
 
-  it('refuses a read sent to the background, which the wrapper would wait on', () => {
-    expect(preBashHandler(bashEvent(`python -c "print(open('src/cli.ts').read())" &`)).hookType).toBe('deny')
+  // 9568f21e7 made an operator outside the quotes after the read, a trailing `&` included, a line that is not judged as a whole-file read, so a read sent to the background is left alone instead of refused: its output never reaches the conversation, and the wrapper is never asked to wait on it.
+  it('leaves a read sent to the background alone, which the wrapper would wait on', () => {
+    expect(preBashHandler(bashEvent(`python -c "print(open('src/cli.ts').read())" &`)).hookType).toBe('pass')
   })
 
   // HAND-DERIVED: the relay passes every refusal through stripUnsafeSuggestions, which accepts only double-quoted arguments. A single-quoted key reached a dogfooded refusal as "token-goat (command omitted: ...)" and took the rest of the sentence with it.
   it('names a query command the suggestion guard keeps in its refusal', () => {
-    const result = preBashHandler(bashEvent(`python -c "print(open('r.json').read())" &`))
+    const result = preBashHandler(bashEvent(`TOKEN_GOAT_BASH_COMPRESS=0 python -c "print(open('r.json').read())"`))
     if (result.hookType !== 'deny') throw new Error(`expected a refusal, got ${result.hookType}`)
     expect(result.message).toContain('token-goat json-query "r.json" "KEY"')
     expect(stripUnsafeSuggestions(result.message)).toBe(result.message)

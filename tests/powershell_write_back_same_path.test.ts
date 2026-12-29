@@ -59,17 +59,30 @@ describe.each(['claude_code', 'copilot_cli'] as const)('a PowerShell read writte
   ])('%s: not intercepted', async (_name, command) => {
     expect(await intercepted(host, command)).toBe(false)
   })
+
+  // 9568f21e7 stopped judging a read that an operator outside the quotes follows, so every row above is left alone for that reason before the write-back guard runs. These keep the read the last word of the line, which is the only shape where the guard decides: the read is an argument of the write.
+  it.each([
+    ['Set-Content positional', "Set-Content src/a.ts ([IO.File]::ReadAllText('src/a.ts').Replace('a','b'))"],
+    ['Set-Content -Path', "Set-Content -Path src/a.ts -Value ([IO.File]::ReadAllText('src/a.ts').Replace('a','b'))"],
+    ['Set-Content -LiteralPath, quoted', "Set-Content -LiteralPath 'src/a.ts' ([IO.File]::ReadAllText('src/a.ts'))"],
+    ['Set-Content -Value first', "Set-Content -Value ([IO.File]::ReadAllText('src/a.ts').Replace('a','b')) -Path src/a.ts"],
+    ['Out-File -FilePath', "Out-File -InputObject ([IO.File]::ReadAllText('src/a.ts')) -FilePath src/a.ts -Encoding utf8"],
+    ['Add-Content', "Add-Content src/a.ts -Value ([IO.File]::ReadAllText('src/a.ts'))"],
+    ['Tee-Object', "Tee-Object -InputObject ([IO.File]::ReadAllText('src/a.ts')) -FilePath src/a.ts"],
+  ])('read as the argument of the write, %s: not intercepted', async (_name, command) => {
+    expect(await intercepted(host, command)).toBe(false)
+  })
 })
 
 describe.each(['claude_code', 'copilot_cli'] as const)('the same shapes that do not write the read path stay intercepted (%s)', (host) => {
   it.each([
-    ['a pure read', READ + '$t'],
-    ['written to another file', READ + "$t.Replace('a','b') | Set-Content src/b.ts"],
-    ['redirected to another file', READ + '$t > src/b.ts'],
-    ['read text to the screen', READ + 'Write-Output $t'],
-    ['a variable as the target', READ + "$p='src/a.ts'; $t | Set-Content $p"],
-    ['the path only as a value', READ + '$t | Set-Content src/b.ts -Value src/a.ts'],
-    ['a stderr redirect', READ + '$t 2>&1'],
+    ['a pure read', "[IO.File]::ReadAllText('src/a.ts')"],
+    ['written to another file', "Set-Content src/b.ts ([IO.File]::ReadAllText('src/a.ts').Replace('a','b'))"],
+    ['appended to another file', "Add-Content src/b.ts -Value ([IO.File]::ReadAllText('src/a.ts'))"],
+    ['read text to the screen', "Write-Output ([IO.File]::ReadAllText('src/a.ts'))"],
+    ['a variable as the target', "Set-Content $p ([IO.File]::ReadAllText('src/a.ts'))"],
+    ['the path only as a value', "Set-Content src/b.ts -Value ([IO.File]::ReadAllText('src/a.ts') + 'src/a.ts')"],
+    ['a stderr redirect', "[IO.File]::ReadAllText('src/a.ts') 2>&1"],
   ])('%s: still intercepted', async (_name, command) => {
     expect(await intercepted(host, command)).toBe(true)
   })
