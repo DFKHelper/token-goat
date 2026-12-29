@@ -63,6 +63,9 @@ function indentOf(line: string): number {
   return line.length - line.trimStart().length
 }
 
+// A package clause that opens a body: `package com.acme {`, never `package object util {`, which is a real object.
+const PACKAGE_BLOCK_RE = /^package\s+(?!object\b)[\w.`]+\s*\{$/
+
 // `import scala.util.matching.Regex` or `import java.util._` (wildcard imports)
 const IMPORT_RE = /^import\s+([A-Za-z_][A-Za-z0-9_.]*(?:\._)?)/
 
@@ -286,6 +289,17 @@ export function extractScala(
 
   const typeStack: TypeFrame[] = []
   let braceDepth = 0
+  // Braced package clauses still open: the brace depth each wraps and the column its first declaration sits at.
+  const packageStack: { depth: number; bodyIndent: number | null }[] = []
+  // Count one brace; the `}` that closes a braced package pops it and leaves the depth alone.
+  const shiftBrace = (ch: string): void => {
+    if (ch === '{') braceDepth++
+    else if (ch === '}') {
+      const pkg = packageStack.length > 0 ? packageStack[packageStack.length - 1]! : null
+      if (pkg !== null && braceDepth === pkg.depth) packageStack.pop()
+      else braceDepth--
+    }
+  }
   // Members found on a line after its first declaration already carry their real span, so the brace-span pass leaves them alone (see spanUnsettled).
   const settled = new Set<SymbolEntry>()
   // The last such member whose block was still open at the end of its line.
@@ -325,12 +339,20 @@ export function extractScala(
 
     if (!stripped) {
       const braceLine = stripStringLiterals(line, SCALA_STRIP)
-      braceDepth += (braceLine.match(/\{/g) ?? []).length - (braceLine.match(/\}/g) ?? []).length
+      for (const ch of braceLine) shiftBrace(ch)
       continue
     }
 
-    const isIndented = line[0] === ' ' || line[0] === '\t'
     const indent = indentOf(line)
+    const openPackage = packageStack.length > 0 ? packageStack[packageStack.length - 1]! : null
+    if (openPackage !== null && openPackage.bodyIndent === null && stripped[0] !== '}') openPackage.bodyIndent = indent
+    const isIndented = openPackage !== null ? indent > (openPackage.bodyIndent ?? indent) : line[0] === ' ' || line[0] === '\t'
+    // A package clause with a body wraps what follows without being a type: its brace is left uncounted so the declarations inside stay at the depth of top-level ones.
+    if (typeStack.length === 0 && PACKAGE_BLOCK_RE.test(stripped)) {
+      packageStack.push({ depth: braceDepth, bodyIndent: null })
+      lastCodeLine = lineNum
+      continue
+    }
 
     // Close every indentation-syntax frame this line has dedented out of, then record the body column of the innermost one still open. Done before any declaration matching so the frame stack reflects where this line actually sits.
     while (typeStack.length > 0) {
@@ -545,14 +567,8 @@ export function extractScala(
     }
 
     for (const ch of braceLine) {
-      if (ch === '{') {
-        braceDepth++
-        if (frame !== null && braceDepth > frame.startDepth) {
-          frame.bodyEntered = true
-        }
-      } else if (ch === '}') {
-        braceDepth--
-      }
+      shiftBrace(ch)
+      if (ch === '{' && frame !== null && braceDepth > frame.startDepth) frame.bodyEntered = true
     }
     openMembers = endOpenMembers(symbols, settled, openMembers, braceDepth, lineNum, lines)
     pushAll(openMembers, lineOpens)

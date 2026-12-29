@@ -71,7 +71,7 @@ const INIT_RE = new RegExp(
   '^\\s*(?:' + MODIFIER_ALT + '\\s+)*' +
   '(init)[?!]?\\s*' + GENERIC + '\\s*(?:\\(|$)',
 )
-const DEINIT_RE = /^\s*deinit\s*\{/
+const DEINIT_RE = /^\s*(?:isolated\s+)?deinit\s*\{/
 
 const SUBSCRIPT_RE = new RegExp(
   '^\\s*(?:' + MODIFIER_ALT + '\\s+)*' +
