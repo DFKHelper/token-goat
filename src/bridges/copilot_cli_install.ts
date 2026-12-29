@@ -14,6 +14,7 @@ import {
 import { removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
 import { readUserConfigFile } from '../util_config.js'
+import { keepEditedHooksCopy } from '../plain_hook_command.js'
 import { directHookGate, installEntryPath, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
@@ -394,9 +395,10 @@ export function releaseCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
     if (fs.existsSync(configPath)) writeIfDifferent(configPath, JSON.stringify(buildConfig(path.join(hooksDir, HOOKS_SCRIPT_FILE), owners), null, 2) + '\n', true)
     return true
   }
+  const editedCopyKept = keepEditedHooksCopy(path.join(hooksDir, HOOKS_CONFIG_FILE), 'copilot')
   const configRemoved = removeFileInScope(path.join(hooksDir, HOOKS_CONFIG_FILE))
   // The timestamped backups of this config are token-goat's own litter, so they leave with it -- unless the caller is a migration, which is an install and must leave every recovery copy it just made in place. See stripDelimitedBlock's own keepBackups for the same distinction.
-  if (!keepBackups) removeCreatedBackups(path.join(hooksDir, HOOKS_CONFIG_FILE))
+  if (!keepBackups && !editedCopyKept) removeCreatedBackups(path.join(hooksDir, HOOKS_CONFIG_FILE))
   // And the ledger entry recorded at install: the file is gone, so "this machine put it there" must stop being true, or a repository could later drop its own file at that path and inherit the answer.
   takeCreatedConfig(path.join(hooksDir, HOOKS_CONFIG_FILE))
   const scriptRemoved = removeHookTargetFile(path.join(hooksDir, HOOKS_SCRIPT_FILE))

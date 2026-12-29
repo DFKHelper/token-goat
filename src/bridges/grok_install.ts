@@ -10,6 +10,7 @@ import {
 import { grokHooksDir, grokConfigPath, referenceReason, removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, writeIfDifferent } from '../util.js'
 import { assertWriteInScope } from './project_scope_guard.js'
+import { keepEditedHooksCopy } from '../plain_hook_command.js'
 import { installEntryPath, powershellHookLine } from '../process_util.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
@@ -176,6 +177,7 @@ export function uninstallGrok(): boolean {
   const scriptPath = grokHookScriptPath()
 
   let removedAny = false
+  const editedCopyKept = keepEditedHooksCopy(configPath, 'grok')
   try {
     fs.unlinkSync(configPath)
     removedAny = true
@@ -188,7 +190,7 @@ export function uninstallGrok(): boolean {
   }
   removeHookShimPointer([scriptPath, grokLegacyHookScriptPath()])
   // The timestamped backups of this config are token-goat's own litter, so they leave with it.
-  removeCreatedBackups(configPath)
+  if (!editedCopyKept) removeCreatedBackups(configPath)
   removeCreatedTree(grokArtifactPaths())
   return removedAny
 }

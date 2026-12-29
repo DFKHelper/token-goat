@@ -1,9 +1,13 @@
 /** Tells a hook command token-goat wrote, now or in an older release, from one a user chained onto it. */
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { GUARD_VERSION, HookCommandRewriteError, buildGuardedCommand, guardVersionOf, parseGuardedCommand } from './hook_guard.js'
 import { parseNativeInvocation } from './native_hook.js'
-import { POWERSHELL_EXIT_SUFFIX } from './process_util.js'
+import { createdBackupsFor, removeCreatedBackups } from './bridges/created_configs.js'
+import { displaySafeText } from './paths.js'
+import { POWERSHELL_EXIT_SUFFIX, unwrapDirectHookGate } from './process_util.js'
+import { backupFile } from './util.js'
 
 // Read from the writers, never from the matcher that finds our entries: `hookCommandFor` and `hookExecPartsFor` in util.ts (node, shim, event, entry), `nativeHookCommandLine` in native_hook.ts (the guarded forms), and the older releases' pre-shim `token-goat hook <event>`, `tokenwise hook <event>`, `pythonw -m token_goat.cli hook <event>` and `tg-hook` / `token-goat-hook` wrapper forms (git log -S 'token_goat.cli', commit 5d80d4a6a wired the shim).
 const NODE_WORD = /^node(?:\.exe)?$/i
@@ -107,4 +111,89 @@ export function isPlainTokenGoatHook(command: string, args?: readonly string[]):
   if (words === undefined) return false
   if (words.length > 0 && ARGV_MARKER_WORD.test(words[words.length - 1]!)) words.pop()
   return isPlainWords(words)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string') ? (value as string[]) : undefined
+}
+
+/** The text a Copilot hook entry runs that is not a form token-goat writes, or undefined when the entry is one of ours. */
+function copilotEntryAdded(entry: unknown): string | undefined {
+  if (!isRecord(entry)) return JSON.stringify(entry) ?? 'null'
+  if (typeof entry['exec'] === 'string') {
+    const args = stringList(entry['args']) ?? []
+    const gate = unwrapDirectHookGate(entry['exec'], args)
+    const plain = gate === undefined ? isPlainTokenGoatHook(entry['exec'], args) : isPlainTokenGoatHook(gate.program, gate.argv)
+    return plain ? undefined : [entry['exec'], ...args].join(' ')
+  }
+  const commands = ['command', 'bash', 'powershell'].map((key) => entry[key]).filter((value) => value !== undefined)
+  if (commands.length === 0) return JSON.stringify(entry)
+  for (const command of commands) {
+    if (typeof command !== 'string' || !isPlainTokenGoatHook(command)) return String(command)
+  }
+  return undefined
+}
+
+/** The commands in a token-goat hooks file (`host` names the layout) that token-goat does not write and no older release wrote: what a user added. Parsed entries are compared, never text, so a reformatted file is unchanged. A file that cannot be read as that layout returns its own text, since nothing can be judged. */
+export function addedHookCommands(text: string, host: 'copilot' | 'grok'): string[] {
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return [text.trim().slice(0, 200)]
+  }
+  if (!isRecord(data) || (data['hooks'] !== undefined && !isRecord(data['hooks']))) return [text.trim().slice(0, 200)]
+  const added: string[] = []
+  for (const entries of Object.values((data['hooks'] ?? {}) as Record<string, unknown>)) {
+    if (!Array.isArray(entries)) {
+      added.push(JSON.stringify(entries) ?? 'null')
+      continue
+    }
+    for (const entry of entries) {
+      if (host === 'copilot') {
+        const found = copilotEntryAdded(entry)
+        if (found !== undefined) added.push(found)
+        continue
+      }
+      const hooks = isRecord(entry) ? entry['hooks'] : undefined
+      if (!Array.isArray(hooks)) {
+        added.push(JSON.stringify(entry) ?? 'null')
+        continue
+      }
+      for (const hook of hooks) {
+        const command = isRecord(hook) ? hook['command'] : undefined
+        if (typeof command !== 'string' || !isPlainTokenGoatHook(command)) added.push(typeof command === 'string' ? command : (JSON.stringify(hook) ?? 'null'))
+      }
+    }
+  }
+  return added
+}
+
+/** The one line printed when `configPath` is deleted but a copy of it as it was is kept because it held `added`. */
+export function keptHooksCopyNotice(configPath: string, added: readonly string[]): string {
+  const ledgered = createdBackupsFor(configPath).filter((b) => fs.existsSync(b)).pop()
+  const copy = ledgered === undefined ? configPath : path.join(path.dirname(configPath), path.basename(ledgered))
+  const first = added[0] ?? ''
+  const shown = displaySafeText(first.length > 120 ? `${first.slice(0, 120)}...` : first)
+  return `token-goat: removed ${displaySafeText(configPath)}, which held a hook token-goat does not write (${shown}); a copy of it as it was is kept at ${displaySafeText(copy)}\n`
+}
+
+/** Call before deleting a token-goat hooks file. When it holds a hook token-goat does not write, replaces its earlier backups with one copy of it as it is, prints the one line naming that copy and returns true; the caller then leaves the backups alone. An untouched file returns false and prints nothing. */
+export function keepEditedHooksCopy(configPath: string, host: 'copilot' | 'grok'): boolean {
+  let text: string
+  try {
+    text = fs.readFileSync(configPath, 'utf8')
+  } catch {
+    return false
+  }
+  const added = addedHookCommands(text, host)
+  if (added.length === 0) return false
+  removeCreatedBackups(configPath)
+  backupFile(configPath)
+  process.stderr.write(keptHooksCopyNotice(configPath, added))
+  return true
 }
