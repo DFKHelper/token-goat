@@ -52,13 +52,40 @@ function urlSpellings(url: string): string[] {
   return out
 }
 
-/** Additional spellings that only a deny list is matched against. `https://example.com/%70rivate/x` is served by most origins as `/private/x`, so a deny pattern naming that path should catch it -- but percent-decoding is not something the URL parser does, and decoding it for an *allow* list would be the unsafe direction (admitting a URL because a decoded form of it happens to match). Deny is where matching more is the safe error, which is the same asymmetry {@link matchesDenyPattern} already relies on for host-level patterns. */
-function denyOnlySpellings(url: string): string[] {
+/** The addresses a request for the same page goes to once the parts a server never sees are dropped: the user name and password (sent as a header, not as part of the address), the fragment (never sent at all), and the other of http and https (a plain-http request to a site that serves https is redirected to the same path). A deny pattern naming the page must catch each of these; an allow pattern must not be satisfied by any of them, so this feeds only the deny list. */
+function sentAddressVariants(url: string): string[] {
   const out: string[] = []
-  for (const spelling of urlSpellings(url)) {
+  try {
+    const parsed = new URL(url)
+    parsed.username = ''
+    parsed.password = ''
+    parsed.hash = ''
+    out.push(parsed.href)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const swapped = new URL(parsed.href)
+      swapped.protocol = parsed.protocol === 'https:' ? 'http:' : 'https:'
+      out.push(swapped.href)
+    }
+  } catch {
+    // Unparseable: no sent address to derive.
+  }
+  return out
+}
+
+/** Additional spellings that only a deny list is matched against: the sent-address variants of {@link sentAddressVariants} and the percent-decoded form of every spelling. `https://example.com/%70rivate/x` is served by most origins as `/private/x`, so a deny pattern naming that path should catch it -- but percent-decoding is not something the URL parser does, and decoding it for an *allow* list would be the unsafe direction (admitting a URL because a decoded form of it happens to match). Deny is where matching more is the safe error, which is the same asymmetry {@link matchesDenyPattern} already relies on for host-level patterns. */
+function denyOnlySpellings(url: string): string[] {
+  const base = urlSpellings(url)
+  const known = new Set(base)
+  const out: string[] = []
+  const add = (spelling: string): void => {
+    if (known.has(spelling)) return
+    known.add(spelling)
+    out.push(spelling)
+  }
+  for (const variant of sentAddressVariants(url)) for (const spelling of urlSpellings(variant)) add(spelling)
+  for (const spelling of [...base, ...out]) {
     try {
-      const decoded = decodeURI(spelling)
-      if (decoded !== spelling) out.push(decoded)
+      add(decodeURI(spelling))
     } catch {
       // Malformed percent-escape: nothing to add, the undecoded spellings still apply.
     }
