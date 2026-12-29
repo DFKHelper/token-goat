@@ -531,8 +531,8 @@ export function extractPowerShellJsonPipeline(cmd: string): { filePath: string |
 
 /** Extracts the file path from a WSL-proxied cat command like `wsl bash -c "cat /mnt/c/..."` or `wsl -d Ubuntu bash -c "cat /mnt/c/..."`. Converts /mnt/X/ paths to X:/ and applies the same filtering as extractCatFile. */
 export function extractWslCatFile(cmd: string): { filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean } | null {
-  // Match: wsl [optional -d DISTRO] bash -c "cat [flags] /mnt/X/..."
-  const wslMatch = /^wsl(?:\s+-d\s+\S+)?\s+bash\s+-c\s+"cat(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+\/mnt\/([a-z])\/([^"]*)"/.exec(cmd)
+  // Match: wsl [optional -d DISTRO] bash -c "cat [flags] /mnt/X/..." Anchored after the closing quote and no blank, pipe, redirect, `;`, `&`, `$` or backtick in the path, as extractCatFile does: a pipe, redirect or second command means the file is not printed whole. A trailing `2>&1` is accepted as extractCatFile accepts it. A path holding a space is left unjudged rather than cut at the space.
+  const wslMatch = /^wsl(?:\s+-d\s+\S+)?\s+bash\s+-c\s+"cat(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+\/mnt\/([a-z])\/([^"\s|<>;&$`]+)"(?:\s+2>&1)?\s*$/.exec(cmd)
   if (!wslMatch) return null
   const drive = wslMatch[1]?.toUpperCase()
   const pathRest = wslMatch[2]
