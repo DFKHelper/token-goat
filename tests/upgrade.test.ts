@@ -583,19 +583,23 @@ describe('against a registry', () => {
     return url
   }
 
-  it('an up-to-date run finishes a half-done upgrade: a stale hook pointer starts the installed-hosts sync, a current one starts nothing', async () => {
+  it('an up-to-date run from this checkout leaves a stale hook pointer alone, names the dev install and exits 0; a current one starts nothing', async () => {
     online('same')
-    captureConsole()
+    const { logs } = captureConsole()
     const pointer = path.join(dataDir(), 'hook-entry.json')
     fs.mkdirSync(dataDir(), { recursive: true })
     const sync = vi.fn(async () => undefined)
+    const before = process.exitCode
     try {
       fs.writeFileSync(pointer, JSON.stringify({ schema: 1, version: '0.0.1' }))
       await cmdUpgrade({}, undefined, sync)
-      expect(sync).toHaveBeenCalledTimes(1)
+      expect(sync).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(before)
+      expect(logs.join('\n')).toContain('token-goat install --dev')
+      expect(JSON.parse(fs.readFileSync(pointer, 'utf8')).version).toBe('0.0.1')
       fs.writeFileSync(pointer, JSON.stringify({ schema: 1, version: VERSION }))
       await cmdUpgrade({}, undefined, sync)
-      expect(sync).toHaveBeenCalledTimes(1)
+      expect(sync).not.toHaveBeenCalled()
     } finally {
       fs.rmSync(pointer, { force: true })
     }

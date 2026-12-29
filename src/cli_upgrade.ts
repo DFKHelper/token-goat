@@ -301,8 +301,8 @@ export async function checkUpdateStatus(
   return result
 }
 
-/** An upgrade that installed the package and died before the hook sync leaves the pointer naming the old version; the up-to-date branch finishes it. No pointer, an unreadable one or an equal version starts nothing. */
-export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>): Promise<void> {
+/** An upgrade that installed the package and died before the hook sync leaves the pointer naming the old version; the up-to-date branch finishes it. No pointer, an unreadable one, an equal version or a newer one (another build owns the hooks) starts nothing, and a development checkout names `token-goat install --dev` instead of calling the installer, which refuses it. */
+export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>, devCheckout: boolean = isDevCheckout(runningPackageRoot())): Promise<void> {
   if (!onSyncHooks) return
   let pointed: unknown
   try {
@@ -311,6 +311,11 @@ export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>)
     return
   }
   if (typeof pointed !== 'string' || pointed === VERSION) return
+  if (isNewerRelease(pointed, VERSION)) return
+  if (devCheckout) {
+    console.log(`The hooks were last synced by v${pointed}; this token-goat runs from a development checkout, so they were left as they are. To sync them for v${VERSION}, run: token-goat install --dev`)
+    return
+  }
   console.log(`The hooks were last synced by v${pointed}; syncing them for v${VERSION}...`)
   try {
     await onSyncHooks()
