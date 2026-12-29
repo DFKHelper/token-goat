@@ -8,8 +8,8 @@ import { WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, atomicWriteBytes } from './util.js'
 
-// Written beside each stripped copy once its text went through redactSecrets; a copy lacking it came from a version that did not redact.
-const SIDECAR_REDACTED_MARKER = 'redacted.v1'
+// Written beside each stripped copy once its text went through redactSecrets; a copy lacking it came from a version that did not redact or laid the copy out with its own indent and line ends (v2 adds the source layout).
+const SIDECAR_REDACTED_MARKER = 'redacted.v2'
 
 // Minimum bytes saved by output stripping before a redirect is worth emitting.
 export const NB_STRIP_MIN_SAVINGS = 4096
@@ -111,6 +111,13 @@ export function pruneSidecars(
   return removed
 }
 
+/** The indent and line end the notebook file itself was saved with (Jupyter saves one space), read from its first lines, so a run of lines copied from the stripped copy is also a run of lines of the file. Two spaces and LF when the file shows neither. */
+function sourceLayout(rawBytes: Buffer): { indent: string; eol: string } {
+  const head = rawBytes.subarray(0, 4096).toString('utf-8')
+  const found = /^\uFEFF?\{(\r?\n)([ \t]{1,10})"/.exec(head)
+  return found === null ? { indent: '  ', eol: '\n' } : { indent: found[2] ?? '  ', eol: found[1] ?? '\n' }
+}
+
 /** Return `[sidecarPath, created]` for the stripped version of `rawBytes`. If a sidecar already exists for this exact content (same SHA-256), return it directly without re-stripping (`created=false`). Otherwise parse, strip, write, and return (`created=true`). Throws `Error` if `rawBytes` is not valid JSON or not a recognisable notebook dict. */
 export function getOrCreateSidecar(
   rawBytes: Buffer,
@@ -154,7 +161,9 @@ export function getOrCreateSidecar(
   let strippedJson = WITHHELD_PLACEHOLDER
   let redacted = false
   try {
-    strippedJson = redactSecrets(JSON.stringify(stripped, null, 2) + '\n', undefined, { keepLineCount: true }).text
+    const layout = sourceLayout(rawBytes)
+    const text = redactSecrets(JSON.stringify(stripped, null, layout.indent) + '\n', undefined, { keepLineCount: true }).text
+    strippedJson = layout.eol === '\n' ? text : text.replace(/\n/g, layout.eol)
     redacted = true
   } catch {
     // The placeholder stands.

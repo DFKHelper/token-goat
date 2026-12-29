@@ -1104,7 +1104,10 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
       const [sidecarPath] = getOrCreateSidecar(rawBytes, dataDir())
       const sidecarContent = fs.readFileSync(sidecarPath, 'utf-8')
       const savedBytes = rawBytes.length - Buffer.byteLength(sidecarContent, 'utf8')
-      if (savedBytes >= NB_STRIP_MIN_SAVINGS) {
+      // The sidecar folder is named by the content hash, so the key is one refusal per content, path and compaction epoch; a repeat Read then reaches the file, which NotebookEdit needs.
+      const nbDenyKey = 'nb-strip-deny:' + getCompactedAt() + ':' + foldPath(normalized) + ':' + path.basename(path.dirname(sidecarPath))
+      if (savedBytes >= NB_STRIP_MIN_SAVINGS && !wasHintShown(nbDenyKey)) {
+        markHintShown(nbDenyKey)
         recordActualRead(event, normalized)
         // Held to INLINE_SYMBOL_MAX_BYTES, the cap every deny that inlines a body is held to; the withheld lines name a Read of the sidecar.
         const cut = cutLinesToCap(sidecarContent, INLINE_SYMBOL_MAX_BYTES)

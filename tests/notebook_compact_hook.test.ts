@@ -22,7 +22,10 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 
 const { preReadHandler } = await import('../src/hooks_read.js')
 const { normalizePath } = await import('../src/paths.js')
-const { wasFileReadThisSession } = await import('../src/session.js')
+const { wasFileReadThisSession, markCompacted } = await import('../src/session.js')
+const { cmdReplace } = await import('../src/cli_file_ops.js')
+const { fingerprintContent } = await import('../src/fingerprint.js')
+const { spyOnWrite } = await import('./setup/spy-stdio.js')
 const { clearModuleCaches } = await import('../src/reset.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
 const { normalizePayload } = await import('../src/hooks_cli.js')
@@ -187,4 +190,63 @@ describe('preReadHandler: a notebook with multi-byte text and no outputs is neve
     expect(resultText(preReadHandler(readEvent(inside)))).not.toContain('Serving the output-stripped notebook')
     expect(fs.readdirSync(path.join(DATA_DIR, 'nb_strip')).sort()).toEqual(before)
   })
+})
+
+// FORMAT-DERIVED: Jupyter (nbformat) saves a notebook with a one-space indent and a closing newline, the layout the brief's bug 3 names; the CRLF row is the same layout with Windows line ends.
+function jupyterSaved(eol: string): string {
+  const nb = JSON.parse(heavyNotebookContent()) as { cells: Array<{ source: string[] }> }
+  nb.cells[1].source = ['import os\n', 'print(os.getcwd())\n', 'x = 2']
+  return JSON.stringify(nb, null, 1).replace(/\n/g, eol) + eol
+}
+
+type Host = { name: string; event: (p: string) => HookEvent }
+const HOSTS: Host[] = [
+  { name: 'Claude Code Read', event: readEvent },
+  { name: 'Copilot CLI view', event: (p) => buildEvent('pre_tool_use', normalizePayload({ tool_name: 'view', tool_input: { path: p }, session_id: 'test' }, 'copilot_cli')) },
+]
+
+describe.each(HOSTS)('notebook with large outputs: refused once per content ($name)', ({ event }) => {
+  it('the second Read of the same unchanged notebook in a session passes', () => {
+    const src = makeNbFile(heavyNotebookContent())
+    expect(resultText(preReadHandler(event(src)))).toContain('Serving the output-stripped notebook')
+    expect(resultText(preReadHandler(event(src)))).not.toContain('Serving the output-stripped notebook')
+    expect(preReadHandler(event(src)).hookType).not.toBe('deny')
+  })
+
+  it('a changed notebook gets its stripped copy once more', () => {
+    const src = makeNbFile(heavyNotebookContent())
+    preReadHandler(event(src))
+    fs.writeFileSync(src, heavyNotebookContent().replace('hello', 'changed'))
+    const again = resultText(preReadHandler(event(src)))
+    expect(again).toContain('Serving the output-stripped notebook')
+    expect(again).toContain('changed')
+    expect(resultText(preReadHandler(event(src)))).not.toContain('Serving the output-stripped notebook')
+  })
+
+  it('after a compaction the stripped copy is served again', () => {
+    const src = makeNbFile(heavyNotebookContent())
+    preReadHandler(event(src))
+    markCompacted(1_000_000)
+    expect(resultText(preReadHandler(event(src)))).toContain('Serving the output-stripped notebook')
+  })
+})
+
+describe('the stripped copy keeps the file\'s own layout, so the named replace command matches', () => {
+  for (const eol of ['\n', '\r\n']) {
+    it(`two lines of the stripped copy match the file (${JSON.stringify(eol)})`, () => {
+      const src = makeNbFile(jupyterSaved(eol))
+      expect(resultText(preReadHandler(readEvent(src)))).toContain('Serving the output-stripped notebook')
+      const sidecar = fs.readFileSync(path.join(DATA_DIR, 'nb_strip', fingerprintContent(fs.readFileSync(src)), 'stripped.ipynb'), 'utf-8')
+      const lines = sidecar.split(eol)
+      const at = lines.findIndex((l) => l.includes('import os'))
+      const old = lines.slice(at, at + 2).join(eol)
+      const spy = spyOnWrite(process.stdout, [])
+      try {
+        cmdReplace(src, { oldB64: Buffer.from(old).toString('base64'), newB64: Buffer.from(old.replace('import os', 'import sys')).toString('base64') })
+      } finally {
+        spy.mockRestore()
+      }
+      expect(fs.readFileSync(src, 'utf-8')).toContain('import sys')
+    })
+  }
 })
