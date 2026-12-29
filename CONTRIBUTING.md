@@ -19,6 +19,8 @@ npm run typecheck            # type check
 npm run lint                 # ESLint
 ```
 
+To check that tests hold when the temp folder is reached through a link (a junction on Windows, a symlink elsewhere), run `npm run test:linked-temp -- tests/some.test.ts`; with no file it runs the test files changed since `origin/main`.
+
 ## Lefthook (pre-commit / pre-push)
 
 Lefthook runs lint, the typechecks (source, tests, VS Code extension), `npm audit signatures`, the VS Code extension tests, a secrets scan and `npm run test:guards` on `pre-commit`, the commit-message checks on `commit-msg`, and a focused test run on `pre-push` (below). After a pull, merge or rebase, the `post-merge` and `post-rewrite` hooks run `scripts/post-merge.mjs`, which reinstalls dependencies when `package-lock.json` changed, rebuilds `dist/token-goat.mjs`, stops the resident hook servers, restarts the worker, refreshes the harness shims and instructions, and triggers a reindex, so a running agent never keeps using a bundle the checkout has replaced. The steps after the build run only in the checkout the global `token-goat` package resolves to (`npm root -g`, realpath'd); in a linked worktree, or in a checkout that is not the active install (for example when a registry copy is what runs), the script rebuilds the bundle and stops, and when npm cannot say it syncs as before. It prints which of the two it took and why. `TG_POST_MERGE_SYNC=1` forces the full sync in a non-active checkout; it does not lift the linked-worktree stop.
