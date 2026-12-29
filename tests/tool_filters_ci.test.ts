@@ -782,6 +782,52 @@ describe('GenericCIFilter timestamp stripping', () => {
   })
 })
 
+// PROVENANCE FORMAT-DERIVED: `kubectl logs -t/--timestamps` and `docker logs -t/--timestamps` print an RFC3339 time before each line (kubernetes.io kubectl logs reference, docker CLI logs reference: "Show timestamps"); the comma before the fraction is the Python logging `asctime` default (docs.python.org/3/library/logging.html, `2003-07-08 16:49:45,896`). The lines are shaped from those two pages, not captured.
+describe('GenericCIFilter keeps the times a flag asked for', () => {
+  const f = new GenericCIFilter()
+  const raw = '2024-06-15T10:30:00.123456789Z first line\n2024-06-15T10:30:01.000000000Z second line\n'
+  const run = (argv: string[]): string => f.apply(raw, '', 0, argv).text
+
+  it.each([
+    ['-t', ['kubectl', 'logs', '-t', 'pod-a']],
+    ['--timestamps', ['docker', 'logs', '--timestamps', 'web']],
+    ['-ft (f then t)', ['kubectl', 'logs', '-ft', 'pod-a']],
+    ['-tf (t then f)', ['docker', 'logs', '-tf', 'web']],
+    ['--timestamps=true', ['kubectl', 'logs', '--timestamps=true', 'pod-a']],
+  ])('keeps the times when the command has %s', (_label, argv) => {
+    const out = run(argv)
+    expect(out).toContain('2024-06-15T10:30:00.123456789Z first line')
+    expect(out).toContain('2024-06-15T10:30:01.000000000Z second line')
+    expect(out).not.toContain('times removed')
+  })
+
+  it.each([
+    ['a t inside the value of -n', ['kubectl', 'logs', '-n', 'test-ns', 'pod-a']],
+    ['a t attached to the value of -n', ['kubectl', 'logs', '-ntest', 'pod-a']],
+    ['a t in --tail', ['kubectl', 'logs', '--tail', '5', 'pod-a']],
+    ['a t in a pod name', ['kubectl', 'logs', 'tt', 'pod-t']],
+    ['a -t after --', ['kubectl', 'logs', 'pod-a', '--', '-t']],
+    ['--timestamps=false', ['kubectl', 'logs', '--timestamps=false', 'pod-a']],
+  ])('removes the times and says so when the command has %s', (_label, argv) => {
+    const out = run(argv)
+    expect(out).not.toContain('2024-06-15T')
+    expect(out).toContain('first line')
+    expect(out).toMatch(/times removed from 2 lines/)
+  })
+
+  it('leaves no half of a time behind when a comma comes before the fraction', () => {
+    const out = f.apply('2024-06-15 10:30:00,123 INFO started\n2024-06-15 10:30:01,456 INFO done\n', '', 0, ['tool', '--log']).text
+    expect(out).not.toContain(',123')
+    expect(out).not.toContain(',456')
+    expect(out).toContain('INFO started')
+  })
+
+  it('does not say times were removed when there were none', () => {
+    const out = f.apply('plain line one\nplain line two\n', '', 0, ['tool', '--log']).text
+    expect(out).not.toContain('times removed')
+  })
+})
+
 // --------------------------------------------------------------------------- GenericCIFilter — ANSI stripping ---------------------------------------------------------------------------
 
 describe('GenericCIFilter ANSI stripping', () => {

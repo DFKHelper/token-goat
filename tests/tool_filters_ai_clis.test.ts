@@ -137,6 +137,28 @@ describe('GhCopilotFilter compression', () => {
 
 // --------------------------------------------------------------------------- CopilotFilter — dispatch ---------------------------------------------------------------------------
 
+// PROVENANCE HAND-DERIVED: these are sentences an answer to `gh copilot explain` or `copilot` can open with in ordinary English; none is claimed to be printed by the program, which is the point: no rule can tell them from prose, so the filter must keep them. The only wording still dropped is the `Disclaimer:` label that names itself.
+describe('AI CLI answers keep ordinary English sentences', () => {
+  const answer = [
+    'Remember to run git fetch before you rebase.',
+    'Please review the diff before you push.',
+    'Always review a force push twice.',
+    'GitHub Copilot can also suggest the commit message.',
+    'This response was cut short by the pager, so run it again with less.',
+    'The commands above rewrite history; the commands below undo it.',
+    'Disclaimer: this one line is dropped.',
+  ].join('\n')
+
+  it.each([
+    ['gh copilot', ghCopilotFilter, ['gh', 'copilot', 'explain', 'what is git rebase']],
+    ['copilot', copilotFilter, ['copilot', 'explain', 'what is git rebase']],
+  ])('%s keeps every answer line that starts with ordinary English', (_label, filter, argv) => {
+    const out = filter.apply(answer, '', 0, argv).text
+    for (const line of answer.split('\n').slice(0, 6)) expect(out).toContain(line)
+    expect(out).not.toContain('Disclaimer:')
+  })
+})
+
 describe('CopilotFilter dispatch', () => {
   it('matches copilot binary', () => {
     expect(copilotFilter.matches(['copilot'])).toBe(true)

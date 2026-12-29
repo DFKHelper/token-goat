@@ -136,6 +136,64 @@ describe('MakeFilter compiler and linker diagnostics', () => {
   })
 })
 
+// PROVENANCE FORMAT-DERIVED: a make dry run (`-n`, `--just-print`, `--dry-run`, `--recon`) prints the recipe command lines without running them (GNU make manual, "Summary of Options"); `V=1`/`VERBOSE=1` are the variables CMake-generated makefiles and many projects read to echo each command line; `--trace` prints the recipe being run (GNU make 4.x manual). The command lines are shaped from those pages, not captured.
+describe('MakeFilter keeps the command lines a dry or verbose run asked for', () => {
+  const f = new MakeFilter()
+  const cmds = (n: number): string[] => Array.from({ length: n }, (_, i) => `gcc -O2 -c src/f${i}.c -o obj/f${i}.o`)
+  const body = cmds(40).join('\n') + '\n'
+  const run = (argv: string[], text = body): string => f.apply(text, '', 0, argv).text
+
+  it.each([
+    ['-n', ['make', '-n']],
+    ['--just-print', ['make', '--just-print', 'all']],
+    ['--dry-run', ['gmake', '--dry-run']],
+    ['--recon', ['make', '--recon']],
+    ['-nk (n in a combined word)', ['make', '-nk']],
+    ['-kn', ['make', '-kn', 'all']],
+    ['-j4 -n', ['make', '-j4', '-n']],
+    ['V=1', ['make', 'V=1']],
+    ['VERBOSE=1', ['make', 'VERBOSE=1', 'all']],
+    ['--trace', ['make', '--trace']],
+    ['ninja -n', ['ninja', '-n']],
+    ['ninja -v', ['ninja', '-v']],
+  ])('keeps every command line when the run has %s', (_label, argv) => {
+    const out = run(argv).split('\n')
+    expect(out).toContain('gcc -O2 -c src/f3.c -o obj/f3.o')
+    expect(out).toContain('gcc -O2 -c src/f39.c -o obj/f39.o')
+    expect(out.join('\n')).not.toContain('compiler invocation')
+  })
+
+  it.each([
+    ['-j4 -k, which is not a dry run', ['make', '-j4', '-k']],
+    ['-j 4', ['make', '-j', '4']],
+    ['a n inside the value of -C', ['make', '-C', 'n', 'all']],
+    ['a n attached to the value of -C', ['make', '-Cn']],
+    ['a n inside the value of -f', ['make', '-f', 'n.mk']],
+    ['a target named like a flag', ['make', 'test-n', 'run-V=1x']],
+    ['-n after --', ['make', 'all', '--', '-n']],
+    ['V=0', ['make', 'V=0']],
+    ['NVERBOSE=1, a different variable', ['make', 'NVERBOSE=1']],
+    ['-v, which is the version flag for make', ['make', '-v']],
+  ])('still folds the compiler lines when the run has %s', (_label, argv) => {
+    const out = run(argv).split('\n')
+    expect(out).not.toContain('gcc -O2 -c src/f3.c -o obj/f3.o')
+    expect(out.join('\n')).toContain('compiler invocation')
+  })
+
+  it('keeps a plain make run of 200 compiler lines as short as before', () => {
+    const out = run(['make'], cmds(200).join('\n') + '\n').split('\n')
+    expect(out.length).toBeLessThan(5)
+    expect(out.join('\n')).toContain('200 compiler invocation')
+  })
+
+  it('still holds the size limit on a dry run of 3000 command lines', () => {
+    const big = cmds(3000).join('\n') + '\n'
+    const out = run(['make', '-n'], big).split('\n')
+    expect(out.length).toBeLessThan(2000)
+    expect(out).toContain('gcc -O2 -c src/f0.c -o obj/f0.o')
+  })
+})
+
 // --------------------------------------------------------------------------- CmakeFilter ---------------------------------------------------------------------------
 
 describe('CmakeFilter', () => {

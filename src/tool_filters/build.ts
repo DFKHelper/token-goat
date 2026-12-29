@@ -104,6 +104,31 @@ function goVetLikeCompress(lines: string[]): { kept: string[]; notes: string[] }
   return { kept, notes }
 }
 
+/** The short flags of make and ninja that take a value, so an `n` after one of them in the same word (`-Cn`, `-jn`) belongs to the value and is not the dry-run flag. */
+const MAKE_VALUE_FLAGS = new Set(['C', 'f', 'I', 'j', 'l', 'o', 'W', 'O'])
+// ninja's `-k N`, `-d MODE`, `-t TOOL` and `-w FLAG` also take a value; in make they are plain switches.
+const NINJA_VALUE_FLAGS = new Set(['k', 'd', 't', 'w'])
+
+/** True when the run asked to see the command lines: a dry run (`-n`, `--just-print`, `--dry-run`, `--recon`, also in a combined word like `-nk`), a verbose variable (`V=1`, `VERBOSE=1`), `--trace`, or ninja's `-v`/`--verbose`. Words after a bare `--` are never flags, and `-j4 -k` is not a dry run. */
+export function asksForCommandLines(argv: string[]): boolean {
+  const ninja = pathStem(argv[0] ?? '').toLowerCase() === 'ninja'
+  for (const word of argv.slice(1)) {
+    if (word === '--') return false
+    if (word.startsWith('--')) {
+      if (word === '--just-print' || word === '--dry-run' || word === '--recon' || word === '--trace') return true
+      if (ninja && word === '--verbose') return true
+      continue
+    }
+    if (/^(?:V|VERBOSE)=(?:[1-9]\d*|true|yes|on)$/i.test(word)) return true
+    if (!/^-[A-Za-z]/.test(word)) continue
+    for (const letter of word.slice(1)) {
+      if (letter === 'n' || (ninja && letter === 'v')) return true
+      if (MAKE_VALUE_FLAGS.has(letter) || (ninja && NINJA_VALUE_FLAGS.has(letter)) || !/[A-Za-z]/.test(letter)) break
+    }
+  }
+  return false
+}
+
 export class MakeFilter extends ToolFilter {
   name = 'make'
   override binaries = new Set([
@@ -150,7 +175,7 @@ export class MakeFilter extends ToolFilter {
     }
 
     // generic make / ninja / etc.
-    return this._compressMake(lines)
+    return this._compressMake(lines, asksForCommandLines(argv))
   }
 
   private _compressGoBuildLike(lines: string[]): string {
@@ -199,7 +224,7 @@ export class MakeFilter extends ToolFilter {
     return this.finalize(kept)
   }
 
-  private _compressMake(lines: string[]): string {
+  private _compressMake(lines: string[], keepCommandLines = false): string {
     // Pass A: identify lines that must be force-kept (compiler lines before errors)
     const forceKeep = new Set<number>()
     const isCompilerLine = (line: string): boolean => MAKE_ECHO_RE.test(line) || MAKE_COMPILER_EXT_RE.test(line)
@@ -242,7 +267,7 @@ export class MakeFilter extends ToolFilter {
         droppedPercent++
         continue
       }
-      if (MAKE_ECHO_RE.test(line) || MAKE_COMPILER_EXT_RE.test(line)) {
+      if (!keepCommandLines && (MAKE_ECHO_RE.test(line) || MAKE_COMPILER_EXT_RE.test(line))) {
         droppedEcho++
         continue
       }

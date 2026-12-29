@@ -173,7 +173,7 @@ export const TABLE_ROW_ANOMALY_RE =
 
 /** ISO-8601 / datetime / HH:MM:SS line-prefix used by CI logs and kubectl. */
 export const TIMESTAMP_PREFIX_RE =
-  /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\]?\s*|^\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+/
+  /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?\]?\s*|^\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+/
 
 /** A single token that is a shell redirect (`>`, `2>`, `>>`, `<`, `&>`, ...). */
 export const REDIRECT_TOKEN_RE = /^(\d*)(>>?|<<?).*$|^&>$|^>&.*$/
@@ -685,6 +685,26 @@ export function trimRepeatedPrefix(lines: string[], pattern: RegExp, keep: numbe
 /** Strip common ISO-8601 / datetime / HH:MM:SS timestamp prefixes from each line. */
 export function stripTimestamps(lines: string[]): string[] {
   return lines.map((ln) => ln.replace(TIMESTAMP_PREFIX_RE, ''))
+}
+
+/** The short flags of a log command that take a value, so a `t` after one of them in the same word (`-ntest`) is part of the value and not the timestamps flag. */
+const _SHORT_VALUE_FLAGS = new Set(['n', 'c', 'l', 's', 'o'])
+
+/** True when the command asks for a time on each line: `--timestamps` (or `--timestamps=true`), or a short flag word that holds a `t` (`-t`, `-ft`, `-tf`) before any flag that takes a value. Words after a bare `--` are arguments, never flags. */
+export function asksForTimestamps(argv: string[]): boolean {
+  for (const word of argv.slice(1)) {
+    if (word === '--') return false
+    if (word.startsWith('--')) {
+      if (word === '--timestamps' || /^--timestamps=(?:true|1|yes)$/i.test(word)) return true
+      continue
+    }
+    if (!/^-[A-Za-z]+/.test(word)) continue
+    for (const letter of word.slice(1)) {
+      if (letter === 't') return true
+      if (_SHORT_VALUE_FLAGS.has(letter) || !/[A-Za-z]/.test(letter)) break
+    }
+  }
+  return false
 }
 
 /** Split `text` into blocks demarcated by lines matching `blockRe` (the match is the first line of each block). Leading content before the first match is the first block. */

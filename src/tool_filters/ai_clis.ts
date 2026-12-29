@@ -12,7 +12,8 @@ import { countNoun } from '../util.js'
 // --------------------------------------------------------------------------- Shared regex constants — GhCopilot / Copilot (standalone) ---------------------------------------------------------------------------
 const _GH_COPILOT_SPINNER_RE = /^\s*(?:Asking GitHub Copilot|Generating|Thinking|Fetching)\s*(?:\.{1,3}\s*)?$/i
 const _GH_COPILOT_BANNER_RE = /^\s*(?:Welcome to GitHub Copilot|Using GitHub Copilot|Authenticated as|GitHub Copilot\s+v\d+)/i
-const _GH_COPILOT_DISCLAIMER_RE = /^\s*(?:Disclaimer:|This response was|GitHub Copilot|The commands?\s+(?:above|below)|Please review|Always review|Remember to)/i
+// Only the label that names itself; no source for any other disclaimer sentence was read, and an answer can open with the same plain English.
+const _GH_COPILOT_DISCLAIMER_RE = /^\s*Disclaimer:/i
 
 // --------------------------------------------------------------------------- Aider ---------------------------------------------------------------------------
 const _AIDER_APPLYING_RE = /^\s*(?:Applying\s+edits?(?:\s+to\s+\S+)?|Applied\s+edit\s+to\s+\S+)\s*(?:\.{1,3}\s*)?$/i

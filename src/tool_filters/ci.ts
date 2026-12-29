@@ -6,6 +6,7 @@
 
 import { ToolFilter } from './base.js'
 import {
+  asksForTimestamps,
   ERROR_SIGNAL_RE,
   GH_GLOBAL_VALUE_FLAGS,
   maybeNote,
@@ -554,8 +555,10 @@ export class GenericCIFilter extends ToolFilter {
 
   override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
     const merged = this.combineOutput(stdout, stderr)
-    // Strip timestamp prefixes upfront
-    const lines = stripTimestamps(merged.split('\n'))
+    // Strip timestamp prefixes upfront, unless the command asked for them
+    const rawLines = merged.split('\n')
+    const lines = asksForTimestamps(_argv) ? rawLines : stripTimestamps(rawLines)
+    const timesRemoved = lines.filter((l, i) => l !== rawLines[i]).length
     const kept: string[] = []
     let debugCount = 0
     let heartbeatCount = 0
@@ -583,6 +586,7 @@ export class GenericCIFilter extends ToolFilter {
     }
 
     const notes: string[] = []
+    maybeNote(notes, timesRemoved, `times removed from ${countNoun(timesRemoved, 'line')} (-t or --timestamps keeps them)`)
     maybeNote(notes, debugCount, `collapsed ${debugCount} DEBUG/TRACE lines`)
     maybeNote(notes, heartbeatCount, `collapsed ${heartbeatCount} heartbeat/health-check lines`)
     this.emitNotes(kept, notes)
