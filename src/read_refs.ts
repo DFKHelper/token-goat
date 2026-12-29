@@ -442,12 +442,32 @@ function printFallbackNotice(spec: string, opts: RefsOptions, seen: Set<string>)
 // limit: a file over this size is never scanned for a re-export, so a name in it is never refused. revisit-when: a refused name turns out to be re-exported from a file this large.
 const NAME_SCAN_MAX_CHARS = 2_000_000
 
-/** True when the file's text holds the identifier as a whole word, or cannot be read: the index keeps no row for an import or a re-export, so the text is the only witness, and an unreadable or oversized file is no reason to refuse. */
+// A wildcard import or re-export provides names the file never spells: TypeScript `export *` and `export * as ns`, Dart `export 'x'`, Python `import *`, Rust `::*`, Java and Kotlin `.*;`, Go `import .`. Each pattern is a literal word then a bounded class, so none backtracks on hostile text.
+const WILDCARD_REEXPORT = /\bexport\s*\*|\bexport\s+['"]|\bimport\s+\*|::\*|\.\*\s*;|\bimport\s+\.\s/
+
+const IDENTIFIER_CHAR = /[\p{L}\p{N}_$]/u
+
+/** True when `text` holds `name` with no identifier character against an edge of it that is itself an identifier character; a name's own `-`, `?`, `!`, `@` or `#` at an edge asks for no boundary there. */
+function holdsWholeName(text: string, name: string): boolean {
+  const chars = Array.from(name)
+  const needBefore = IDENTIFIER_CHAR.test(chars[0] ?? '')
+  const needAfter = IDENTIFIER_CHAR.test(chars[chars.length - 1] ?? '')
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const beforeChar = Array.from(text.slice(Math.max(0, at - 2), at)).pop() ?? ''
+    const afterChar = Array.from(text.slice(at + name.length, at + name.length + 2))[0] ?? ''
+    if (needBefore && IDENTIFIER_CHAR.test(beforeChar)) continue
+    if (needAfter && IDENTIFIER_CHAR.test(afterChar)) continue
+    return true
+  }
+  return false
+}
+
+/** True when the file's text holds the name as a whole word or holds a wildcard import or re-export, or when the file cannot be read: the index keeps no row for an import or a re-export, so the text is the only witness, and an unreadable or oversized file is no reason to refuse. */
 function fileTextNamesIdentifier(filePath: string, name: string): boolean {
   try {
     const text = readFileText(filePath)
     if (text === null || text.length > NAME_SCAN_MAX_CHARS) return true
-    return text.split(/[^\w$]+/).includes(name)
+    return WILDCARD_REEXPORT.test(text) || holdsWholeName(text, name)
   } catch {
     return true
   }

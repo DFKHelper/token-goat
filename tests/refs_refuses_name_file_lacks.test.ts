@@ -112,4 +112,44 @@ describe('refs file::name keeps today\'s answer', () => {
     expect(out.code).toBe(0)
     expect(out.stdout).toContain('use.ts')
   })
+
+  it.each([
+    ['a TypeScript export star', 'star.ts', "export * from './impl'\n"],
+    ['a TypeScript namespace re-export', 'ns.ts', "export * as impl from './impl'\n"],
+    ['a Python star import', 'star.py', 'from impl import *\n\n\ndef other():\n    return 1\n'],
+    ['a Rust glob re-export', 'glob.rs', 'pub use impl::*;\n\npub fn other() -> i32 {\n    1\n}\n'],
+    ['a Java wildcard import', 'Wild.java', 'import impl.*;\n\npublic class Wild {\n    public int other() {\n        return 1;\n    }\n}\n'],
+  ])('for a file with a wildcard import or re-export: %s', (_label, rel, body) => {
+    const barrel = seed(rel, body)
+    const out = capture(() => runRefs({ spec: `${barrel}::closeWidget`, projectRoot: root }))
+    expect(out.stderr).not.toMatch(/not found in/)
+    expect(out.code).toBe(0)
+  })
+
+  it('for a re-exported name with a letter outside ASCII', () => {
+    seed('cafe_impl.ts', 'export function caf\u00e9(): number {\n  return 1\n}\n')
+    seed('cafe_use.ts', "import { caf\u00e9 } from './cafe_impl'\nexport const n = caf\u00e9()\n")
+    const barrel = seed('cafe_barrel.ts', "export { caf\u00e9 } from './cafe_impl'\n")
+    const out = capture(() => runRefs({ spec: `${barrel}::caf\u00e9`, projectRoot: root }))
+    expect(out.stderr).not.toMatch(/not found in/)
+  })
+
+  it('for a name holding a hyphen that the file text holds', () => {
+    const file = seed('hyphen.ts', "export const other = 1\n// the my-class rule lives in my-class.css\n")
+    const out = capture(() => runRefs({ spec: `${file}::my-class`, projectRoot: root }))
+    expect(out.stderr).not.toMatch(/not found in/)
+  })
+
+  it('and still refuses a misspelled name in a file with no wildcard, even one that holds a longer name', () => {
+    const file = seed('plain.ts', 'export function closeWidgetsNow(): number {\n  return 3\n}\n')
+    const out = capture(() => runRefs({ spec: `${file}::closeWidget`, projectRoot: root }))
+    expect(out.code).toBe(1)
+    expect(out.stderr).toMatch(/not found in/)
+  })
+
+  it('and stays linear on a hostile file', () => {
+    const file = seed('hostile.ts', `export const other = 1\n// ${'export '.repeat(20000)}${' '.repeat(50000)}\n`)
+    const out = capture(() => runRefs({ spec: `${file}::closeWidget`, projectRoot: root }))
+    expect(out.code).toBe(1)
+  })
 })
