@@ -682,6 +682,35 @@ describe('stats', () => {
       expect(output).not.toContain('## Last 7 Days')
     })
 
+    it('carries a saved-byte total across the MB boundary in the plain report', () => {
+      const { customHome, dbPath } = makeStatsHome('tg-home-short-bytes-')
+      const db = openStatsDb(dbPath)
+      const now = Math.floor(Date.now() / 1000)
+      db.prepare(
+        'INSERT INTO stats (ts, kind, tokens_saved, bytes_saved) VALUES (?, ?, ?, ?)',
+      ).run(now, 'image_shrink', 1000, 1048575)
+      db.close()
+
+      const origNoColor = process.env['NO_COLOR']
+      process.env['NO_COLOR'] = '1'
+      let output = ''
+      const originalLog = console.log
+      console.log = (msg: string) => {
+        output += msg + '\n'
+      }
+      try {
+        _renderShortStats({ windowDays: 30, homeDir: customHome })
+      } finally {
+        console.log = originalLog
+        if (origNoColor === undefined) delete process.env['NO_COLOR']
+        else process.env['NO_COLOR'] = origNoColor
+        closeAllDbs()
+        fs.rmSync(customHome, { recursive: true, force: true })
+      }
+
+      expect(output).toContain('Bytes saved:    1.0MB')
+    })
+
     it('prints "No stats recorded yet" when empty', () => {
       const { customHome, dbPath } = makeStatsHome('tg-home-short-empty-')
       openStatsDb(dbPath).close()
