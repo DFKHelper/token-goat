@@ -245,7 +245,8 @@ async function searchSemanticChannel(query: string, limit: number, rootDir?: str
     // An unreadable database leaves the state unknown, and the preflight then answers as it did before.
     let vectorsLoaded: boolean | undefined;
     try {
-      vectorsLoaded = chunkVectorsTableExists(getReadDb(globalDbPath()));
+      // No index file yet means no table to judge: getReadDb answers a missing file with an empty in-memory index that never has one, which would read as an extension that failed to load.
+      vectorsLoaded = fs.existsSync(globalDbPath()) ? chunkVectorsTableExists(getReadDb(globalDbPath())) : undefined;
     } catch {
       vectorsLoaded = undefined;
     }

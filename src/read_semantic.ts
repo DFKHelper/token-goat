@@ -192,7 +192,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   let vectorsLoaded: boolean | undefined
   try {
     projectCoverage = getEmbeddingCoverage(globalDbPath(), rootDir)
-    vectorsLoaded = chunkVectorsTableExists(getReadDb(globalDbPath()))
+    // No index file yet means no table to judge: getReadDb answers a missing file with an empty in-memory index that never has one, which would read as an extension that failed to load.
+    vectorsLoaded = fs.existsSync(globalDbPath()) ? chunkVectorsTableExists(getReadDb(globalDbPath())) : undefined
   } catch {
     // DB or project root not yet initialized
   }

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A fresh install with no index database yet no longer reports "sqlite-vec did not load" from `semantic` and `search`, which hid the real model-download failure; the vector-extension notice now appears only when an index exists and lacks its vector table.
 - A failed edit's advice no longer tells the model to copy text exactly when a secret in it was replaced by a placeholder: it names those lines and says they cannot be copied from the message, so the model reads them from the file; a credential value is still never printed.
 - A `--json` schema or table listing of a SQLite database (`describe`, `sqlite-schema`, `sqlite-tables`) that the output cap cuts now counts a flagged name once in the injection statistics, not once per size check.
 - The resume packet's "Recent bash commands" now cuts a command at 300 characters with a visible mark and adds `token-goat bash-output <id>` to recall it; the command is masked before the cut, so a secret across the cut is still hidden.
