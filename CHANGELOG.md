@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The VS Code extension now keeps the leading spaces and blank lines of text it retrieves from token-goat and removes only the one line break the command prints at the end.
 - The hint for an `.ods` or `.odp` file now suggests `soffice --headless --convert-to` (csv and pdf) instead of pandoc, which cannot read them, and the hint for an `.ott` template names `pandoc -f odt`; `.odt` still gets plain pandoc.
 - The numbered names in a large markdown file's heading hint (`Example #2`) now count every heading level and ignore case, the way `section` does, so each listed name opens the section the hint pointed at instead of another one with exit code 0.
 - `gh run view ... --log` and `cargo watch` now get their own recall hints in the monitoring list instead of the broader `gh run view` and `cargo test` ones, which matched them first; a bare `gh run view` and `cargo test` keep the broader hints.

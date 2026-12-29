@@ -277,9 +277,14 @@ export function runTokenGoat(args: string[], projectRoot?: string, options: Exec
       // Electron's own binary is used as process.execPath in the extension host; this env var makes it behave as a plain Node runtime instead of relaunching as an Electron app.
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       describeError: (error, stderr) => stderr.trim() || `token-goat exited with code ${error.code ?? 'unknown'}`,
-      transform: (stdout) => stdout.trim(),
+      transform: stripFinalLineBreak,
     }
   }, options.execFileImpl ?? execFile, options.signal)
+}
+
+/** The one line break a command prints after its last line, and nothing else: retrieved text keeps its leading spaces and blank lines. */
+export function stripFinalLineBreak(stdout: string): string {
+  return stdout.replace(/\r?\n$/, '')
 }
 
 // repoPath is passed to git's own -C flag (an explicit argument), never as the spawned process's cwd, for the same reason projectRoot above is passed to token-goat via --cwd rather than via cwd: an attacker-controlled workspace directory must never be a directory a launcher resolves a binary name against. execFileImpl is injectable so tests can assert on the constructed call without actually spawning a process.
