@@ -233,10 +233,10 @@ export function isDirectTestRunnerCommand(cmd: string): boolean {
 }
 
 /** Extracts each `cd <dir>` target from a leading `cd <dir> && cd <dir2> && ...` prefix, in the order stripCdPrefix consumes them. Used to resolve a relative filePath extracted from the remaining command against the directory the shell would actually land in — not this hook's own cwd — before that path is embedded in a suggested follow-up command. */
-function extractCdPrefixDirs(rawCmd: string): string[] {
+function extractCdPrefixDirs(rawCmd: string, pwsh = true): string[] {
   // Must stay in step with CD_PREFIX_RE: this names the directories that one consumes, and a prefix stripped there but not extracted here resolves the file against the hook's own cwd instead of the directory the shell actually landed in. A `cd` inside a subshell group wrapping the whole command still moves the directory the rest of the group runs in.
   const grouped = stripGroupAndExports(rawCmd)
-  const prefixMatch = grouped.match(CD_PREFIX_RE) ?? grouped.match(PWSH_LOCATION_PREFIX_RE)
+  const prefixMatch = grouped.match(CD_PREFIX_RE) ?? (pwsh ? grouped.match(PWSH_LOCATION_PREFIX_RE) : null)
   if (prefixMatch === null) return []
   const dirs: string[] = []
   const segmentPattern = /(?:cd|sl|Set-Location)\s+(?:"([^"]*)"|'([^']*)'|(\S+))[ \t]*(?:&&|;|\r?\n)/gi
@@ -260,15 +260,15 @@ export function resolveCdHintPath(rawCmd: string, filePath: string, cwd: string)
 }
 
 /** The directory a leading `cd DIR` prefix leaves the shell in, or `cwd` when there is none, with an unquoted leading `~` read as the home directory (see expandHomePrefix). Split out of resolveCdHintPath because a caller building a cache key needs the resolution unconditionally, where one building a path to display wants the original text back when there was no prefix to account for. */
-export function cdPrefixCwd(rawCmd: string, cwd: string): string {
+export function cdPrefixCwd(rawCmd: string, cwd: string, pwsh = true): string {
   let dir = cwd
-  for (const target of extractCdPrefixDirs(rawCmd)) dir = resolveIndexPath(target, dir)
+  for (const target of extractCdPrefixDirs(rawCmd, pwsh)) dir = resolveIndexPath(target, dir)
   return dir
 }
 
-/** The directory `rawCmd` runs in: where its leading `cd DIR` prefix leaves the shell, else `cwd` as given. A null `cwd` stays null when there is no prefix, so an event that reports no directory keys a command exactly as it always has. */
-export function commandRunDir(rawCmd: string, cwd: string | null): string | null {
-  return cwd === null && extractCdPrefixDirs(rawCmd).length === 0 ? null : cdPrefixCwd(rawCmd, cwd ?? process.cwd())
+/** The directory `rawCmd` runs in: where its leading `cd DIR` prefix (also `Set-Location DIR` or `sl DIR` unless `pwsh` is false, as for a Bash call, where `sl` is a program) leaves the shell, else `cwd` as given. A null `cwd` stays null when there is no prefix, so an event that reports no directory keys a command exactly as it always has. */
+export function commandRunDir(rawCmd: string, cwd: string | null, pwsh = true): string | null {
+  return cwd === null && extractCdPrefixDirs(rawCmd, pwsh).length === 0 ? null : cdPrefixCwd(rawCmd, cwd ?? process.cwd(), pwsh)
 }
 
 /** True when every `cd` in the leading prefix of `rawCmd` names a directory the text alone resolves. `cd -`, `cd ~`, `cd $X` and `cd $(...)` leave the run directory unknown, so a write after one cannot be named against it. The test mirrors shell_writes.ts's isConcretePath, which this module cannot import eagerly. */
@@ -342,9 +342,10 @@ export function leadingEnvAssignments(rawCmd: string): string {
 }
 
 /** A Bash call as its output is cached: `rawCmd` is the command reported with any `token-goat compress` wrapper unwrapped, `cmd` that command past its subshell group, cd prefix and leading assignments, and `runDir` the directory it ran in, reached from the directory the call started in. The post hook stores a call's output under `cmd` and `runDir`, and the waste report looks a transcript's call up through this same function, so the two agree on every wrapped, cd-prefixed or assignment-prefixed spelling. */
-export function resolveBashCall(reported: string, startCwd: string | null): { rawCmd: string; cmd: string; runDir: string | null; env: string } {
+export function resolveBashCall(reported: string, startCwd: string | null, pwsh = false): { rawCmd: string; cmd: string; runDir: string | null; env: string } {
   const rawCmd = unwrapCompressCommand(reported) ?? reported
-  return { rawCmd, cmd: stripCommandPrefix(rawCmd), runDir: commandRunDir(rawCmd, startCwd), env: leadingEnvAssignments(rawCmd) }
+  const headless = pwsh ? stripPwshLocationHead(rawCmd) : rawCmd
+  return { rawCmd, cmd: stripCommandPrefix(headless), runDir: commandRunDir(rawCmd, startCwd, pwsh), env: leadingEnvAssignments(headless) }
 }
 
 /** Strips a command's downstream pipeline and trailing redirections, returning the base command. Used to key the bash-output cache so that the same build/test command run with different downstream filters (`| tail -40` vs `| grep ERROR`) or redirects (`2>&1`) shares a single cache entry — mirroring how curl GET commands are keyed on their URL. Splits on the first top-level pipe operator (`|`), ignoring `|` inside single or double quotes and the `||` logical-OR operator, then removes trailing stream redirections (`2>&1`, `>/dev/null`, `2> file`, `&> file`, etc.). */

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A PowerShell line that starts `Set-Location DIR;` or `sl DIR;` is keyed by the post hook as the pre hook already keyed it, with that head dropped and DIR as the run folder, so the same build run twice is offered its stored output the second time; a Bash command that starts with `sl` is still the program of that name and keeps it, and a command with no such head keeps its run folder.
 - A counted `Get-Content` is booked as read only when nothing but `Out-String` follows the count, so `Get-Content f -TotalCount 260 | Select-Object -Skip 200` no longer makes a later Read of lines 1-100 look already read; a counted read alone, or ending in `Out-String`, is still booked, and a compound rewrite that shortens its output takes the booking back.
 - A PowerShell read written back to the same file with `Set-Content`, `Out-File`, `Add-Content`, `Tee-Object` or a redirect is let through as the edit it is; a read whose text goes to another file, to the screen, or to a variable target is still refused.
 - A wrapped PowerShell command writes files as Claude Code would: the wrapper now sets the two defaults the host sets (`Out-File` encoding `utf8` and a UTF-8 `$OutputEncoding`), so under Windows PowerShell 5.1 `>` and `>>` no longer write UTF-16 and non-ASCII text piped to a program arrives as UTF-8; output and exit code are unchanged, and a Bash command is untouched.

@@ -812,7 +812,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const heldStartCwd = typeof toolUseId === 'string' && toolUseId !== '' ? takeBashStartCwd(toolUseId) : null
     const startCwd = heldStartCwd ?? cwd
     // The command the pre hook saw, recovered from a `token-goat compress` wrapper it rewrote the call into, and the directory the command ran in: every cached output below is keyed, stored and fingerprinted against them, so the pre hook, which derives the same directory from the same command and its own cwd, recalls a run only where it happened.
-    const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd)
+    const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd, postCallShell(event) === 'ps')
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
       const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)

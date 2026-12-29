@@ -1,6 +1,7 @@
 // A PowerShell script that reads a file and writes the same path back is an in-place edit, which a denial cannot turn into anything but the same script run from a file. The write guard knew only the .NET `WriteAll*` methods, so `$t=[IO.File]::ReadAllText('src/a.ts'); $t.Replace('a','b') | Set-Content src/a.ts` was denied with `token-goat outline` offered in place of an edit. Commands are HAND-DERIVED from PowerShell's documented Set-Content, Add-Content, Out-File and Tee-Object parameters (-Path and -LiteralPath, -FilePath for Out-File, positional first) and redirect operators; the denial text is the CAPTURE quoted at tests/hooks_bash.test.ts for the shipped 2.9.25 binary; the Copilot CLI payload is FORMAT-DERIVED from src/hook_adapters.ts (toolName, toolArgs, cwd), not a captured Copilot payload.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { invalidateConfigCache } from '../src/config.js'
 import { runAdapter } from '../src/hook_adapters.js'
 import { registerHook } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
@@ -12,6 +13,8 @@ import { makeHookEvent } from './helpers/hook-event.js'
 const ORIG_HARNESS = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
 
 afterEach(() => {
+  vi.unstubAllEnvs()
+  invalidateConfigCache()
   if (ORIG_HARNESS === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
   else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = ORIG_HARNESS
   clearModuleCaches()
@@ -28,7 +31,9 @@ async function intercepted(host: Host, command: string): Promise<boolean> {
     if (out.hookType === 'deny') return true
     return out.hookType === 'rewriteInput' || out.hookType === 'context'
   }
-  // Copilot CLI's preToolUse answer cannot carry a hint, so the handler's own output, reached through the adapter's event, is what is judged.
+  // Copilot CLI ships no shell rewrite, so with shortening on its pre hook passes a read and the post hook caps the result (src/hooks_bash.ts::copilotResultIsCompressedAfterRun): the refusal is what shows the hook stepped in, so shortening is off here. Its preToolUse answer cannot carry a hint, so the handler's own output, reached through the adapter's event, is what is judged.
+  vi.stubEnv('TOKEN_GOAT_BASH_COMPRESS', '0')
+  invalidateConfigCache()
   let seen: HookOutput | undefined
   registerHook('pre_tool_use', (event) => {
     seen = preBashHandler(event)
@@ -56,9 +61,7 @@ describe.each(['claude_code', 'copilot_cli'] as const)('a PowerShell read writte
   })
 })
 
-// Copilot CLI answers `pass` to even a pure `[IO.File]::ReadAllText` here (observed with this handler through the adapter), so the controls that need an interception run on Claude Code alone, and the Copilot rows above cannot go red.
-describe('the same shapes that do not write the read path stay intercepted (claude_code)', () => {
-  const host = 'claude_code'
+describe.each(['claude_code', 'copilot_cli'] as const)('the same shapes that do not write the read path stay intercepted (%s)', (host) => {
   it.each([
     ['a pure read', READ + '$t'],
     ['written to another file', READ + "$t.Replace('a','b') | Set-Content src/b.ts"],

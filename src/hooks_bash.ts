@@ -208,7 +208,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   } else {
     const gateCmd = stripTrailingStderrRedirect(cdHead === '' ? cmd : stripCommandPrefix(rawCmd.slice(cdHead.length)))
     // A package-manager script is looked up in the directory the command runs in, where preBashHandlerInner keys its cached output, not the hook's cwd a cd prefix leaves behind: a workspace's packages can name different runners for one `npm test`.
-    const detected = detectFromCommand(gateCmd, commandRunDir(rawCmd, getCwd(event) ?? null) ?? undefined)
+    const detected = detectFromCommand(gateCmd, commandRunDir(rawCmd, getCwd(event) ?? null, isPwshHarness(event)) ?? undefined)
     if (detected !== null) {
       filterName = detected.filter.name
     } else if (isCompressibleSingleCommand(gateCmd)) {
@@ -323,7 +323,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // When a cd prefix was stripped, path-based hints below resolve their filePath against the directory that cd would actually leave the shell in, not this hook's own cwd.
   const hintCwd = preHookCwd ?? process.cwd()
   // The directory the command runs in, which a cached output is recorded against and checked for staleness in, and which a `token-goat read` path resolves against: the post hook derives the same one from the same command and cwd.
-  const runDir = commandRunDir(rawCmd, preHookCwd)
+  const runDir = commandRunDir(rawCmd, preHookCwd, isPwshHarness(event))
   // Every hint below that names a file returns through this instead of a bare contextOutput, so the efficacy ledger is handed the path the hint was built from rather than regex-scraping one back out of the rendered sentence (see extractPathCorrelator's doc comment for what that scrape actually recorded). Measurement only -- relay.ts drops the field before the harness sees the output, so the hint text is byte-identical either way. The `token-goat bash-output <id>` recall branches near the end deliberately do NOT use this: their correlator is a cache id, which classifyBashHint already reads straight out of the command it printed, not a path.
   const pathHint = (paths: string | readonly string[], text: string): HookOutput =>
     contextOutput(text, typeof paths === 'string' ? [paths] : paths)
