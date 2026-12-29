@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The callers note shown after an edit now prints absolute paths, in the call sites and in the `refs` command it suggests, when the edited file is outside the project of the folder the hook runs in, so the command works from there; an edit inside that project keeps relative paths, and a hook folder with no project also gets absolute paths.
 - Project notes now follow a project folder that is renamed or moved on the same disk, found by the folder's identity recorded when a note is set; a copy of the folder, a folder on another disk, a folder whose old location still exists, and a new folder at another path still get no one else's notes, and a notes file written before this change gains the record at the next `note set`.
 - `replace` and `insert-section` now stop with an error that says the file was moved or deleted, and that the edit was not applied, when the file or its folder was renamed or removed between the read and the write; before, they wrote the file again at the old place and left a second copy. A file that stayed in place is written as before, a file modified in the meantime is still refused, and `write-file` still creates new files.
 - A file renamed only in letter case is now embedded again under its new spelling, even when the worker indexed it while embedding was held back, so semantic search no longer lists chunks under a name the file no longer has; a file whose path and content did not change keeps its embedding.

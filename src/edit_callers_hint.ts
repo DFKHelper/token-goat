@@ -6,7 +6,7 @@ import { loadConfig } from './config.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { escapeHintName } from './hint_target.js'
 import type { HookEvent } from './hook_registry.js'
-import { getFilePath, getFilePaths, getToolInput, getToolName } from './hooks_common.js'
+import { getCwd, getFilePath, getFilePaths, getToolInput, getToolName } from './hooks_common.js'
 import { indexMatchesDisk } from './index_freshness.js'
 import { countSymbols, queryRefs, querySymbols } from './index_reader.js'
 import { displaySafePath, normalizePath, toDisplayPath } from './paths.js'
@@ -44,13 +44,13 @@ export interface Callers {
 }
 
 /** Recorded references to `symbol` in files other than `definingFile`, within the project at `rootDir`. The defining file is excluded in SQL, so its own references never use up the scan. */
-export function callersOf(opts: { symbol: string; definingFile: string; rootDir: string }): Callers {
+export function callersOf(opts: { symbol: string; definingFile: string; rootDir: string; displayRoot?: string | undefined }): Callers {
   const rows = queryRefs({ name: opts.symbol, rootDir: opts.rootDir, excludeFilePath: opts.definingFile, limit: CALLER_SCAN_ROWS })
   // Call sites in files the host denies reading are dropped, as the refs command drops them.
   const scanned = dropDeniedRows(rows, (ref) => ref.filePath)
   const sites: CallSite[] = []
   for (const ref of scanned) {
-    const path = toDisplayPath(opts.rootDir, ref.filePath)
+    const path = toDisplayPath('displayRoot' in opts ? opts.displayRoot : opts.rootDir, ref.filePath)
     const last = sites[sites.length - 1]
     if (last !== undefined && last.path === path && last.line === ref.line) continue
     sites.push({ path, line: ref.line })
@@ -196,7 +196,9 @@ export function editCallersHint(event: HookEvent): string | null {
   const changed = changedLines(fileText, edits, MAX_LINES_CHECKED).slice(0, MAX_LINES_CHECKED)
   if (changed.length === 0) return null
 
-  const file = toDisplayPath(rootDir, filePath)
+  // Paths are shown relative to the hook folder's own project, as hooks_read_post.ts does, so a file in another repository stays absolute and the refs command runs from where the shell is.
+  const displayRoot = findProject(getCwd(event) ?? process.cwd())?.root
+  const file = toDisplayPath(displayRoot, normalizePath(filePath))
   const notes: string[] = []
   const keys = new Set<string>()
   for (const line of changed) {
@@ -207,7 +209,7 @@ export function editCallersHint(event: HookEvent): string | null {
       const key = 'edit_callers:' + symbol.filePath + ':' + symbol.name
       if (name === '' || name !== symbol.name || keys.has(key) || wasHintShown(key)) continue
       if (countSymbols({ name, rootDir }) > 1) continue
-      const callers = callersOf({ symbol: name, definingFile: symbol.filePath, rootDir })
+      const callers = callersOf({ symbol: name, definingFile: symbol.filePath, rootDir, displayRoot })
       if (callers.total === 0) continue
       notes.push(callersMessage({ symbol: name, file, callers }))
       keys.add(key)
