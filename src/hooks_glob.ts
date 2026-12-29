@@ -3,7 +3,7 @@ import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers, searchFolderArgument, searchFolderList } from './hooks_common.js'
+import { adviceOutput, recordHintStat, dropsResultRewrite, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers, searchFolderArgument, searchFolderList } from './hooks_common.js'
 import { detectHarness } from './bridges/registry.js'
 import { storeBashOutputResultSync } from './bash_output_cache.js'
 import { GLOB_FOLD_MIN_BYTES, foldGlobPaths, globPathsOf } from './glob_fold.js'
@@ -14,7 +14,6 @@ import { fenceUntrusted } from './untrusted_fence.js'
 import { normalizePath } from './paths.js'
 import { foldPath } from './path_containment.js'
 import { recordGlobQuery, getGlobMatchCount } from './session.js'
-import { recordStat } from './stats.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 
 /** Whether `target` names the same directory as `cwd`, the absolute form Claude Code sends for a whole-project Glob. Compared as spelled (no disk access), folded on case-insensitive filesystems. */
@@ -103,8 +102,8 @@ function preGlobHandler(event: HookEvent): HookOutput {
     const broad = (folders.length > 0 ? folders : [undefined]).every((pathArg) => isBroadCatchAllGlob(pattern, pathArg, getCwd(event)))
 
     if (pattern && broad) {
-      recordStat('session_hint', 0, 0)
-      return contextOutput(
+      recordHintStat()
+      return adviceOutput(
         'Broad recursive glob pattern ' +
           echoedValue(pattern) +
           ' traverses entire directory trees and may dump thousands of paths into context. Use `token-goat map --compact` to inspect project directory structure efficiently, or narrow the glob path.',

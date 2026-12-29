@@ -13,6 +13,7 @@ import { getDb } from '../src/db.js'
 import { isHintCategory } from '../src/hint_stats.js'
 import { relayInProcess } from '../src/relay.js'
 import { sessionSidecarPath } from '../src/session_store.js'
+import { pinClockAndWindow, releaseClockAndWindow } from './helpers/quiet_hours.js'
 
 const BATCH_MARK = 'reads/searches in a row each waited a full turn'
 const BRAKE_MARK = 'searches in a row found nothing'
@@ -567,5 +568,19 @@ describe('callStreakAfterFailure takes its clock from the caller', () => {
     expect(target).not.toBeNull()
     const state = JSON.parse(readFileSync(target!, 'utf8')) as { lastReadPostAt: number }
     expect(state.lastReadPostAt).toBe(fixed)
+  })
+})
+
+describe('hints.quiet_hours on the batch hint', () => {
+  // HAND-DERIVED: the window is written around the captured instant T0 by tests/helpers/quiet_hours.ts; the third serial Grep carries the hint outside it, as the row above pins.
+  afterEach(releaseClockAndWindow)
+
+  it.each([['inside', false], ['outside', true]] as const)('%s the window the third serial Grep gives the hint: %s', async (where, given) => {
+    pinClockAndWindow(new Date(T0), where)
+    const ctx = newSession()
+    const first = await serialGrep(ctx, T0, 'alpha')
+    const second = await serialGrep(ctx, first.next, 'beta')
+    const third = await serialGrep(ctx, second.next, 'gamma')
+    expect(third.pre.includes(BATCH_MARK)).toBe(given)
   })
 })

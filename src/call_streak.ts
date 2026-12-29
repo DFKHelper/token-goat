@@ -7,7 +7,7 @@ import { splitShellSegments, stripLeadingAssignments } from './bash_extractors.j
 import { applyHintTracking, settleSelfScoredHints, uncorrelatedHint, type HintCategory } from './hint_stats.js'
 import { sessionStateKey, type HookEvent } from './hook_registry.js'
 import { extractCommand, PIPELINE_PASSTHROUGH_HEADS, pureFileReadPath, stripCommandPrefix, unwrapCompressCommand } from './hooks_bash_commands.js'
-import { contextOutput, estimateResultCount, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, structuredResultCount } from './hooks_common.js'
+import { adviceOutput, contextOutput, estimateResultCount, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, structuredResultCount } from './hooks_common.js'
 import { sessionSidecarPath } from './session_store.js'
 import { recordStat } from './stats.js'
 import { SEARCH_COMMAND_RE } from './tool_error_class.js'
@@ -176,7 +176,7 @@ function searchBrakeText(misses: number): string {
 
 /** Emit one line through the hint ledger (which may suppress it), returning the text actually shown or null. The row's correlator is this agent's key, the one {@link settleSelfScoredHints} matches, since a subagent shares its parent's session_id. */
 function trackedLine(event: HookEvent, category: HintCategory, text: string): string | null {
-  const out = applyHintTracking(event, contextOutput(text, [sessionStateKey(event)]), uncorrelatedHint(category))
+  const out = applyHintTracking(event, adviceOutput(text, [sessionStateKey(event)]), uncorrelatedHint(category))
   if (out.hookType !== 'context') return null
   recordStat('session_hint', 0, 0)
   return out.context

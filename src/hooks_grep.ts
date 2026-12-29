@@ -3,7 +3,7 @@ import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { emitRewrite, makeDedupHintHandlers, passOutput, contextOutput, getCwd, getToolName, getToolInput, searchFolderArgument, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
+import { emitRewrite, makeDedupHintHandlers, passOutput, adviceOutput, recordHintStat, getCwd, getToolName, getToolInput, searchFolderArgument, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
 import { leadWithCommand, docNavigation, docSectionHint, quotedArg } from './hint_suggestion_guard.js'
 import { hintTarget } from './hint_target.js'
 import { detectHarness } from './bridges/registry.js'
@@ -188,7 +188,7 @@ function preGrepHandler(event: HookEvent): HookOutput {
     if (structSearch !== null && (!structSearch.isDoc || docNavigation(structSearch.filePath).section)) {
       // The hint's command reads the file itself, so on a path a deny or ask rule covers it would lead around the rule.
       if (readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [structSearch.filePath])) return passOutput()
-      recordStat('session_hint', 0, 0)
+      recordHintStat()
       // The Grep tool's `path` argument, so a repository chose it, and the hint below goes out on the context channel, which unlike the deny channel neither fences its payload nor escapes the markers token-goat speaks in. Not reachable today: extractGrepStructuralSearch refuses any path containing a `[`, which every spoken marker needs, though it refuses it as a glob character rather than for this reason. This is the layer that survives that check being relaxed, and it is the identity function on any path without a marker or a control character in it.
       const { isDoc } = structSearch
       const filePath = displaySafePath(structSearch.filePath)
@@ -198,7 +198,7 @@ function preGrepHandler(event: HookEvent): HookOutput {
         : target.real
           ? leadWithCommand('token-goat read ' + quotedArg(filePath + '::' + target.name), 'to inspect one symbol, or `token-goat skeleton ' + quotedArg(filePath) + '` to see the file structure', 'Scanning a source file for symbols loads large match output.')
           : leadWithCommand('token-goat skeleton ' + quotedArg(filePath), 'to see the file structure, or `token-goat read ' + quotedArg(filePath + '::SymbolName') + '` to inspect a specific symbol', 'Scanning a source file for symbols loads large match output.')
-      return contextOutput(hint)
+      return adviceOutput(hint)
     }
     return applyHintTracking(event, preGrepDedupHandler(event), uncorrelatedHint('grep_dedup_hint'))
   } catch {

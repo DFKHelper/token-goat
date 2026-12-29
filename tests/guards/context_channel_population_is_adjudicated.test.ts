@@ -13,7 +13,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = path.join(HERE, '..', '..', 'src')
 
 /** The emit boundary this guard walks, and hooks_read.ts's exported pure wrapper over it. The walk is same-file, and hooks_read_post.ts reaches the channel only through that wrapper, so the wrapper is named as a sink or the post-read hint would drop out of the population unadjudicated. */
-const CONTEXT_CALLS = ['contextOutput(', 'quietContextOutput(']
+const CONTEXT_CALLS = ['contextOutput(', 'quietContextOutput(', 'adviceOutput(']
 
 function callsContext(body: string): boolean {
   return CONTEXT_CALLS.some((call) => body.includes(call))
@@ -31,6 +31,8 @@ const ADJUDICATED: Readonly<Record<string, string>> = {
     'The broad recursive glob hint echoes the search pattern, which is model-influenced and escaped with displaySafeText. The fallback delegates to preGlobDedupHandler, adjudicated via makeDedupHintHandlers.',
   'hooks_common.ts::makeDedupHintHandlers':
     'Echoes the search pattern back, and a model very often greps for a literal it just read out of a file, so the value is repository-influenced. Escaped with displaySafeText. The tool name beside it is hardcoded by both call sites.',
+  'hooks_common.ts::adviceOutput':
+    'Interpolates nothing itself: it hands its caller-built text to contextOutput, or returns a pass inside quiet hours. The walk counts adviceOutput as a sink beside contextOutput, so every caller keeps its own entry in this list, each with what it sends, and a new caller of it fails this guard until adjudicated.',
   'hooks_session.ts::userPromptSubmitHandler':
     'Two third-party values. The skill name in the repeated-body advisory is escaped in resident_context.ts, since a skill declares its own name and nothing upstream constrains it. The git branch name is not escaped and does not need to be: git refuses a ref containing a bracket, so it cannot carry a marker.',
   'image_shrink.ts::finalizeShrinkResult':

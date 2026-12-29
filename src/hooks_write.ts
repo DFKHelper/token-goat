@@ -2,9 +2,8 @@
 
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
-import { passOutput, contextOutput, getToolName, getToolInput, getFilePath } from './hooks_common.js'
+import { passOutput, adviceOutput, recordHintStat, getToolName, getToolInput, getFilePath } from './hooks_common.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
-import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
 import { lcsLength, splitLines } from './line_diff.js'
 import { MAX_LINES_FOR_DIFF, inspectFile } from './write_target.js'
@@ -27,7 +26,7 @@ export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutp
       const hint = await import('./edit_callers_hint.js')
       const notes = [hint.editCallersHint(event), hint.archOwnerPointer(event)]
       const present = notes.filter((note): note is string => note !== null)
-      return present.length === 0 ? verdict : contextOutput(present.join('\n'))
+      return present.length === 0 ? verdict : adviceOutput(present.join('\n'))
     }
     if (toolName !== 'Write') return passOutput()
     const filePath = getFilePath(event)
@@ -71,8 +70,8 @@ export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutp
     if (unchangedPct < cfg.write_rewrite_unchanged_pct) return passOutput()
     if (event.agentId) return guards.rewriteDenyOnce(event.sessionId, filePath, newContent, oldLines.length, unchangedPct)
 
-    recordStat('write_rewrite_hint', 0, 0)
-    return contextOutput(
+    recordHintStat('write_rewrite_hint')
+    return adviceOutput(
       'This Write rewrites an existing ' + oldLines.length + '-line file, but about ' +
         Math.round(unchangedPct) + '% of its lines are unchanged. `Edit` (or `token-goat replace`) ' +
         'would send far less content over the wire than a full rewrite -- consider that instead ' +

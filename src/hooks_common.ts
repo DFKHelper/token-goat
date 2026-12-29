@@ -10,6 +10,7 @@ import { displaySafeText, resolveToolPath } from './paths.js'
 import { detectHarness } from './bridges/registry.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { getCompactedAt } from './session.js'
+import { isWithinQuietHours } from './util.js'
 
 /** Return the event's tool name, or `undefined` for non-tool events. */
 export function getToolName(event: HookEvent): string | undefined {
@@ -291,6 +292,22 @@ export function contextOutput(context: string, correlators?: readonly string[]):
   return correlators === undefined ? { hookType: 'context', context } : { hookType: 'context', context, correlators }
 }
 
+/** A `context` output that is advice and nothing else (a nudge toward a cheaper command): inside hints.quiet_hours it is a plain pass, built before any hint ledger sees it, so a dropped hint is never counted as shown. Refusals, rewrites, injection warnings and the note naming a stored output keep using contextOutput and are never silenced. */
+export function adviceOutput(context: string, correlators?: readonly string[]): HookOutput {
+  return isWithinQuietHours(loadConfig().hints.quiet_hours) ? passOutput() : contextOutput(context, correlators)
+}
+
+/** recordStat for an advice hint, skipped inside hints.quiet_hours for the same reason adviceOutput drops the hint. */
+export function recordHintStat(kind = 'session_hint'): void {
+  if (!isWithinQuietHours(loadConfig().hints.quiet_hours)) recordStat(kind, 0, 0)
+}
+
+/** Count the session hint stat for a decision that may be a deny or advice: a deny counts as it always did, advice that quiet hours turned into a pass does not. Returns the decision so a caller can `return hintGiven(...)`. */
+export function hintGiven(out: HookOutput): HookOutput {
+  if (out.hookType !== 'pass') recordStat('session_hint', 0, 0)
+  return out
+}
+
 /** What a rewrite saved, for callers that replace tool output with something smaller. `originalBytes` is the size of the text the model WOULD have received; the helper subtracts the emitted size itself rather than trusting a caller-computed delta, so the recorded saving can never disagree with the string actually returned. */
 export interface RewriteSavings {
   /** Registered stat kind. Must appear in `stats.ts`'s KIND_TO_SOURCE or it silently files as `other`. */
@@ -401,10 +418,10 @@ export function makeDedupHintHandlers(opts: {
       if (priorCount === null) return passOutput()
       if (priorCount < loadConfig().hints[opts.minMatchesConfigKey]) return passOutput()
 
-      recordStat(opts.statName, 0, 0)
+      recordHintStat(opts.statName)
       // The model's own search string, and a model very often greps for a literal it just read out of a file, so the value is repository-influenced. The note below leaves on the context channel, which unlike the deny channel neither fences its payload nor escapes the markers token-goat speaks in. displaySafeText rather than displaySafePath because this is a pattern, not a path.
       const pattern = displaySafeText(typeof toolInput['pattern'] === 'string' ? toolInput['pattern'] : '')
-      return contextOutput(
+      return adviceOutput(
         'Note: an identical ' + opts.toolName + ' for ' + echoedValue(pattern) + ' already ran this session and returned ' +
           priorCount + (priorCount === 1 ? ' match' : ' matches') +
           '. If that result already answers this, you can skip re-running it.',

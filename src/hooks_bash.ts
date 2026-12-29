@@ -3,7 +3,7 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
 import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, quotedArgs, sentenceStart, stripUnsafeSuggestions, jsonQueryExample, xmlXPathQueryCommand } from './hint_suggestion_guard.js'
-import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd, isBackgroundCall } from './hooks_common.js'
+import { hintGiven, adviceOutput, contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd, isBackgroundCall, recordHintStat } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
 import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, getCurlDownloadStamp, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
@@ -337,7 +337,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const runDir = commandRunDir(rawCmd, preHookCwd, isPwshHarness(event))
   // Every hint below that names a file returns through this instead of a bare contextOutput, so the efficacy ledger is handed the path the hint was built from rather than regex-scraping one back out of the rendered sentence (see extractPathCorrelator's doc comment for what that scrape actually recorded). Measurement only -- relay.ts drops the field before the harness sees the output, so the hint text is byte-identical either way. The `token-goat bash-output <id>` recall branches near the end deliberately do NOT use this: their correlator is a cache id, which classifyBashHint already reads straight out of the command it printed, not a path.
   const pathHint = (paths: string | readonly string[], text: string): HookOutput =>
-    contextOutput(text, typeof paths === 'string' ? [paths] : paths)
+    adviceOutput(text, typeof paths === 'string' ? [paths] : paths)
   // The name a surgical-read suggestion below carries, resolved against the directory the command would run in: a heading, key, table or symbol the file holds, or hint_target.ts's placeholder.
   const targetFor = (hintPath: string, slice: HintSlice = sliceForPath(hintPath)): HintTarget => hintTarget(hintPath, slice, { cwd: hintCwd, event })
   // A task `.output` path as the shell would open it, against the directory the command runs in rather than this hook's own cwd, and as a recall command should name it: a relative one comes back absolute, so the suggested command runs as printed from any directory.
@@ -388,8 +388,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (!isPwshHarness(event) && cfg.hints.warn_unbalanced_shell_quoting) {
     const quoteError = detectUnbalancedShellSyntax(cmd)
     if (quoteError !== null) {
-      recordStat('session_hint', 0, 0)
-      return syntaxOutput(contextOutput(
+      recordHintStat()
+      return syntaxOutput(adviceOutput(
         'This command has ' + quoteError + '. If you\'re writing a multi-line string with embedded quotes or special characters, consider using the Write tool instead — it avoids shell quoting issues entirely.',
       ))
     }
@@ -399,20 +399,19 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const findResult = extractFindCommand(cmd)
   if (findResult !== null) {
     const { extGlob, isXargsGrepL } = findResult
-    recordStat('session_hint', 0, 0)
     if (isXargsGrepL) {
-      return denyOutput(
+      return hintGiven(denyOutput(
         '`find | xargs grep -l` is a slow symbol search. ' +
         'Use `token-goat refs <symbol>` or `rg -l <symbol>` for faster symbol-file discovery.',
-      )
+      ))
     }
     const fdHint = extGlob
       ? 'Use `fd -g ' + quotedArg(extGlob) + '` for faster file discovery (respects .gitignore).'
       : 'Use `fd` for faster file discovery (respects .gitignore).'
-    return contextOutput(
+    return hintGiven(adviceOutput(
       '`find` is slow and ignores .gitignore. ' + fdHint +
       ' For symbol definitions, use `token-goat symbol <Name>`.',
-    )
+    ))
   }
 
   // Item 3: task output file — already cached, recall with bash-output
@@ -420,14 +419,13 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (taskOutput !== null) {
     const { id, n } = taskOutput
     const outPaths = taskOutputPath(taskOutput.path)
-    recordStat('session_hint', 0, 0)
     // Only deny a genuine JSONL transcript; a background command's stdout is meant to be read and falls through to normal handling.
     if (outPaths !== null && taskOutputIsJsonlTranscript(outPaths.probe)) {
       const outPath = outPaths.shown
       const tail = n ?? 50
-      return denyOutput(
+      return hintGiven(denyOutput(
         'Task output ' + id + ' is a JSONL agent transcript on disk. Use `token-goat bash-output --file ' + quotedArg(outPath) + ' --transcript` to read the assistant text, then narrow with `--grep PATTERN` or `--tail ' + tail + '`, or read a specific line range (the only way to reach the MIDDLE of a large artifact) with `token-goat read ' + quotedArg(outPath + '@START-END') + '`, instead of reading the whole file.',
-      )
+      ))
     }
   }
 
@@ -436,25 +434,25 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (toolResults !== null) {
     // extractToolResultsFile only validates the trailing `tool-results/<safe-id>.txt` suffix, so everything before it is arbitrary and repository-shaped; displaySafePath at derivation matches every other path this handler puts on the context channel.
     const outPath = displaySafePath(toolResults.path)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     const recall = 'token-goat bash-output --file ' + quotedArg(outPath)
-    return contextOutput(
+    return adviceOutput(
       sentenceStart(fileSubject(recall, outPath)) + ' is a plain-text tool-output artifact. Use `' + recall + '` to read it with surgical narrowing via `--grep PATTERN` or `--tail N`, instead of reading the whole file.',
     )
   }
 
   // Item 7: directory listing — token-goat map is cheaper
   if (extractDirectoryListing(cmd)) {
-    recordStat('session_hint', 0, 0)
-    return contextOutput(
+    recordHintStat()
+    return adviceOutput(
       'Use `token-goat map --compact` (~300 tokens) for a repo overview, or `token-goat map <dir>` for a subdirectory.',
     )
   }
 
   // for-loop wc -l size probe — suggest outline instead
   if (extractForLoopWcL(cmd)) {
-    recordStat('session_hint', 0, 0)
-    return contextOutput(
+    recordHintStat()
+    return adviceOutput(
       'Use `token-goat outline <file>` to see symbol names and line counts without loading files.',
     )
   }
@@ -463,7 +461,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const terminalXml = extractTerminalXmlParsing(cmd)
   if (terminalXml !== null) {
     const { filePath, toolOrScript } = terminalXml
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     const target = filePath ? displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath) : '<file>'
     return pathHint(filePath ? [target] : [],
       `token-goat available for this file type. Use \`token-goat xml-outline ${quotedArg(target)}\` to inspect structure, then \`token-goat xml-query ${quotedArgs(target, 'root.child').join(' ')}\` for a dot path or \`${xmlXPathQueryCommand(target, '//root/child')}\` for XPath instead of terminal XML parsing (${nameSubject('tool', toolOrScript)}).`,
@@ -492,10 +490,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       // A range from line 1 to the last line is `cat` spelled another way, and gets `cat`'s answer: pricing it against a surgical read of the same lines finds no saving, since that read is the whole file too, so `awk 'NR>=1 && NR<=324'` over a 324-line, 54KB skill passed with no word while `cat` of it was refused. Checked before the range is recorded, so a refusal does not count the lines as served.
       const whole = singleLineRangeRead === null ? null : wholeFileRange(filePath, hintPath, hintCwd, ranges, tool, event)
       if (whole !== null && findRangeOverlap(getFileLineRanges(sedDedupKey), whole.start, whole.end) === null) {
-        recordStat('session_hint', 0, 0)
-        if (whole.cat.isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), whole.reason))
+        if (whole.cat.isSql) return hintGiven(pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), whole.reason)))
         const hint = surgicalHintFor(hintPath, whole.cat.isEnv, whole.cat.isConfig, whole.cat.isDoc, whole.cat.isXml, targetFor(hintPath, whole.cat.isEnv ? 'key' : undefined), whole.reason)
-        return cdStripped ? pathHint(hintPath, hint) : denyOutput(hint)
+        return hintGiven(cdStripped ? pathHint(hintPath, hint) : denyOutput(hint))
       }
       const overlapHints: string[] = []
       const freshRanges: Array<readonly [number, number]> = []
@@ -518,7 +515,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       }
     }
     if (hints.length === 0) return declineUnpriced(hintPaths)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPaths, hints.join(' '))
   }
 
@@ -527,7 +524,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (gcTailResult !== null) {
     const { filePath, isDoc, isConfig, isSql, isXml } = gcTailResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath, surgicalHintForConfigDoc(hintPath, isConfig, isDoc, isSql, isXml, targetFor(hintPath), '`Get-Content -Tail` bypasses read hooks.'))
   }
 
@@ -537,7 +534,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     const gcSelectHint = leadingLinesHint('`Select-Object -First` bypasses read hooks. ', hintPath, 1, n, preHookCwd, pricedSubstitute(hintPath, 1, n), event)
     if (gcSelectHint === null) return declineUnpriced(hintPath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath, gcSelectHint)
   }
 
@@ -547,7 +544,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     const gcHeadHint = leadingLinesHint('`Get-Content -TotalCount` bypasses read hooks. ', hintPath, 1, n, preHookCwd, pricedSubstitute(hintPath, 1, n), event)
     if (gcHeadHint === null) return declineUnpriced(hintPath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath, gcHeadHint)
   }
 
@@ -555,21 +552,21 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (catJsonPipe !== null) {
     const { filePath, isDirectJq } = catJsonPipe
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     const label = isDirectJq ? '`jq`' : '`cat | jq`'
     return pathHint(hintPath, surgicalHintFor(hintPath, false, true, false, false, targetFor(hintPath, 'key'), label + ' loads the whole file.'))
   }
 
   const psJsonPipe = extractPowerShellJsonPipeline(cmd)
   if (psJsonPipe !== null) {
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     if (psJsonPipe.filePath) {
       const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, psJsonPipe.filePath, hintCwd) : psJsonPipe.filePath)
       return pathHint(hintPath,
         'PowerShell `ConvertFrom-Json` pipeline detected. Use `' + jsonQueryExample(hintPath) + '` to select and print JSON values directly (arrays and objects included) without PowerShell conversion scripts.',
       )
     }
-    return contextOutput(
+    return adviceOutput(
       'PowerShell `ConvertFrom-Json` pipeline detected. For raw JSON on stdin, keep the producer ' +
       'and replace `ConvertFrom-Json` with `' + jsonQueryExample('-') +
       '` (choose a path that matches the response); use `token-goat web-output` for browser results.',
@@ -580,18 +577,16 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (catResult !== null) {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
     if (shortCatPasses(hintPath, hintCwd, event)) return passOutput()
     const reason = '`' + cmd0 + '` loads the entire file into context.'
-    if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
+    if (isSql) return hintGiven(pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason)))
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), reason)
     // advisoryOnly: a `2>/dev/null`-suffixed read tolerates the file being absent, so it gets guidance rather than a deny (a deny would redirect the agent at a file that may not exist).
-    return cdStripped || advisoryOnly ? pathHint(hintPath, hint) : denyOutput(hint)
+    return hintGiven(cdStripped || advisoryOnly ? pathHint(hintPath, hint) : denyOutput(hint))
   }
 
   const catMulti = extractCatFilesMulti(cmd, shellOfEvent(event))
   if (catMulti !== null) {
-    recordStat('session_hint', 0, 0)
     const cmd0 = catMulti[0]!.cmd0
     // One command-led line per file, each carrying its own path, so the first thing in the message is a command that runs.
     const perPath = catMulti.map(({ filePath, isDoc, isEnv, isConfig, isSql, isXml }) => {
@@ -601,63 +596,60 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
         : surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined))
     })
     const msg = perPath.join('\n') + '\n`' + cmd0 + '` on multiple files loads them all into context; read each surgically instead.'
-    return cdStripped ? pathHint(catMulti.map((m) => displaySafePath(resolveCdHintPath(rawCmd, m.filePath, hintCwd))), msg) : denyOutput(msg)
+    return hintGiven(cdStripped ? pathHint(catMulti.map((m) => displaySafePath(resolveCdHintPath(rawCmd, m.filePath, hintCwd))), msg) : denyOutput(msg))
   }
 
   const psGetContentResult = extractPowerShellWrappedGetContent(cmd, event)
   if (psGetContentResult !== null) {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml } = psGetContentResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
     const lead = '`Get-Content` via a `powershell -Command` wrapper bypasses read hooks and loads the entire file into context.'
     if (isSql) {
       // SQL reads are always advisory-only (never denied), matching extractCatFile/extractWslCatFile's deliberate SQL-never-deny design (see the "Item 4 (nestpilot mining)" regression test) -- a schema/migration file is routinely read in full for review, and `token-goat read "file::table_name"` only extracts one block at a time, so denying the whole-file read here (as the cd-unprefixed branch below does for every other file type) would block a legitimate workflow this hint category was never meant to gate that hard.
-      return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), lead))
+      return hintGiven(pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), lead)))
     }
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), lead)
-    return cdStripped ? pathHint(hintPath, hint) : denyOutput(hint)
+    return hintGiven(cdStripped ? pathHint(hintPath, hint) : denyOutput(hint))
   }
 
   const wslCatResult = extractWslCatFile(cmd)
   if (wslCatResult !== null) {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml } = wslCatResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
     const reason = '`cat` loads the entire file into context.'
-    if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
+    if (isSql) return hintGiven(pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason)))
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), reason)
-    return cdStripped ? pathHint(hintPath, hint) : denyOutput(hint)
+    return hintGiven(cdStripped ? pathHint(hintPath, hint) : denyOutput(hint))
   }
 
   const pyRead = extractPythonFileRead(cmd)
   if (pyRead !== null) {
     const { filePath, isDoc, isConfig, isEnv, isSql, isXml, isOutputFile } = pyRead
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
     if (isOutputFile) {
       // Same two kinds the cat/tail guard above tells apart, decided the same way. An agent transcript is JSONL worth hundreds of kilobytes and reading it whole is the mistake worth blocking; a background command's stdout is plain text the harness expects to be read, so that only gets advice about narrowing it, never a refusal.
       const outPaths = taskOutputPath(filePath)
       if (outPaths !== null && taskOutputIsJsonlTranscript(outPaths.probe)) {
         const tHint = 'This `.output` file is a JSONL agent transcript. Use `token-goat bash-output --file ' + quotedArg(outPaths.shown) + ' --transcript` to read the assistant text, then narrow with `--grep PATTERN` or `--tail N`, instead of hand-parsing the JSONL.'
-        return cdStripped ? pathHint(hintPath, tHint) : denyOutput(tHint)
+        return hintGiven(cdStripped ? pathHint(hintPath, tHint) : denyOutput(tHint))
       }
-      return pathHint(hintPath,
+      return hintGiven(pathHint(hintPath,
         'This `.output` file is a background command\'s stdout. Use `token-goat bash-output --file ' + quotedArg(hintPath) + '` to narrow it with `--grep PATTERN`, `--tail N` or `--head N`, instead of reading the whole file.',
-      )
+      ))
     }
     const reason = 'Python `open()` file reads bypass read hooks.'
-    if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
+    if (isSql) return hintGiven(pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason)))
     const target = targetFor(hintPath, isEnv ? 'key' : undefined)
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml ?? false, target)
     const denial = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml ?? false, target, reason)
-    return cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
+    return hintGiven(cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial))
   }
 
   const tailResult = extractTailFile(cmd)
   if (tailResult !== null) {
     const { filePath, isDoc, isConfig, isSql, isXml } = tailResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath, surgicalHintForConfigDoc(hintPath, isConfig, isDoc, isSql, isXml, targetFor(hintPath), '`tail` bypasses read hooks.'))
   }
 
@@ -667,7 +659,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     const headHint = leadingLinesHint('`head` bypasses read hooks. ', hintPath, 1, n, preHookCwd, pricedSubstitute(hintPath, 1, n), event)
     if (headHint === null) return declineUnpriced(hintPath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath, headHint)
   }
 
@@ -678,14 +670,14 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const lead = 'Node.js `fs.readFileSync()` bypasses read hooks.'
     if (isSql) {
       // SQL reads are always advisory-only (never denied), matching extractCatFile/extractWslCatFile/extractPowerShellWrappedGetContent's deliberate SQL-never-deny design (see the "Item 4 (nestpilot mining)" regression test) -- a schema/migration file is routinely read in full for review, and `token-goat read "file::table_name"` only extracts one block at a time, so denying the whole-file read here (as this handler did for every other file type, unconditionally, before this fix) would block a legitimate workflow this hint category was never meant to gate that hard. This branch previously fell through to the same cdStripped ? contextOutput : denyOutput as every non-SQL case below, so a non-cd-prefixed `node -e "readFileSync('x.sql')"` was hard-denied while the equivalent `cat x.sql` was always advisory -- the exact SQL-hint-classifier divergence already fixed for cat/head/tail/Get-Content.
-      recordStat('session_hint', 0, 0)
+      recordHintStat()
       return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), lead))
     }
     // Folded onto the shared ladder every other whole-file-dump branch already uses. It was an inlined near-copy with the same placeholders, plus one this codebase warns against everywhere else: `read "path::SymbolName"` claims a specific symbol that file may not have, which is exactly the fabricated name surgicalHintFor in bash_extractors.ts never prints for an unresolved symbol. extractNodeFileRead reports no isEnv/isXml, so both pass false, which is what the inlined ladder assumed anyway.
     const target = targetFor(hintPath)
     const hint = surgicalHintFor(hintPath, false, isConfig, isDoc, false, target)
     const denial = surgicalHintFor(hintPath, false, isConfig, isDoc, false, target, lead)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
   }
 
@@ -695,13 +687,13 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     const lead = 'PowerShell `[IO.File]::ReadAllText()` bypasses read hooks.'
     if (isSql) {
-      recordStat('session_hint', 0, 0)
+      recordHintStat()
       return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), lead))
     }
     const target = targetFor(hintPath, isEnv ? 'key' : undefined)
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, target)
     const denial = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, target, lead)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
   }
 
@@ -717,7 +709,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (mdHeadingGrep !== null) {
     const { filePath } = mdHeadingGrep
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath, docSectionHint(hintPath, targetFor(hintPath, 'section').name))
   }
 
@@ -725,10 +717,10 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const rgSymbol = extractRgSymbolSearch(cmd)
   if (rgSymbol !== null) {
     const { identifier } = rgSymbol
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     // `symbol` takes one name and would look `A|B` up as a literal name, so each alternative of an `rg "A|B"` search gets its own quoted command. The correlators are those names, not a path: this hint names no file, and the exact token a follow-through would have to carry is a symbol name. Left to extractPathCorrelator it scraped nothing at all, so the row went in permanently uncreditable.
     const names = [...new Set(identifier.split('|'))]
-    return contextOutput(
+    return adviceOutput(
       'Use ' + names.map((name) => '`token-goat symbol ' + quotedArg(name) + '`').join(' or ') + ' to jump directly to the definition without scanning the file.',
       names,
     )
@@ -738,7 +730,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (rgStructural !== null) {
     const { filePath } = rgStructural
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
-    recordStat('session_hint', 0, 0)
+    recordHintStat()
     return pathHint(hintPath,
       'Searching for code definitions with `rg`/`grep` is slower than surgical reads. ' +
       'Use `token-goat skeleton ' + quotedArg(hintPath) + '` to see all symbols with line numbers, ' +
@@ -875,7 +867,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       notes.push(sentenceStart(fileSubject('', displaySafePath(tgRead.filePath))) + ' was already fully read via the Read tool this session — that content may already cover this.')
     }
     if (notes.length > 0) {
-      recordStat('session_hint', 0, 0)
+      recordHintStat()
       return pathHint(tgRead.filePath !== null ? [tgRead.filePath] : [], notes.join(' '))
     }
     return passOutput()
@@ -889,8 +881,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const key = `test-run-budget:${event.sessionId}:${shortFingerprint(cmd)}`
     if (!wasHintShown(key)) {
       markHintShown(key)
-      recordStat('session_hint', 0, 0)
-      return contextOutput(
+      recordHintStat()
+      return adviceOutput(
         'This test command has no targeted selector or explicit timeout. Prefer a focused test path/name or the runner’s supported timeout before starting a potentially unbounded suite; run the full suite deliberately when it is needed.',
       )
     }
@@ -950,7 +942,7 @@ export function preBashHandler(event: HookEvent): HookOutput {
   const command = event.toolInput['command']
   if (output.hookType === 'pass' && typeof command === 'string') {
     const advice = waitAdvice(command)
-    if (advice !== null) return contextOutput(advice)
+    if (advice !== null) return adviceOutput(advice)
   }
   // A hint naming a token-goat command that reads a file Claude Code's Read rules cover would lead around them, since Claude Code checks those rules against a cat or sed of the file but never against token-goat; a rewrite was already checked.
   if ((output.hookType === 'deny' || output.hookType === 'context') && !SYNTAX_OUTPUTS.has(output) && typeof command === 'string' && readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), shellPathWords(command), command, (p) => !commandPathIsTouchable(p, event))) return passOutput()

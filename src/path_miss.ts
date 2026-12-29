@@ -9,7 +9,7 @@ import type { HookEvent } from './hook_registry.js'
 import { sessionStateKey } from './hook_registry.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { canQuoteArg, echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
-import { contextOutput, getCwd } from './hooks_common.js'
+import { adviceOutput, getCwd } from './hooks_common.js'
 import { displaySafeText } from './paths.js'
 import { suggestPaths } from './path_suggest.js'
 import { resolveProjectRoot } from './project.js'
@@ -144,7 +144,7 @@ export function pathMissAfterFailure(event: HookEvent, failure: { toolName: stri
     }
     writeSeen(target, seen)
     if (lines.length === 0) return null
-    const out = applyHintTracking(event, contextOutput(lines.join('\n')), uncorrelatedHint('path_miss'))
+    const out = applyHintTracking(event, adviceOutput(lines.join('\n')), uncorrelatedHint('path_miss'))
     return out.hookType === 'context' ? out.context : null
   } catch {
     return null

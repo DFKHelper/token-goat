@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { runBundle, tgIsolatedEnv } from './helpers/bundle.js'
 
@@ -12,6 +12,7 @@ import { postToolUseFailureWithExtras } from '../src/hooks_tool_failure.js'
 import { missingPathsFromStderr } from '../src/path_miss.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
+import { pinClockAndWindow, releaseClockAndWindow } from './helpers/quiet_hours.js'
 
 const fixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(join(__dirname, 'fixtures', 'claude_code_2_1_281', name), 'utf8')) as Record<string, unknown>
 const CAPTURED_BASH = fixture('bash_failure.json')
@@ -308,5 +309,17 @@ describe('the built bundle', () => {
     const res = runBundle(['hint-stats'], { cwd: work, env, timeout: 60_000 })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toMatch(/path_miss\s+0 ~[1-9]/)
+  })
+})
+
+describe('hints.quiet_hours on the missing-path nudge', () => {
+  // HAND-DERIVED: the window is written around the pinned instant by tests/helpers/quiet_hours.ts; the captured Bash failure names the nudge outside it, as the row above pins.
+  afterEach(releaseClockAndWindow)
+
+  it.each([['inside', ''], ['outside', '"nonexistent_dir" does not exist.']] as const)('%s the window the captured Bash failure gives: %j', async (where, mark) => {
+    pinClockAndWindow(new Date(2026, 0, 15, 12, 0, 0), where)
+    const out = await fail(CAPTURED_BASH, {})
+    if (mark === '') expect(out).toBe('')
+    else expect(out).toContain(mark)
   })
 })

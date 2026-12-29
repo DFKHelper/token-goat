@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `hints.quiet_hours` now silences the advice-only answers of the Bash, Grep, Glob, Write, Edit, repeated-call, path-miss and recovery hooks as it already did for Read, and a hint dropped that way is not counted as shown; refusals, rewrites, secret masking, injection warnings and the note naming a stored output are still given inside the window.
 - `compression.profile` now also applies to the shortening a hook does after a pipeline, a joined command or a VS Code Chat command has run, where only `token-goat compress` obeyed it and `aggressive` and `minimal` read as `balanced`
 - Turning Bash output compression off with `bash_compress.enabled = false` or `TOKEN_GOAT_BASH_COMPRESS=false` (or `no`, `off`) now stops what runs after a command too, where only the value `0` did: a big file printed with `cat` is no longer swapped for its heading tree, a repeat is no longer swapped for a pointer, and large outputs no longer bring advice to run `token-goat compress`; refusals and secret masking are unchanged
 - `token-goat uninstall --vscode` no longer loses the restore of VS Code's `chat.useClaudeHooks` setting when `settings.json` cannot be read or parsed: it keeps its record, prints one line naming the file, exits 1, and a second uninstall after you fix the file turns the setting back on; a file that is gone or whose value you changed yourself still drops the record and is left as it is.

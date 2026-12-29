@@ -9,7 +9,7 @@ import { readDenial } from './read_deny.js'
 import { load as snapshotLoad } from './snapshots.js'
 import type { HookEvent } from './hook_registry.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
-import { passOutput, contextOutput } from './hooks_common.js'
+import { passOutput, adviceOutput } from './hooks_common.js'
 import { applyHintTracking, classifyEditHint, logSuppressedDetection, meetsSavingsFloor } from './hint_stats.js'
 import { fileSubject, leadWithCommand, sentenceStart } from './hint_suggestion_guard.js'
 import { hintTarget, sectionOrRangeCommand } from './hint_target.js'
@@ -200,7 +200,7 @@ function markdownSectionHint(event: HookEvent, normalized: string): HookOutput {
       const heading = hintTarget(normalized, 'section')
       markHintShown(repeatKey)
       const command = sectionOrRangeCommand(displaySafePath(normalized), heading)
-      return contextOutput(
+      return adviceOutput(
         leadWithCommand(command, 'to re-read a specific section rather than the full file', sentenceStart(fileSubject(command, displaySafePath(normalized), normalized)) + ' was edited.'),
         [escapedPath],
       )

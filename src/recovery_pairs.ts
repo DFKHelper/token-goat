@@ -9,7 +9,7 @@ import { dataDir } from './constants.js'
 import type { HookEvent } from './hook_registry.js'
 import { sessionStateKey } from './hook_registry.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
-import { contextOutput, getCwd } from './hooks_common.js'
+import { adviceOutput, getCwd } from './hooks_common.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 import { displaySafeText } from './paths.js'
 import { projectHash, resolveProjectRoot } from './project.js'
@@ -532,7 +532,7 @@ export function recoveryAfterFailure(event: HookEvent, failure: { command: strin
     writePending(target, state)
     if (!speak || best === undefined) return null
     const text = `&#91;token-goat] In an earlier session this same failure was followed by: ${fencedCommand(displaySafeText(best.fix))} (seen ${best.count} ${best.count === 1 ? 'time' : 'times'}, not verified)`
-    const out = applyHintTracking(event, contextOutput(text), uncorrelatedHint('recovery_pair'))
+    const out = applyHintTracking(event, adviceOutput(text), uncorrelatedHint('recovery_pair'))
     return out.hookType === 'context' ? out.context : null
   } catch {
     return null

@@ -1,9 +1,10 @@
 /** Failure-recovery pairs (src/recovery_pairs.ts, src/recovery_fix_policy.ts). Fixtures: the failed Bash payload is FORMAT-DERIVED (tests/fixtures/claude_code_2_1_281/bash_failure.json, scrubbed from a Claude Code 2.1.281 capture with key names unchanged, PROVENANCE.tsv); the successful Bash payload is FORMAT-DERIVED from https://code.claude.com/docs/en/hooks (PostToolUse: tool_name, tool_input.command, tool_response); the Copilot payload is FORMAT-DERIVED from tests/fixtures/harness_hook_payloads.ts (COPILOT_SCHEMA, PostToolUseFailureHookInput) as src/hook_adapters.ts canonicalizes it; command strings, error texts, credential shapes and expected fixes are HAND-DERIVED from the pairing rule and the allowlist. UNVERIFIED for Copilot CLI: no postToolUseFailure payload has been captured, the `Exit code 2` error wording in the Copilot test below is HAND-DERIVED (it is Claude Code's wording), and Copilot CLI's own session logs (events.jsonl under its session-state directory) record a shell command that exited 1 as `resultType: success` with the text `completed with exit code 1`, which suggests a non-zero shell exit reaches a hook as a success and never as postToolUseFailure. */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { postToolUseFailureWithExtras } from '../src/hooks_tool_failure.js'
 import { carriesCredential, FIX_VERB_ALLOWLIST, fixIsAllowed } from '../src/recovery_fix_policy.js'
 import { isLearnableCommand, learnableFix, loadRecoveryPairs, MAX_FIX_CHARS, splitCommandPrefix } from '../src/recovery_pairs.js'
 import { CAPTURED_FAILURE, INSTALL, freshProject, session, failed, succeeded, edited, contextOf, teach, teachTwice } from './helpers/recovery_pairs_fixtures.js'
+import { pinClockAndWindow, releaseClockAndWindow } from './helpers/quiet_hours.js'
 
 describe('splitCommandPrefix', () => {
   it('splits at the last top-level && or ; and peels wrappers off the core', () => {
@@ -271,3 +272,15 @@ describe('the pending pair through the hooks', () => {
   })
 })
 
+
+describe('hints.quiet_hours on the recovery pair line', () => {
+  // HAND-DERIVED: the window is written around the pinned instant by tests/helpers/quiet_hours.ts; two sessions teaching the pair is the trigger the first row of 'the pending pair through the hooks' pins.
+  afterEach(releaseClockAndWindow)
+
+  it.each([['inside', false], ['outside', true]] as const)('%s the window the learned pair is spoken: %s', async (where, spoken) => {
+    const { cwd } = freshProject()
+    await teachTwice(cwd, 'pytest', [INSTALL])
+    pinClockAndWindow(new Date(2026, 0, 15, 12, 0, 0), where)
+    expect(contextOf(await failed(session(), cwd, 'pytest')).includes('(seen 2 times, not verified)')).toBe(spoken)
+  })
+})
