@@ -6,6 +6,7 @@ import { hasClaudeCodeEnvSignal } from './bridges/registry.js'
 import { ENV_KEYS } from './constants.js'
 import { envBool } from './env.js'
 import { answeringMcpToolCall } from './mcp_client_text.js'
+import { explainMissingOwnChunk } from './own_chunk_missing.js'
 import { displaySafeText } from './paths.js'
 
 /** The version this server speaks natively. */
@@ -307,7 +308,7 @@ export class McpServer {
     try {
       return await answeringMcpToolCall(() => handler(parsed.data), new Set(this.tools.keys()))
     } catch (err) {
-      return errorText(displaySafeText(err instanceof Error ? err.message : String(err)))
+      return errorText(displaySafeText(explainMissingOwnChunk(err)))
     }
   }
 }

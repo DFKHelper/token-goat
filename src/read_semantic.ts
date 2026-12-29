@@ -20,6 +20,7 @@ import { searchEvidenceSemantically } from './evidence_cache.js'
 import { isIndexEmptyForProject, emptyIndexMessage, getEmbeddingCoverage, indexCoverageLine } from './index_health.js'
 import { querySymbols, searchSymbolsFts } from './index_reader.js'
 import type { SymbolEntry } from './parser_types.js'
+import { explainMissingOwnChunk } from './own_chunk_missing.js'
 import { displaySafeJson, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { sourceLines } from './source_lines.js'
@@ -270,7 +271,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
         rootDir,
       )
     } catch (e) {
-      searchSemanticError = extractErrorMessage(e)
+      searchSemanticError = explainMissingOwnChunk(e)
       if (preflight.status === 'ready') {
         console.warn(
           `Matching on meaning is off (${searchSemanticError}); these results come from keyword search alone.`,
