@@ -188,26 +188,44 @@ export function dataDir(): string {
 }
 
 /** Test-only: force the next {@link dataDir}/{@link globalDbPath}/{@link configPath} call to re-resolve from the *current* LOCALAPPDATA/XDG_DATA_HOME/HOME env vars, instead of the value cached at whichever moment this module was first imported. DATA_DIR's module-load-time caching (see the comment above) is correct and desirable for the real hot hook path -- the data dir genuinely never changes within one real process's lifetime -- but it silently defeats per-test isolation in the test suite: `tests/setup/isolate-home.ts` pins LOCALAPPDATA/XDG_DATA_HOME once per Vitest *worker* (a forked process reused across many test files), so DATA_DIR is the SAME real directory for every test file that lands on that worker, unlike TOKEN_GOAT_HOME (read live from `process.env` on every call, so a test file's own `beforeEach` override already takes effect immediately with no extra step). A test file that writes real fixture files into `dataDir()`-derived paths (e.g. webCacheDir() in webfetch.ts) can therefore collide with -- or be collided into by -- a completely unrelated test file sharing the same worker, exactly like `TOKEN_GOAT_HOME`'s per-test override already prevents. A test file that needs that same guarantee for LOCALAPPDATA/XDG_DATA_HOME-derived paths must set a fresh per-test override AND call this function so the cached DATA_DIR picks it up -- mirroring the pattern this file's own `tests/constants.test.ts` already documents (see its "cross-pollute unrelated later test files... cache_session_commands.test.ts failing an unrelated assertion" regression comment) as a live, previously-hit failure mode of this exact caching. Deliberately NOT `vi.resetModules()` + re-import -- that same test comment documents `vi.resetModules()` on this module as itself causing permanent cross-file pollution when done in-process; mutating the cached binding directly avoids the module registry entirely. */
+/** Make the ephemeral index folder `dir` owner-only and say whether it is now one this user owns. An absent folder is created 0700 and an own folder with group or other bits has them cleared, so the database and its side files cannot be reached through it. Another user can place a link or a folder at `dir` between the first check and the create, so lstat is read again afterwards and a link, a non-folder, a folder of another user or one still open to group or other makes this return false. A folder that fails the first check is never touched. */
+export function ensureEphemeralDirPrivate(
+  dir: string,
+  ownUid: number | undefined = process.getuid?.(),
+): boolean {
+  if (!devShmDirUsable(dir, fs.lstatSync, ownUid)) return false
+  try {
+    if (!ensureDataDirPrivate(dir)) return false
+    const st = fs.lstatSync(dir)
+    return st.isDirectory() && !st.isSymbolicLink() && st.uid === ownUid && (st.mode & 0o077) === 0
+  } catch {
+    return false
+  }
+}
+
 /** Whether {@link ensureDataDirPrivate} has already run in this process. The data root's mode does not change underneath us, so one syscall per process is enough. */
 let dataDirHardened = false
 
 /** Create the data root, owner-only, before anything writes a child into it. Everything token-goat caches lands under this directory: bash output, fetched pages, MCP results, session state, and the SQLite index of the project's source. Created with a plain recursive mkdir it took the process umask, which on a stock Linux box means mode 755 -- so on a shared host every other local user could list and read another user's cached work. The individual JSON blobs are written 0600 by `atomicWriteText`, but the SQLite databases are created by the driver at its own default, and the file *names* alone leak which commands ran and which URLs were fetched. Hardening the root rather than each of the ~20 places that create a child is deliberate and strictly stronger: traversal into a 0700 directory is refused for everyone but the owner, so a child's own mode stops mattering. Existing installs are fixed too, not just fresh ones -- an already-created 755 root is chmodded down on the next run. No-op on Windows, where Node ignores POSIX modes and the directory inherits the parent ACL. */
-export function ensureDataDirPrivate(): void {
-  if (dataDirHardened) return
+export function ensureDataDirPrivate(dir: string = DATA_DIR): boolean {
+  const own = dir === DATA_DIR
+  if (own && dataDirHardened) return true
   try {
     // Two steps, not one recursive call with a mode: `mode` applies to every level the call creates, and the parents here are shared XDG/AppData directories owned by the user rather than by token-goat -- a recursive create tightened `~/.local` and `~/.local/share` to 0700 as collateral, which is not ours to change. The parents get the umask default; only the token-goat directory itself is made owner-only.
-    fs.mkdirSync(path.dirname(DATA_DIR), { recursive: true })
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
+    fs.mkdirSync(path.dirname(dir), { recursive: true })
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     if (process.platform !== 'win32') {
       // `mode` only applies to directories this call actually creates, so an install that predates this hardening keeps its old permissive mode until it is chmodded explicitly.
-      const current = fs.statSync(DATA_DIR).mode & 0o777
+      const current = fs.statSync(dir).mode & 0o777
       // Clear group/other and nothing else: a fixed 0o700 would give the owner back a write permission a read-only data directory had taken away.
-      if ((current & 0o077) !== 0) fs.chmodSync(DATA_DIR, current & 0o700)
+      if ((current & 0o077) !== 0) fs.chmodSync(dir, current & 0o700)
     }
     // Memoized only once the work above actually completed. Set BEFORE the try, a single transient EACCES/EBUSY marked the root hardened for the rest of the process -- which in the long-lived worker is the whole session, so every later write went into a directory left at the umask default with nothing ever retrying.
-    dataDirHardened = true
+    if (own) dataDirHardened = true
+    return true
   } catch {
     // Best-effort: a read-only or otherwise unwritable home must not break every command. The caller's own mkdir runs next and reports the real failure with its own context. The next call retries, because the memo above was not reached.
+    return false
   }
 }
 

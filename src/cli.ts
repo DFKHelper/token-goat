@@ -16,7 +16,7 @@ import { UNTRUSTED_WEB_TAG } from './injection_scan.js'
 import { fenceUntrusted } from './untrusted_fence.js'
 import { requireTrackedFiles } from './repomap.js'
 import { collectWalkIndexFiles, MAX_FILES_SCANNED_FORCED } from './walk_index.js'
-import { dataDir, devShmDirUsable, devShmEphemeralDir, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
+import { dataDir, devShmEphemeralDir, ensureEphemeralDirPrivate, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
 import { assetEmbedSha, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { withDeclaredSkipScopeRoot } from './skip_scope.js'
 import { chunkingOwnedByAnotherBuild, deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
@@ -319,7 +319,7 @@ function isPersistentDevShmIndexPath(root: string, dbPath: string): boolean {
 
 export async function cmdIndex(
   pathArg?: string,
-  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number; ephemeral?: boolean } = {},
+  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number; ephemeral?: boolean; ephemeralDir?: string } = {},
 ): Promise<void> {
   if (opts.embed === true && opts.deferEmbed === true) {
     throw new CliError('--embed and --defer-embed cannot be combined: --embed waits for every file here, --defer-embed leaves them to the worker.')
@@ -334,8 +334,9 @@ export async function cmdIndex(
     if (process.platform !== 'linux') {
       throw new CliError('--ephemeral requires /dev/shm on Linux; set TOKEN_GOAT_DATA_DIR to a temporary directory instead.')
     }
-    const ephDir = devShmEphemeralDir()
-    if (!devShmDirUsable(ephDir)) {
+    // A test seam for the folder's name; the command line never sets it, and the built bundle covers the real name.
+    const ephDir = opts.ephemeralDir ?? devShmEphemeralDir()
+    if (!ensureEphemeralDirPrivate(ephDir)) {
       throw new CliError(`Refusing to use ephemeral storage at ${echoedValue(ephDir)}: path is not a safe directory owned by the current user.`)
     }
     dbPath = path.join(ephDir, 'global.db')
