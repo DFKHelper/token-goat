@@ -1,5 +1,6 @@
 /** Which projects were indexed on purpose: by `token-goat index`, or by the first index `install` queues. Session start's indexed reminder and its drift sweep both key on this, and so does install's "already indexed" skip. Symbols in the index cannot answer it, because the edit hook and the worker index single files in a project nobody indexed: one edited file made the whole repository read as indexed, and the drift sweep then queued every other tracked file as "changed outside this session". */
 
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { globalDbPath } from './constants.js'
@@ -49,14 +50,42 @@ export function recordIndexedRoot(dir: string, dbPath: string = globalDbPath()):
   }
 }
 
-/** True when the project containing `dir` was indexed on purpose (see {@link recordIndexedRoot}). False on any failure, which reads as "not indexed": the generic reminder and no drift sweep. */
-export function isIndexedRoot(dir: string | undefined, dbPath: string = globalDbPath()): boolean {
-  if (dir === undefined) return false
+/** The nearest folder at or above `root` (normalized, forward slashes) that holds a `.git` entry, file or directory, or undefined when none does. A file system walk only: a worktree or submodule keeps a `.git` file, and a nested repository keeps its own, which ends the walk there. */
+function gitTopAbove(root: string): string | undefined {
+  for (let dirOf = root; ; dirOf = path.posix.dirname(dirOf)) {
+    if (fs.existsSync(`${dirOf}/.git`)) return dirOf
+    if (path.posix.dirname(dirOf) === dirOf) return undefined
+  }
+}
+
+/** The recorded root that stands for the project containing `dir`, or undefined: the project's own root when it was recorded, else a recorded ancestor of it that lies inside the same git repository (a package under an indexed monorepo root). A nested repository of its own is never covered by its parent's record, and with no `.git` found above the project only the exact root counts. Reads the file system only, so session start adds no process spawn. Undefined on any failure. */
+export function recordedRootOf(dir: string | undefined, dbPath: string = globalDbPath()): string | undefined {
+  return recordedRootMatch(dir, dbPath)?.root
+}
+
+/** {@link recordedRootOf} plus whether the record came from a root above the project's own, which tells session start whether to sweep that root or the folder it was started in. */
+export function recordedRootMatch(dir: string | undefined, dbPath: string = globalDbPath()): { root: string; ancestor: boolean } | undefined {
+  if (dir === undefined) return undefined
   try {
     const root = indexedRootOf(dir)
-    if (root === null) return false
-    return getDb(dbPath).prepare(`SELECT 1 FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`).get(foldPath(root)) !== undefined
+    if (root === null) return undefined
+    const stmt = getDb(dbPath).prepare(`SELECT root FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`)
+    const lookup = (candidate: string): string | undefined => (stmt.get(foldPath(candidate)) as { root: string } | undefined)?.root
+    const exact = lookup(root)
+    if (exact !== undefined) return { root: exact, ancestor: false }
+    const top = gitTopAbove(root)
+    if (top === undefined) return undefined
+    for (let dirOf = path.posix.dirname(root); dirOf.length >= top.length && dirOf !== path.posix.dirname(dirOf); dirOf = path.posix.dirname(dirOf)) {
+      const found = lookup(dirOf)
+      if (found !== undefined) return { root: found, ancestor: true }
+    }
+    return undefined
   } catch {
-    return false
+    return undefined
   }
+}
+
+/** True when the project containing `dir` was indexed on purpose (see {@link recordIndexedRoot}), itself or through a recorded root above it in the same repository (see {@link recordedRootOf}). False on any failure, which reads as "not indexed": the generic reminder and no drift sweep. */
+export function isIndexedRoot(dir: string | undefined, dbPath: string = globalDbPath()): boolean {
+  return recordedRootOf(dir, dbPath) !== undefined
 }

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A session started in a package or folder under a project that was indexed at its git top level now counts as indexed, so it no longer gets the "not indexed yet" reminder and its session start checks that top level for changed files; a separate git repository nested inside an indexed folder still counts as not indexed, and a folder with no git top level above it still needs its own index. Upgrading reindexes every project once, because the file that records indexed roots is hashed into the parser fingerprint, though what a parse extracts is unchanged.
 - `map` (the command, the MCP tool and the map a subagent is given) now says under the heading how many of the project's files are indexed (`indexed 1 of 40 files in this project, 39 not indexed; ...`) when only part of them are, and `map --json` carries the same text in `indexCoverage`; a fully indexed project prints no such line.
 - The worker no longer stores a map built while nothing of the project was indexed, and `index` drops the saved map when it finishes, so a subagent is no longer given a stale map that says to index a project that has been indexed since.
 - A project that was indexed already but holds no file that can be indexed now gets the text "this project was indexed already and no file in it can be indexed" from `map` and the empty-index messages, where before it was told to run `token-goat index .` again; a project that was never indexed still gets that advice.
