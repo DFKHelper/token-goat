@@ -29,7 +29,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['jcl', 'ebdd6da0a03f3800'],
   ['kotlin', '6d2b78d1431e7cba'],
   ['liquid', '0eee562b44c529dd'],
-  ['lua', '0fe55cf40e401d7f'],
+  ['lua', '889b334c0599be35'],
   ['makefile', '9e20479059ccda6b'],
   ['matlab', 'c2a07bc11ae3842f'],
   ['nginx', '54d6377113335570'],
