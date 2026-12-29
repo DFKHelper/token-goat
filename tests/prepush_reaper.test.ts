@@ -940,6 +940,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // Two cleanup processes spun a core each for 7 to 13 hours past their hook and life limit (11-11, 11-17). The tick fix did not end the second pair, so the process is also bounded from outside and by its directory. The driver stays up as the parent (an orphaned stopped process is continued) and ends the hook last. `mid` runs once the cleanup process is up, then the driver waits for its exit.
   const runWatched = (life: number, mid: string[]): number | null => {
+    const exitStamp = 'grep -q "^exit: " "$D/store/reaper-last.txt" 2>/dev/null && exit 0; '
+    // Only a row with no mid step may pass on its exit stamp: a row with one never ran its step.
+    const unseen = mid.length === 0 ? exitStamp : ''
     const lines = [
       'D="$DRIVER_DIR"',
       'mkdir -p "$D/rd" "$D/store"; : >"$D/rd/pids"; : >"$D/rd/requests"',
@@ -949,9 +952,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       `"$BASH" "$REAPER" $O "$D/rd" "$D/store/reaper-last.txt" ${life} 2 2 </dev/null >/dev/null 2>&1 9<&- &`,
       'RP=$!',
       // Waits for the event the reaper writes (up) or for its death, never for a count of polls: a count expired under load before a slow start said it was up. The run's own spawn timeout bounds a reaper that never says either.
-      'until [[ -e "$D/rd/up" ]] || ! kill -0 "$RP" 2>/dev/null; do sleep 0.2; done',
-      '[[ -e "$D/rd/up" ]] || exit 4',
-      'read -r up_pid w <"$D/rd/up"; echo "$w" >"$D/reaper.winpid"',
+      'until [[ -s "$D/rd/up" ]] || ! kill -0 "$RP" 2>/dev/null; do sleep 0.2; done',
+      // A reaper gone between two polls has removed its up file: only the life row passes on its exit stamp.
+      `if read -r up_pid w <"$D/rd/up" 2>/dev/null && [[ -n "$up_pid" ]]; then echo "$w" >"$D/reaper.winpid"; else ${unseen}exit 4; fi`,
       ...mid,
       'n=0; while kill -0 "$up_pid" 2>/dev/null && (( n < 120 )); do sleep 0.5; n=$((n + 1)); done',
       '! kill -0 "$up_pid" 2>/dev/null || exit 5',
