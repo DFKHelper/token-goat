@@ -41,9 +41,36 @@ export interface ConflictsCliOptions {
   context?: number
 }
 
+/** The absolute paths git lists as unmerged under `scope` (a folder, or a single file when `scopeIsFile`); none outside a repository or when git did not answer, and then the walk alone answers. */
+function gitUnmergedFiles(scope: string, scopeIsFile: boolean): string[] {
+  const cwd = scopeIsFile ? path.dirname(scope) : scope
+  const top = runGit(['rev-parse', '--show-toplevel'], { cwd })
+  const root = top.stdout.trim()
+  if (top.exitCode !== 0 || root === '') return []
+  const listing = runGit(['diff', '--name-only', '--diff-filter=U', '-z'], { cwd: root })
+  if (listing.exitCode !== 0) return []
+  const want = foldPath(realSpelling(scope))
+  const found: string[] = []
+  for (const rel of listing.stdout.split('\0')) {
+    if (rel === '') continue
+    const abs = path.resolve(root, rel)
+    const here = foldPath(realSpelling(abs))
+    const inside = scopeIsFile ? here === want : !path.relative(want, here).startsWith('..') && !path.isAbsolute(path.relative(want, here))
+    if (inside) found.push(abs)
+  }
+  return found
+}
+
+/** What `conflicts` reports for a file git lists as unmerged that carries no markers (deleted on one side, or binary), so it is never taken for clean. */
+function unmergedWithoutMarkers(filePath: string): ReturnType<typeof parseConflicts> {
+  const message = 'unmerged in git (a conflict is still open) but the file carries no conflict markers: it was deleted on one side or is binary; see git status'
+  return { filePath, regions: [], warnings: [{ filePath, line: 0, message }] }
+}
+
 export function runConflicts(opts: ConflictsCliOptions): number {
   let files: string[]
   let walkCut = false
+  let scopeIsFile = false
   if (opts.path === undefined) {
     const walked = walkProject(process.cwd())
     files = walked.files
@@ -63,9 +90,27 @@ export function runConflicts(opts: ConflictsCliOptions): number {
       walkCut = walked.truncated
     } else {
       files = [abs]
+      scopeIsFile = true
     }
   }
   if (walkCut) emitErr('token-goat: conflicts: the file walk stopped at its limit, so this list is partial; name a narrower directory to cover the rest.')
+
+  // The walk takes the files the index would take, so git is asked too: a conflict in a file the walk skips (a lock file, a dot folder, a text file) is still open in the repository.
+  const unmerged = new Set<string>()
+  const unmergedKey = (f: string): string => foldPath(realSpelling(path.resolve(f)))
+  const scope = opts.path === undefined ? process.cwd() : path.resolve(opts.path)
+  const listed = gitUnmergedFiles(scope, scopeIsFile)
+  if (listed.length > 0) {
+    const have = new Set(files.map(unmergedKey))
+    for (const f of listed) {
+      const key = unmergedKey(f)
+      unmerged.add(key)
+      if (!have.has(key)) {
+        files.push(f)
+        have.add(key)
+      }
+    }
+  }
 
   const contextLines = opts.context !== undefined ? opts.context : 3
   const results: ReturnType<typeof parseConflicts>[] = []
@@ -82,17 +127,20 @@ export function runConflicts(opts: ConflictsCliOptions): number {
       deniedSkipped++
       continue
     }
+    const isUnmerged = unmerged.size > 0 && unmerged.has(unmergedKey(f))
     if (text === null) {
       // A file named on the command line that cannot be read is an error, not "no conflicts"; in a tree it is counted and said so below.
       if (opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)) {
         emitErr(formatCommandError(couldNotReadError(opts.path)))
         return 1
       }
-      unreadable++
+      if (isUnmerged) results.push(unmergedWithoutMarkers(f))
+      else unreadable++
       continue
     }
     const parsed = parseConflicts(f, text, contextLines)
     if (parsed.regions.length > 0 || parsed.warnings.length > 0) results.push(parsed)
+    else if (isUnmerged) results.push(unmergedWithoutMarkers(f))
   }
 
   noteUnsearchedDenied(deniedSkipped)
@@ -364,15 +412,27 @@ function renameSourceOf(ref: string | undefined, filePath: string, cwd: string):
 }
 
 /** `git diff` of one indexed file, matched literally (a `[id].ts` is no glob) and cut to its own sections. */
-function runFileDiff(ref: string | undefined, filePath: string, callerCwd: string): GitResult {
+function runFileDiff(ref: string | undefined, filePath: string, callerCwd: string): FileDiff {
   const cwd = fileGitDir(filePath, callerCwd)
-  const refArgs = ref !== undefined ? [ref] : []
+  let refArgs = ref !== undefined ? [ref] : []
   // Prefixes pinned as `changed` pins them, so diff.noprefix and diff.mnemonicPrefix cannot change headers.
   const prefixes = ['--src-prefix=a/', '--dst-prefix=b/']
   const run = (paths: readonly string[]): GitResult =>
     runGit(['diff', ...refArgs, '-M', '--no-color', '--unified=0', ...prefixes, '--', ...paths.map(literalPathspec)], { cwd })
   let result = run([filePath])
   if (result.exitCode !== 0) return result
+  // An unmerged file diffs as `diff --cc` with `@@@` headers, which no reader here takes for hunks, so it reads as unchanged: compare it with HEAD instead and say so.
+  let unmerged = false
+  if (ref === undefined && COMBINED_DIFF_RE.test(result.stdout)) {
+    refArgs = ['HEAD']
+    const againstHead = run([filePath])
+    if (againstHead.exitCode === 0) {
+      result = againstHead
+      unmerged = true
+    } else {
+      refArgs = []
+    }
+  }
   // A wholly-added file may be a rename whose old path the pathspec hid (as in unifiedDiffOf): name both.
   if (result.stdout.includes('--- /dev/null')) {
     const from = renameSourceOf(ref, filePath, cwd)
@@ -387,8 +447,16 @@ function runFileDiff(ref: string | undefined, filePath: string, callerCwd: strin
       if (paired.exitCode === 0) result = paired
     }
   }
-  return { ...result, stdout: keepRequestedFile(result.stdout, filePath) }
+  return { ...result, stdout: keepRequestedFile(result.stdout, filePath), ...(unmerged ? { unmerged: true } : {}) }
 }
+
+/** A `git diff` of a file and, when the file is unmerged, that it is (then the diff is against HEAD). */
+type FileDiff = GitResult & { readonly unmerged?: boolean }
+
+const COMBINED_DIFF_RE = /^diff --(?:cc|combined) /m
+
+/** The one line that says a diff answered for an unmerged file was taken against HEAD. */
+const UNMERGED_DIFF_NOTE = 'token-goat: this file is unmerged, so the diff is against HEAD and includes its conflict markers; run `token-goat conflicts` to list the conflicts.'
 
 // `git diff --name-status` (no `-M`, so the user's diff.renames setting decides, as it did for `--name-only`) is the one listing `changed` takes: the path each row ends in is what `--name-only` printed, and a rename row, which exists only when renames are on, also names the old path the zero-context diff needs and would otherwise cost a second `--name-status` call to learn.
 interface NameStatusListing {
@@ -698,6 +766,7 @@ export function runDiff(opts: DiffOptions): number {
           hunks: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
+          ...(diffResult.unmerged === true ? { unmerged: true } : {}),
         })
       }
       emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
@@ -755,6 +824,7 @@ export function runDiff(opts: DiffOptions): number {
             hunks: capped.items,
             truncated: capped.truncated,
             totalCount: capped.totalCount,
+            ...(diffResult.unmerged === true ? { unmerged: true } : {}),
           })
         }
         emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
@@ -786,7 +856,7 @@ export function runDiff(opts: DiffOptions): number {
   }
 
   const emptyHunksJson = (lineStart: number, lineEnd: number): number => {
-    emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart, lineEnd, hunks: [], truncated: false, totalCount: 0 }))
+    emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart, lineEnd, hunks: [], truncated: false, totalCount: 0, ...(diffResult.unmerged === true ? { unmerged: true } : {}) }))
     return 0
   }
 
@@ -796,7 +866,7 @@ export function runDiff(opts: DiffOptions): number {
       if ('error' in emptySpan) return reportCommandError(emptySpan.error)
       return emptyHunksJson(emptySpan.lineStart, emptySpan.lineEnd)
     }
-    emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.${diffResult.unmerged === true ? `\n${UNMERGED_DIFF_NOTE}` : ''}`)
     return 0
   }
 
@@ -808,7 +878,7 @@ export function runDiff(opts: DiffOptions): number {
 
   if (overlapping.length === 0) {
     if (opts.json === true) return emptyHunksJson(span.lineStart, span.lineEnd)
-    emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.${diffResult.unmerged === true ? `\n${UNMERGED_DIFF_NOTE}` : ''}`)
     return 0
   }
 
@@ -824,6 +894,7 @@ export function runDiff(opts: DiffOptions): number {
           hunks: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
+          ...(diffResult.unmerged === true ? { unmerged: true } : {}),
         }),
     )
     return 0
@@ -831,7 +902,8 @@ export function runDiff(opts: DiffOptions): number {
 
   const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), span.lineStart, span.lineEnd)}`
   const diffNote = diffFileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'these hunks cover the whole file rather than this symbol alone')] : []
-  emit(guardText([header, ...diffNote, ...overlapping.map((h) => h.text)].join('\n'), 'diff'))
+  const unmergedNote = diffResult.unmerged === true ? [UNMERGED_DIFF_NOTE] : []
+  emit(guardText([header, ...diffNote, ...unmergedNote, ...overlapping.map((h) => h.text)].join('\n'), 'diff'))
   return 0
 }
 

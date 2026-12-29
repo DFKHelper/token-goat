@@ -37,10 +37,9 @@ function trackedFilesFrom(dir: string, result: GitResult): TrackedFilesResult {
   if (result.exitCode !== 0 || !result.stdout) {
     return { files: [], timedOut: false }
   }
-  const files = result.stdout
-    .split('\0')
-    .filter((line) => line.trim().length > 0)
-    .map((rel) => path.join(dir, rel))
+  // git ls-files lists a conflicted file once per merge stage, so drop repeats here.
+  const names = new Set(result.stdout.split('\0').filter((line) => line.trim().length > 0))
+  const files = [...names].map((rel) => path.join(dir, rel))
   return { files, timedOut: false }
 }
 
