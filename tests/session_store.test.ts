@@ -596,13 +596,20 @@ describe('sed line-range overlap persistence (#87)', () => {
   })
 
   it('unions ranges for one file across two writers, deduping identical ranges', () => {
-    importSessionState({ ...empty(), fileLineRanges: [['f.ts', [[1, 20]]]] })
+    // The second writer must have loaded the first one's range and then added its own: a snapshot imported whole counts as loaded, so a range only in it is carried, not added (see session_store_range_merge.test.ts).
+    const served = path.join(tmpHome, 'f.ts')
+    fs.writeFileSync(served, 'x'.repeat(2000))
+    importSessionState(empty())
+    recordFileLineRange(served, 1, 20)
     saveSessionState('sid-lr-2')
-    importSessionState({ ...empty(), fileLineRanges: [['f.ts', [[1, 20], [30, 60]]]] })
+    importSessionState(empty())
+    loadSessionState('sid-lr-2')
+    recordFileLineRange(served, 30, 60)
+    recordFileLineRange(served, 1, 20)
     saveSessionState('sid-lr-2')
 
     const disk = JSON.parse(fs.readFileSync(sessionFile('sid-lr-2'), 'utf8')) as SerializedSession
-    expect(disk.fileLineRanges).toEqual([['f.ts', [[1, 20], [30, 60]]]])
+    expect(disk.fileLineRanges?.map(([, ranges]) => ranges)).toEqual([[[1, 20], [30, 60]]])
   })
 
   it('drops malformed range entries on load without throwing', () => {

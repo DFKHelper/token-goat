@@ -11,7 +11,7 @@ import { ensureDirSync, atomicWriteText, extractErrorMessage, foldPath, sanitize
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, MAX_EARLIER_WEB_FETCHES, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, fileLineRangeIdentitiesAtLoad, fileLineRangesAtLoad, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, MAX_EARLIER_WEB_FETCHES, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { MAX_EARLIER_BOOKINGS, MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag, sameStatIdentity } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
@@ -625,19 +625,21 @@ function mergeMaxNumberPairs(disk: Array<[string, number]>, mem: Array<[string, 
 }
 
 /** Merge two views of the per-file served line ranges: union per file, dedup identical ranges, cap per file. The cap never evicts a range already on disk (another process's confirmed, persisted work) — once a file is at the cap, a fresh range from this process's own in-memory view is simply not added rather than displacing a disk-persisted entry. */
-function mergeLineRanges(disk: Array<[string, Array<[number, number]>]>, mem: Array<[string, Array<[number, number]>]>): Array<[string, Array<[number, number]>]> {
+function mergeLineRanges(disk: Array<[string, Array<[number, number]>]>, mem: Array<[string, Array<[number, number]>]>, atLoad: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>> = new Map(), resetFiles: ReadonlySet<string> = new Set()): Array<[string, Array<[number, number]>]> {
   const byPath = new Map<string, Array<[number, number]>>()
   for (const [filePath, ranges] of disk) byPath.set(filePath, [...ranges])
   for (const [filePath, ranges] of mem) {
     const prev = byPath.get(filePath) ?? []
     const seen = new Set(prev.map(([s, e]) => s + ':' + e))
+    // A range this process only carried from load, in a file it did not reset, was left off disk by another process on purpose: putting it back would hand a dropped range to the repeated-range deny.
+    const carried = resetFiles.has(filePath) ? new Set<string>() : new Set((atLoad.get(filePath) ?? []).map(([s, e]) => s + ':' + e))
     for (const [s, e] of ranges) {
       const key = s + ':' + e
-      if (seen.has(key) || prev.length >= MAX_RANGES_PER_FILE) continue
+      if (seen.has(key) || carried.has(key) || prev.length >= MAX_RANGES_PER_FILE) continue
       prev.push([s, e])
       seen.add(key)
     }
-    byPath.set(filePath, prev)
+    if (prev.length > 0 || byPath.has(filePath)) byPath.set(filePath, prev)
   }
   return Array.from(byPath.entries())
 }
@@ -771,7 +773,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const forgottenOnDisk = new Set(disk.files.filter((e) => (e.readsForgottenAt ?? 0) > (memEntryForgotten.get(foldPath(e.path)) ?? 0)).map((e) => foldPath(e.path)))
   const memRangesKept = memRanges.filter(([path]) => !forgottenOnDisk.has(path))
   const memServedKept = memServed.filter(([path]) => !forgottenOnDisk.has(path))
-  const fileLineRanges = mergeLineRanges(diskRanges, memRangesKept)
+  const fileLineRanges = mergeLineRanges(diskRanges, memRangesKept, fileLineRangesAtLoad, clearedRangeFiles)
   const diskRangeEvasion = (disk.compactedAt ?? 0) === compactedAt ? (disk.readRangeEvasion ?? []) : []
   const memRangeEvasion = (mem.compactedAt ?? 0) === compactedAt ? (mem.readRangeEvasion ?? []) : []
   // A file's range identity goes and comes with its ranges: the same epoch filter and cleared-file tombstones, this process's stamp over disk's, and none kept for a file left without ranges. Tasks merge by id: a row only on disk survives (another hook process added it), and a shared id keeps the copy with the larger `updated` stamp, ties going to mem. A removal travels as a `deleted` tombstone row, so only a snapshot or an explicit delete can take a row away.
@@ -791,7 +793,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     const scope = k.replace(HINT_ONCE_ENTRY, '$1')
     if (!hintsByScope.has(scope) || hintScopesTouched.has(scope)) hintsByScope.set(scope, k)
   }
-  const fileLineRangeIdentities = mergePairs(rawDiskIdentities.filter(([path]) => !clearedRangeFiles.has(path)), memIdentities).filter(([path]) => rangedFiles.has(path))
+  const fileLineRangeIdentities = mergePairs(rawDiskIdentities.filter(([path]) => !clearedRangeFiles.has(path)), memIdentities, new Map([...fileLineRangeIdentitiesAtLoad].filter(([path]) => !clearedRangeFiles.has(path)))).filter(([path]) => rangedFiles.has(path))
   return {
     files: Array.from(byPath.values()),
     hintsShown: Array.from(hintsByScope.values()),

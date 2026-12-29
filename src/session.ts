@@ -220,6 +220,8 @@ let _fileServedOutputsAtLoad = new Map<string, string[]>()
 let _fileLineRangesReset = new Set<string>()
 // Folded path -> the file's identity (size + mtimeMs) when a range of it was last recorded, kept beside `_fileLineRanges` whether or not the file has a session entry. `FileEntry.rangeFileIdentity` is stamped only on an existing entry, and a file read only through `sed -n`/`head` has none, so nothing could tell that its ranges had outlived a change made on disk outside the session.
 let _fileLineRangeIdentities = new Map<string, FileRangeIdentity>()
+// The identities as hydrated, so session_store.ts's merge can tell a carried identity from one this process stamped.
+let _fileLineRangeIdentitiesAtLoad = new Map<string, FileRangeIdentity>()
 
 // Unix-ms of the most recent context compaction (0 = never compacted this session). After Claude Code compacts, the model's context no longer holds any file content it read earlier, so every read whose `lastReadAt` predates this stamp must be treated as NOT read -- see `wasFileReadThisSession`. Stored as a monotonically increasing scalar rather than resetting each entry's `readCount` to 0 because session_store.ts's `mergeFileEntry` reconciles `readCount` as "freshest disk count + this process's own increments since load", so an in-memory reset to 0 contributes a 0 delta and the disk value is handed straight back -- the reset would be silently resurrected across concurrent hook processes. A max-merged scalar has no such resurrection path.
 let _compactedAt = 0
@@ -1032,6 +1034,12 @@ export function consumedFileLineRangeKeys(): string[] {
   return [...consumed]
 }
 
+/** The per-file ranges as hydrated, by value. session_store.ts's merge drops a range this process only carried from load when another process dropped it, the way it treats {@link pendingLargeFileHintsAtLoad}. */
+export { _fileLineRangesAtLoad as fileLineRangesAtLoad }
+
+/** The range identities as hydrated: a mem identity equal to its entry here was only carried, so a different one on disk is newer. Exported as live bindings, not accessor functions, to keep the pre-dispatch call population the guards pin where it was. */
+export { _fileLineRangeIdentitiesAtLoad as fileLineRangeIdentitiesAtLoad }
+
 /** Same as {@link consumedFileLineRangeKeys}, for the served-output index {@link markCompacted} clears wholesale. Unlike the line ranges, {@link recordFileEdit} does not clear this one -- it is matched on the served bytes, so a stale id simply fails to match. */
 export function consumedFileServedOutputKeys(): string[] {
   const consumed: string[] = []
@@ -1422,9 +1430,10 @@ export function importSessionState(s: SerializedSession): void {
   _curlDownloadsAtLoad = new Map(_curlDownloads)
   _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map(s.fileLineRanges ?? [])
-  _fileLineRangesAtLoad = new Map(_fileLineRanges)
+  _fileLineRangesAtLoad = new Map(Array.from(_fileLineRanges, ([key, ranges]): [string, Array<[number, number]>] => [key, ranges.map(([start, end]) => [start, end])]))
   _fileLineRangesReset = new Set()
   _fileLineRangeIdentities = new Map(s.fileLineRangeIdentities ?? [])
+  _fileLineRangeIdentitiesAtLoad = new Map(_fileLineRangeIdentities)
   _fileServedOutputs = new Map(s.fileServedOutputs ?? [])
   _fileServedOutputsAtLoad = new Map(_fileServedOutputs)
   _cliReads = new Set(s.cliReads ?? [])
@@ -1463,6 +1472,7 @@ registerReset(() => {
   _fileLineRangesAtLoad = new Map()
   _fileLineRangesReset = new Set()
   _fileLineRangeIdentities = new Map()
+  _fileLineRangeIdentitiesAtLoad = new Map()
   _fileServedOutputs = new Map()
   _fileServedOutputsAtLoad = new Map()
   _cliReads = new Set()
