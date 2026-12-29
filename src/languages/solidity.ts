@@ -25,9 +25,9 @@ function matchSolidity(code: string, ctx: DeclContext): Decl | null {
   const t = TYPE_RE.exec(code)
   if (t !== null) return { name: t[2]!, kind: t[1]!, end: 'brace' }
   const l = LINE_RE.exec(code)
-  if (l !== null) return { name: l[2]!, kind: l[1]!, end: 'line' }
+  if (l !== null) return { name: l[2]!, kind: l[1]!, end: 'brace' }
   const v = VALUE_TYPE_RE.exec(code)
-  if (v !== null) return { name: v[1]!, kind: 'type', end: 'line' }
+  if (v !== null) return { name: v[1]!, kind: 'type', end: 'brace' }
   return null
 }
 
