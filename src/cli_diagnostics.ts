@@ -8,7 +8,8 @@ import { displaySafeJson, displaySafePath, displaySafeText } from './paths.js'
 import { runScreenshot } from './read_commands.js'
 import { runCoverageReportGaps } from './read_inspect.js'
 import { runConflicts } from './read_git.js'
-import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText, type BudgetResult } from './pack.js'
+import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText, type BudgetResult, type PackResult } from './pack.js'
+import { estimateTokens } from './overflow_guard.js'
 import { countNoun } from './util.js'
 import { loadConfig } from './config.js'
 import {
@@ -103,6 +104,22 @@ export function readIgnoreFile(root: string): string[] | undefined {
 
 const MAX_SKIPPED_LINES = 20
 
+/** The pack result as it will be printed: each file's content redacted on its own, the path escaped, and the line and token counts taken from the printed text so the header describes what the reader gets. */
+function redactPackResult(result: PackResult): PackResult {
+  const files = result.files.map((file) => {
+    const content = redactReadText(file.content)
+    const lines = content === '' ? 0 : sourceLines(content).length - (content.endsWith('\n') || content.endsWith('\r') ? 1 : 0)
+    return { ...file, rel_path: displaySafePath(redactSecrets(file.rel_path).text), content, lines, tokens: estimateTokens(content) }
+  })
+  return {
+    ...result,
+    skipped: result.skipped.map((entry) => displaySafeText(redactSecrets(entry).text)),
+    files,
+    total_lines: files.reduce((sum, file) => sum + file.lines, 0),
+    total_tokens: files.reduce((sum, file) => sum + file.tokens, 0),
+  }
+}
+
 export function cmdPack(
   patterns: string[] | undefined,
   opts: {
@@ -169,10 +186,12 @@ export function cmdPack(
     for (const skipped of result.skipped.slice(0, MAX_SKIPPED_LINES)) err(formatCommandError(`pack: skipped ${displaySafeText(skipped)}`))
     if (result.skipped.length > MAX_SKIPPED_LINES) err(formatCommandError(`pack: ${result.skipped.length - MAX_SKIPPED_LINES} more skipped`))
   }
-  const formatted = redactReadText(formatPack(result, style, {
+  // Each file and the instruction text are redacted alone: redactReadText treats its input as ONE cut text, so a lone key marker quoted in one file would hide every file after (or before) it in a joined bundle.
+  const printable = redactPackResult(result)
+  const formatted = formatPack(printable, style, {
     ...(opts.lineNumbers === true ? { line_numbers: true } : {}),
-    ...(instruction !== undefined ? { instruction } : {}),
-  }))
+    ...(instruction !== undefined ? { instruction: redactReadText(instruction) } : {}),
+  })
   if (opts.output !== undefined) {
     fs.writeFileSync(opts.output, formatted, 'utf8')
   } else {
