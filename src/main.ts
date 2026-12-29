@@ -22,7 +22,7 @@ function requiredNodeRange(): string {
 /** A Node without the built-in node:sqlite module cannot load the CLI at all. Returns true when `error` is that load failure and it has been answered: `token-goat hook` gives the host's safe `{}` and exits 0, any other command prints one line and exits 1. */
 function answerNodeWithoutSqlite(error: unknown): boolean {
   const failure = error as { code?: unknown; message?: unknown } | null
-  if (failure?.code !== 'ERR_UNKNOWN_BUILTIN_MODULE' ||!String(failure.message).includes('node:sqlite')) return false
+  if (failure?.code !== 'ERR_UNKNOWN_BUILTIN_MODULE' || !String(failure.message).includes('node:sqlite')) return false
   if (process.argv[2] !== 'hook') {
     process.stderr.write(`${formatCommandError(new Error(`needs Node.js ${requiredNodeRange()} for the built-in node:sqlite module; this is ${process.version}. Install a newer Node.js.`))}\n`)
     process.exitCode = 1

@@ -234,6 +234,18 @@ describe('doctor auto-repair and embedding model checks', () => {
         expect(after).toMatch(/confine_reads_to_project_root = false/)
       })
 
+      // HAND-DERIVED: the warning text is the one `config set` prints (src/config_commands.ts warnIfSaveDropsComments); the file is a hand-commented config with one setting the repair rewrites.
+      it('says the comments in a commented config.toml are not kept when it saves a repair', async () => {
+        writeConfig('# my notes\n[mcp]\nconfine_reads_to_project_root = true\n')
+        vi.spyOn(configModule, 'loadConfig').mockReturnValue(restrictive)
+        vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+        const written: string[] = []
+        vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => { written.push(String(chunk)); return true }) as typeof process.stderr.write)
+        const result = await runDoctorRepair({ rootDir: projectRoot })
+        expect(result.repairs).toContain('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
+        expect(written.join('')).toContain('comments in this file are not kept when it is saved')
+      })
+
       it('leaves a config.toml that does not parse byte for byte and names it', async () => {
         const broken = '[mcp\nconfine_reads_to_project_root = true # hand edited\n'
         writeConfig(broken)
