@@ -73,6 +73,7 @@
     ["src/glob_fold.ts","Hook Subsystem"],
     ["src/hook_capture.ts","Hook Subsystem"],
     ["src/hook_pointer.ts","Hook Subsystem"],
+    ["src/plain_hook_command.ts","Hook Subsystem"],
     ["src/hook_guard.ts","Hook Subsystem"],
     ["src/hook_selftest.ts","Hook Subsystem"],
     ["src/claude_hook_shell.ts","Hook Subsystem"],

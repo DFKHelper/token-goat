@@ -50,10 +50,11 @@ function groupHooks<H extends HookEntryLike>(group: MatcherGroupLike<H>): readon
   return Array.isArray(group.hooks) ? (group.hooks as readonly H[]) : []
 }
 
-/** Shared by codex_install.ts's `uninstallCodex` and gemini_install.ts's `uninstallGemini` (both harnesses use the same `Record<eventKey, matcherGroup[]>` hooks shape): strip token-goat's own hook entries out of `hooks`, mutating it in place. A matcher group survives if it still has non-token-goat hooks left, OR if it started with zero hooks (an empty group is user data token-goat never wrote, so it's preserved rather than treated as "fully stripped"). An event key whose every group was removed entirely is deleted. Returns true if at least one hook entry was actually removed, so callers can skip writing the file back when nothing changed. */
+/** Shared by codex_install.ts's `uninstallCodex` and gemini_install.ts's `uninstallGemini` (both harnesses use the same `Record<eventKey, matcherGroup[]>` hooks shape): strip token-goat's own hook entries out of `hooks`, mutating it in place. A matcher group survives if it still has non-token-goat hooks left, OR if it started with zero hooks (an empty group is user data token-goat never wrote, so it's preserved rather than treated as "fully stripped"). An event key whose every group was removed entirely is deleted. Returns true if at least one hook entry was actually removed, so callers can skip writing the file back when nothing changed. `onRemoved`, when given, is told the `command` and `args` of each entry that went, so a caller can tell a plain token-goat entry from one a user added to. */
 export function stripOwnHooksFromMap<H extends HookEntryLike, G extends MatcherGroupLike<H>>(
   hooks: Record<string, G[] | undefined>,
   isOurs: (command: string, args?: readonly string[]) => boolean,
+  onRemoved?: (command: string, args?: readonly string[]) => void,
 ): boolean {
   let removed = false
   for (const eventKey of Object.keys(hooks)) {
@@ -68,7 +69,11 @@ export function stripOwnHooksFromMap<H extends HookEntryLike, G extends MatcherG
       const existing = groupHooks<H>(group)
       const keptHooks = existing.filter((h) => {
         const isOur = isOwnHookEntry(h, isOurs)
-        if (isOur) removed = true
+        if (isOur) {
+          removed = true
+          const fields = commandHookFields(h)
+          if (fields !== undefined) onRemoved?.(fields.command, fields.args)
+        }
         return !isOur
       })
       if (keptHooks.length > 0) {

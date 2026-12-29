@@ -14,7 +14,8 @@ import { codexHomeDir, codexConfigPath, codexUnresolvedHomeDir, removeHookTarget
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { installEntryPath, powershellHookLine } from '../process_util.js'
-import { anchoredMarkerPattern } from '../install.js'
+import { anchoredMarkerPattern, keepChainedHookBackup } from '../install.js'
+import { isPlainTokenGoatHook } from '../plain_hook_command.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
 import { nativeHookBinary, nativeHookCommandLine, refreshHookPointer, splitHookCommand, type WiredHookEntry } from '../native_hook.js'
@@ -593,10 +594,15 @@ export function uninstallCodex(): boolean {
   const hooks = config.hooks
   // Set when the config is rewritten from the parsed data, which loses comments: the pre-install backup is then the only copy of them and must stay.
   let keepBackups = false
+  // Set when the notice for a chained hook command already named the backups that stay.
+  let chainedKept = false
   if (hooks !== undefined) {
     // Planned from the config as read, before the strip moves any group.
     const plan = planStateCleanup(configPath, structuredClone(hooks) as Record<string, unknown>)
-    const hooksRemoved = stripOwnHooksFromMap(hooks, isCodexTokenGoatCommand)
+    const chained: string[] = []
+    const hooksRemoved = stripOwnHooksFromMap(hooks, isCodexTokenGoatCommand, (command, args) => {
+      if (!isPlainTokenGoatHook(command, args)) chained.push(command)
+    })
     // Only token-goat's own trust entries go: the ones keyed to a group just stripped, or whose hash is of a token-goat command. A user's own entries stay, renamed where the strip moved their group.
     const hooksState = hooks['state'] as Record<string, unknown> | undefined
     let stateChanged = false
@@ -640,6 +646,8 @@ export function uninstallCodex(): boolean {
         }
       }
       writeConfigText(configPath, text ?? stringify(config as Record<string, unknown>))
+      // A command a user chained onto our entry is gone from the file: the backup that holds it stays and is named.
+      if (chained.length > 0 && keepChainedHookBackup(configPath, chained)) chainedKept = true
       removedAny = true
     }
   }
@@ -654,7 +662,7 @@ export function uninstallCodex(): boolean {
   removeHookShimPointer([scriptPath, codexLegacyHookScriptPath()])
 
   // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless the oldest holds a comment the file lacks, whichever run lost it.
-  removeCreatedBackupsKeepingComments(configPath, ['#'], keepBackups)
+  if (!chainedKept) removeCreatedBackupsKeepingComments(configPath, ['#'], keepBackups)
   removeCreatedTree(codexArtifactPaths())
 
   return removedAny

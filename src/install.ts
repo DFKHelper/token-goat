@@ -26,9 +26,11 @@ import {
 } from './native_hook.js'
 import { toolMatcherFor } from './hook_registry.js'
 import { displaySafeText, normalizeDarwinSystemAlias } from './paths.js'
+import { isPlainTokenGoatHook } from './plain_hook_command.js'
 import { installEntryPath, plainWindowsPath, resolveOnPath, spawnResolvedSync } from './process_util.js'
 import type { HookEventName } from './types.js'
 import {
+  createdBackupsFor,
   ensureDirRecordingCreation,
   recordCreatedBy,
   recordCreatedConfig,
@@ -595,9 +597,12 @@ function uninstallHooksScoped(scope: HookScope): boolean {
   const settings = readSettings(p, { strict: true, command: 'uninstall' })
   // A file with no `hooks` map reads as an empty one rather than ending the uninstall here: the shim, its directory and the file's backups below are token-goat's own litter whether or not an earlier uninstall, or the user, already took the entries out.
   const hooks = settings.hooks ?? {}
-  const removed = stripOwnHooksFromMap(hooks, isTokenGoatHookCommand)
+  const chained: string[] = []
+  const removed = stripOwnHooksFromMap(hooks, isTokenGoatHookCommand, (command, args) => {
+    if (!isPlainTokenGoatHook(command, args)) chained.push(command)
+  })
   // The settings are written before the shim goes: if the write fails, the entries still name a shim that runs.
-  const removedEntries = finishHookUninstall(p, settings, removed)
+  const removedEntries = finishHookUninstall(p, settings, removed, undefined, chained)
 
   // Remove the generated shim too, mirroring bridges/codex_install.ts -- but ONLY once no scope still points at it. Unlike Codex, which has a single config location, token-goat has two scopes that share one home-scoped shim: deleting it on `uninstall --project` while a user-scope install is still wired would leave every user-scope hook invoking a file that no longer exists, failing silently on every tool call. Checked after the strip above so this scope's own now-removed entries don't count as a reason to keep it.
   const scriptPath = claudeHookScriptPath()
@@ -619,14 +624,26 @@ function uninstallHooksScoped(scope: HookScope): boolean {
   return result
 }
 
-/** The end of every JSON-settings hook uninstall, whatever it found. When `removed` says token-goat's entries were just stripped from `settings`, the file is written back, dropping a `hooks` map left empty. Either way the timestamped backups token-goat made of the file are deleted: they are its own litter, so they leave with it, including when an earlier uninstall or the user already took the entries out. The Claude Code, Gemini CLI and Qwen Code uninstalls all end here and return what this returns, which is `removed`. `write` defaults to the plain JSON writer; the Gemini and Qwen uninstalls pass the comment-keeping one. */
-export function finishHookUninstall(p: string, settings: { hooks?: Record<string, unknown> }, removed: boolean, write: (p: string, settings: unknown) => void = writeJsonSettings): boolean {
+/** The end of every JSON-settings hook uninstall, whatever it found. When `removed` says token-goat's entries were just stripped from `settings`, the file is written back, dropping a `hooks` map left empty. Either way the timestamped backups token-goat made of the file are deleted: they are its own litter, so they leave with it, including when an earlier uninstall or the user already took the entries out. The Claude Code, Gemini CLI and Qwen Code uninstalls all end here and return what this returns, which is `removed`. `write` defaults to the plain JSON writer; the Gemini and Qwen uninstalls pass the comment-keeping one. `chained` holds the commands removed that were not exactly a form token-goat writes (a user chained text into our entry): the backups, the newest of which still holds that text, are then kept and the newest is named on one stderr line. */
+export function finishHookUninstall(p: string, settings: { hooks?: Record<string, unknown> }, removed: boolean, write: (p: string, settings: unknown) => void = writeJsonSettings, chained: readonly string[] = []): boolean {
   if (removed) {
     if (settings.hooks !== undefined && Object.keys(settings.hooks).length === 0) delete settings.hooks
     write(p, settings)
   }
+  if (removed && chained.length > 0 && keepChainedHookBackup(p, chained)) return removed
   removeCreatedBackupsKeepingComments(p, ['//'])
   return removed
+}
+
+/** Names the newest backup of `p` on stderr as the one that still holds the hook command a user added to our entry, and leaves every backup in place; false when no backup exists to name. Shared with the Kimi uninstall. */
+export function keepChainedHookBackup(p: string, chained: readonly string[]): boolean {
+  const ledgered = createdBackupsFor(p).filter((b) => fs.existsSync(b)).pop()
+  if (ledgered === undefined) return false
+  // The ledger keys a path in its own folded form; the backup sits beside `p` under the name the ledger ends with.
+  const newest = path.join(path.dirname(p), path.basename(ledgered))
+  const shown = displaySafeText(chained[0]!.length > 120 ? `${chained[0]!.slice(0, 120)}...` : chained[0]!)
+  process.stderr.write(`token-goat: removed a hook command from ${displaySafeText(p)} that held more than the one token-goat writes (${shown}); uninstall kept its backups, the newest holding it is ${displaySafeText(newest)}\n`)
+  return true
 }
 
 /** Are token-goat hooks installed in `scope`? True only when every mapped event key carries a *current-format* token-goat hook command — a legacy-only entry does not count, since it is dead on this build, and a partial install (some events wired, some not) reads as not installed so {@link installHooks} will top up the missing entries. */

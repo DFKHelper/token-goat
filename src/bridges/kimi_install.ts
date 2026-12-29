@@ -17,7 +17,8 @@ import {
 import { kimiHome, kimiConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText, writeIfDifferent } from '../util.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
-import { anchoredMarkerPattern } from '../install.js'
+import { anchoredMarkerPattern, keepChainedHookBackup } from '../install.js'
+import { isPlainTokenGoatHook } from '../plain_hook_command.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
 import { nativeHookBinary, nativeHookCommandLine, HookCommandRewriteError, hookCommandRewrittenSpan, refreshHookPointer, splitHookCommand, type WiredHookEntry } from '../native_hook.js'
@@ -332,7 +333,13 @@ export function uninstallKimi(): boolean {
   let keepConfigBackups = false
 
   if (Array.isArray(config.hooks)) {
-    const kept = config.hooks.filter((h) => !isKimiTokenGoatCommand(h?.command))
+    const chained: string[] = []
+    const kept = config.hooks.filter((h) => {
+      if (!isKimiTokenGoatCommand(h?.command)) return true
+      // A command that is not exactly a form token-goat writes holds text a user added: it goes, but its backup stays.
+      if (!isPlainTokenGoatHook(h.command as string)) chained.push(h.command as string)
+      return false
+    })
     if (kept.length !== config.hooks.length) {
       if (kept.length === 0) {
         delete config.hooks
@@ -345,6 +352,8 @@ export function uninstallKimi(): boolean {
       backupFile(configPath)
       writeConfigText(configPath, restored ?? stringify(config as Record<string, unknown>))
       removed = true
+      // Named before the backups are judged below; with no backup to name, the comment rule decides as before.
+      if (chained.length > 0 && keepChainedHookBackup(configPath, chained)) keepConfigBackups = true
     }
   }
 
