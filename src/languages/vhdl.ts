@@ -21,6 +21,11 @@ const IGNORED_END_KEYWORDS: ReadonlySet<string> = new Set([
 type FrameKind = 'entity' | 'architecture' | 'package' | 'package_body' | 'function' | 'procedure' | 'operator'
 
 const NEW_AFTER_IS_RE = /\s+new\b/iy
+const SCOPE_OPENER_WORD_RE = /^(?:process|block|body)$/i
+const SUBPROGRAM_WORD_RE = /^(?:function|procedure|pure|impure)$/i
+// What may precede `process`/`block` in its statement (an optional label, `postponed`), and what precedes `body` of a protected type body.
+const SCOPE_PREFIX_RE = /^\s*(?:begin\s+)?(?:[A-Za-z_]\w*\s*:\s*)?(?:postponed\s+)?$/i
+const PROTECTED_PREFIX_RE = /^\s*type\s+[A-Za-z_]\w*\s+is\s+protected\s+$/i
 
 interface Frame {
   readonly index: number | undefined
@@ -117,6 +122,7 @@ function splitStatements(masked: string): Stmt[] {
   let depth = 0
   let stmtStart = 0
   let wordStart = -1
+  let opener = false
   let i = 0
   const isWordChar = (c: string): boolean => /[A-Za-z0-9_]/.test(c)
   while (i <= n) {
@@ -128,6 +134,24 @@ function splitStatements(masked: string): Stmt[] {
     }
     if (wordStart >= 0) {
       const word = masked.slice(wordStart, i)
+      if (depth === 0 && opener) {
+        if (/^is$/i.test(word)) {
+          // `process ... is` and `block ... is` open a scope that is no tracked frame: close that statement so a subprogram declared next starts its own header.
+          const text = masked.slice(stmtStart, i)
+          stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: i })
+          stmtStart = i
+          opener = false
+        }
+        if (SUBPROGRAM_WORD_RE.test(word)) {
+          const text = masked.slice(stmtStart, wordStart)
+          stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: wordStart })
+          stmtStart = wordStart
+          opener = false
+        }
+      } else if (depth === 0 && SCOPE_OPENER_WORD_RE.test(word)) {
+        const before = masked.slice(stmtStart, wordStart)
+        opener = /^process$/i.test(word) || /^block$/i.test(word) ? SCOPE_PREFIX_RE.test(before) : PROTECTED_PREFIX_RE.test(before)
+      }
       if (depth === 0 && word.length === 2 && /^is$/i.test(word)) {
         const headText = masked.slice(stmtStart, i)
         // `package p is new lib.gen ...;` instantiates a generic and has no body or `end`, so that `is` ends no header.
@@ -145,6 +169,7 @@ function splitStatements(masked: string): Stmt[] {
       const text = masked.slice(stmtStart, i)
       stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: i })
       stmtStart = i + 1
+      opener = false
     }
     i++
   }
