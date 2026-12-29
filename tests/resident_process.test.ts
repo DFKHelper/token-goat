@@ -108,6 +108,14 @@ describe('a launcher path with a space on a process line without quotes', () => 
     expect(isResidentCommand(`${PS_NODE} ${SPACED} --worker-daemon`, ['hook-server'], platform)).toBe(false)
   })
 
+  // Provenance: HAND-DERIVED. The lines are written from the shape `ps -o args=` prints (unquoted arguments joined by single spaces); no capture of a wrapper run exists on this host.
+  it.each(['darwin', 'linux'] as const)('isResidentCommand refuses another script that only carries our launcher as an argument on %s', (platform) => {
+    expect(isResidentCommand(`${PS_NODE} /x/other.js /y/token-goat.mjs --worker-daemon`, ['worker'], platform)).toBe(false)
+    expect(isResidentCommand(`${PS_NODE} /x/wrap.mjs /y/token-goat.mjs hook-server run --slot 1`, ['hook-server'], platform)).toBe(false)
+    expect(isResidentCommand(`${PS_NODE} /x/run.cjs /Users/jo smith/token-goat.mjs --worker-daemon`, ['worker'], platform)).toBe(false)
+    expect(isResidentCommand(`${PS_NODE} /Users/a/Library/Application Support/tg/token-goat.mjs --worker-daemon`, ['worker'], platform)).toBe(true)
+  })
+
   it('isResidentCommand reads a Windows line as before: an unquoted launcher ends at its first space', () => {
     expect(isResidentCommand(`${PS_NODE} C:\\Users\\jo smith\\token-goat.mjs --worker-daemon`, ['worker'], 'win32')).toBe(false)
   })

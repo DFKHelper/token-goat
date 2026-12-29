@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat worker stop` and `doctor` no longer take a wrapper script for a worker or hook server when it only carries our launcher as an argument on macOS and Linux, as in `node /x/other.js /y/token-goat.mjs --worker-daemon`; a launcher under a folder with a space in its name, such as `Application Support`, is still recognised, and a line whose first script is not our launcher is still refused.
 - A worker that was told to stop no longer starts a successor worker while it winds down; a stop that never arrived changes nothing, and a worker retiring on its own still hands its queue over.
 - A running worker whose build was deleted (the entry script it was started from is gone) is now replaced on the next edit, while a worker whose other-install script is still there, or cannot be read for a reason other than being gone, is left running.
 - The worker log no longer says "pid file lost and not re-claimable" for a plain retirement past its lifetime or memory ceiling with nothing queued; that line is kept for a retirement where an edit was queued and the pid file could not be re-claimed.

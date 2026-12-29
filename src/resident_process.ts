@@ -102,7 +102,10 @@ const KIND_TOKEN = /\s+(?:--worker-daemon|hook-server\s+run)(?=\s|$)/
 function splitUnquotedLauncher(text: string, platform: NodeJS.Platform): { script: string; tail: string } | null {
   const at = platform === 'win32' ? text.search(/\s/) : (KIND_TOKEN.exec(text)?.index ?? -1)
   if (at < 0) return null
-  return { script: text.slice(0, at), tail: text.slice(at) }
+  const script = text.slice(0, at)
+  // A finished script name followed by an absolute path is a wrapper script that carries our launcher as an argument, not a folder with a space in its name.
+  if (/\.(?:m?js|cjs)\s+(?:\/|[a-z]:[\\/])/i.test(script)) return null
+  return { script, tail: text.slice(at) }
 }
 
 const NODE_EXECUTABLE = /^(?:node|nodejs)(?:\.exe)?$/i
