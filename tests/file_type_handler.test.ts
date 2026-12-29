@@ -557,6 +557,19 @@ describe('dispatchFileTypeHandler', () => {
     expect(result?.message).not.toContain('MB')
   })
 
+  // HAND-DERIVED: byte counts on both sides of the point where one decimal rounds up to 1024.0 of a unit.
+  it.each([
+    [1_048_524, '1023.9 KB'],
+    [1_048_525, '1.0 MB'],
+    [1_048_576, '1.0 MB'],
+    [1_073_689_395, '1023.9 MB'],
+    [1_073_689_396, '1.0 GB'],
+    [1_099_511_627_775, '1.0 TB'],
+    [1_126_999_418_470_400, '1025.0 TB'],
+  ])('names %i bytes as %s, never as 1024.0 of the smaller unit', (bytes, shown) => {
+    expect(dispatchFileTypeHandler('/path/to/doc.pdf', '', bytes)?.message).toContain(`PDF file (${shown})`)
+  })
+
   it('dispatches HTML above threshold', () => {
     const content = `<html><body>${makeStr(FILE_TYPE_THRESHOLDS.html)}</body></html>`
     const result = dispatchFileTypeHandler('/path/to/page.html', content)
