@@ -11,6 +11,7 @@ import { escapeRegExp, pushAll, safeSlice } from './util.js'
 import { FALSY_ENV_VALUES } from './env.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
+import { NARROWING_FLAG, STDERR_ONLY_TAIL } from './served_extent.js'
 
 // Defined beside preToolPathDeclined, the rule it applies, so hint_target.ts can gate a path without pulling this module into the core bundle.
 export { commandPathIsTouchable }
@@ -1571,7 +1572,11 @@ export function extractTgImageProbe(
 export function cliReadKey(sub: string, spec: string, cmd: string, filePath?: string | null, runDir?: string | null): string {
   // A command that names no file (`symbol NAME`) answers from the folder it runs in, so that folder is part of the key.
   const folder = filePath === null && runDir !== undefined && runDir !== null ? '::in=' + runDir : ''
-  return sub + '::' + spec + (/\s--sig(?:nature)?\b/.test(cmd) ? '::sig' : '') + folder
+  const sig = /\s--sig(?:nature)?\b/.test(cmd)
+  // Any other cut, flag or pipe changes what was printed, so that run keeps a key of its own and never stands for the plain query.
+  const rest = cmd.replace(/\s--sig(?:nature)?\b/g, '')
+  const cut = NARROWING_FLAG.test(rest) || hasUnquotedOperator(rest.replace(STDERR_ONLY_TAIL, ''), ['|', '<', '>', ';', '&'])
+  return sub + '::' + spec + (sig ? '::sig' : '') + (cut ? '::cut=' + rest.trim() : '') + folder
 }
 
 /** Match a `token-goat symbol|read|section|skill-body|skill-compact|map <spec>` invocation. `spec` mirrors read_commands.ts's `file::target` split for read/section; skill-body/skill-compact/map dedup on the raw remainder (map's remainder is just an optional `--compact` flag, or empty). `stats` is intentionally excluded -- its output changes as the session progresses, so deduping it would suppress a legitimately different result. `cwd` is the bash command's working directory (from the hook event), used to resolve a relative file path the same way the CLI itself would. */
