@@ -11,6 +11,10 @@ import { GIT_PREFIX_RE_SRC, gitRepoRootOrNull, headMovingSegments, hookGitRead, 
 import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
 import { GIT_OPTIONS_WITH_VALUE, parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
 import { resolveIndexPath } from './paths.js'
+import { isNoisePath } from './compact.js'
+import { isInsideRoot } from './path_containment.js'
+import { findProject, isUnderSystemTemp } from './project.js'
+import { recordFileEdit } from './session.js'
 import type { GitResult } from './util.js'
 import { appendWorkerErrorLog } from './worker_lifecycle.js'
 
@@ -939,6 +943,17 @@ function enqueueRewrittenPath(absPath: string): void {
   enqueueDirtyPathSafe(absPath, { alreadyResolved: true })
 }
 
+/** Record a file a shell command wrote as a session edit, so the Stop note and the manifest see it: only a file on disk inside the run folder's project, never one in the OS temp folder or under a build output (`dist/`, `node_modules/`, caches). Best effort: a failed lookup records nothing. */
+function recordShellEdit(absPath: string, runDir: string): void {
+  try {
+    if (!fs.statSync(absPath).isFile() || isUnderSystemTemp(absPath) || isNoisePath(absPath)) return
+    const root = findProject(runDir)?.root
+    if (root !== undefined && isInsideRoot(absPath, root)) recordFileEdit(absPath)
+  } catch {
+    return
+  }
+}
+
 /** Options that make `checkout`, `switch` or `reset` discard working-tree changes, or pick hunks to discard (`-p`, `--patch`), which no commit diff lists. */
 const WORKTREE_DISCARD_FLAGS: readonly string[] = ['-f', '--force', '--hard', '--merge', '--discard-changes', '-p', '--patch']
 
@@ -1263,6 +1278,7 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
   const { head, tail } = splitAtDirChange(cmd, shell)
   const atRunDir = (f: string): string => resolveIndexPath(f, runDir)
   const paths: string[] = []
+  const edits: string[] = []
   // Each directory whose working tree needs a status sweep: the run directory for a patch or formatter, or wherever `git -C` pointed a stash.
   const sweepDirs = new Set<string>()
   // Segments whose files this pass named or swept, or that another pass owns, which the shell-write pass leaves alone.
@@ -1282,7 +1298,7 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
     // A named file is queued whatever the exit code: a `sed -i` that fails on one of its files has already edited the others.
     const named: string[] = [...extractSedInPlaceFiles(segment), ...extractTeeFiles(segment)]
     const concrete = named.filter(isConcretePath)
-    for (const f of concrete) paths.push(atRunDir(f))
+    for (const f of concrete) { paths.push(atRunDir(f)); edits.push(atRunDir(f)) }
     let namesEveryFile = named.length > 0 && concrete.length === named.length
     const restores = GIT_RESTORE_RE.test(segment) && !restoreIsStagedOnly(segment)
     if (GIT_RESTORE_RE.test(segment)) {
@@ -1307,11 +1323,13 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
   }
   // Loaded on use: the hook entry's eager set is size-guarded (tests/guards/dist_chunks_deduped.test.ts), and this pass is the part of it that grows with the shells it knows.
   if (tailMayChangeFiles(tail, shell)) for (const dir of tailReconcileDirs(tail, runDir, scope.startDir, shell)) reconcileDirs.add(dir)
-  for (const repo of enqueueShellWrites(head, runDir, handled, { written: enqueueRewrittenPath, removed: enqueueSweptPath }, shell)) reconcileDirs.add(repo)
+  for (const repo of enqueueShellWrites(head, runDir, handled, { written: (absPath) => { enqueueRewrittenPath(absPath); edits.push(absPath) }, removed: enqueueSweptPath }, shell)) reconcileDirs.add(repo)
   const reconcileRoots = new Set<string>()
   for (const dir of reconcileDirs) reconcileRoots.add(await reconcileRootOf(dir, runDir))
   for (const root of reconcileRoots) requestReconcileOnce(root)
   for (const p of new Set(paths)) enqueueRewrittenPath(p)
+  // Only the files the command named as written count as the session's edits; a `git restore` or `git checkout` puts back text the model may never have seen, so its paths are queued above and recorded nowhere.
+  for (const p of new Set(edits)) recordShellEdit(p, runDir)
   // A sweep also runs after a non-zero exit: a formatter or patch that fails part-way has already written files, and every sweep asks the worker to reconcile the project.
   for (const dir of sweepDirs) for (const p of await workingTreeStatusPaths(dir)) enqueueSweptPath(p)
 }
