@@ -230,7 +230,7 @@ describe('Pascal adapter', () => {
     ])
   })
 
-  it('reads a program with nested routines and an asm block, and skips forward, external and procedural-type declarations', () => {
+  it('reads a program with nested routines and an asm block, lists an external routine as one line, and skips forward and procedural-type declarations', () => {
     const src = [
       'program Hello;',
       'type TProc = procedure(X: Integer) of object;',

@@ -6,7 +6,7 @@ export const PARSER_FINGERPRINT = '6873a6f622db4307'
 // Per-language digests, each over the shared sources above plus that language's own adapter modules under src/languages/. Keyed by the id stored in files.language, which is what the gates look a stamp up by -- see parserFingerprintForLanguage() in src/parser_stamp.ts. A fix to one adapter moves one entry here, so only that language's already-indexed files are reparsed; before this was per-language, a Dart adapter fix reparsed every file in every project, including projects holding no Dart at all.
 export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map([
   ['abap', '22b4a6ed95c44396'],
-  ['abl', '6091f76912141cd3'],
+  ['abl', '42179cbefaca2e10'],
   ['apache', '622656ad52affdb7'],
   ['apex', 'c4b56e2bcc56c0cf'],
   ['asm', 'da409820e35d1741'],
@@ -54,7 +54,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['swift', '32fadabfae3ad436'],
   ['terraform', '23ef14c1fecf505e'],
   ['thrift', 'c5759d0e670ce4c7'],
-  ['vb', '95a87debb765b6be'],
+  ['vb', 'b8db82dc0a550034'],
   ['vhdl', '64f1ad625c22a4eb'],
   ['zig', 'f6085b500e4f2c41'],
 ])
