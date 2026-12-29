@@ -1,5 +1,6 @@
 /** MCP (Model Context Protocol) stdio server exposing token-goat's surgical-read commands as tools, so any MCP-aware harness (VS Code, Copilot CLI, etc.) can call them in-process instead of shelling out to `token-goat <cmd>`. Every tool handler mirroring a CLI command is a thin adapter over the same `run*`/`runSemantic` functions the CLI commands in `cli.ts` call — no logic is duplicated, so a fix or format change to a surgical-read command applies to both surfaces automatically. The one exception is `index_status`, which has no CLI counterpart by design: it answers a question only an MCP client needs to ask (is an empty result "no match" or "index not ready?"), since CLI users have the hook layer and `doctor`/`stats` for the same signal. */
 
+import { AsyncLocalStorage } from 'async_hooks'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -67,6 +68,17 @@ const MCP_MAX_MIN_LINES = 100_000
 /** The tools `tools/list` advertises when `TOKEN_GOAT_MCP_TOOLS` is unset: the core lookups, because every advertised tool costs its schema on each request of the session (13,029 bytes for all eighteen at 2.9.30, about 5.5 KB for these seven). `retrieve_text` is in it because text and the VS Code decoder server send the model there to recover a compressed payload. The rest are opt-in by naming them in `TOKEN_GOAT_MCP_TOOLS`, and no text token-goat sends over MCP may name one of them as a tool to call unless the effective list holds it. */
 export const DEFAULT_MCP_TOOLS: readonly string[] = ['symbol', 'read', 'section', 'outline', 'semantic', 'refs', 'retrieve_text']
 
+/** What one tool call says to the model besides its answer. With `json: true` these ride in a second text block so the first stays the JSON document alone; without it they follow the answer text. Kept per call (an async-local store) so two calls in flight never mix their notes. */
+type CallNotes = { json: boolean; notes: string[] }
+const callNotes = new AsyncLocalStorage<CallNotes>()
+
+/** Says `note` to the model through the current call's result, or on stderr when no tool call is running. */
+function noteForModel(note: string): void {
+  const call = callNotes.getStore()
+  if (call === undefined) process.stderr.write(note.endsWith('\n') ? note : `${note}\n`)
+  else call.notes.push(note)
+}
+
 /** Wraps a `{ text, code }` result from a read_commands handler into an MCP `CallToolResult`. A failure is token-goat's own words around names taken from the index, so it gets what the CLI's stderr and every hook's output get: each line display-safe (formatFailedResultText's escaping) and any suggested command whose quoting a name broke out of dropped (the relay's guard), and then its CLI retry commands and `--flag` switches worded as tool-call guidance. A success is left as its handler built it, because it carries a file's own content, which none of the three may rewrite: a note token-goat appends to a success is worded for MCP where it is built (mcp_client_text.ts forClient). */
 function toCallToolResult(result: { text: string; code: number }): CallToolResult {
   const text = result.code === 0 ? result.text : mcpFriendlyText(stripUnsafeSuggestions(displaySafeFailureText(result.text)))
@@ -93,17 +105,20 @@ function toRawCallToolResult(result: { text: string; code: number }): CallToolRe
 /** Captures everything written to `process.stdout`/`process.stderr` during `fn()`, in call order, restoring the original write functions before returning (even if `fn` throws). `runRefs`/`runChanged`/`runGrep`/`runImports`/`runExports` -- unlike the `{ text, code }`- returning handlers `toCallToolResult` adapts above -- print their own output via `emit()`/`emitErr()` (raw `process.stdout`/`process.stderr` writes) and return only an exit code, matching what their CLI callers (`runExit` in cli.ts) expect. An MCP stdio server speaks JSON-RPC over that SAME stdout stream, so letting one of them write raw text straight to the real `process.stdout` here would corrupt every in-flight MCP message, not just this tool's response -- this capture is what stands in for that missing return value, without touching read_commands.ts's printing behavior (which the CLI still depends on byte-for-byte). */
 function captureOutput(fn: () => number): { code: number; text: string } {
   const chunks: string[] = []
-  // stdout carries the result, which may be a file's own lines; stderr carries only token-goat's notes, so those alone are worded for the MCP client.
-  const recorder = (word: (text: string) => string) => (chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown): boolean => {
-    chunks.push(word(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf-8')))
+  // stdout carries the result, which may be a file's own lines; stderr carries only token-goat's notes, so those alone are worded for the MCP client. With `json: true` the notes leave the text entirely and ride in the call's second block, so the JSON document is never searched out of mixed text.
+  const call = callNotes.getStore()
+  const recorder = (word: (text: string) => string, apart: boolean) => (chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown): boolean => {
+    const text = word(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf-8'))
+    if (apart && call !== undefined) call.notes.push(text)
+    else chunks.push(text)
     const callback = typeof encodingOrCb === 'function' ? encodingOrCb : typeof maybeCb === 'function' ? maybeCb : undefined
     if (typeof callback === 'function') callback()
     return true
   }
   const origStdoutWrite = process.stdout.write.bind(process.stdout)
   const origStderrWrite = process.stderr.write.bind(process.stderr)
-  process.stdout.write = recorder((text) => text) as typeof process.stdout.write
-  process.stderr.write = recorder(forClient) as typeof process.stderr.write
+  process.stdout.write = recorder((text) => text, false) as typeof process.stdout.write
+  process.stderr.write = recorder(forClient, call?.json === true) as typeof process.stderr.write
   try {
     const code = fn()
     return { code, text: chunks.join('') }
@@ -158,6 +173,16 @@ function ownProjectRoot(): string | null {
 /** Thrown when a call names a file that two or more indexed projects hold and the server has no project of its own to prefer: the answer would come from a project the caller did not choose, so none is picked. */
 export class AmbiguousProjectError extends Error {}
 
+// Ambiguity is judged among the projects the caller may read; one outside allowed_roots is never counted or named.
+function rootIsAllowed(root: string): boolean {
+  try {
+    assertRootAllowed(root)
+    return true
+  } catch {
+    return false
+  }
+}
+
 // The project of the first indexed row whose file exists. A server with a project of its own leaves the answer to it when one row lies under it; a server without one refuses when the existing rows belong to more than one project.
 function inferRootFromRows(filePaths: readonly string[], target: string): { ownWins: boolean; root: string | null } {
   const own = ownProjectRoot()
@@ -166,6 +191,7 @@ function inferRootFromRows(filePaths: readonly string[], target: string): { ownW
   for (const p of filePaths) {
     if (!fs.existsSync(p)) continue
     const root = resolveProjectRoot({ project: path.dirname(p) })
+    if (!rootIsAllowed(root)) continue
     if (!roots.some((r) => forCompare(normalizePath(r)) === forCompare(normalizePath(root)))) roots.push(root)
   }
   if (roots.length === 0) return { ownWins: false, root: null }
@@ -265,6 +291,11 @@ const refreshRequestedAt = new Map<string, number>()
 
 // An editor that starts only this server runs no hook, so nothing else tells the worker the project changed after install. One request per root in ten minutes, recorded only when it was written, and never awaited: the answer is not slower for it.
 function askForRefreshOnce(root: string): void {
+  try {
+    assertWalkableRoot(root)
+  } catch {
+    return
+  }
   const key = forCompare(normalizePath(root))
   const last = refreshRequestedAt.get(key)
   const now = Date.now()
@@ -292,7 +323,7 @@ function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: rea
       if (inferred && rootHasIndexedFiles(inferred)) {
         try {
           assertRootAllowed(inferred)
-          process.stderr.write(inferredRootNote(target, inferred))
+          noteForModel(inferredRootNote(target, inferred))
           askForRefreshOnce(inferred)
           return inferred
         } catch {
@@ -548,37 +579,24 @@ function withConfinedRead(pins: ReadonlyMap<string, string>, fn: () => CallToolR
 }
 
 /** Splits one text into its JSON document and the notes around it, or null when the text holds no JSON document that parses on its own. */
-function splitJsonFromNotes(text: string): { json: string; notes: string } | null {
-  const start = text.search(/(^|\n)[{[]/)
-  if (start < 0) return null
-  const from = text[start] === '\n' ? start + 1 : start
-  for (let end = text.length; end > from; end = Math.max(text.lastIndexOf('}', end - 2), text.lastIndexOf(']', end - 2)) + 1) {
-    if (end <= from) break
-    const candidate = text.slice(from, end)
-    try {
-      JSON.parse(candidate)
-      return { json: candidate, notes: (text.slice(0, from) + text.slice(end)).trim() }
-    } catch {
-      // try a shorter span
-    }
-  }
-  return null
-}
-
-// With `json: true` the first text block is the JSON document alone and every note around it (a stderr notice ahead of it, an omitted-projectRoot note after it) rides in a second block. Done once here, for every tool, so a tool added later gets it by construction. A failure and a text answer keep their present form.
-function keepJsonAlone(args: unknown, result: CallToolResult): CallToolResult {
-  if (result.isError === true || typeof args !== 'object' || args === null || (args as { json?: unknown }).json !== true) return result
+function withNotes(result: CallToolResult, call: CallNotes): CallToolResult {
+  const notes = call.notes.join('\n').trim()
   const first = result.content?.[0]
-  if (!first || first.type !== 'text' || result.content.length !== 1) return result
-  const split = splitJsonFromNotes(first.text)
-  if (split === null || split.notes === '') return result
-  return { ...result, content: [{ type: 'text', text: split.json }, { type: 'text', text: split.notes }] }
+  if (notes === '' || !first || first.type !== 'text') return result
+  const rest = result.content.slice(1)
+  if (call.json) return { ...result, content: [first, { type: 'text', text: notes }, ...rest] }
+  return { ...result, content: [{ ...first, text: `${first.text}\n${notes}` }, ...rest] }
 }
 
 function noteOmittedProjectRoot(result: CallToolResult, root: string, projectRootWasOmitted: boolean): CallToolResult {
   if (!projectRootWasOmitted) return result
   if (!isIndexEmptyForProject(globalDbPath(), root)) return result
   const note = `\n(Note: projectRoot was omitted and defaulted to server cwd ${echoedValue(root)}, which has no files indexed. Pass projectRoot: "<workspace-path>" to target your workspace.)`
+  const call = callNotes.getStore()
+  if (call?.json === true) {
+    call.notes.push(note.trim())
+    return result
+  }
   const contents = result.content
   if (!Array.isArray(contents)) return result
   for (const item of contents) {
@@ -610,7 +628,15 @@ export async function createMcpServer(): Promise<McpServer> {
     if (!allowlist.has(name)) return
     matched.add(name)
     const run = handler as (...a: unknown[]) => unknown
-    registerAll(name, definition, (async (...a: unknown[]) => keepJsonAlone(a[0], (await run(...a)) as CallToolResult)) as never)
+    registerAll(
+      name,
+      definition,
+      (async (...a: unknown[]) => {
+        const call: CallNotes = { json: typeof a[0] === 'object' && a[0] !== null && (a[0] as { json?: unknown }).json === true, notes: [] }
+        const result = (await callNotes.run(call, () => run(...a))) as CallToolResult
+        return withNotes(result, call)
+      }) as never,
+    )
   }) as typeof server.registerTool
   // Deferred one tick so it runs after every registration below, and reported at startup rather than at exit: a stdio server lives as long as its client, so a typo surfaced on shutdown is one the operator debugs for the whole session first. `unref` so this never holds the process open on its own.
   setTimeout(() => {

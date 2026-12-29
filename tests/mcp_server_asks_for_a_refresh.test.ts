@@ -90,6 +90,22 @@ describe('mcp tools ask the worker to refresh the project', () => {
     }
   })
 
+  it('never asks for the home folder, which no index walks', async () => {
+    const home = scratch()
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(home)
+    const { client, close } = await connectedClient()
+    try {
+      await client.callTool({ name: 'symbol', arguments: { name: 'zzNoSuchSymbol' } })
+      expect(requestReconcileMock.mock.calls.map((c) => c[0])).toEqual([])
+    } finally {
+      await close()
+      cwdSpy.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('still answers when the request throws', async () => {
     const root = scratch()
     requestReconcileMock.mockImplementationOnce(() => {
