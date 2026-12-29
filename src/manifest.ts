@@ -3,7 +3,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
-import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
+import { WEB_FETCH_KEY_SEP, epochReadCounts, getEarlierWebFetches, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
@@ -112,8 +112,15 @@ function selectManifestFiles(siblings: readonly SerializedSession[]): { files: F
 /** Every web fetch this session reached, the parent thread's and its subagents'. Merged for the same reason {@link selectManifestFiles} merges sibling files: a URL a subagent fetched lives only in that subagent's agent-salted blob, and `getSessionWebFetches` holds the parent's in-memory state alone. This section used to read that map directly, so a research subagent's fetches were absent from the one artifact whose job is to carry them across a compaction -- and a lost URL row costs more than a lost file row, because it takes the cache id that would have recalled the body for free with it. Parent entries are written last so a URL both fetched keeps the parent's cache id. The list is returned newest first, so a row cap or the character budget drops the oldest page and not the last one fetched. The key already carries the prompt (see `WEB_FETCH_KEY_SEP`), so two fetches of one URL under different prompts stay two rows rather than collapsing into whichever was seen last. */
 function selectManifestWebFetches(siblings: readonly SerializedSession[]): [string, string][] {
   const merged = new Map<string, string>()
-  for (const sibling of siblings) for (const [key, cacheId] of sibling.webFetches) merged.set(key, cacheId)
-  for (const [key, cacheId] of getSessionWebFetches()) merged.set(key, cacheId)
+  // Pages fetched before a compaction come first (oldest), then this epoch's: a page fetched again moves to its newest position.
+  const add = (rows: Iterable<readonly [string, string]>): void => {
+    for (const [key, cacheId] of rows) {
+      merged.delete(key)
+      merged.set(key, cacheId)
+    }
+  }
+  for (const sibling of siblings) add([...(sibling.earlierWebFetches ?? []), ...sibling.webFetches])
+  add([...getEarlierWebFetches(), ...getSessionWebFetches()])
   return [...merged.entries()].reverse()
 }
 

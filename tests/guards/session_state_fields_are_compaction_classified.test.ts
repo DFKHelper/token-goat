@@ -24,6 +24,7 @@ const COMPACTION_ANSWERS: ReadonlyMap<string, CompactionAnswer> = new Map<string
   ['hintsShown', { how: 'survives', reason: 'once-per-session hint markers; they withhold a nudge, never a read' }],
   ['scheduledPromptCounts', { how: 'survives', reason: 'delivery counts for scheduled prompts; no content in context' }],
   ['webFetches', { how: 'cleared-and-epoch-filtered', reason: 'a fetched page the model saw is out of context after compaction' }],
+  ['earlierWebFetches', { how: 'survives', reason: 'display-only rows of pages fetched before a compaction, so the recovery text names them and their recall id; never read to refuse a repeat fetch' }],
   ['bashOutputs', { how: 'survives', reason: 'id to stored body; the recall hint serves that body via bash-output' }],
   ['bashReruns', { how: 'survives', reason: 'feeds only the compaction manifest superseded-rerun list; refuses nothing' }],
   ['curlDownloads', { how: 'survives', reason: 'URL to an on-disk download path; the file stays on disk' }],

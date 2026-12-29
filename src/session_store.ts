@@ -11,7 +11,7 @@ import { ensureDirSync, atomicWriteText, extractErrorMessage, foldPath, sanitize
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, MAX_EARLIER_WEB_FETCHES, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { MAX_EARLIER_BOOKINGS, MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag, sameStatIdentity } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
@@ -452,6 +452,7 @@ function coerce(raw: unknown): SerializedSession {
     hintsShown,
     ...(scheduledPromptCounts.length > 0 ? { scheduledPromptCounts } : {}),
     webFetches: migrateKeys(asStringPairs(o['webFetches']), migrateWebFetchKey),
+    ...(Array.isArray(o['earlierWebFetches']) ? { earlierWebFetches: migrateKeys(asStringPairs(o['earlierWebFetches']), migrateWebFetchKey) } : {}),
     bashOutputs: asStringPairs(o['bashOutputs']),
     curlDownloads: migrateKeys(asStringPairs(o['curlDownloads']), migrateCurlDownloadKey),
     fileLineRanges: asLineRanges(o['fileLineRanges']),
@@ -743,6 +744,9 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   // A WebFetch recorded before the winning compaction is out of context: filter it by epoch as cliReads is.
   const rawDiskWebFetches = (disk.compactedAt ?? 0) === compactedAt ? disk.webFetches : []
   const memWebFetches = (mem.compactedAt ?? 0) === compactedAt ? mem.webFetches : []
+  // The rows that filter drops are not lost: they move to the display-only earlier record, so the recovery text still names those pages.
+  const droppedWebFetches = [...((disk.compactedAt ?? 0) === compactedAt ? [] : disk.webFetches), ...((mem.compactedAt ?? 0) === compactedAt ? [] : mem.webFetches)]
+  const earlierWebFetches = new Map([...(disk.earlierWebFetches ?? []), ...(mem.earlierWebFetches ?? []), ...droppedWebFetches].slice(-MAX_EARLIER_WEB_FETCHES))
   // Screenshot records from before the winning compaction are out of context.
   const diskSeenImages = (disk.compactedAt ?? 0) === compactedAt ? (disk.seenImageHashes ?? []) : []
   const memSeenImages = (mem.compactedAt ?? 0) === compactedAt ? (mem.seenImageHashes ?? []) : []
@@ -789,6 +793,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
     webFetches: mergePairs(rawDiskWebFetches, memWebFetches, _pairsAtLoad.webFetches),
+    ...(earlierWebFetches.size > 0 ? { earlierWebFetches: [...earlierWebFetches] } : {}),
     bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs, _pairsAtLoad.bashOutputs),
     curlDownloads: mergeCurlDownloads(disk.curlDownloads, mem.curlDownloads),
     fileLineRanges,

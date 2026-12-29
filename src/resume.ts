@@ -164,7 +164,10 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
 
   // A fetched page is the one kind of session state that cannot be recovered by re-reading the working tree: the URL is gone from the model's context and nothing on disk names it. The blob stores `[key, cacheId]` pairs in the same composite-key shape the compaction manifest renders, so this shares that renderer rather than re-deriving the split -- taking the most recent fetches, since a resume is a recency question. The whole section is dropped on a malformed entry rather than printing a half-row: the cacheId is what makes the row actionable via `web-output`.
   const webFetches = Array.isArray(raw['webFetches']) ? (raw['webFetches'] as Array<unknown>) : []
-  const webEntries = webFetches
+  // Pages fetched before a compaction come first (oldest), so the newest still lead after the reverse below and the cap drops the oldest.
+  const earlierWebFetches = Array.isArray(raw['earlierWebFetches']) ? (raw['earlierWebFetches'] as Array<unknown>) : []
+  const currentWebKeys = new Set(webFetches.map((e) => (Array.isArray(e) ? e[0] : undefined)))
+  const webEntries = [...earlierWebFetches.filter((e) => !(Array.isArray(e) && currentWebKeys.has(e[0]))), ...webFetches]
     .slice(-MAX_RESUME_WEB_FETCHES)
     .reverse()
     .filter((e): e is [string, string] => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string')

@@ -165,6 +165,10 @@ let _scheduledPromptCounts = new Map<string, number>()
 // url -> cacheId index for web-fetch dedup.
 let _webFetches = new Map<string, string>()
 
+// Fetches made before the latest compaction, kept only so the resume packet and the manifest can still name the page and its recall id. Dedup never reads it: a repeat is refused from {@link _webFetches}, which holds this epoch's fetches only. limit: the newest MAX_EARLIER_WEB_FETCHES rows revisit-when: a session fetches more pages than that between two summaries.
+let _earlierWebFetches = new Map<string, string>()
+export const MAX_EARLIER_WEB_FETCHES = 50
+
 // commandHash -> outputId index for bash-output dedup.
 let _bashOutputs = new Map<string, string>()
 
@@ -677,7 +681,8 @@ export function markCompacted(now: number = Date.now()): void {
   _fileServedOutputs = new Map()
   // The same, for the exact-repeat CLI-read ledger: a `token-goat read` the model ran before the compaction is no longer in its context, so a repeat is not a re-run of something it still holds.
   _cliReads = new Set()
-  // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat.
+  // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat. The page text is out of context, but the recovery text still names the page and its recall id, so the rows move to the display-only record instead of being lost.
+  _earlierWebFetches = new Map([..._earlierWebFetches, ..._webFetches].slice(-MAX_EARLIER_WEB_FETCHES))
   _webFetches = new Map()
   // The same for screenshot records: a block shown before compaction is out of context.
   _seenImageHashes = []
@@ -823,6 +828,11 @@ export function migrateWebFetchKey(key: string): string {
   const parts = key.split(WEB_FETCH_KEY_SEP)
   if (parts.length !== 2) return key
   return webFetchKey(parts[0] ?? '', parts[1] ?? '')
+}
+
+/** The fetches made before the latest compaction, oldest first: for display in the recovery text only, never for dedup. */
+export function getEarlierWebFetches(): ReadonlyMap<string, string> {
+  return _earlierWebFetches
 }
 
 /** Return every web-fetch this session as a `url -> cacheId` map (insertion order). */
@@ -1325,6 +1335,8 @@ export interface SerializedSession {
   hintsShown: string[]
   scheduledPromptCounts?: Array<[string, number]>
   webFetches: Array<[string, string]>
+  /** Fetches made before the latest compaction, shown in the recovery text and never used to refuse a repeat. Absent in a file an older version wrote. */
+  earlierWebFetches?: Array<[string, string]>
   bashOutputs: Array<[string, string]>
   bashReruns?: string[]
   curlDownloads: Array<[string, string]>
@@ -1360,6 +1372,7 @@ export function exportSessionState(): SerializedSession {
     hintsShown: Array.from(_hintsShown),
     ...(_scheduledPromptCounts.size > 0 ? { scheduledPromptCounts: Array.from(_scheduledPromptCounts.entries()) } : {}),
     webFetches: Array.from(_webFetches.entries()),
+    ...(_earlierWebFetches.size > 0 ? { earlierWebFetches: Array.from(_earlierWebFetches.entries()) } : {}),
     bashOutputs: Array.from(_bashOutputs.entries()),
     bashReruns: Array.from(_bashReruns),
     curlDownloads: Array.from(_curlDownloads.entries()),
@@ -1393,6 +1406,7 @@ export function importSessionState(s: SerializedSession): void {
   hintScopesTouched.clear()
   _scheduledPromptCounts = new Map(s.scheduledPromptCounts ?? [])
   _webFetches = new Map(s.webFetches)
+  _earlierWebFetches = new Map(s.earlierWebFetches ?? [])
   _bashOutputs = new Map(s.bashOutputs)
   _bashReruns = new Set(s.bashReruns ?? [])
   _curlDownloads = new Map(s.curlDownloads)
@@ -1430,6 +1444,7 @@ registerReset(() => {
   hintScopesTouched.clear()
   _scheduledPromptCounts = new Map()
   _webFetches = new Map()
+  _earlierWebFetches = new Map()
   _bashOutputs = new Map()
   _bashReruns = new Set()
   _curlDownloads = new Map()

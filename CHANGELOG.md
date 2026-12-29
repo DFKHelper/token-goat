@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A page fetched before a compaction is still listed, with its recall id, in the resume packet and the compaction manifest (up to 50 earlier pages are kept); a repeat of the same page and prompt after a compaction is still allowed, and a repeat of a page fetched since the compaction is still refused
 - The resume packet of the main session now lists the files its subagents edited as well as its own, newest first, one row per file, still at most 10; a subagent's own packet still lists only its own edits
 - A subagent is now judged by its own context fill: the size limit on a first Read, the context-pressure advice on a large file and the pressure tier handed to the summarizer no longer take the parent's fill (so a full parent no longer tightens the limit for a new, empty subagent), and a full subagent under an empty parent still gets the tighter limit; the main session and a host that sends no agent id keep their limits, and a transcript is used inside a subagent only when the payload names the agent's own.
 - A PowerShell line that starts `Set-Location DIR;` or `sl DIR;` is keyed by the post hook as the pre hook already keyed it, with that head dropped and DIR as the run folder, so the same build run twice is offered its stored output the second time; a Bash command that starts with `sl` is still the program of that name and keeps it, and a command with no such head keeps its run folder.
