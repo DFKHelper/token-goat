@@ -8,7 +8,7 @@ import { dataDir } from './constants.js'
 import { DEFAULT_MAX_AGE_MS, tokenGoatHome } from './disk_cache.js'
 import { ensureDirSync, atomicWriteText, normalizePathForwardSlash } from './util.js'
 import { estimateTokens } from './overflow_guard.js'
-import { readSessionStateFile, sessionFileStem, AGENT_SALT_MARKER } from './session_store.js'
+import { listSiblingSessionStates, readSessionStateFile, sessionFileStem, AGENT_SALT_MARKER } from './session_store.js'
 import type { FileEntry } from './session.js'
 import { readTranscriptTail } from './resident_context.js'
 
@@ -332,26 +332,64 @@ export function findLatestSessionId(): string | null {
       return null
     }
 
-    const firstFile = jsonFiles[0]
-    if (!firstFile) {
-      return null
-    }
-
-    let latestFile = firstFile
-    let latestMtime = fs.statSync(path.join(sessionsDir, firstFile)).mtimeMs
+    let latestFile: string | null = null
+    let latestMtime = -Infinity
 
     for (const file of jsonFiles) {
-      const mtime = fs.statSync(path.join(sessionsDir, file)).mtimeMs
-      if (mtime > latestMtime) {
+      let mtime: number
+      try {
+        mtime = fs.statSync(path.join(sessionsDir, file)).mtimeMs
+      } catch {
+        // A file swept between the listing and its stat is skipped alone; it must not hide every other session.
+        continue
+      }
+      if (latestFile === null || mtime > latestMtime) {
         latestFile = file
         latestMtime = mtime
       }
     }
 
-    return latestFile.replace(/\.json$/, '')
+    return latestFile === null ? null : latestFile.replace(/\.json$/, '')
   } catch {
     return null
   }
+}
+
+/** A saved session read back for a command-line caller: `scope` says whether it is the caller's own session or only the newest one on disk. `files` merges the session's own record with its subagents' records (read counts summed per path, the latest read's size kept, edited if any copy was edited). */
+export interface SavedSession {
+  id: string
+  scope: 'current-session' | 'most-recent-session'
+  files: FileEntry[]
+}
+
+/** The saved session a command-line process should report on: the caller's own id when its record (or a subagent's) exists on disk, otherwise the newest parent session, otherwise null. One resolver for `recent` and `cost --session`, since a command-line process holds no session in memory. */
+export function resolveSavedSession(callerId: string | undefined): SavedSession | null {
+  const readMerged = (id: string): FileEntry[] | null => {
+    const own = readSessionStateFile(id)
+    const states = [own, ...listSiblingSessionStates(id)].filter((s): s is NonNullable<typeof s> => s !== null)
+    if (states.length === 0) return null
+    const merged = new Map<string, FileEntry>()
+    for (const state of states) {
+      for (const f of state.files) {
+        const prev = merged.get(f.path)
+        if (prev === undefined) {
+          merged.set(f.path, f)
+          continue
+        }
+        const later = f.lastReadAt > prev.lastReadAt ? f : prev
+        merged.set(f.path, { ...later, readCount: prev.readCount + f.readCount, wasEdited: prev.wasEdited || f.wasEdited })
+      }
+    }
+    return [...merged.values()]
+  }
+  if (callerId !== undefined && callerId !== '') {
+    const files = readMerged(callerId)
+    if (files !== null) return { id: callerId, scope: 'current-session', files }
+  }
+  const newest = findLatestSessionId()
+  if (newest === null) return null
+  const files = readMerged(newest)
+  return files === null ? null : { id: newest, scope: 'most-recent-session', files }
 }
 
 /** Count tracked events (reads + greps + edits + bash runs + web fetches) for a session. */

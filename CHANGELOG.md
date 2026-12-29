@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `recent` now lists the files of the saved session (the one named by `CLAUDE_CODE_SESSION_ID`, with its subagents' reads, or the newest saved session when no id is set, which the header then says), where it used to always report that no files were read; with no saved session it says so.
+- `cost --session` now reports the session named by `CLAUDE_CODE_SESSION_ID` when it is saved, and says "most recent session" when it falls back to the newest one; `findLatestSessionId` no longer answers nothing when one session file vanishes while it scans, and the error for an unknown `resume` id now lists up to five recent session ids.
 - The VS Code extension now keeps the leading spaces and blank lines of text it retrieves from token-goat and removes only the one line break the command prints at the end.
 - The hint for an `.ods` or `.odp` file now suggests `soffice --headless --convert-to` (csv and pdf) instead of pandoc, which cannot read them, and the hint for an `.ott` template names `pandoc -f odt`; `.odt` still gets plain pandoc.
 - The numbered names in a large markdown file's heading hint (`Example #2`) now count every heading level and ignore case, the way `section` does, so each listed name opens the section the hint pointed at instead of another one with exit code 0.
