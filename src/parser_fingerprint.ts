@@ -21,7 +21,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['elixir', '44d9e771d3df9eeb'],
   ['emacs_lisp', 'fd69842db1fb2747'],
   ['erlang', 'f6db8dd7c845616a'],
-  ['fortran', '6c963671e21b152d'],
+  ['fortran', '7fa57388c336a457'],
   ['fsharp', 'b63a9f4fe11167e2'],
   ['graphql', '92e7d8c3126c1b9a'],
   ['groovy', '6a150754aebe557f'],
