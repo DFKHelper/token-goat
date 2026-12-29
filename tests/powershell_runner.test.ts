@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { run, spawnTarget } from '../src/bash_runner.js'
 import { stripAnsiEscapes } from '../src/render/ansi.js'
 import { spawnCaptured } from './helpers/spawn_captured.js'
+import { withPrivateCache } from './helpers/pwsh_private_cache.js'
 import { directRuntimeCrash, runPastRuntimeCrash, wrappedRuntimeCrash } from './helpers/pwsh_runtime_crash.js'
 
 // Names a native (NTSTATUS-style) exit code in an assertion message so that a crash of the PowerShell child, such as an access violation, is diagnosable from the failure alone. Node reports a 32-bit status as a negative number on Windows; normalise before formatting.
@@ -69,13 +70,14 @@ describe('PowerShell runner integration and resolution', () => {
 
   it('runs command under PowerShell preserving backslashes and cmdlets', async () => {
     let captured = ''
-    const exitCode = await run('Write-Output "Test-TokenGoat: .\\path\\to\\file.ps1"', {
+    const exitCode = await withPrivateCache((env) => run('Write-Output "Test-TokenGoat: .\\path\\to\\file.ps1"', {
       filterName: 'powershell',
       shellType: 'pwsh',
+      env,
       writeStdout: (s) => {
         captured += s
       },
-    })
+    }))
 
     expect(exitCode, nativeExitNote(exitCode)).toBe(0)
     expect(captured).toContain('Test-TokenGoat: .\\path\\to\\file.ps1')
@@ -84,32 +86,34 @@ describe('PowerShell runner integration and resolution', () => {
   // `quietSuccess` sends the run through the capturing path, where the child's output is read and not inherited, so a wrong exit code arrives with the child's own stdout and stderr in the failure message.
   it('propagates non-zero exit codes from PowerShell execution', async () => {
     const seen = { out: '', err: '' }
-    const exitCode = await run('exit 37', {
+    const exitCode = await withPrivateCache((env) => run('exit 37', {
       shellType: 'pwsh',
       quietSuccess: true,
+      env,
       writeStdout: (s) => { seen.out += s },
       writeStderr: (s) => { seen.err += s },
-    })
+    }))
 
     expect(exitCode, childReport(exitCode, seen)).toBe(37)
   })
 
   // The same command through the path that hands the child the parent's own stdout and stderr (no filter, no cap), the path the shipping CLI takes for a bare command; the child's stderr then goes to this process's stderr and is not recoverable here.
   it('propagates non-zero exit codes through the inherited-output path', async () => {
-    const exitCode = await run('exit 37', { shellType: 'pwsh' })
+    const exitCode = await withPrivateCache((env) => run('exit 37', { shellType: 'pwsh', env }))
 
     expect(exitCode, `${nativeExitNote(exitCode)}; the child's stderr was inherited, so it is in this run's stderr`).toBe(37)
   })
 
   it('clears TG_CMD before executing user script to prevent leakage to child processes', async () => {
     let captured = ''
-    const exitCode = await run('Write-Output "TG_CMD_VAL:[$env:TG_CMD]"', {
+    const exitCode = await withPrivateCache((env) => run('Write-Output "TG_CMD_VAL:[$env:TG_CMD]"', {
       filterName: 'powershell',
       shellType: 'pwsh',
+      env,
       writeStdout: (s) => {
         captured += s
       },
-    })
+    }))
 
     expect(exitCode, nativeExitNote(exitCode)).toBe(0)
     expect(captured).toContain('TG_CMD_VAL:[]')
@@ -117,13 +121,14 @@ describe('PowerShell runner integration and resolution', () => {
 
   it('executes multi-statement pipeline and native commands via scriptblock invocation', async () => {
     let captured = ''
-    const exitCode = await run('Write-Output "Part1"; python -c "print(\'Part2\')"; Write-Output "Part3"', {
+    const exitCode = await withPrivateCache((env) => run('Write-Output "Part1"; python -c "print(\'Part2\')"; Write-Output "Part3"', {
       filterName: 'powershell',
       shellType: 'pwsh',
+      env,
       writeStdout: (s) => {
         captured += s
       },
-    })
+    }))
 
     expect(exitCode, nativeExitNote(exitCode)).toBe(0)
     expect(captured).toContain('Part1')
@@ -151,7 +156,7 @@ describe('PowerShell runner integration and resolution', () => {
     // The wrapped side is run again only when its own captured output shows the runtime abort (see pwsh_runtime_crash.ts).
     const exitCode = await runPastRuntimeCrash(async () => {
       seen = { out: '', err: '' }
-      return run(cmd, { shellType: 'pwsh', writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } })
+      return withPrivateCache((env) => run(cmd, { shellType: 'pwsh', env, writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } }))
     }, (code) => wrappedRuntimeCrash(code, seen.out))
     expect(exitCode, childReport(exitCode, seen)).toBe(expected)
   })
@@ -196,10 +201,10 @@ describe('PowerShell runner integration and resolution', () => {
     let seen = { out: '', err: '' }
     // Each side is run again only when its own captured output shows the runtime abort (see pwsh_runtime_crash.ts); the wrapped side's evidence is its captured text.
     const [r, runCode] = await Promise.all([
-      runPastRuntimeCrash(() => spawnCaptured(target.file, target.args, { ...process.env, ...target.cmdEnv }), directRuntimeCrash),
+      runPastRuntimeCrash(() => withPrivateCache((env) => spawnCaptured(target.file, target.args, { ...env, ...target.cmdEnv })), directRuntimeCrash),
       runPastRuntimeCrash(async () => {
         seen = { out: '', err: '' }
-        return run(cmd, { filterName: 'powershell', shellType: 'pwsh', writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } })
+        return withPrivateCache((env) => run(cmd, { filterName: 'powershell', shellType: 'pwsh', env, writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } }))
       }, (code) => wrappedRuntimeCrash(code, seen.out)),
     ])
     expect(r.status, directReport(r)).toBe(expected)
@@ -235,7 +240,7 @@ describe('PowerShell runner integration and resolution', () => {
   // Provenance: CAPTURE, PowerShell 7.6.4 on Windows 11, 2026-10-02: a direct `pwsh -NoProfile -NonInteractive -Command 'Write-Output "unterminated'` spawned from node exits 1 with empty stdout and stderr, and the previous wrapper printed `MethodInvocationException: Exception calling "Create"`, which names neither the cause nor the line.
   it('reports a parse error as a ParserError quoting the user line', async () => {
     const target = spawnTarget('Write-Output "unterminated', undefined, 'pwsh')
-    const r = await runPastRuntimeCrash(() => spawnCaptured(target.file, target.args, { ...process.env, ...target.cmdEnv }), directRuntimeCrash)
+    const r = await runPastRuntimeCrash(() => withPrivateCache((env) => spawnCaptured(target.file, target.args, { ...env, ...target.cmdEnv })), directRuntimeCrash)
     const stderr = stripAnsiEscapes(r.stderr)
     expect(r.status, directReport(r)).toBe(1)
     expect(stderr).toContain('ParserError')
@@ -246,7 +251,7 @@ describe('PowerShell runner integration and resolution', () => {
   it('stops at a top-level return and still prints what ran before it', async () => {
     let captured = ''
     let notices = ''
-    const exitCode = await run('Write-Output before; if ($true) { return }; Write-Output after', { filterName: 'powershell', shellType: 'pwsh', writeStdout: (s) => { captured += s }, writeStderr: (s) => { notices += s } })
+    const exitCode = await withPrivateCache((env) => run('Write-Output before; if ($true) { return }; Write-Output after', { filterName: 'powershell', shellType: 'pwsh', env, writeStdout: (s) => { captured += s }, writeStderr: (s) => { notices += s } }))
     expect(exitCode, childReport(exitCode, { out: captured, err: notices })).toBe(0)
     expect(captured).toContain('before')
     expect(captured).not.toContain('after')
