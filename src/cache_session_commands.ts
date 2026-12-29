@@ -1,7 +1,8 @@
 /** Cache and history commands: bash-history, web-history, clean-cache, prune-cache, cache-audit. D2 appends session / cost commands to this file. */
 
 import { pruneCacheRecallRows } from './recall_index.js'
-import { blobFileProblem, collectNewestBlobs, listBlobs, pruneBlobs, sweepLimitsFor, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { blobFileProblem, collectNewestBlobs, listBlobs, pruneBlobs, sweepLimitsFor, tokenGoatHome, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { pruneShrinkCacheDir, shrinkCacheDirIn } from './shrink_temp_copies.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR, sessionFileStem } from './session_store.js'
@@ -215,6 +216,9 @@ export function cmdCleanCache(opts: { json?: boolean }): void {
     removed[sub] = n
     total += n
   }
+  const shrunk = pruneShrinkCacheDir(shrinkCacheDirIn(tokenGoatHome()))
+  removed['image_shrink_cache'] = shrunk
+  total += shrunk
   // web_cache (webfetch's own download cache, distinct from the WEB_OUTPUT_SUBDIR entries pruned above) can accumulate orphaned .tmp files left behind by a process killed mid-download -- cleanupStaleDownloads existed, fully tested, with zero production callers until this wiring.
   const staleDownloads = cleanupStaleDownloads()
   removed['web_cache_tmp'] = staleDownloads
@@ -256,6 +260,9 @@ export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; j
     removed[sub] = n
     total += n
   }
+  const shrunk = pruneShrinkCacheDir(shrinkCacheDirIn(tokenGoatHome()), Date.now(), maxAgeMs)
+  removed['image_shrink_cache'] = shrunk
+  total += shrunk
   // The recall index keeps text past its file; an age limit given here applies to that text too, so `--max-age-hours 0` leaves none.
   pruneCacheRecallRows(maxAgeMs)
   // clean-cache (cmdCleanCache above) sweeps orphaned .tmp download files left behind by a process killed mid-download (see cleanupStaleDownloads in webfetch.ts); prune-cache is documented as "clean-cache but with caller-specified eviction bounds", so it must sweep the same web_cache_tmp files -- cleanupStaleDownloads takes no bounds of its own (it always removes every .tmp file, unconditionally), so there's nothing maxCount/maxAgeHours could even apply to here. Regression: this call was added to cmdCleanCache (30e16aee) but never mirrored onto this sibling command, so `token-goat prune-cache` silently left those files behind while `token-goat clean-cache` swept them.

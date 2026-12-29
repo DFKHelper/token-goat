@@ -18,7 +18,7 @@ import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConf
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
-import { sweepCacheRoots } from './disk_cache.js'
+import { sweepCacheRoots, tokenGoatHome } from './disk_cache.js'
 import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
@@ -40,7 +40,7 @@ import { registerReset } from './reset.js'
 import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { skipScopeRootFor } from './skip_scope.js'
-import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
+import { pruneShrinkCacheDir, shrinkCacheDirIn, sweepStaleShrinkCopies } from './shrink_temp_copies.js'
 import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
@@ -1780,6 +1780,12 @@ export async function runWorkerLoop(
       }
       // The shrunk image copies hosts read from the OS temp dir were otherwise swept only by the next copy a process writes, so the last ones of a session stayed indefinitely. The sweep keeps anything inside its one-hour delivery window.
       sweepStaleShrinkCopies()
+      // The re-encode cache under the data folder was pruned only by an image Read, so a session that stopped reading images kept its copies for good.
+      try {
+        pruneShrinkCacheDir(shrinkCacheDirIn(tokenGoatHome()))
+      } catch {
+        // Best-effort housekeeping; a cleanup failure must not kill the daemon either.
+      }
       lastSnapshotCleanupMs = Date.now()
     }
     // Auto-prune dead file rows across every known project root -- see sweepKnownRoots' docstring for the safety guarantees (grace period before treating an unreachable root as gone, anomaly-ratio guard against a mount-point outage under a live root). This is what keeps the shared global.db from silently accumulating dead rows indefinitely the way it used to, when pruning only ever ran via a manually-invoked `token-goat index`.
