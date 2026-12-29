@@ -143,8 +143,9 @@ const ROWS: Row[] = [
   { file: 'src/command_error.ts', build: () => formatCommandError(Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' })), plain: 'run: token-goat doctor --repair', dev: 'run: token-goat doctor --repair --dev' },
 ]
 
+// The Kimi row runs on Windows only: installKimi refuses a %NAME% path only where cmd.exe would rewrite it.
 describe('the install and repair texts of the guidance, install, stats, bridges, upgrade and error paths name the dev form only for a checkout entry', () => {
-  it.each(ROWS)('$file', async ({ build, plain, dev }) => {
+  it.each(ROWS.filter((row) => process.platform === 'win32' || row.file !== 'src/bridges/kimi_install.ts'))('$file', async ({ build, plain, dev }) => {
     fs.mkdirSync(path.join(root, 'project'), { recursive: true })
     process.argv[1] = bundleIn('checkout', true)
     const fromCheckout = await build()
