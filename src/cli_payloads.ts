@@ -8,7 +8,7 @@ import { installedClaudeMdBlock, installedSkillDescription, skillPath } from './
 import { displaySafeJson, normalizePath } from './paths.js'
 import { findProject } from './project.js'
 import { anchorStatus } from './note_anchor.js'
-import { loadDatedEntries, projectNotesFor } from './project_memory.js'
+import { loadDatedEntries, loadScopeEntries, notesScopeFor, projectNotesFor, type NotesScope } from './project_memory.js'
 import { isIndexedRoot } from './indexed_roots.js'
 import { buildReminder } from './session_reminder.js'
 import { sessionsDir } from './sessions_dir.js'
@@ -108,9 +108,9 @@ function readTimesSince(since: number, dir: string): Map<string, number> {
 }
 
 /** Probe each note that names at least one existing file. An undated note (written before notes carried a set time, or by hand) has no "after", so it reports the files it names and none read. */
-export function probeNotes(projectHash: string, root: string, dir: string = sessionsDir()): NoteProbe[] {
+export function probeNotes(source: string | NotesScope, root: string, dir: string = sessionsDir()): NoteProbe[] {
   const probes: NoteProbe[] = []
-  const entries = Object.entries(loadDatedEntries(projectHash))
+  const entries = Object.entries(typeof source === 'string' ? loadDatedEntries(source) : loadScopeEntries(source))
   const dated = entries.map(([, e]) => (e.setAt === undefined ? Number.NaN : Date.parse(e.setAt))).filter((t) => !Number.isNaN(t))
   const times = dated.length === 0 ? new Map<string, number>() : readTimesSince(Math.min(...dated), dir)
   for (const [key, entry] of entries) {
@@ -133,7 +133,9 @@ export function measurePayloads(cwd: string, dir?: string): PayloadReport {
   const capsule = reminderOn ? buildDeltaCapsule(cwd) : null
   // With the resolver session start passes, so the measured block carries the same markers.
   const notes = projectNotesFor(cwd, anchorStatus)
-  const noteCount = project === null ? 0 : Object.keys(loadDatedEntries(project.hash)).length
+  // The scope `note list` and the session-start block read, so a worktree or nested package counts the main checkout's notes.
+  const scope = notesScopeFor(cwd)
+  const noteCount = scope === null ? 0 : Object.keys(loadScopeEntries(scope)).length
   const sessionStart = [
     block('routing reminder', reminder, reminderOn ? 'every session start' : 'off (hints.session_start_reminder = false)'),
     block('project notes', notes, notes === null ? 'no notes for this project' : `${noteCount} note${noteCount === 1 ? '' : 's'}, every session start`),
@@ -163,7 +165,7 @@ export function measurePayloads(cwd: string, dir?: string): PayloadReport {
     sessionStartTotal: { chars: assembled.length, tokens: tokensOf(assembled) },
     installed,
     afterCompaction,
-    notes: project === null ? [] : probeNotes(project.hash, project.root, dir),
+    notes: scope === null ? [] : probeNotes(scope, scope.root, dir),
   }
 }
 

@@ -9,6 +9,7 @@ import { captureStdout } from './helpers/capture-stdout.js'
 import { findProject } from '../src/project.js'
 import { projectNotesFor, setEntry } from '../src/project_memory.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { measurePayloads } from '../src/cli_payloads.js'
 import { cmdNote } from '../src/text_commands.js'
 
 let tmp: string
@@ -184,4 +185,30 @@ describe('a root holding three cloned repositories', () => {
       expect(projectNotesFor(clone)).not.toContain('set before the clones')
     })
   }
+})
+
+// HAND-DERIVED layouts as above; the reference is the notes block a session start in the same folder receives.
+describe('the payload report reads the notes scope of note list', () => {
+  const sessions = (): string => dir('sessions-empty')
+
+  it('counts and probes a main-checkout note from a linked worktree', () => {
+    const main = mainCheckout('main')
+    file(path.join(main, 'src', 'a.ts'), 'export {}\n')
+    const wt = linkedWorktree(main, 'wt1')
+    note(main, 'set', 'finding', 'the parser lives in src/a.ts')
+    const report = measurePayloads(wt, sessions())
+    expect(report.sessionStart[1]?.note).toBe('1 note, every session start')
+    expect(report.notes.map((n) => n.key)).toEqual(['finding'])
+  })
+
+  it('counts and probes a main-checkout note from a nested package', () => {
+    const main = mainCheckout('main')
+    file(path.join(main, 'src', 'a.ts'), 'export {}\n')
+    const pkg = dir('main', 'packages', 'app')
+    file(path.join(pkg, 'package.json'), '{}\n')
+    note(main, 'set', 'finding', 'the parser lives in src/a.ts')
+    const report = measurePayloads(pkg, sessions())
+    expect(report.sessionStart[1]?.note).toBe('1 note, every session start')
+    expect(report.notes.map((n) => n.key)).toEqual(['finding'])
+  })
 })
