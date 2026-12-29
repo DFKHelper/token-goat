@@ -20,9 +20,9 @@
     "reason": "no source path: the read-looking text is a regex, a label or a comment, not a file read"
   },
   "bash_output_cache.ts": {
-    "reads": 2,
+    "reads": 4,
     "accessors": 0,
-    "reason": "count only: file bytes are fingerprinted and only the digest is kept"
+    "reason": "count only: file bytes are fingerprinted and only the digest is kept; the commondir and packed-refs files of git are read to tell a path from a branch or tag and only a yes or no is kept"
   },
   "bash_range_savings.ts": {
     "reads": 1,

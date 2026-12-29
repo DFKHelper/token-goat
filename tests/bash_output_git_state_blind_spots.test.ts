@@ -57,6 +57,41 @@ describe('a git command the fingerprint is blind to', () => {
     })
   }
 
+  it('reads git diff --cached behind a cd, and after git -C, as changed after one more staged hunk', async () => {
+    const dir = partlyStagedRepo()
+    fs.mkdirSync(join(dir, 'sub'))
+    expect(await stale('cd sub && git diff --cached', dir, () => stageContent(dir, lines([0, 19])))).toBe(true)
+    expect(await stale('git -C sub diff --cached', dir, () => stageContent(dir, lines([0, 10])))).toBe(true)
+    expect(await stale('cd sub; git diff main~0', dir, () => undefined)).toBe(true)
+  })
+
+  it('reads a diff against a ref, a range and the index as unknown, even with a path on the line', async () => {
+    const dir = partlyStagedRepo()
+    for (const cmd of ['git diff main~0', 'git diff HEAD~0..HEAD', 'git diff --cached', 'git diff --cached a.txt', 'git diff HEAD~0 a.txt', 'git diff a.txt ghost.txt']) {
+      expect(await stale(cmd, dir, () => undefined), cmd).toBe(true)
+    }
+  })
+
+  it('reads a repeated diff of a file that is on disk and names no branch or tag as unchanged', async () => {
+    const dir = partlyStagedRepo()
+    fs.mkdirSync(join(dir, 'sub'))
+    fs.writeFileSync(join(dir, 'sub', 'b.txt'), 'b\n')
+    for (const cmd of ['git diff a.txt', 'git diff a.txt sub/b.txt', 'git diff sub', 'cd sub && git diff b.txt', 'git -C sub diff b.txt']) {
+      expect(await stale(cmd, dir, () => undefined), cmd).toBe(false)
+    }
+  })
+
+  it('keeps a diff of a name that is a branch or a tag as unknown, and a file that has changed as changed', async () => {
+    const dir = partlyStagedRepo()
+    fs.writeFileSync(join(dir, 'tagged'), 'x\n')
+    fs.writeFileSync(join(dir, 'brn'), 'x\n')
+    git(dir, 'tag', 'tagged')
+    git(dir, 'branch', 'brn')
+    expect(await stale('git diff tagged', dir, () => undefined)).toBe(true)
+    expect(await stale('git diff brn', dir, () => undefined)).toBe(true)
+    expect(await stale('git diff a.txt', dir, () => fs.writeFileSync(join(dir, 'a.txt'), lines([3])))).toBe(true)
+  })
+
   it('reads a diff against a named ref as unknown', async () => {
     const dir = partlyStagedRepo()
     expect(await stale('git diff main~0', dir, () => undefined)).toBe(true)

@@ -26,7 +26,7 @@ import {
   pushAll,
   runGit,
 } from './util.js'
-import { parseCatFileBatch } from './claude_hidden_rules.js'
+import { readCatFileBatch } from './claude_hidden_rules.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { walkProject } from './baseline.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
@@ -1014,14 +1014,11 @@ function readTextsAtRevision(files: string[], revision: string, cwd: string): Ma
   if (batched.length > 0) {
     const queries = batched.map((f) => `${revision}:${f}`)
     // GIT_NO_LAZY_FETCH keeps a partial clone from fetching the missing blobs one by one over the network.
-    const res = runGit(['cat-file', '--batch'], { cwd, env: { GIT_NO_LAZY_FETCH: '1' }, input: `${queries.join('\n')}\n` })
-    if (res.exitCode === 0) {
-      const answered = parseCatFileBatch(res.stdout, queries)
-      batched.forEach((f, i) => {
-        const text = answered.get(queries[i] as string)
-        if (text !== undefined) texts.set(f, text)
-      })
-    }
+    const answered = readCatFileBatch(queries, (input) => runGit(['cat-file', '--batch'], { cwd, env: { GIT_NO_LAZY_FETCH: '1' }, input }))
+    batched.forEach((f, i) => {
+      const text = answered.get(queries[i] as string)
+      if (text !== undefined) texts.set(f, text)
+    })
   }
   for (const f of files) {
     if (!/[\r\n]/.test(f)) continue

@@ -517,31 +517,66 @@ function readIndexedBlobs(project: string, objects: Map<string, string>, scan: S
   const out = new Map<string, string | null>()
   const files = [...objects.keys()].filter((file) => !fs.existsSync(file)).slice(0, INDEXED_BLOB_CAP)
   if (files.length === 0) return out
-  const res = scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input: `${files.map((f) => objects.get(f)).join('\n')}\n` })
-  if (res.exitCode !== 0) return out
-  for (const [file, text] of parseCatFileBatch(res.stdout, files)) out.set(file, text)
+  const oids = files.map((f) => objects.get(f) as string)
+  const byOid = readCatFileBatch(oids, (input) => scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input }))
+  files.forEach((file, i) => {
+    const text = byOid.get(oids[i] as string)
+    if (text !== undefined) out.set(file, text)
+  })
   return out
 }
 
 /** The blobs a `git cat-file --batch` run answered, keyed by the query that asked for each, read from its stdout in query order. An answer is `<oid> <type> <size>` + LF + the content + LF, or `<query> missing` / `<query> ambiguous` + LF for one git could not give. A missing or ambiguous answer, and an object that is not a blob, is left out and the answers after it are still read; an answer that does not parse, or whose size does not land on a line end (a file whose bytes are not UTF-8 changes length when decoded), stops the read there and keeps what came before. Callers keep their own fallback for a query this leaves out. */
 export function parseCatFileBatch(stdout: string, queries: string[]): Map<string, string> {
-  const out = new Map<string, string>()
+  return parseCatFileBatchUntil(stdout, queries).answers
+}
+
+/** Same read as {@link parseCatFileBatch}, plus `stoppedAt`: the index of the query whose answer ended the read, or null when it ended without one. A blob holding U+FFFD that is read just before an unparsable header is dropped and named, since a non-UTF-8 file's size is the wrong one. */
+export function parseCatFileBatchUntil(stdout: string, queries: string[]): { answers: Map<string, string>; stoppedAt: number | null } {
+  const answers = new Map<string, string>()
   const buf = Buffer.from(stdout, 'utf8')
   let pos = 0
-  for (const query of queries) {
+  let lastBlob = -1
+  for (let i = 0; i < queries.length; i++) {
     const eol = buf.indexOf(0x0a, pos)
-    if (eol < 0) break
-    const line = buf.toString('utf8', pos, eol)
-    const header = /^[0-9a-f]+ (\w+) (\d+)$/.exec(line)
+    if (eol < 0) return { answers, stoppedAt: null }
+    const header = /^[0-9a-f]+ (\w+) (\d+)$/.exec(buf.toString('utf8', pos, eol))
     if (header === null) {
-      if (!/ (missing|ambiguous)$/.test(line)) break
-      pos = eol + 1
-      continue
+      if (/ (missing|ambiguous)$/.test(buf.toString('utf8', pos, eol))) {
+        pos = eol + 1
+        continue
+      }
+      if (lastBlob === i - 1 && lastBlob >= 0 && (answers.get(queries[lastBlob] as string) ?? '').includes('\uFFFD')) {
+        answers.delete(queries[lastBlob] as string)
+        return { answers, stoppedAt: lastBlob }
+      }
+      return { answers, stoppedAt: i }
     }
     const end = eol + 1 + Number(header[2])
-    if (end >= buf.length || buf[end] !== 0x0a) break
-    if (header[1] === 'blob') out.set(query, buf.toString('utf8', eol + 1, end))
+    if (end >= buf.length || buf[end] !== 0x0a) return { answers, stoppedAt: i }
+    if (header[1] === 'blob') {
+      answers.set(queries[i] as string, buf.toString('utf8', eol + 1, end))
+      lastBlob = i
+    }
     pos = end + 1
+  }
+  return { answers, stoppedAt: null }
+}
+
+const CAT_FILE_BATCH_RUNS = 8
+
+/** The blobs for `queries` from `git cat-file --batch`: one run for the usual case. The runner's stdout is already decoded text, so a file that is not UTF-8 breaks the sizes from its answer on; the read then runs again from the query after it, at most CAT_FILE_BATCH_RUNS runs in all, and the file that stopped a run is left out. limit: past the run bound the rest are left out revisit-when: a range with more than seven non-UTF-8 files is reported. */
+export function readCatFileBatch(queries: string[], run: (input: string) => { readonly exitCode: number; readonly stdout: string }): Map<string, string> {
+  const out = new Map<string, string>()
+  let from = 0
+  for (let runs = 0; runs < CAT_FILE_BATCH_RUNS && from < queries.length; runs++) {
+    const slice = queries.slice(from)
+    const res = run(`${slice.join('\n')}\n`)
+    if (res.exitCode !== 0) break
+    const { answers, stoppedAt } = parseCatFileBatchUntil(res.stdout, slice)
+    for (const [q, t] of answers) out.set(q, t)
+    if (stoppedAt === null) break
+    from += stoppedAt + 1
   }
   return out
 }

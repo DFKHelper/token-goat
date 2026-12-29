@@ -3,7 +3,7 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from 'fs'
 import * as os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { join, resolve } from 'path'
+import { isAbsolute, join, relative, resolve } from 'path'
 import { readBranchWithoutSpawn, repositoryDir } from './git_hint.js'
 import { normalizePath } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
@@ -152,18 +152,75 @@ function statusPathStats(root: string, porcelainZ: string): string {
   return out.join('\x00')
 }
 
-/** True for a `git diff` that reads state the fingerprint below cannot see: the index (`--cached`, `--staged`) or a ref other than HEAD (a commit range, a branch, `--no-index` operands). The fingerprint holds HEAD's sha, the status listing and the stat of listed paths, so one more staged hunk of a file already in both states leaves it as it was; such a result is stored under the unknown mark and never called unchanged. A plain `git diff`, `git diff HEAD` and `git status` keep their fingerprint. */
-function readsStateOutsideFingerprint(command: string): boolean {
+/** Words that end one command and start the next in a tokenized line; a word that merely ends in `;` is split at it. */
+const COMMAND_SEPARATORS = new Set(['&&', '||', ';', '|', '&'])
+
+/** The folder a refs directory's loose refs are shared from: a linked worktree's `commondir` file names it, relative to its own git directory. */
+function commonGitDir(gitDir: string): string {
+  try {
+    return resolve(gitDir, readFileSync(resolve(gitDir, 'commondir'), 'utf8').split(/\r?\n/, 1)[0]?.trim() || '.')
+  } catch {
+    return gitDir
+  }
+}
+
+/** Whether `name` could be a branch, tag or remote ref of the repository at `gitDir`, read from the ref files and packed-refs with no process. A packed-refs over 8 MB, or one that cannot be read for a reason other than being absent, counts as naming it: the caller then treats the word as a ref. Compared without case, as a case-insensitive disk would. */
+function mightNameARef(gitDir: string, name: string): boolean {
+  const common = commonGitDir(gitDir)
+  const rivals = [`refs/${name}`, `refs/heads/${name}`, `refs/tags/${name}`, `refs/remotes/${name}`]
+  for (const base of new Set([gitDir, common])) {
+    if (rivals.some((r) => statSync(resolve(base, r), { throwIfNoEntry: false }) !== undefined)) return true
+  }
+  try {
+    const packed = resolve(common, 'packed-refs')
+    if (statSync(packed).size > 8e6) return true
+    const held = `${readFileSync(packed, 'utf8').toLowerCase()}\n`
+    return rivals.some((r) => held.includes(` ${r.toLowerCase()}\n`))
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
+/** Whether `word`, an operand of `git diff` run in `dir`, is only a path: it exists on disk below `dir`, is no range, revision expression, object id or pseudo-ref, and names no branch or tag. Read from the disk and ref files with no process; false (unknown) whenever it cannot be told. */
+function isPlainPathOperand(word: string, dir: string): boolean {
+  if (/[~^:@?*[{]|\.\./.test(word) || /^[0-9a-f]{4,64}$/i.test(word) || /^[A-Z][A-Z_]*$/.test(word) || [...word].some((c) => c.charCodeAt(0) < 32)) return false
+  const abs = resolve(dir, word)
+  const rel = relative(dir, abs)
+  if (rel.startsWith('..') || isAbsolute(rel) || statSync(abs, { throwIfNoEntry: false }) === undefined) return false
+  const gitDir = repositoryDir(dir)
+  return gitDir !== null && !mightNameARef(gitDir, word)
+}
+
+/** True for a `git diff` that reads state the fingerprint below cannot see: the index (`--cached`, `--staged`) or a ref other than HEAD (a commit range, a branch, `--no-index` operands). The fingerprint holds HEAD's sha, the status listing and the stat of listed paths, so one more staged hunk of a file already in both states leaves it as it was; such a result is stored under the unknown mark and never called unchanged. Every command of a compound line counts, with `cd <dir>` and `git -C <dir>` moving the folder an operand is read in. An operand that is a path (see {@link isPlainPathOperand}) is not a ref, so `git diff src/a.ts` keeps its fingerprint; with no `cwd` it cannot be told from a ref and reads as one. A plain `git diff`, `git diff HEAD` and `git status` keep their fingerprint. */
+function readsStateOutsideFingerprint(command: string, cwd: string | null): boolean {
   const tokens = safeShlexSplit(command)
   if (tokens === null) return false
-  const head = skipEnvAssignments(tokens)
-  if (!/^git$/i.test(tokens[head] ?? '')) return false
-  const { index } = skipGitLeadingOptions(tokens, head + 1, '')
-  if (tokens[index]?.toLowerCase() !== 'diff') return false
-  for (const word of tokens.slice(index + 1)) {
-    if (word === '--') return false
-    if (word === '--cached' || word === '--staged') return true
-    if (!word.startsWith('-') && word !== 'HEAD') return true
+  const commands: string[][] = [[]]
+  for (const raw of tokens) {
+    const ends = raw.length > 1 && raw.endsWith(';')
+    const word = ends ? raw.slice(0, -1) : raw
+    if (COMMAND_SEPARATORS.has(word)) commands.push([])
+    else commands[commands.length - 1]!.push(word)
+    if (ends && !COMMAND_SEPARATORS.has(word)) commands.push([])
+  }
+  let dir: string | null = cwd
+  for (const words of commands) {
+    const head = skipEnvAssignments(words)
+    const first = words[head] ?? ''
+    if (/^(?:cd|pushd)$/i.test(first)) {
+      const target = words[head + 1]
+      dir = dir !== null && target !== undefined && !target.startsWith('-') ? resolve(dir, target) : null
+      continue
+    }
+    if (!/^git$/i.test(first)) continue
+    const { index, dir: gitDir } = skipGitLeadingOptions(words, head + 1, dir ?? '')
+    if (words[index]?.toLowerCase() !== 'diff') continue
+    for (const word of words.slice(index + 1)) {
+      if (word === '--') break
+      if (word === '--cached' || word === '--staged') return true
+      if (word.startsWith('-') || word === 'HEAD') continue
+      if (dir === null || !isPlainPathOperand(word, gitDir)) return true
+    }
   }
   return false
 }
@@ -362,7 +419,7 @@ export function commandHashSync(command: string, cwd: string | null = null, gitS
   let key = cwd ? `${normalizePath(cwd)}\x00${normalized}` : normalized
 
   if (cwd && isGitMutableCommand(command)) {
-    const fp = readsStateOutsideFingerprint(command) ? GIT_STATE_UNKNOWN : gitState()
+    const fp = readsStateOutsideFingerprint(command, cwd) ? GIT_STATE_UNKNOWN : gitState()
     if (fp) key = `${key}\x00git:${fp}`
   }
 
@@ -402,7 +459,7 @@ function outputIdFromCommandHash(commandKey: string, output: string): string {
 
 /** Whether `command`'s output depends on the working-tree state the git fingerprint records: git-mutable and push commands, test runners, linters, builds, dev servers, `npm run <script>`, prettier and `node scripts/<file>` of the project. */
 function dependsOnSourceState(command: string): boolean {
-  return isGitMutableCommand(command) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command) || isCommandOfType(command, 'sourceStateTool')
+  return isGitMutableCommand(command) || readsStateOutsideFingerprint(command, null) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command) || isCommandOfType(command, 'sourceStateTool')
 }
 
 /** Compute current git/dir/lockfile/file state fingerprints for `command` run in `cwd`. Stored on a {@link BashOutputEntry} at write time (`storeBashOutput`) and recomputed at cache-recall time ({@link isBashEntryStale}) so a cached entry whose underlying source state has since changed is not served as if it were still fresh. - `git`: git-mutable commands (`git diff`/`git status`), `git push`, and any command whose output depends on the whole working tree -- test runners (the {@link isTestRunnerCommand} the failing-test advisory in hooks_bash_post.ts stores a run under, bare `npm test`/`yarn test`/`pnpm test` included), linters (eslint/ruff), the dev servers and bundlers the monitoring list recalls ({@link isDevServerCommand}), and `npm run <script>` -- since {@link gitStateFingerprintSync} already captures staged/unstaged/untracked changes anywhere in the tree. - `dir`: directory-listing commands, scoped to the listed directory's entry-name listing. - `lockfile`: dependency-list/install/audit/outdated commands, scoped to the resolved lockfile's content. - `file`: `cat <file>`, scoped to that one file's mtime + size. */
@@ -410,7 +467,7 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
   const fingerprints: { git?: string; dir?: string; lockfile?: string; file?: string } = {}
 
   if (cwd && dependsOnSourceState(command)) {
-    const fp = readsStateOutsideFingerprint(command) ? GIT_STATE_UNKNOWN : gitState()
+    const fp = readsStateOutsideFingerprint(command, cwd) ? GIT_STATE_UNKNOWN : gitState()
     if (fp) fingerprints.git = fp
   }
 
