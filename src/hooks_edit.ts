@@ -140,10 +140,12 @@ function editPairs(event: HookEvent, normalized: string): EditPair[] | null {
   return pairs
 }
 
-/** Whether one edit is proven not to have landed in `current`: its new string is absent and either its old string is still there or the file is what the session last recorded; an empty new string is a deletion, which landed once the old string is gone. */
+/** Whether one edit is proven not to have landed in `current`: its new string is absent and either its old string is still there (not counted when the new string holds the old one) or the file is what the session last recorded; an empty new string is a deletion, which landed once the old string is gone. */
 function pairDidNotLand(pair: EditPair, current: string, unchangedSinceRecord: boolean): boolean {
   if (pair.newText === '') return pair.oldText !== '' && current.includes(pair.oldText)
   if (current.includes(pair.newText)) return false
+  // A new string that holds the old one leaves the old one in a landed edit too, so only an unchanged file proves the edit did not land.
+  if (pair.oldText !== '' && pair.newText.includes(pair.oldText)) return unchangedSinceRecord
   return (pair.oldText !== '' && current.includes(pair.oldText)) || unchangedSinceRecord
 }
 

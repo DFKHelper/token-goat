@@ -151,6 +151,30 @@ describe('an edit with an empty response books the file only when something land
     expect(booked(file)).toBe(true)
   })
 
+  it('books a landed replacement whose new string holds the old one when a formatter then reformatted the file', () => {
+    const file = makeFile('foo(a, b)\n')
+    const ev = vscodeEdit(file, 'foo', 'foo(a,b)')
+    remember(ev, file, 'foo\n')
+    postEditHandler(ev)
+    expect(booked(file)).toBe(true)
+  })
+
+  it('books nothing for a failed replacement whose new string holds the old one on a file equal to the recorded one', () => {
+    const file = makeFile('foo\n')
+    const ev = vscodeEdit(file, 'foo', 'foo(a,b)')
+    remember(ev, file, 'foo\n')
+    postEditHandler(ev)
+    expect(booked(file)).toBe(false)
+  })
+
+  it('books nothing when the file changed since the record, still holds the old string and the new string lacks it', () => {
+    const file = makeFile('foo bar\nextra\n')
+    const ev = vscodeEdit(file, 'foo', 'baz')
+    remember(ev, file, 'foo bar\n')
+    postEditHandler(ev)
+    expect(booked(file)).toBe(false)
+  })
+
   it('books a created file (empty old string)', () => {
     const file = makeFile('brand new\n')
     postEditHandler(vscodeEdit(file, '', 'brand new\n'))
