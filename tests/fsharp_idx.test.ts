@@ -159,7 +159,7 @@ describe('"..." normal string escaping', () => {
 })
 
 describe('namespace, module, type, exception, and let declarations', () => {
-  it('extracts a namespace, a let binding, a type, an exception, and a nested module (module member not top-level)', () => {
+  it('extracts a namespace, a let binding, a type, an exception, and a nested module with its indented member', () => {
     const src = [
       'namespace Sample',
       '',
@@ -181,8 +181,8 @@ describe('namespace, module, type, exception, and let declarations', () => {
     expect(n).toContain('Shape')
     expect(n).toContain('BadShape')
     expect(n).toContain('Inner')
-    // `let id x = x`, nested inside the module, is indented and so is not a top-level boundary.
-    expect(n).not.toContain('id')
+    // `let id x = x` is a member of the module at its first member column, so it is listed (see the members describe below).
+    expect(n).toContain('id')
   })
 })
 
@@ -225,5 +225,149 @@ describe('(*) operator, quoted character literal, and stacked let modifiers', ()
     expect(result).toContain('afterMods')
     expect(result).not.toContain('private')
     expect(result).not.toContain('internal')
+  })
+})
+
+// HAND-DERIVED: F# names written between double backticks and attribute lists (F# language reference, "Attributes" and "Identifiers and keywords"), computed from the text of each source line, not from fsharp.ts's regexes.
+describe('quoted names and same-line attributes', () => {
+  it('lists a function named between double backticks, with the name unquoted', () => {
+    const src = ['let ``adds two numbers`` () =', '    ()', 'let plain = 1'].join('\n')
+    const result = extractFSharp(src, 'test.fs')
+    expect(result.map((s) => [s.name, s.kind, s.lineStart, s.lineEnd])).toEqual([
+      ['adds two numbers', 'function', 1, 2],
+      ['plain', 'function', 3, 3],
+    ])
+  })
+
+  it('lists a type and a module named between double backticks', () => {
+    const src = ['type ``My Type`` = { A: int }', 'module ``My Mod`` =', '    let one = 1', ''].join('\n')
+    const result = extractFSharp(src, 'test.fs')
+    expect(result.filter((s) => s.parent === '').map((s) => [s.name, s.kind])).toEqual([
+      ['My Type', 'type'],
+      ['My Mod', 'module'],
+    ])
+  })
+
+  it('lists a definition that carries an attribute list on the same line', () => {
+    const src = [
+      '[<Fact>] let ``one line fact`` () = ()',
+      '[<Struct>] type Point = { X: int }',
+      '[<Literal>] let Answer = 42',
+      '[<RequireQualifiedAccess; AutoOpen>] [<Foo>] module Both =',
+      '    let inside = 1',
+      '',
+    ].join('\n')
+    const result = extractFSharp(src, 'test.fs')
+    expect(result.filter((s) => s.parent === '').map((s) => [s.name, s.kind])).toEqual([
+      ['one line fact', 'function'],
+      ['Point', 'type'],
+      ['Answer', 'function'],
+      ['Both', 'module'],
+    ])
+  })
+
+  it('keeps an attribute on a line of its own as a boundary that lists nothing', () => {
+    const src = ['let first = 1', '[<Fact>]', 'let ``second one`` () = ()'].join('\n')
+    const result = extractFSharp(src, 'test.fs')
+    expect(result.map((s) => [s.name, s.lineStart, s.lineEnd])).toEqual([
+      ['first', 1, 1],
+      ['second one', 3, 3],
+    ])
+  })
+
+  it('lists no name for an unterminated backtick pair, a bare attribute, or a list literal at column 0', () => {
+    const src = ['let ``broken = 1', '[<Fact>]', '[ 1; 2 ]', '[<Fact>] // trailing', ''].join('\n')
+    expect(extractFSharp(src, 'test.fs')).toEqual([])
+  })
+
+  it('reads a let whose value is a quoted name as the let, not the value', () => {
+    const src = ['let alias = ``other name``', ''].join('\n')
+    expect(names(extractFSharp(src, 'test.fs'))).toEqual(['alias'])
+  })
+
+  it('names a module declared with an access modifier by its own name', () => {
+    const src = ['module private Helpers =', '    let h = 1', ''].join('\n')
+    expect(extractFSharp(src, 'test.fs').map((s) => [s.name, s.kind])).toEqual([
+      ['Helpers', 'module'],
+      ['h', 'function'],
+    ])
+  })
+})
+
+describe('members indented under a module line', () => {
+  const MODULE_SRC = [
+    'module Ops =',
+    '    let add a b =',
+    '        let helper = a + b',
+    '        helper',
+    '    let sub a b = a - b',
+    '    type Pair = { A: int }',
+    '    module Deep =',
+    '        let inner = 1',
+    '        let inner2 = 2',
+    '',
+    'let top = 2',
+  ].join('\n')
+
+  it('lists each member with its own span and its module as the parent, and leaves a nested let in a member unlisted', () => {
+    const result = extractFSharp(MODULE_SRC, 'test.fs')
+    expect(result.map((s) => [s.name, s.kind, s.lineStart, s.lineEnd, s.parent])).toEqual([
+      ['Ops', 'module', 1, 10, ''],
+      ['add', 'function', 2, 4, 'Ops'],
+      ['sub', 'function', 5, 5, 'Ops'],
+      ['Pair', 'type', 6, 6, 'Ops'],
+      ['Deep', 'module', 7, 10, 'Ops'],
+      ['inner', 'function', 8, 8, 'Deep'],
+      ['inner2', 'function', 9, 10, 'Deep'],
+      ['top', 'function', 11, 11, ''],
+    ])
+    expect(names(result)).not.toContain('helper')
+  })
+
+  it('keeps the module span to its last member, so read of the module still returns the whole body', () => {
+    const mod = extractFSharp(MODULE_SRC, 'test.fs').find((s) => s.name === 'Ops')!
+    expect(mod.body).toContain('let sub a b = a - b')
+    expect(mod.body).not.toContain('let top')
+  })
+
+  it('lists members of a module that carries an attribute on its own line and on the same line', () => {
+    const src = ['[<AutoOpen>]', 'module A =', '  let a1 = 1', '[<RequireQualifiedAccess>] module B =', '  let b1 = 1', ''].join('\n')
+    expect(extractFSharp(src, 'test.fs').map((s) => [s.name, s.parent])).toEqual([
+      ['A', ''],
+      ['a1', 'A'],
+      ['B', ''],
+      ['b1', 'B'],
+    ])
+  })
+
+  it('lists nothing under a type, an alias module, or a file-level module line', () => {
+    const src = [
+      'module Top',
+      'type R() =',
+      '    let hidden = 1',
+      '    member this.X = 1',
+      'module Alias = Other.Mod',
+      '    let notAMember = 1',
+      'let after = 1',
+      '',
+    ].join('\n')
+    expect(extractFSharp(src, 'test.fs').map((s) => s.name)).toEqual(['Top', 'R', 'Alias', 'after'])
+  })
+
+  it('does not list a let indented deeper than the first member, nor one that follows a column-0 line', () => {
+    const src = ['module M =', '    let a =', '          let deeper = 1', '          deeper', '    let b = 2', 'let c = 3', '  let notMember = 4', ''].join('\n')
+    expect(extractFSharp(src, 'test.fs').map((s) => s.name)).toEqual(['M', 'a', 'b', 'c'])
+  })
+
+  it('stops listing members below eight nested modules, so a hostile chain of modules makes a bounded number of rows', () => {
+    const chain = Array.from({ length: 3000 }, (_, i) => `${' '.repeat(i)}module M${i} =`).join('\n')
+    const result = extractFSharp(chain, 'test.fs')
+    expect(result).toHaveLength(9)
+    expect(result.map((s) => s.name)).toEqual(Array.from({ length: 9 }, (_, i) => `M${i}`))
+  })
+
+  it('reads a block comment and a string at the member column as text, not as members', () => {
+    const src = ['module M =', '    (* let inComment = 1 *)', '    let s = "', '    let inString = 1', '    "', '    let real = 2', ''].join('\n')
+    expect(extractFSharp(src, 'test.fs').map((s) => s.name)).toEqual(['M', 's', 'real'])
   })
 })

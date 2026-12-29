@@ -201,3 +201,67 @@ describe('signature files (.mli) and recursive modules', () => {
     expect(names(extractOcaml(src, 'even.ml'))).toContain('Even')
   })
 })
+
+// HAND-DERIVED: `and` continues a `let rec`, `type`, `module rec` or `class` group (The OCaml Manual, "Module expressions", "Type definitions" and "Class definitions"); each expectation is read off the fixture text, not off ocaml.ts's regexes.
+describe('`and` continuations list with the kind of the group they continue', () => {
+  it('lists the functions, types, modules and classes that follow `and`', () => {
+    const src = [
+      'let rec f x = g x',
+      'and g x = f x',
+      'and (+++) a b = a',
+      'type t = A',
+      "and 'a u = B of 'a",
+      'module rec M : S = struct end',
+      'and N : S = struct end',
+      'class c = object end',
+      'and d = object end',
+      '',
+    ].join('\n')
+    expect(extractOcaml(src, 'a.ml').map((s) => [s.name, s.kind, s.lineStart, s.lineEnd])).toEqual([
+      ['f', 'function', 1, 1],
+      ['g', 'function', 2, 2],
+      ['+++', 'function', 3, 3],
+      ['t', 'type', 4, 4],
+      ['u', 'type', 5, 5],
+      ['M', 'module', 6, 6],
+      ['N', 'module', 7, 7],
+      ['c', 'class', 8, 8],
+      ['d', 'class', 9, 9],
+    ])
+  })
+
+  it('gives an `and` function a span that runs to the next column-0 line, so read returns its whole body', () => {
+    const src = ['let rec a x = 1', 'and b x =', '  let y = x in', '  y', 'let c = 3', ''].join('\n')
+    const b = extractOcaml(src, 'a.ml').find((s) => s.name === 'b')!
+    expect([b.lineStart, b.lineEnd]).toEqual([2, 4])
+    expect(b.body).toContain('let y = x in')
+  })
+
+  it('lists nothing for an `and` that is indented, follows no group, or names a constraint, tuple or hole', () => {
+    const src = [
+      'open Foo',
+      'and orphan = 1',
+      'let x = 1',
+      'and type z = int',
+      'and module Q = R',
+      'and (a, b) = (1, 2)',
+      'and () = ()',
+      'let outer =',
+      '  let p = 1',
+      '  and q = 2 in',
+      '  p + q',
+      '',
+    ].join('\n')
+    expect(names(extractOcaml(src, 'a.ml'))).toEqual(['x', 'outer'])
+  })
+
+  it('does not carry a group across a definition of another kind', () => {
+    const src = ['type t = A', 'let f = 1', 'and g = 2', 'exception E', 'and h = 3', ''].join('\n')
+    expect(extractOcaml(src, 'a.ml').map((s) => [s.name, s.kind])).toEqual([
+      ['t', 'type'],
+      ['f', 'function'],
+      ['g', 'function'],
+      ['E', 'exception'],
+    ])
+  })
+})
