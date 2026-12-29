@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { splitShellSegments } from './bash_extractors.js'
 import { dataDir } from './constants.js'
 import { reconcileRequestPathFor } from './dirty_queue.js'
+import { repositoryDir } from './git_hint.js'
 import { GIT_PREFIX_RE_SRC, gitRepoRootOrNull, headMovingSegments, hookGitRead, isHeadMovingGitCommand, tokenGoatInvocation } from './hooks_bash_commands.js'
 import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
 import { GIT_OPTIONS_WITH_VALUE, parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
@@ -1188,6 +1189,16 @@ export function reflogDiffMisses(segment: string): boolean {
   return false
 }
 
+/** The files git leaves in its folder while a merge, cherry-pick, revert or rebase waits for the user. */
+const GIT_OPERATION_MARKERS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'] as const
+
+/** True when one of git's in-progress markers exists in the git folder of `dir` (found through the `.git` file of a linked worktree too), read from disk with no git process. False when no repository folder is found or none of them exists. */
+export function gitOperationInProgress(dir: string): boolean {
+  const gitDir = repositoryDir(dir)
+  if (gitDir === null) return false
+  return GIT_OPERATION_MARKERS.some((name) => fs.existsSync(path.join(gitDir, name)))
+}
+
 /** The repository a reconcile request for `dir` names: `runDir` itself when `dir` is it (the spelling every existing request uses), else the top-level git reports for `dir` (or `dir`), with forward slashes so one repository has one spelling whichever source named it. */
 export async function reconcileRootOf(dir: string, runDir: string): Promise<string> {
   if (path.resolve(dir) === path.resolve(runDir)) return runDir
@@ -1220,6 +1231,11 @@ export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: 
       exact = false
       dirs.add(runDir)
     }
+  }
+  // A merge, cherry-pick, revert or rebase that stopped on a conflict, or one whose exit code never reached the hook (a `|| git status`, a pipe, a host that sends no code), left HEAD where it was: the reflog diff would name an older move and miss the merged files, so the reconcile covers it.
+  if (narrow > 0 && exact && gitOperationInProgress(runDir)) {
+    exact = false
+    dirs.add(runDir)
   }
   if (headMovingSegments(tail, shell).length > 0) for (const dir of tailReconcileDirs(tail, runDir, startDir, shell)) dirs.add(dir)
   const roots = new Set<string>()

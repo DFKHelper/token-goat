@@ -462,7 +462,7 @@ const LEADING_ENV_ASSIGNMENTS = String.raw`(?:[A-Za-z_]\w*=(?:(?:"[^"]*"|'[^']*'
 const GIT_OPTION_VALUE = String.raw`(?:"[^"]*"|'[^']*'|"(?![^"]*")|'(?![^']*')|[^\s"'])\S*`
 /** The text before a git subcommand: leading `NAME=value` assignments, then git's global options (`-C <path>`, `-c <name>=<value>`, `--git-dir`, `--work-tree`, other flags), values bare or quoted, so `git -C ../b checkout other` and `GIT_DIR=... git checkout other` read as the checkout they run. Exported for the git patterns in shell_writes.ts. */
 export const GIT_PREFIX_RE_SRC = String.raw`^\s*${LEADING_ENV_ASSIGNMENTS}git(?:\s+(?:-[Cc]\s+${GIT_OPTION_VALUE}|--git-dir(?:=|\s+)${GIT_OPTION_VALUE}|--work-tree(?:=|\s+)${GIT_OPTION_VALUE}|--(?!(?:git-dir|work-tree)(?:=|\s))[A-Za-z][\w-]*|-(?![Cc]\s)[A-Za-z][\w-]*))*\s+`
-const HEAD_MOVING_GIT_RE = new RegExp(`${GIT_PREFIX_RE_SRC}(?:checkout|switch|pull|merge|rebase|reset|cherry-pick|stash\\s+branch)\\b`, 'i')
+const HEAD_MOVING_GIT_RE = new RegExp(`${GIT_PREFIX_RE_SRC}(?:checkout|switch|pull|merge|rebase|reset|cherry-pick|stash\\s+branch)(?![\\w-])`, 'i')
 const PATH_SCOPED_CHECKOUT_RE = new RegExp(`${GIT_PREFIX_RE_SRC}checkout\\s+(?:\\S.*?\\s)?--\\s+\\S`, 'i')
 
 export function isHeadMovingGitCommand(cmd: string): boolean {

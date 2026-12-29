@@ -67,7 +67,7 @@ const dirty = (): string[] => getDirtyPaths().map(foldPath)
 const folded = (rel: string, root: string): string => foldPath(resolveIndexPath(rel, root))
 const requestFile = (): string => (fs.existsSync(reconcileRequestPathFor(dataDir())) ? fs.readFileSync(reconcileRequestPathFor(dataDir()), 'utf8') : '')
 const workerLog = (): string => (fs.existsSync(workerErrorLogPath(dataDir())) ? fs.readFileSync(workerErrorLogPath(dataDir()), 'utf8') : '')
-const diffBases = (): string[] => seam.calls.filter((c) => c[0] === 'diff').map((c) => c[2] as string)
+const diffBases = (): string[] => seam.calls.filter((c) => c[0] === 'diff').map((c) => c[c.length - 2] as string)
 
 async function postBash(command: string, cwd: string): Promise<void> {
   await postBashHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Bash', toolInput: { command }, sessionId: 'enqueue-exact', raw: { tool_name: 'Bash', tool_input: { command }, tool_response: '', cwd } }))

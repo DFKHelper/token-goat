@@ -864,17 +864,17 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
           if (origHead.exitCode === 0 && origHead.stdout.trim() !== '') diffBase = 'ORIG_HEAD'
         }
       }
-      const mutationDiff = await hookGitRead(gitDir, ['diff', '--name-only', diffBase, 'HEAD'])
+      const mutationDiff = await hookGitRead(gitDir, ['diff', '--name-only', '--no-renames', '-z', diffBase, 'HEAD'])
       if (mutationDiff.exitCode === 0) {
         // `git diff --name-only` always reports paths relative to the repo top-level, regardless of which directory git was invoked from -- resolving them against the raw event cwd (a monorepo subpackage, or a `cd sub && git checkout ...`) would compute the wrong absolute path and silently enqueue nothing useful. Resolve the real top-level first, and treat a root git would not name as a failed read rather than guessing the working directory.
         const repoRoot = await gitRepoRootOrNull(gitDir)
         if (repoRoot === null) {
           unanswered ??= 'git rev-parse --show-toplevel named no root'
         } else {
-          for (const rel of mutationDiff.stdout.split('\n')) {
-            const trimmed = rel.trim()
-            if (trimmed.length === 0) continue
-            enqueueDirtyPathSafe(resolveIndexPath(trimmed, repoRoot), { alreadyResolved: true })
+          // `--no-renames` lists a rename as its old path and its new one, so the old name leaves the index; `-z` gives each name as it is on disk (no quoting, no trim of a name that starts or ends with a space).
+          for (const rel of mutationDiff.stdout.split('\0')) {
+            if (rel.length === 0) continue
+            enqueueDirtyPathSafe(resolveIndexPath(rel, repoRoot), { alreadyResolved: true })
           }
         }
       } else {

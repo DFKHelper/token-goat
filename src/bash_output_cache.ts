@@ -4,7 +4,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from 'fs'
 import * as os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join, resolve } from 'path'
-import { repositoryDir } from './git_hint.js'
+import { readBranchWithoutSpawn, repositoryDir } from './git_hint.js'
 import { normalizePath } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
@@ -152,6 +152,22 @@ function statusPathStats(root: string, porcelainZ: string): string {
   return out.join('\x00')
 }
 
+/** True for a `git diff` that reads state the fingerprint below cannot see: the index (`--cached`, `--staged`) or a ref other than HEAD (a commit range, a branch, `--no-index` operands). The fingerprint holds HEAD's sha, the status listing and the stat of listed paths, so one more staged hunk of a file already in both states leaves it as it was; such a result is stored under the unknown mark and never called unchanged. A plain `git diff`, `git diff HEAD` and `git status` keep their fingerprint. */
+function readsStateOutsideFingerprint(command: string): boolean {
+  const tokens = safeShlexSplit(command)
+  if (tokens === null) return false
+  const head = skipEnvAssignments(tokens)
+  if (!/^git$/i.test(tokens[head] ?? '')) return false
+  const { index } = skipGitLeadingOptions(tokens, head + 1, '')
+  if (tokens[index]?.toLowerCase() !== 'diff') return false
+  for (const word of tokens.slice(index + 1)) {
+    if (word === '--') return false
+    if (word === '--cached' || word === '--staged') return true
+    if (!word.startsWith('-') && word !== 'HEAD') return true
+  }
+  return false
+}
+
 /** Fingerprint HEAD plus uncommitted working-tree state: HEAD sha, `git status --porcelain` with every untracked file listed by name, and the mtime and size of each listed path (see {@link statusPathStats}). HEAD sha alone only changes on a commit, so a plain edit to a tracked file -- never staged -- would otherwise leave the fingerprint unchanged and a cached git-diff/-status (or test/lint) result would keep being served as fresh after the tree it was computed against had already changed. Deliberately does NOT fold in `.git/index`'s mtime: `git status` can itself refresh the index's on-disk stat cache as a side effect (with no porcelain-visible change), so reading the index mtime around a `status` call is racy and would self-invalidate on the very next check even though nothing real changed. `git status --porcelain`'s output is the stable, logical signal and already a superset of what the index mtime covered. */
 function readGitStateFingerprintSync(cwd: string): string | null {
   try {
@@ -164,7 +180,8 @@ function readGitStateFingerprintSync(cwd: string): string | null {
     if (statusResult.unfinished || statusResult.exitCode !== 0) return GIT_STATE_UNKNOWN
     const statusHash = shortFingerprint(`${statusResult.stdout}\x00${statusPathStats(root, statusResult.stdout)}`)
 
-    const key = `${headSha}\x00${statusHash}`
+    // The first line of `git status` names the branch, and a new branch at the same commit leaves HEAD's sha and the listing as they were.
+    const key = `${headSha}\x00${statusHash}\x00${readBranchWithoutSpawn(cwd) ?? ''}`
     return shortFingerprint(key)
   } catch {
     return null
@@ -345,7 +362,7 @@ export function commandHashSync(command: string, cwd: string | null = null, gitS
   let key = cwd ? `${normalizePath(cwd)}\x00${normalized}` : normalized
 
   if (cwd && isGitMutableCommand(command)) {
-    const fp = gitState()
+    const fp = readsStateOutsideFingerprint(command) ? GIT_STATE_UNKNOWN : gitState()
     if (fp) key = `${key}\x00git:${fp}`
   }
 
@@ -393,7 +410,7 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
   const fingerprints: { git?: string; dir?: string; lockfile?: string; file?: string } = {}
 
   if (cwd && dependsOnSourceState(command)) {
-    const fp = gitState()
+    const fp = readsStateOutsideFingerprint(command) ? GIT_STATE_UNKNOWN : gitState()
     if (fp) fingerprints.git = fp
   }
 
