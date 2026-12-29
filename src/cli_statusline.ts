@@ -64,9 +64,13 @@ function indexPendingCount(): number | null {
 }
 
 /** Tokens saved by token-goat today. `null` when stats are unavailable (no DB yet, read error) rather than 0, so callers can distinguish "no data" from "saved nothing". */
-function tokensSavedToday(): number | null {
+export function tokensSavedToday(): number | null {
   try {
-    return summarize(1).total_tokens_saved
+    // From local midnight, not the last 24 hours; the span is measured from the calendar date, so a 23 or 25 hour day is right too. The floor keeps an exact midnight from reading 0 days, which means all time.
+    const now = new Date()
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const stats = summarize(Math.max((now.getTime() - midnight.getTime()) / 86_400_000, 1e-6))
+    return stats.totals_unknown_reason === null ? stats.total_tokens_saved : null
   } catch {
     return null
   }

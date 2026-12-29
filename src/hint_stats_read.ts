@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import { getDb } from './db.js'
 import { globalDbPath } from './constants.js'
+import { getHarnessName } from './bridges/registry.js'
 import { loadConfig } from './config.js'
 import { extractErrorMessage } from './util.js'
 import { summarize, SOURCE_HINT } from './stats.js'
@@ -38,6 +39,7 @@ export function getHintStatsSummary(sessionId?: string): CategoryEfficacy[] {
     const suppressed = ledger && shouldSuppress(category, '')
     return {
       category,
+      harness: sessionId === undefined ? getHarnessName() : null,
       emitted,
       actedOn: actedOn ?? 0,
       efficacyPct: emitted === 0 ? null : Math.round((1000 * (actedOn ?? 0)) / emitted) / 10,
@@ -58,16 +60,24 @@ export function getHintStatsSummary(sessionId?: string): CategoryEfficacy[] {
 /** All-time saved/spent totals for `token-goat hint-stats`'s summary line — see {@link getHintStatsSummary} for the per-category breakdown this rolls up. Deliberately NOT harness-scoped, unlike the per-category rows above it: `savedBytes` comes from the `stats` ledger, which has no `harness` column at all (see stats.ts's GLOBAL_SCHEMA_SQL) and therefore spans every harness. Regression note: this used to also return a `netBytes = savedBytes - spentBytes` figure. `savedBytes` is an all-time aggregate over every kind stats.ts maps to `SOURCE_HINT` (session_hint, diff_hint, evidence_cache_hit, etc. -- tens of thousands of events), while `spentBytes` sums only the much smaller `hint_emissions` ledger (a handful of tracked rows, since that table only started recording spend post-migration). Those are disjoint populations: subtracting one from the other produced a "net" figure in the billions that implied a few dozen tracked emissions netted gigabytes, which they never did. Report the two figures separately, each labelled with its own population, and never combine them into a difference. */
 export function getHintStatsTotals(): HintStatsTotals {
   const { spentBytes, legacyEmissions } = getHintSpendTotals()
-  const savedBytes = summarize(0).by_source[SOURCE_HINT]?.bytes_saved ?? 0
-  return {
-    savedBytes,
-    spentBytes,
-    legacyEmissions,
-  }
+  // A missing ledger file is a genuine zero; a ledger that is there but could not be read in full is unknown, never a zero.
+  if (!hasLedger()) return { savedBytes: 0, spentBytes, legacyEmissions }
+  const stats = summarize(0)
+  if (stats.totals_unknown_reason !== null) return { savedBytes: null, savedUnknownReason: stats.totals_unknown_reason, spentBytes, legacyEmissions }
+  return { savedBytes: stats.by_source[SOURCE_HINT]?.bytes_saved ?? 0, spentBytes, legacyEmissions }
+}
+
+/** The hosts other than this one that have hint_emissions rows, with their row counts, most rows first. */
+export function getOtherHostEmissions(): Array<{ harness: string; rows: number }> {
+  if (!hasLedger()) return []
+  const db = getDb(globalDbPath())
+  return db
+    .prepare(`SELECT harness, COUNT(*) AS rows FROM hint_emissions WHERE harness != ? GROUP BY harness ORDER BY rows DESC, harness`)
+    .all(getHarnessName()) as Array<{ harness: string; rows: number }>
 }
 
 /** The hint_emissions half of {@link getHintStatsTotals}: all-time across every session and harness, or one session's figures when `sessionId` is given. There is no session-scoped `savedBytes` to pair it with, because the `stats` ledger records no session id (see stats.ts's GLOBAL_SCHEMA_SQL). */
-export function getHintSpendTotals(sessionId?: string): Omit<HintStatsTotals, 'savedBytes'> {
+export function getHintSpendTotals(sessionId?: string): Omit<HintStatsTotals, 'savedBytes' | 'savedUnknownReason'> {
   if (!hasLedger()) return { spentBytes: null, legacyEmissions: 0 }
   const db = getDb(globalDbPath())
   const sql = `SELECT SUM(bytes_emitted) AS spentBytes, SUM(CASE WHEN bytes_emitted IS NULL THEN 1 ELSE 0 END) AS legacyEmissions

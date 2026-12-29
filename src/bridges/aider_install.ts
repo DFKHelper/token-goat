@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import { displaySafePath } from '../paths.js'
 import { stripDelimitedBlock, upsertDelimitedBlock } from '../util.js'
 import { readUserConfigFile } from '../util_config.js'
 import { recordCreatedBy, removeCreatedIfEmpty } from './created_configs.js'
@@ -21,6 +22,21 @@ export interface AiderInstallResult {
   readonly conventionsPath: string
   readonly alreadyInstalled: boolean
   readonly scope: 'project' | 'user'
+  /** What the user still has to do: Aider loads no conventions file by itself, so this names the `read:` line unless the Aider config already names the file. */
+  readonly notices: readonly string[]
+}
+
+/** The `read:` line Aider needs for the file, as a notice; empty when the Aider config in the same scope already names the file. */
+function aiderReadNotices(scope: 'project' | 'user', root: string, conventionsPath: string): string[] {
+  const configPath = scope === 'project' ? path.join(root, '.aider.conf.yml') : path.join(path.dirname(conventionsPath), '.aider.conf.yml')
+  const fileName = path.basename(conventionsPath)
+  try {
+    if (fs.existsSync(configPath) && readUserConfigFile(configPath).includes(fileName)) return []
+  } catch {
+    // An unreadable config is treated as not naming the file, so the line is still shown.
+  }
+  const target = scope === 'project' ? displaySafePath(fileName) : displaySafePath(conventionsPath).replace(/\\/g, '/')
+  return [`Aider does not load this file by itself: add the line "read: ${target}" to ${displaySafePath(configPath)}, or start Aider with --read ${target}.`]
 }
 
 export function resolveScope(options: AiderScopeOptions = {}): 'project' | 'user' {
@@ -78,6 +94,7 @@ function installAiderScoped(options: AiderScopeOptions = {}): AiderInstallResult
     conventionsPath,
     alreadyInstalled,
     scope,
+    notices: aiderReadNotices(scope, root, conventionsPath),
   }
 }
 

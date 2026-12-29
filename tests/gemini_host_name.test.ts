@@ -27,7 +27,7 @@ let probeMessage = ''
 registerHook('pre_tool_use', () => ({ hookType: 'deny', message: probeMessage }), { toolName: 'GeminiHostProbe' })
 
 const FLAG = ' --harness gemini'
-const HOOK_ARG = /(hook (?:pre_tool_use|post_tool_use|pre_compact))/g
+const HOOK_ARG = /(hook (?:pre_tool_use|post_tool_use|pre_compact|session_start))/g
 
 let TMP: string
 let restoreEntry: () => void
@@ -59,7 +59,10 @@ describe('Gemini hook command names its host', () => {
     const commands = ownCommands()
     expect(commands.length).toBeGreaterThanOrEqual(3)
     for (const command of commands) expect(command, command).toContain(`hook`)
-    for (const command of commands) expect(command, command).toMatch(/hook (?:pre_tool_use|post_tool_use|pre_compact) --harness gemini/)
+    // One literal list, so a new Gemini event has to be added here by hand; the installer's own list is not exported.
+    const expectedEvents = ['pre_tool_use', 'post_tool_use', 'pre_compact', 'session_start']
+    const seen = new Set(commands.map((c) => /hook (\w+) --harness gemini/.exec(c)?.[1]))
+    expect([...seen].sort()).toEqual(expectedEvents.slice().sort())
   })
 
   it('replaces the old line without the flag on a reinstall, leaving one entry each', () => {

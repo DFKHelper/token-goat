@@ -214,7 +214,7 @@ export async function compressText(text: string, extension: string, signal?: Abo
     try {
       const stored = await runTokenGoatCancellable(['retrieve', id], undefined, signal)
       throwIfCancelled(signal)
-      if (stored.length > 0) return fencePayload(stored) + notice
+      if (stored.trim().length > 0) return fencePayload(stored) + notice
     } catch {
       throwIfCancelled(signal)
     }

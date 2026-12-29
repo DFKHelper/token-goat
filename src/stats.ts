@@ -44,6 +44,10 @@ export interface StatsSummary {
   total_tokens_saved: number
   /** Hook latency rows (`hook:*`, one per hook call): counted here, outside every event total and bucket. */
   hook_calls: number
+  /** How many days `hook_calls` can cover: the window, or the kept days when the window is longer (see {@link HOOK_STATS_RETENTION_DAYS}). */
+  hook_calls_days_counted: number
+  /** Hints shown, observable and judged not followed (`displayed=1 AND observable=1 AND resolved=1 AND acted_on=0` in hint_emissions) in the window; followed, suppressed and still-pending rows are not in it. Undefined when the ledger cannot be read, which is not the same as none. */
+  hints_ignored?: number
   by_kind: Record<string, StatsBucket>
   by_day: DayRow[]
   by_project: ProjectRow[]
@@ -731,6 +735,16 @@ export function pruneSemanticQueries(db: SqliteDatabase, retentionDays: number =
 /** `hook:*` rows (relay.ts's per-invocation duration_ms) fire on every hook call the running install makes -- an order of magnitude more often than any other kind in this table -- and {@link rollupAndPruneStats}'s day/kind/harness/tg_version rollup keeps only a summed count for whatever it aggregates, throwing away the individual durations hook_latency.ts's hookLatencyBreakdown() needs for a median/p95. A percentile over month-old latencies answers a question nobody asks ("was token-goat slow last quarter"), so raw rows are deleted outright at a much shorter window than {@link STATS_RETENTION_DAYS} rather than carried into the rollup at all. */
 export const HOOK_STATS_RETENTION_DAYS = 7
 
+/** How many days of hook calls a report over `windowDays` (0 = all time) can hold: the window, or the kept days when the window is longer. */
+export function hookCallsDaysCounted(windowDays: number): number {
+  return windowDays > 0 ? Math.min(windowDays, HOOK_STATS_RETENTION_DAYS) : HOOK_STATS_RETENTION_DAYS
+}
+
+/** True when a report over `windowDays` (0 = all time) is longer than the days hook calls are kept, so its hook-call number covers fewer days than the heading says. */
+export function hookCallsCoverFewerDays(windowDays: number): boolean {
+  return windowDays <= 0 || windowDays > HOOK_STATS_RETENTION_DAYS
+}
+
 /** Set to `1` on a hook call a diagnostic makes itself (doctor's Copilot CLI check runs the wired preToolUse command to prove it still launches), so that call leaves no `hook:*` row. Those rows are what doctor reports as the harness's own hook calls, in its latency check and its native hook client counts, and a probe counted among them reports doctor's own call as one the harness made. */
 export const HOOK_PROBE_ENV = 'TOKEN_GOAT_HOOK_PROBE'
 
@@ -1328,6 +1342,18 @@ export function firstReceiptShownAt(testDb?: SqliteDatabase, homeDir?: string): 
   }
 }
 
+/** Ignored hint rows emitted since `sinceTs` (epoch seconds; null counts all time), or undefined when hint_emissions or its columns are not readable on this connection. */
+function countIgnoredHints(db: SqliteDatabase, sinceTs: number | null): number | undefined {
+  try {
+    const row = db
+      .prepare(`SELECT COUNT(*) AS n FROM hint_emissions WHERE displayed = 1 AND observable = 1 AND resolved = 1 AND acted_on = 0${sinceTs !== null ? ' AND emitted_at >= ?' : ''}`)
+      .get(...(sinceTs !== null ? [sinceTs * 1000] : [])) as { n: number } | undefined
+    return row === undefined ? undefined : Number(row.n)
+  } catch {
+    return undefined
+  }
+}
+
 export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, homeDir?: string): StatsSummary {
   const t0 = Date.now()
   const sinceTs =
@@ -1517,11 +1543,14 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     console.warn(`summarize took ${t1 - t0}ms (window=${windowDays}d, total=${totalEvents} rows)`)
   }
 
+  const ignoredHints = countIgnoredHints(db, sinceTs)
   return {
     total_events: totalEvents,
     total_bytes_saved: totalBytes,
     total_tokens_saved: totalTokens,
     hook_calls: hookCalls,
+    hook_calls_days_counted: hookCallsDaysCounted(windowDays),
+    ...(ignoredHints !== undefined ? { hints_ignored: ignoredHints } : {}),
     by_kind: byKind,
     by_day: byDayList,
     by_project: byProjectList,

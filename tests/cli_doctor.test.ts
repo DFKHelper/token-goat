@@ -768,6 +768,47 @@ describe('cli_doctor', () => {
       expect(checkHookLatency(dbPath).status).toBe('ok')
     })
 
+    // HAND-DERIVED: one event and host, two tools; Agent is hot (1900ms) and Read cool (30ms), each with 25 samples. The tool column is the one src/relay.ts writes (queue_ms/tool attribution columns).
+    function seedToolDurations(dbPath: string, tool: string, duration: number, ts: number): void {
+      const db = getDb(dbPath)
+      db.exec(GLOBAL_SCHEMA_SQL)
+      const stmt = db.prepare("INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, harness, duration_ms, tool) VALUES (?, 'hook:pre_tool_use', 0, 0, 'claudecode', ?, ?)")
+      for (let i = 0; i < 25; i++) stmt.run(ts, duration, tool)
+    }
+
+    it('names the slow tool when a hot Agent row sits beside a cool Read row of one event and host', () => {
+      const dbPath = path.join(tempDir, 'global.db')
+      const now = Math.floor(Date.now() / 1000)
+      seedToolDurations(dbPath, 'Agent', 1900, now)
+      seedToolDurations(dbPath, 'Read', 30, now)
+      const result = checkHookLatency(dbPath)
+      expect(result.status).toBe('warn')
+      expect(result.message).toContain('Agent')
+      expect(result.message).not.toContain('Read')
+    })
+
+    it('names the tool in the too-old and the worst-p95 messages too, and shows it display-safe', () => {
+      const staleDb = path.join(tempDir, 'stale.db')
+      seedToolDurations(staleDb, 'Agent', 1900, Math.floor(Date.now() / 1000) - 3 * 86400)
+      expect(checkHookLatency(staleDb).message).toContain('Agent')
+      const okDb = path.join(tempDir, 'ok.db')
+      const now = Math.floor(Date.now() / 1000)
+      seedToolDurations(okDb, 'Agent', 40, now)
+      seedToolDurations(okDb, 'Read', 30, now)
+      const ok = checkHookLatency(okDb)
+      expect(ok.status).toBe('ok')
+      expect(ok.message).toContain('Agent')
+      const hostileDb = path.join(tempDir, 'hostile.db')
+      seedToolDurations(hostileDb, 'Ag\u001b[31ment', 1900, now)
+      expect(checkHookLatency(hostileDb).message).not.toContain('\u001b')
+    })
+
+    it('keeps the text of a row with no tool as before', () => {
+      const dbPath = path.join(tempDir, 'global.db')
+      seedHookDurations(dbPath, 'pre_tool_use', Array(25).fill(1900), 'opencode')
+      expect(checkHookLatency(dbPath).message).toContain('pre_tool_use (opencode) is running a p95 of')
+    })
+
     it('is wired into runDoctor rather than only being callable', async () => {
       const dbPath = path.join(tempDir, 'global.db')
       seedHookDurations(dbPath, 'pre_tool_use', Array.from({ length: 25 }, (_, i) => 1700 + (i % 5) * 75))
@@ -921,6 +962,7 @@ describe('cli_doctor', () => {
       it('counts a table together with its indexes, page for page', () => {
         const { groupBytes, fileBytes, command } = growth('refs', (db) => {
           const insert = db.prepare('INSERT INTO refs (file_path, name, line, col, context) VALUES (?, ?, ?, ?, ?)')
+          // growth() runs this in one transaction.
           for (let i = 0; i < 5000; i++) insert.run(`src/file${i % 50}.ts`, `name${i}`, i, 1, 'x')
         })
         expect(fileBytes, 'the inserts added no pages, so equality would prove nothing').toBeGreaterThan(40_000)
@@ -932,6 +974,7 @@ describe('cli_doctor', () => {
       it('counts the symbol search index with the symbols it indexes', () => {
         const { groupBytes, fileBytes } = growth('symbols and their search index', (db) => {
           const insert = db.prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          // growth() runs this in one transaction.
           for (let i = 0; i < 3000; i++) insert.run(`src/file${i % 50}.ts`, `symbolName${i}`, 'function', i, i + 1, `function symbolName${i}() {}`, '')
         })
         expect(fileBytes, 'the inserts added no pages, so equality would prove nothing').toBeGreaterThan(40_000)
@@ -2251,6 +2294,64 @@ describe('cli_doctor', () => {
       expect(gapLine).toBeDefined()
       // Regression: the old implementation pushed one entry per .meta file instead of deduping by skillName, so a skill with N cached versions was listed N times.
       expect(gapLine).toBe('Missing from pregen.json: my-skill')
+    })
+
+    // HAND-DERIVED: the marker line is COMPACT_END_MARKER in src/skill_cache.ts; the writer of pregen.json is cmdInstall (src/cli_install.ts), not `skill-compact`.
+    async function doctorLines(): Promise<string[]> {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      try {
+        await runDoctorAndExit({ dataDir: tempDir, context: true, processes: NO_PROCESSES })
+        return logSpy.mock.calls.map((c) => String(c[0]))
+      } finally {
+        logSpy.mockRestore()
+      }
+    }
+
+    it('names the install command, which is what writes pregen.json, and then the notice clears when it runs', async () => {
+      const claudeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doctor_claude_'))
+      const prevConfigDir = process.env['CLAUDE_CONFIG_DIR']
+      process.env['CLAUDE_CONFIG_DIR'] = claudeDir
+      try {
+        fs.mkdirSync(path.join(claudeDir, 'skills', 'my-skill'), { recursive: true })
+        fs.writeFileSync(path.join(claudeDir, 'skills', 'my-skill', 'SKILL.md'), 'the compact\n<!-- COMPACT_END -->\nthe long body\n')
+        fs.writeFileSync(path.join(skillsDir, 'pregen.json'), JSON.stringify({ ts: Date.now(), names: [] }))
+        fs.writeFileSync(path.join(skillsDir, 'sess1-my-skill-aaa.meta'), JSON.stringify({ outputId: 'sess1-my-skill-aaa', skillName: 'my-skill', contentSha: 'aaa', bodyBytes: 10, ts: 1, truncated: false, sourcePath: '' }))
+
+        const before = await doctorLines()
+        const at = before.findIndex((l) => l.startsWith('Missing from pregen.json:'))
+        expect(at).toBeGreaterThanOrEqual(0)
+        expect(before[at + 1]).toMatch(/^Remediation: token-goat install\b/)
+        expect(before.join('\n')).not.toContain('skill-compact')
+
+        const { pregenerateSkillCompacts } = await import('../src/cli_install.js')
+        expect(await pregenerateSkillCompacts()).toBe(1)
+        expect((await doctorLines()).some((l) => l.startsWith('Missing from pregen.json:'))).toBe(false)
+      } finally {
+        if (prevConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR']
+        else process.env['CLAUDE_CONFIG_DIR'] = prevConfigDir
+        fs.rmSync(claudeDir, { recursive: true, force: true })
+      }
+    })
+
+    // HAND-DERIVED: pregenerateSkillCompacts (src/cli_install.ts) skips a SKILL.md with no COMPACT_END line, so install can never write such a skill into pregen.json.
+    it('does not list a stored compact of a skill with no compact marker, which install would never write, but still lists one with a marker', async () => {
+      const claudeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doctor_claude_'))
+      const prevConfigDir = process.env['CLAUDE_CONFIG_DIR']
+      process.env['CLAUDE_CONFIG_DIR'] = claudeDir
+      try {
+        for (const [skill, body] of [['plain-skill', 'no marker here\n'], ['marked-skill', 'the compact\n<!-- COMPACT_END -->\nthe long body\n']] as const) {
+          fs.mkdirSync(path.join(claudeDir, 'skills', skill), { recursive: true })
+          fs.writeFileSync(path.join(claudeDir, 'skills', skill, 'SKILL.md'), body)
+          fs.writeFileSync(path.join(skillsDir, `sess1-${skill}-aaa.meta`), JSON.stringify({ outputId: `sess1-${skill}-aaa`, skillName: skill, contentSha: 'aaa', bodyBytes: 10, ts: 1, truncated: false, sourcePath: '' }))
+        }
+        fs.writeFileSync(path.join(skillsDir, 'pregen.json'), JSON.stringify({ ts: Date.now(), names: [] }))
+        const gap = (await doctorLines()).find((l) => l.startsWith('Missing from pregen.json:'))
+        expect(gap).toBe('Missing from pregen.json: marked-skill')
+      } finally {
+        if (prevConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR']
+        else process.env['CLAUDE_CONFIG_DIR'] = prevConfigDir
+        fs.rmSync(claudeDir, { recursive: true, force: true })
+      }
     })
   })
 })

@@ -435,11 +435,25 @@ export function handleOfficeBinary(filePath: string): FileTypeResult {
   const parts = filename.split('.');
   const lastPart = parts[parts.length - 1];
   const ext = (parts.length > 1 && lastPart) ? lastPart.toLowerCase() : 'bin';
+  const shown = quotedArg(displaySafePath(filePath))
+  // pandoc reads odt but not ods or odp (its input list), and only guesses odt from the .odt ending, so an .ott template names the reader; soffice converts the two spreadsheet and slide endings.
+  if (ext === 'ods' || ext === 'odp') {
+    const target = ext === 'ods' ? 'csv' : 'pdf'
+    return {
+      shouldBlock: true,
+      message: [
+        `Binary Office file (.${ext}) — cannot be read as text, and pandoc cannot read it.`,
+        `Convert it first: soffice --headless --convert-to ${target} ${shown}`,
+        `Then read the converted .${target} file it writes to the current folder.`,
+      ].join('\n'),
+    }
+  }
+  const reader = ext === 'ott' ? ' -f odt' : ''
   return {
     shouldBlock: true,
     message: [
       `Binary Office file (.${ext}) — cannot be read as text.`,
-      `Extract content first: pandoc ${quotedArg(displaySafePath(filePath))} -t plain -o ${quotedArg(displaySafePath(filePath + '.txt'))}`,
+      `Extract content first: pandoc${reader} ${shown} -t plain -o ${quotedArg(displaySafePath(filePath + '.txt'))}`,
       `Then read the extracted .txt file.`,
     ].join('\n'),
   }

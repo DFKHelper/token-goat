@@ -1,5 +1,6 @@
 /** A failed model download is remembered on disk, so the next caller waits it out instead of repeating it (src/model_download_gate.ts, enforced in src/pinned_fetch.ts). Before it, nothing was remembered: with the network blocked, a worker draining 30 files asked huggingface.co for the tokenizer 30 times and logged 60 lines in 25 s, and every log line said only "fetch failed" because the cause (ECONNREFUSED, the proxy's address) was dropped. Why didn't a test catch this: every download test stubbed `fetch` for exactly one call and asserted on that call's error, so no test ever made a second call after a failure, which is where the cost was. These drive the real `ensureModelFiles` repeatedly against one data directory. PROVENANCE: CAPTURE for the rejection shape. node v24.12.0, `NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:9 node -e "fetch('https://huggingface.co/')"` rejects with TypeError('fetch failed') whose `cause` is an Error with code 'ECONNREFUSED' and message 'connect ECONNREFUSED 127.0.0.1:9'. HAND-DERIVED for the hold arithmetic (10 min doubling per consecutive failure, capped at 1 h) and for the 403/503 responses. The tokenizer bytes are the genuine pinned file (tests/fixtures/wordpiece/tokenizer.json.gz), as in tests/embed_model.test.ts. */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import * as http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import * as fs from 'node:fs'
@@ -434,5 +435,63 @@ describe('a download the host redirects elsewhere', () => {
     expect(hits, 'a 503 is retried, through the redirect each time').toBe(3)
     expect(lastDownloadFailure(asked)).toMatchObject({ failures: 1 })
     expect(lastDownloadFailure(redirected)).toBeNull()
+  })
+})
+
+describe('a download that fails on this machine after the host answered', () => {
+  // PROVENANCE: HAND-DERIVED. A scripted local server sends the pinned bytes whole and counts requests; the failure is made on disk (a target folder that is missing, a target that is a folder), so no network and no stubbed fetch is involved.
+  const BYTES = Buffer.from('pinned model bytes for the local failure rows')
+  const PINNED = { name: 'f.bin', sha256: createHash('sha256').update(BYTES).digest('hex'), bytes: BYTES.length }
+
+  async function serve(): Promise<{ url: string; hits: () => number; stop: () => Promise<void> }> {
+    let hits = 0
+    const server = http.createServer((_req, res) => {
+      hits++
+      res.writeHead(200, { 'content-length': BYTES.length }).end(BYTES)
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port)))
+    return { url: `http://127.0.0.1:${port}/f.bin`, hits: () => hits, stop: () => new Promise<void>((resolve) => server.close(() => resolve())) }
+  }
+
+  async function twice(target: string): Promise<{ first: unknown; second: unknown; hits: number }> {
+    const origin = await serve()
+    try {
+      const { downloadPinned } = await import('../src/pinned_fetch.js')
+      const first: unknown = await downloadPinned(origin.url, PINNED, target).catch((e: unknown) => e)
+      const second: unknown = await downloadPinned(origin.url, PINNED, target).catch((e: unknown) => e)
+      return { first, second, hits: origin.hits() }
+    } finally {
+      await origin.stop()
+    }
+  }
+
+  it('holds the next try after a file that cannot be written, so the bytes are fetched once', async () => {
+    const { first, second, hits } = await twice(path.join(tmp, 'no-such-folder', 'f.bin'))
+    expect(first).toBeInstanceOf(Error)
+    expect(second, 'the second call is held, not a second download').toBeInstanceOf(DownloadCooldownError)
+    expect(hits).toBe(1)
+  })
+
+  it('holds the next try after a rename the machine refuses, so the bytes are fetched once', async () => {
+    const target = path.join(tmp, 'f.bin')
+    fs.mkdirSync(target)
+    const { first, second, hits } = await twice(target)
+    expect(first).toBeInstanceOf(Error)
+    expect(second).toBeInstanceOf(DownloadCooldownError)
+    expect(hits).toBe(1)
+    expect(fs.readdirSync(tmp).filter((n) => n.endsWith('.partial')), 'no scratch file is left behind').toEqual([])
+  })
+
+  it('still does not hold a file that arrived whole with the wrong digest', async () => {
+    const origin = await serve()
+    try {
+      const { downloadPinned } = await import('../src/pinned_fetch.js')
+      const wrong = { ...PINNED, sha256: '0'.repeat(64) }
+      await expect(downloadPinned(origin.url, wrong, path.join(tmp, 'f.bin'))).rejects.toThrow(/has sha256/)
+      await expect(downloadPinned(origin.url, wrong, path.join(tmp, 'f.bin'))).rejects.toThrow(/has sha256/)
+      expect(origin.hits()).toBe(2)
+    } finally {
+      await origin.stop()
+    }
   })
 })

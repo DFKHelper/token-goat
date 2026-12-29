@@ -14,7 +14,7 @@ import { parserStampCurrent } from './stamp_authority.js'
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
 
-import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
+import { configFaultNotice, configProjectRootFor, getLastConfigParseError, isConfigFallback, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
@@ -113,6 +113,7 @@ let activeLockStorm: {
 let retryPendingAfterDrain = false
 // Data directories whose worker log already names the current unread spell of config.toml.
 const configUnreadLogged = new Set<string>()
+const configFaultLogged = new Map<string, string>()
 // limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
@@ -958,6 +959,17 @@ export function drainOnce(
     return 0
   }
   configUnreadLogged.delete(dir)
+  // A file that does not parse is named once per version of its text. A worker with no earlier good settings has only the defaults, so it indexes nothing (no new file outside the roots it knows) and leaves the queue alone until the file parses; one that had good settings keeps working on them.
+  const fault = configFaultNotice()
+  const faultKey = fault === null ? undefined : (getLastConfigParseError() ?? fault)
+  if (faultKey !== configFaultLogged.get(dir)) {
+    if (faultKey === undefined) configFaultLogged.delete(dir)
+    else {
+      configFaultLogged.set(dir, faultKey)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} ${fault ?? ''}${isConfigFallback() ? ' The worker indexes nothing until it parses and leaves the dirty queue alone.' : ''}\n`)
+    }
+  }
+  if (isConfigFallback()) return 0
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
   const dbPath = path.join(dir, 'global.db')
@@ -1456,6 +1468,7 @@ export async function runWorkerLoop(
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
   let embedBacklogCursor: string | null = ''
+  let sweepOwesEmbedWalk = false
   let memoryRetirement: { hasRemainingWork: boolean } | undefined
   memoryRetirementLatched = false
   newerSchemaSeen = false
@@ -1710,7 +1723,9 @@ export async function runWorkerLoop(
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
     try {
       const sweepOutcome = { busy: 0, queued: 0, held: 0 }
-      await drainReconcileRequestsAsync(dir, sweepOutcome)
+      const swept = await drainReconcileRequestsAsync(dir, sweepOutcome)
+      // A sweep that ran stands in for paths a full queue dropped: the files it left without vectors are owed an embed, so the next idle pass over them starts from the top.
+      if (swept > 0) sweepOwesEmbedWalk = true
       processed += sweepOutcome.busy
       // A request waiting out its retry spacing keeps the worker up, at the poll interval and not in a burst.
       if (sweepOutcome.held > 0) lastBusyMs = Date.now()
@@ -1742,6 +1757,11 @@ export async function runWorkerLoop(
         // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile.
         if (ready && (!embeddingsWereReady || stamps !== disabledStampsSeen)) embedBacklogCursor = ''
         embeddingsWereReady = ready
+        // Once per sweep, and only between walks: a sweep that lands mid-walk waits for it to finish, since restarting it would keep the files late in path order out of reach when sweeps keep coming. A finished walk over an unchanged project does not start again on every idle cycle.
+        if (ready && sweepOwesEmbedWalk && embedBacklogCursor === null) {
+          embedBacklogCursor = ''
+          sweepOwesEmbedWalk = false
+        }
         if (ready) disabledStampsSeen = stamps
         if (ready && embedBacklogCursor !== null) {
           // A walk that is resting between batches still counts as work, so the idle exit does not fire in the middle of it.

@@ -13,6 +13,7 @@ import { countNoun, decodeSource, statSize, toKB } from './util.js'
 import { TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { load as snapshotLoad } from './snapshots.js'
 import { redactSecrets } from './secret_redact.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import { readDenial } from './read_deny.js'
 import { BYTE_RANGE_ADVICE } from './hints/file_type_handler.js'
 import { readWindowFromDiskStreaming, STREAMING_READ_MIN_BYTES } from './hooks_read_window_stream.js'
@@ -452,7 +453,8 @@ export function loadSnapshotDiff(sessionId: string, normalized: string, basename
     if (oldSnap.includes(Buffer.from('\n<snapshot truncated at '))) return { kind: 'none' }
     const oldContent = decodeSource(oldSnap)
     if (oldContent === currentContent) return { kind: 'unchanged', currentContent }
-    const { text: rawDiff, truncated } = buildLineDiffDetailed(oldContent, currentContent, basename)
+    // The diff holds changed lines only, so a key's start marker in an unchanged line is not in it: each version is redacted whole (line breaks kept) before the diff is built.
+    const { text: rawDiff, truncated } = buildLineDiffDetailed(redactOrWithhold(oldContent, true), redactOrWithhold(currentContent, true), basename)
     if (rawDiff === '') return { kind: 'none' }
     if (truncated) return { kind: 'none' }
     // A line the file gained since its snapshot may hold a secret the snapshot never did, and this diff is served to the model.

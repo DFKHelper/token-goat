@@ -47,3 +47,34 @@ describe('replace not-found error masks file text', () => {
     expect(message).not.toContain(SECRET)
   })
 })
+
+// Provenance: HAND-DERIVED (an invented password in a name that carries no secret-shaped key, so only the dotenv rule can hide it; file names from isDotenvPath in src/dotenv_redact.ts).
+const ENV_VALUE = 'plumtreeforty'
+
+describe('replace not-found error hides the values of an env file', () => {
+  for (const name of ['.env', '.envrc', 'prod.env']) {
+    it(`never prints a value of ${name} in the closest-match text`, () => {
+      const file = path.join(dir, name)
+      fs.writeFileSync(file, `ALPHA=1\nDATABASE_PASS=${ENV_VALUE}\nOMEGA=2\n`)
+      const message = messageOf(() => cmdReplace(file, { oldB64: b64('ALPHA=1\nDATABASE_PASS=other\nOMEGA=2\nextra'), newB64: b64('x') }))
+      expect(message).toContain('closest match')
+      expect(message).toContain('DATABASE_PASS')
+      expect(message).not.toContain(ENV_VALUE)
+    })
+  }
+
+  it('hides a value continued from an earlier line when the shown window starts on the continuation', () => {
+    const file = path.join(dir, 'prod.env')
+    fs.writeFileSync(file, `DATABASE_PASS="first\n${ENV_VALUE}"\nOMEGA=2\nZ=1\n`)
+    const message = messageOf(() => cmdReplace(file, { oldB64: b64('nope"\nOMEGA=2'), newB64: b64('x') }))
+    expect(message).toContain('closest match at line 2')
+    expect(message).not.toContain(ENV_VALUE)
+  })
+
+  it('keeps the exact closest-match text of an ordinary source file', () => {
+    const file = path.join(dir, 'environment.ts')
+    fs.writeFileSync(file, `const a = 1\nconst label = '${ENV_VALUE}'\nconst z = 2\n`)
+    const message = messageOf(() => cmdReplace(file, { oldB64: b64('const a = 1\nconst b = 3\nconst z = 2\nextra'), newB64: b64('x') }))
+    expect(message).toContain(ENV_VALUE)
+  })
+})

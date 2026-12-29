@@ -586,7 +586,7 @@ function forgetFoldedWindow(event: HookEvent): void {
 
 /** The registered handler: an answer that may carry a host's own cut notice loads the notice module, which no other read pays for. */
 export async function postReadCut(event: HookEvent): Promise<HookOutput> {
-  return (/large to|at line|ontinue\.|total lines/.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? postReadHandler(event)
+  return (event.raw['_tg_harness'] === 'kimi' || /large to|at line|ontinue\.|total lines/.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? postReadHandler(event)
 }
 
 registerHook('post_tool_use', postReadCut, { toolName: 'Read' })

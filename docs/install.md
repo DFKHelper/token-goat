@@ -112,7 +112,7 @@ The `--codex` flag patches both Claude Code and Codex CLI in one pass.
 token-goat install --gemini
 ```
 
-This writes hook entries into `~/.gemini/settings.json` (inside `$GEMINI_CLI_HOME/.gemini` when you set that variable, as Gemini CLI does; the hook line names the host with `--harness gemini`) using Gemini CLI's `BeforeTool` / `AfterTool` / `PreCompress` event names. Token-goat translates between Gemini's snake_case tool names (`run_shell_command`, `read_file`, `grep_search`, etc.) and its internal format automatically. Image shrinking, session hints, post-edit indexing, compact assist, and bash output compression all work. To remove: `token-goat uninstall --gemini`.
+This writes hook entries into `~/.gemini/settings.json` (inside `$GEMINI_CLI_HOME/.gemini` when you set that variable, as Gemini CLI does; the hook line names the host with `--harness gemini`) using Gemini CLI's `BeforeTool` / `AfterTool` / `PreCompress` / `SessionStart` event names. Token-goat translates between Gemini's snake_case tool names (`run_shell_command`, `read_file`, `grep_search`, etc.) and its internal format automatically. Image shrinking, session hints, post-edit indexing, compact assist, and bash output compression all work. To remove: `token-goat uninstall --gemini`.
 
 ### Qwen Code users
 
@@ -120,7 +120,7 @@ This writes hook entries into `~/.gemini/settings.json` (inside `$GEMINI_CLI_HOM
 token-goat install --qwen
 ```
 
-This writes hook entries into `~/.qwen/settings.json` (or `settings.json` inside `$QWEN_HOME` when you set that variable, as Qwen Code does). Unlike Gemini CLI (its own ancestor, with a custom `BeforeTool`/`AfterTool`/`PreCompress` event/matcher scheme), Qwen Code's hooks system diverged and now mirrors Claude Code's own natively — `PreToolUse`/`PostToolUse`/`PreCompact`/`UserPromptSubmit`/`SubagentStop` event names and snake_case stdin JSON — so token-goat wires all five events with no event-shape translation. Tool names still need translating: Qwen Code's payloads carry its own runtime tool ids (`read_file`, `run_shell_command`, `grep_search`, ...), which token-goat maps to its internal tool vocabulary from Qwen Code's own tool-name source. token-goat uses a catch-all matcher per event rather than an incomplete per-tool list. Image shrinking, session hints, post-edit indexing, compact assist, and bash output compression all work. This bridge was built from QwenLM/qwen-code's published docs, not tested against a live Qwen Code install — if hooks aren't firing, `token-goat doctor` and the settings.json contents are the first things to check. To remove: `token-goat uninstall --qwen`.
+This writes hook entries into `~/.qwen/settings.json` (or `settings.json` inside `$QWEN_HOME` when you set that variable, as Qwen Code does). Unlike Gemini CLI (its own ancestor, with a custom `BeforeTool`/`AfterTool`/`PreCompress` event/matcher scheme), Qwen Code's hooks system diverged and now mirrors Claude Code's own natively — `PreToolUse`/`PostToolUse`/`PreCompact`/`UserPromptSubmit`/`SubagentStop`/`SessionStart` event names and snake_case stdin JSON — so token-goat wires all six events with no event-shape translation. Tool names still need translating: Qwen Code's payloads carry its own runtime tool ids (`read_file`, `run_shell_command`, `grep_search`, ...), which token-goat maps to its internal tool vocabulary from Qwen Code's own tool-name source. token-goat uses a catch-all matcher per event rather than an incomplete per-tool list. Image shrinking, session hints, post-edit indexing, compact assist, and bash output compression all work. This bridge was built from QwenLM/qwen-code's published docs, not tested against a live Qwen Code install — if hooks aren't firing, `token-goat doctor` and the settings.json contents are the first things to check. To remove: `token-goat uninstall --qwen`.
 
 ### Kimi Code users
 
@@ -332,7 +332,7 @@ What does not work the same way:
 
 ### Aider users
 
-Aider ([aider-chat](https://aider.chat)) is an AI pair programming tool in your terminal that reads repository files and applies edits directly. Aider automatically reads conventions files (`CONVENTIONS.md` in repository root, or `~/.aider.conventions.md` in your user home directory) and includes them in the model's context.
+Aider ([aider-chat](https://aider.chat)) is an AI pair programming tool in your terminal that reads repository files and applies edits directly. Aider loads a conventions file only when asked: `--read CONVENTIONS.md` on the command line, or a `read: CONVENTIONS.md` line in `.aider.conf.yml` (for the user-scope file, `read: ~/.aider.conventions.md` in `~/.aider.conf.yml`). The install prints the exact line for the file it wrote and says nothing extra when the config already names the file.
 
 ```
 token-goat install --aider
@@ -559,13 +559,13 @@ Three things follow, and they are worth knowing before you decide. It never leav
 
 | Path | What |
 |------|------|
-| `~/.gemini/settings.json` | Hook entries under Gemini's `BeforeTool`, `AfterTool`, and `PreCompress` events, using Gemini's own snake_case tool-name matchers (`run_shell_command`, `read_file`, `grep_search`, etc.). Existing hooks preserved; a timestamped `.bak` is written before any change. |
+| `~/.gemini/settings.json` | Hook entries under Gemini's `BeforeTool`, `AfterTool`, `PreCompress`, and `SessionStart` events, using Gemini's own snake_case tool-name matchers (`run_shell_command`, `read_file`, `grep_search`, etc.). Existing hooks preserved; a timestamped `.bak` is written before any change. |
 
 **With `--qwen`** (Qwen Code integration)
 
 | Path | What |
 |------|------|
-| `~/.qwen/settings.json` | Hook entries under Qwen Code's `PreToolUse`, `PostToolUse`, `PreCompact`, `UserPromptSubmit`, and `SubagentStop` events (Claude-Code-native names and payload shape, not Gemini's), using a catch-all matcher per event. Existing hooks preserved; a timestamped `.bak` is written before any change. |
+| `~/.qwen/settings.json` | Hook entries under Qwen Code's `PreToolUse`, `PostToolUse`, `PreCompact`, `UserPromptSubmit`, `SubagentStop`, and `SessionStart` events (Claude-Code-native names and payload shape, not Gemini's), using a catch-all matcher per event. Existing hooks preserved; a timestamped `.bak` is written before any change. |
 
 **With `--kimi`** (Kimi Code integration)
 
@@ -637,7 +637,7 @@ Three things follow, and they are worth knowing before you decide. It never leav
 
 | Path | What |
 |------|------|
-| `%APPDATA%\Zed\settings.json` (Windows) / `~/.config/zed/settings.json` (macOS/Linux) | Merges the `token-goat` entry (`command`, `timeout` only) under Zed's `context_servers` root key, preserving unrelated keys, comments, and other context servers. Refuses to write if a non-token-goat `token-goat` entry is already there. Uninstall removes the entry, and deletes the file if nothing else is left in it. |
+| `%APPDATA%\Zed\settings.json` (Windows) / `~/.config/zed/settings.json` (macOS/Linux) | Merges the `token-goat` entry (`command`, `args` and a `timeout` of 30 seconds; Zed reads that value in seconds, and an entry of ours that still holds the old 30000 is replaced) under Zed's `context_servers` root key, preserving unrelated keys, comments, and other context servers. Refuses to write if a non-token-goat `token-goat` entry is already there. Uninstall removes the entry, and deletes the file if nothing else is left in it. |
 | `%APPDATA%\Zed\token-goat-mcp.cmd` (Windows) / `~/.config/zed/token-goat-mcp.sh` (macOS/Linux) | The shim script the `settings.json` entry's `command` points at; runs `node <bundle path> mcp-serve`. Regenerated on every `install --zed` run. |
 
 **With `--cursor`** (Cursor MCP server; user scope by default, `-p`/`--project` for `<project>/.cursor/mcp.json`)

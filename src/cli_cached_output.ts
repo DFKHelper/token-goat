@@ -15,7 +15,8 @@ import { displaySafeJson } from './paths.js'
 import { guardJsonRows, matchedLineText } from './read_commands.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
 import { extractTranscriptText } from './read_inspect.js'
-import { limitQueriedArray } from './read_structured_data.js'
+import { limitQueriedArray, queriedKey } from './read_structured_data.js'
+import { redactReadTree } from './fence_cap.js'
 import { parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { stripAnsiEscapes } from './render/ansi.js'
@@ -445,6 +446,9 @@ export function cmdMcpOutput(
     }
     const tail = opts.tail !== undefined ? requireNonNegativeInt('--tail', opts.tail) : undefined
     const queryResult = queryJson(data, opts.jsonQuery)
+    // The queried value prints without the key that names it, so each one is redacted as the file spells that key, as `json-query` does.
+    const queriedAs = queriedKey(opts.jsonQuery)
+    const hide = (item: unknown): unknown => redactReadTree(item, queriedAs)
 
     const { head: _omittedHead, ...restOpts } = opts
     const printOpts = { ...restOpts, full: true }
@@ -455,18 +459,18 @@ export function cmdMcpOutput(
       const cut = limitQueriedArray(val, head, tail)
       if (cut !== undefined) {
         if (opts.json === true) {
-          const capped = guardJsonRows(cut.items.map((v) => fenceJsonStrings(v, fenceToolFieldIfMatched)))
+          const capped = guardJsonRows(cut.items.map((v) => fenceJsonStrings(hide(v), fenceToolFieldIfMatched)))
           out(displaySafeJson({ items: capped.items, truncated: true, totalCount: cut.total }, 0))
         } else {
-          _applyFiltersAndPrint([...cut.items.map((item) => displaySafeJson(item, 0)), cut.notice].join('\n'), printOpts, true, UNTRUSTED_TOOL_TAG)
+          _applyFiltersAndPrint([...cut.items.map((item) => displaySafeJson(hide(item), 0)), cut.notice].join('\n'), printOpts, true, UNTRUSTED_TOOL_TAG)
         }
         return
       }
       if (opts.json === true) {
-        out(displaySafeJson(fenceJsonStrings(val, fenceToolFieldIfMatched), 0))
+        out(displaySafeJson(fenceJsonStrings(hide(val), fenceToolFieldIfMatched), 0))
         return
       }
-      _applyFiltersAndPrint(displaySafeJson(val), printOpts, true, UNTRUSTED_TOOL_TAG)
+      _applyFiltersAndPrint(displaySafeJson(hide(val)), printOpts, true, UNTRUSTED_TOOL_TAG)
       return
     }
 
@@ -483,10 +487,10 @@ export function cmdMcpOutput(
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
-      const capped = guardJsonRows(limited.map((v) => fenceJsonStrings(v, fenceToolFieldIfMatched)))
+      const capped = guardJsonRows(limited.map((v) => fenceJsonStrings(hide(v), fenceToolFieldIfMatched)))
       out(displaySafeJson({ items: capped.items, truncated: capped.truncated || headTruncated || queryResult.truncated, totalCount }, 0))
     } else {
-      const lines = limited.map((item) => displaySafeJson(item, 0))
+      const lines = limited.map((item) => displaySafeJson(hide(item), 0))
       if (headTruncated) {
         lines.push(headElidedNotice(totalCount - limited.length, 'item'))
       }

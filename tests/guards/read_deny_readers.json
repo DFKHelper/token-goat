@@ -175,9 +175,9 @@
     "reason": "no source path: the hook payload on fd 0"
   },
   "cli_doctor.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "own state: token-goat install, hook and host config files that doctor checks, and the tail of token-goat's own worker-errors.log"
+    "reason": "own state: token-goat install, hook and host config files that doctor checks, and the tail of token-goat's own worker-errors.log; the fifth read tests an installed skill's SKILL.md for a compact marker and prints none of it"
   },
   "cli_doctor_build.ts": {
     "reads": 1,
@@ -185,9 +185,9 @@
     "reason": "count only: the file bytes are hashed and only the digest is shown"
   },
   "cli_doctor_guidance.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "own state: token-goat install, hook and host config files that doctor checks"
+    "reason": "own state: token-goat install, hook and host config files that doctor checks; the fifth read compares an instruction file's gate block with the text doctor wrote and prints none of it"
   },
   "cli_doctor_index.ts": {
     "reads": 5,
@@ -449,6 +449,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "hooks_edit.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "guarded at hooks_edit.ts:editChangedNothing: asks readDenial before the read, and only compares the text, never emits it"
+  },
   "hooks_read.ts": {
     "reads": 7,
     "accessors": 4,
@@ -538,6 +543,11 @@
     "reads": 1,
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
+  },
+  "main.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: requiredNodeRange reads the package.json shipped beside the bundle, on the failure path of a Node without node:sqlite, not a project file"
   },
   "manifest_sweep.ts": {
     "reads": 1,

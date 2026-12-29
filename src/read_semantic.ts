@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { loadConfig } from './config.js'
 import { formatIndexSearchFailure } from './command_error.js'
 import { globalDbPath } from './constants.js'
+import { chunkVectorsTableExists } from './chunk_vectors.js'
 import { getReadDb } from './db.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { emitErr } from './emit.js'
@@ -189,8 +190,11 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   }
   const rootDir = opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() })
   let projectCoverage: { indexedFiles: number; embeddedFiles: number } | undefined
+  let vectorsLoaded: boolean | undefined
   try {
     projectCoverage = getEmbeddingCoverage(globalDbPath(), rootDir)
+    // No index file yet means no table to judge: getReadDb answers a missing file with an empty in-memory index that never has one, which would read as an extension that failed to load.
+    vectorsLoaded = fs.existsSync(globalDbPath()) ? chunkVectorsTableExists(getReadDb(globalDbPath())) : undefined
   } catch {
     // DB or project root not yet initialized
   }
@@ -202,6 +206,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
         ...(opts.warm !== undefined ? { warm: opts.warm } : {}),
         projectRoot: rootDir,
         ...(projectCoverage !== undefined ? { coverage: projectCoverage } : {}),
+        ...(vectorsLoaded !== undefined ? { vectorsLoaded } : {}),
       })
     return opts.warm === true ? withExplicitDownload(check) : check()
   }
@@ -249,8 +254,9 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
       `Matching on meaning is degraded (${preflight.summary}); these results come from keyword search alone.${preflight.actionRequired ? ` Action: ${preflight.actionRequired}` : ''}`,
     )
   }
-  // --grep drops hits after the fetch, so a grep run fetches the full bound rather than n times the factor.
-  const overFetchForMerge = opts.grep !== undefined ? MAX_OVER_FETCH : Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
+  // --grep and --exclude-tests drop hits after the fetch, so such a run fetches the full bound rather than n times the factor.
+  const filtersAfterFetch = opts.grep !== undefined || opts.excludeTests === true
+  const overFetchForMerge = filtersAfterFetch ? MAX_OVER_FETCH : Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
   // The dense half is best-effort, and this catch is the whole of what makes that true. The package being absent is handled inside searchSemantic (it returns no hits), but the model files are a separate thing that can be missing on their own: the runtime installs fine and then the weights cannot be fetched -- offline mode, no cache yet, a network failure, a digest that does not match. That throws out of embedTexts, and before this catch it escaped runSemantic entirely, so `semantic` exited non-zero with nothing on stdout at the exact moment it was supposed to degrade to keyword search. Same treatment as the absent package: say what is missing, then carry on with the BM25 pass below, which is the half that still works.
   let rawHits: SearchHit[] = []
   let searchSemanticError: string | null = null
@@ -361,7 +367,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   // The silent filter above already removed every denied hit; this is the checked backstop before a stored chunk can become a preview.
   const mergedHits = keepAllowedRows(mergeNearbyHits(currentHits), (h) => h.filePath)
   // BM25 full-text search over symbol names/bodies/docstrings, over-fetched for the same reason as the dense side above: searchSymbolsFts caps at the DB level via its own SQL LIMIT, so a post-hoc filter (--grep/--exclude-tests) or a post-hoc fusion rank on an already-`n`-capped result would silently under-represent this list relative to the dense one -- always called now (previously gated behind the dense branch returning zero hits), reusing the same OVER_FETCH_FACTOR/MAX_OVER_FETCH ratio the dense branch already uses.
-  const overFetchFts = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
+  const overFetchFts = filtersAfterFetch ? MAX_OVER_FETCH : Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
   let ftsFound: ReturnType<typeof searchSymbolsFts>
   try {
     ftsFound = searchSymbolsFts(query, overFetchFts, undefined, rootDir)

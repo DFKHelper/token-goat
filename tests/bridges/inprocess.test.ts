@@ -628,7 +628,7 @@ describe('openclaw plugin: in-process hook call replaces the second node spawn',
 
 // Provenance: FORMAT-DERIVED from pi's own published package, @earendil-works/pi-coding-agent@0.99.1 (npm tarball), NOT from this bridge. dist/utils/paths.js normalizePath trims, maps unicode spaces to a plain space, strips one leading "@", rewrites a Windows shell path (/c/..., /mnt/c/..., /cygdrive/c/...) to C:/..., expands "~", and converts a file:// URL; dist/core/tools/path-utils.js resolveToCwd then resolves the result against the tool context's cwd, and resolveReadPath retries a missing read path with a narrow no-break space before AM/PM, NFD, and a curly apostrophe. A hook that took the path as given saw "@.env" relative to the session start directory: a file that does not exist, so the read was never recorded and the re-read of the real file went through.
 describe('pi extension: tool paths are rewritten and resolved the way pi resolves them, against the tool call cwd', () => {
-  async function loadPi(sessionCwd: string): Promise<Record<string, (...args: unknown[]) => unknown>> {
+  async function loadPi(sessionCwd: string, sessionFile?: string): Promise<Record<string, (...args: unknown[]) => unknown>> {
     const { entryPath } = setupPoisonedEntryWithRealHookLib(sessionCwd)
     writeFileSync(join(sessionCwd, 'token-goat-entry.json'), JSON.stringify({ entryPath }), 'utf8')
     const { code } = transformSync(PI_EXTENSION_SCRIPT, { loader: 'ts', format: 'esm' })
@@ -639,7 +639,7 @@ describe('pi extension: tool paths are rewritten and resolved the way pi resolve
     }
     const handlers: Record<string, (...args: unknown[]) => unknown> = {}
     mod.default({ on(event, handler) { handlers[event] = handler }, sendMessage() {} })
-    handlers['session_start']!({}, { cwd: sessionCwd, sessionManager: undefined })
+    handlers['session_start']!({}, { cwd: sessionCwd, sessionManager: sessionFile === undefined ? undefined : { getSessionFile: () => sessionFile } })
     return handlers
   }
   type ToolCallResult = { block?: boolean; reason?: string } | undefined
@@ -657,7 +657,9 @@ describe('pi extension: tool paths are rewritten and resolved the way pi resolve
   })
 
   it('retries a missing read path with the narrow no-break space pi substitutes before AM/PM', async () => {
-    const handlers = await loadPi(mkIsolated())
+    // A session file named by the test makes the extension's id `pi-<stem>`: without one the extension draws a random id at session start, which the test could not name.
+    const sessionStem = `narrow-space-${process.pid}-${Date.now()}`
+    const handlers = await loadPi(mkIsolated(), join(mkIsolated(), `${sessionStem}.jsonl`))
     const workspace = mkIsolated()
     // pi applies the substitution to the whole resolved path, so the narrow space sits in a directory name: the env-file re-read deny is the one the hook raises for a tiny file, and it matches on a basename of exactly ".env".
     const realDir = join(workspace, 'Shot 10.00.00' + String.fromCharCode(0x202f) + 'AM.d')
@@ -666,8 +668,8 @@ describe('pi extension: tool paths are rewritten and resolved the way pi resolve
     const first = (await handlers['tool_call']!({ toolName: 'read', input: { path: 'Shot 10.00.00 AM.d/.env' } }, { cwd: workspace })) as ToolCallResult
     expect(first?.block).toBeFalsy()
     await piReadDone(handlers, 'Shot 10.00.00 AM.d/.env', { cwd: workspace })
-    // The re-read below goes through the same unicode-space rewrite, so it would match a read recorded under the plain-space path that does not exist too: the recorded path is what tells the two apart. The extension's session id falls back to its own pid when pi hands it no session file.
-    const recorded = (readSessionStateFile(`pi-${process.pid}`)?.files ?? []).map((f) => f.path)
+    // The re-read below goes through the same unicode-space rewrite, so it would match a read recorded under the plain-space path that does not exist too: the recorded path is what tells the two apart. The extension derives its session id from the session file's name.
+    const recorded = (readSessionStateFile(`pi-${sessionStem}`)?.files ?? []).map((f) => f.path)
     expect(recorded).toContain(normalizePath(envPath))
     const second = (await handlers['tool_call']!({ toolName: 'read', input: { path: envPath } }, { cwd: workspace })) as ToolCallResult
     expect(second?.block).toBe(true)

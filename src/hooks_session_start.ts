@@ -6,7 +6,7 @@ import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { passOutput, contextOutput, getCwd } from './hooks_common.js'
-import { loadConfig } from './config.js'
+import { configFaultNotice, loadConfig } from './config.js'
 import { configPath, dataDir, globalDbPath, VERSION } from './constants.js'
 import { checkSymbolBodySize } from './symbol_body_probe.js'
 import { buildDeltaCapsule } from './evidence_cache.js'
@@ -21,9 +21,11 @@ import { detectHarness } from './bridges/registry.js'
 import { projectNotesFor } from './project_memory.js'
 import { buildReminder } from './session_reminder.js'
 import { recordSessionStartBegun, recordSessionStartSettled } from './session_start_owed.js'
-import { resolveIndexPath } from './paths.js'
+import { displaySafeText, resolveIndexPath } from './paths.js'
 import { clearListingSlow, listingKnownSlow, markListingSlow, sweptRecently } from './reconcile_stamp.js'
 import { registerReset } from './reset.js'
+import { markCompacted } from './session.js'
+import { recordSessionCompaction } from './hooks_compact.js'
 import { requestProjectMapIfStale } from './project_map_briefing.js'
 
 const SESSION_START_CORE_CACHE_TTL_MS = 60_000
@@ -191,9 +193,21 @@ async function postCompactRecovery(event: HookEvent): Promise<string | null> {
   }
 }
 
+/** True when the host says the conversation was emptied: Claude Code `clear`, Copilot CLI `new` (schemas/copilot_cli.hooks.json). `startup`, `resume`, `fork` and `compact` are not. */
+function isContextCleared(event: HookEvent): boolean {
+  const source = event.raw['source']
+  return source === 'clear' || source === 'new'
+}
+
 export async function sessionStartHandler(event: HookEvent): Promise<HookOutput> {
   // Stamped begun first and settled last, so a settled marker on disk always means this run reached its end.
   recordSessionStartBegun(event)
+  if (isContextCleared(event)) {
+    // A clear empties the model's context without a pre_compact, so the epoch moves here: reads before it no longer count as held, and no recovery packet is built (only source "compact" builds one).
+    const now = Date.now()
+    markCompacted(now)
+    recordSessionCompaction(event, now)
+  }
   const output = withSavingsReceipt(await sessionStartOutput(event))
   recordSessionStartSettled(event, { finishedAtMs: Date.now(), deadlineEpoch: shimDeadlineEpoch() })
   return output
@@ -245,6 +259,9 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
     if (cwd !== undefined && indexed) requestProjectMapIfStale(dataDir(), path.resolve(cwd))
     const workerLane = isSessionStartWorkerLane(event)
     let context = reminderOn ? buildReminder(indexed) : ''
+    // Named on every host and with the reminder switched off too: a typo in config.toml turns off the very settings (excluded folders, offline mode) the user relies on, and nothing else says so.
+    const configFault = configFaultNotice()
+    if (configFault !== null) context += `${context === '' ? '' : '\n\n'}token-goat: ${displaySafeText(configFault)}`
     let drift: string | null = null
     if (cwd !== undefined) {
       // Runs before the capsule so a drifted file is already queued while the rest of the hook finishes: the worker picks it up on its next 2 s drain rather than on the next command. Worker lanes skip the git/index drift sweep because the parent session owns repository reconciliation.

@@ -47,9 +47,20 @@ export function parseGithubRepoFromRemoteUrl(url: string): string | null {
   const trimmed = url.trim()
   const ssh = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(trimmed)
   if (ssh?.[1] !== undefined) return ssh[1]
-  const https = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(trimmed)
+  const https = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed)
   if (https?.[1] !== undefined) return https[1]
   return null
+}
+
+/** The parts of a pull request URL, or why it is not one: another host, or a GitHub URL that is not `/owner/name/pull/<number>` with an optional tail (`/files`, a query, a fragment). The parts are only split out here; callers still run {@link isSafeRepoSlug} and {@link isSafePrNumber} on them. */
+export type PrUrlParse = { ok: true; repo: string; pr: string } | { ok: false; reason: 'host'; host: string } | { ok: false; reason: 'shape' }
+
+export function parsePrUrl(raw: string): PrUrlParse {
+  const m = /^https?:\/\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)\/pull\/([^/?#]+)(?:[/?#].*)?$/is.exec(raw.trim())
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(raw.trim())?.[1]
+  if (authority !== undefined && !['github.com', 'www.github.com'].includes(authority.toLowerCase())) return { ok: false, reason: 'host', host: authority }
+  if (m === null) return { ok: false, reason: 'shape' }
+  return { ok: true, repo: `${m[2]}/${m[3]}`, pr: m[4]! }
 }
 
 /** True when `repo` is a plain `owner/name` slug safe to interpolate into a `gh api` path. `fetchPrComments` builds `repos/${repo}/pulls/${pr}/comments` and hands it to an already authenticated `gh`, so the slug is a path fragment in a request carrying the user's own token. `parseGithubRepoFromRemoteUrl` accepts `[^/]+/[^/]+`, which admits `..` in either segment, so a remote of `https://github.com/../..` resolved to a slug that walks the API path up to a different endpoint entirely. A leading `-` is refused for the separate reason that the same value is passed to `gh pr view --repo <repo>`, where a value starting with a dash is read as a flag rather than as the argument it was meant to be. */

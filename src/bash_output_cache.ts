@@ -225,16 +225,28 @@ function readsStateOutsideFingerprint(command: string, cwd: string | null): bool
   return false
 }
 
+const SLOW_GIT_DIRS_MAX = 64
+// Folder -> performance.now() until which its git is not asked again, five minutes (this process only).
+const slowGit = new Map<string, number>()
+
+function holdSlowGit(cwd: string): string {
+  slowGit.set(cwd, performance.now() + 300_000)
+  if (slowGit.size > SLOW_GIT_DIRS_MAX) slowGit.delete(slowGit.keys().next().value as string)
+  return GIT_STATE_UNKNOWN
+}
+
 /** Fingerprint HEAD plus uncommitted working-tree state: HEAD sha, `git status --porcelain` with every untracked file listed by name, and the mtime and size of each listed path (see {@link statusPathStats}). HEAD sha alone only changes on a commit, so a plain edit to a tracked file -- never staged -- would otherwise leave the fingerprint unchanged and a cached git-diff/-status (or test/lint) result would keep being served as fresh after the tree it was computed against had already changed. Deliberately does NOT fold in `.git/index`'s mtime: `git status` can itself refresh the index's on-disk stat cache as a side effect (with no porcelain-visible change), so reading the index mtime around a `status` call is racy and would self-invalidate on the very next check even though nothing real changed. `git status --porcelain`'s output is the stable, logical signal and already a superset of what the index mtime covered. */
 function readGitStateFingerprintSync(cwd: string): string | null {
+  if ((slowGit.get(cwd) ?? 0) > performance.now()) return GIT_STATE_UNKNOWN
   try {
     const headResult = runGit(['rev-parse', '--show-toplevel', 'HEAD'], { cwd, timeoutMs: GIT_STATE_TIMEOUT_MS })
-    if (headResult.unfinished) return GIT_STATE_UNKNOWN
+    if (headResult.unfinished) return holdSlowGit(cwd)
     if (headResult.exitCode !== 0) return null
     const [root = '', headSha = ''] = headResult.stdout.trim().split(/\r?\n/)
 
     const statusResult = runGit(['status', '--porcelain', '-z', '--untracked-files=all'], { cwd, timeoutMs: GIT_STATE_TIMEOUT_MS })
-    if (statusResult.unfinished || statusResult.exitCode !== 0) return GIT_STATE_UNKNOWN
+    if (statusResult.unfinished) return holdSlowGit(cwd)
+    if (statusResult.exitCode !== 0) return GIT_STATE_UNKNOWN
     const statusHash = shortFingerprint(`${statusResult.stdout}\x00${statusPathStats(root, statusResult.stdout)}`)
 
     // The first line of `git status` names the branch, and a new branch at the same commit leaves HEAD's sha and the listing as they were.
@@ -493,11 +505,12 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
 export function isBashEntryStale(entry: BashOutputEntry, command: string, cwd: string | null): boolean {
   const stored = entry.fingerprints
   if (!stored) return dependsOnSourceState(command)
+  if (stored.git === GIT_STATE_UNKNOWN || stored.dir === OPERAND_STATE_UNKNOWN || stored.file === OPERAND_STATE_UNKNOWN) return true
   const current = computeBashFingerprints(command, cwd)
-  if (stored.git !== undefined && (stored.git === GIT_STATE_UNKNOWN || stored.git !== current?.git)) return true
-  if (stored.dir !== undefined && (stored.dir === OPERAND_STATE_UNKNOWN || stored.dir !== current?.dir)) return true
+  if (stored.git !== undefined && stored.git !== current?.git) return true
+  if (stored.dir !== undefined && stored.dir !== current?.dir) return true
   if (stored.lockfile !== undefined && stored.lockfile !== current?.lockfile) return true
-  if (stored.file !== undefined && (stored.file === OPERAND_STATE_UNKNOWN || stored.file !== current?.file)) return true
+  if (stored.file !== undefined && stored.file !== current?.file) return true
   return false
 }
 
@@ -735,3 +748,4 @@ registerReset(() => {
   _byId = new Map()
 
 }, { perRequest: true })
+registerReset(() => slowGit.clear())

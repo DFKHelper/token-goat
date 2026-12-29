@@ -83,6 +83,12 @@ describe('what a cell prints', () => {
     expect(await printed({ numFmtId: 18, value: '0.25', date1904: true })).toBe('06:00:00')
   })
 
+  it('prints the digits of a whole number past 2^53 under a date format', async () => {
+    // HAND-DERIVED: 9007199254740993 is 2^53 + 1, which Number() rounds to 9007199254740992, and as a serial it is far past any date.
+    expect(await printed({ numFmtId: 14, value: '9007199254740993' })).toBe('9007199254740993')
+    expect(await printed({ numFmtId: 14, value: '12345678901234567890' })).toBe('12345678901234567890')
+  })
+
   it('still prints a date with a time of day in full', async () => {
     expect(await printed({ numFmtId: 22, value: '45292.5' })).toBe('2024-01-01T12:00:00.000Z')
   })

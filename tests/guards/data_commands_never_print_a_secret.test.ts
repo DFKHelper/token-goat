@@ -7,6 +7,7 @@ import { runHtmlOutline, runJsonOutline, runJsonQuery, runXmlOutline, runXmlQuer
 import { runCoverageReportGaps } from '../../src/read_inspect.js'
 import { runDiff } from '../../src/read_git.js'
 import { runRead } from '../../src/read_commands.js'
+import { cmdMcpOutput } from '../../src/cli_cached_output.js'
 import { indexFileSync } from '../../src/parser.js'
 import { normalizePath } from '../../src/paths.js'
 import { captureStdout } from '../helpers/capture-stdout.js'
@@ -33,9 +34,13 @@ describe('data commands never print a secret, in any output form', () => {
   let jsonFile: string
   let yamlFile: string
   let htmlFile: string
+  let mcpFile: string
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-data-redact-'))
+    // HAND-DERIVED: a database config with one password under a named table and one under each row of a table list; the value is a made-up one.
+    mcpFile = path.join(tempDir, 'mcp.json')
+    fs.writeFileSync(mcpFile, JSON.stringify({ connection: { host: 'db.internal.example', password: DOC_SECRET }, tables: [{ name: 'alpha', password: DOC_SECRET }, { name: 'beta', password: DOC_SECRET }] }), 'utf-8')
     xmlFile = path.join(tempDir, 'creds.xml')
     fs.writeFileSync(xmlFile, `<creds><key value="${DUMMY_KEY}"/><key value="${DUMMY_KEY}"/></creds>\n`, 'utf-8')
     // A secret held under a name rather than a key-value shape: the value is built at run time so the scanner stays quiet.
@@ -88,6 +93,14 @@ describe('data commands never print a secret, in any output form', () => {
     { name: 'xml-query mixed content secret, --json', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/password', json: true }) }), secret: MIXED_SECRET },
     { name: 'json-query one value by key name, text', run: () => captureStdout(() => { runJsonQuery({ file: jsonFile, path: 'a.password' }) }), secret: DOC_SECRET },
     { name: 'json-query one value by key name, --json', run: () => captureStdout(() => { runJsonQuery({ file: jsonFile, path: 'a.password', json: true }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query one value by key name, text', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'connection.password' }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query one value by key name, --json', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'connection.password', json: true }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query one table, text', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'connection' }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query one table, --json', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'connection', json: true }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query a wildcard over tables, text', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'tables[*]' }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query a wildcard over tables, --json', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'tables[*]', json: true }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query a wildcard over password keys, text', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'tables[*].password' }) }), secret: DOC_SECRET },
+    { name: 'mcp-output --file --json-query a wildcard over password keys, --json', run: () => captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'tables[*].password', json: true }) }), secret: DOC_SECRET },
     { name: 'yaml-query one value by key name, text', run: () => captureStdout(() => { runYamlQuery({ file: yamlFile, path: 'a.password' }) }), secret: DOC_SECRET },
     { name: 'yaml-query one value by key name, --json', run: () => captureStdout(() => { runYamlQuery({ file: yamlFile, path: 'a.password', json: true }) }), secret: DOC_SECRET },
     { name: 'json-outline, text', run: () => captureStdout(() => { runJsonOutline({ file: jsonFile }) }), secret: DOC_SECRET },
@@ -102,6 +115,11 @@ describe('data commands never print a secret, in any output form', () => {
     { name: 'diff file::a,b, --json', run: () => captureStdout(() => { runDiff({ spec: `${tsFile}::rotate,revoke`, json: true, projectRoot: tempDir }) }) },
     { name: 'read file::symbol, --json (docstring)', run: () => runRead({ spec: `${tsFile}::rotate`, json: true, projectRoot: tempDir }).text },
   ]
+
+  it('mcp-output --file --json-query keeps the exact output of a harmless key', () => {
+    expect(captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'connection.host' }) })).toContain('db.internal.example')
+    expect(captureStdout(() => { cmdMcpOutput(undefined, { file: mcpFile, jsonQuery: 'tables[*].name', json: true }) })).toContain('"alpha"')
+  })
 
   for (const row of rows) {
     it(`${row.name} prints no byte of its dummy secret`, () => {

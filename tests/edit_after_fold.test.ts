@@ -54,7 +54,9 @@ function read(file: string, window?: { offset: number; limit: number }): void {
 // FORMAT-DERIVED: Claude Code's Edit and Write tool inputs, {file_path, old_string, new_string} and {file_path, content}, as its hooks reference (code.claude.com/docs/en/hooks) shows them in PostToolUse input. postEditHandler reads only file_path; the rest is there so the event looks like the one a harness sends.
 function edit(file: string, tool: 'Edit' | 'Write' = 'Edit'): void {
   const toolInput = tool === 'Edit' ? { file_path: file, old_string: 'x', new_string: 'y' } : { file_path: file, content: 'z' }
-  postEditHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: tool, toolInput, sessionId: sid }))
+  // FORMAT-DERIVED: a landed Edit's PostToolUse response in Claude Code, {filePath, oldString, newString, structuredPatch, userModified}, as tests/edit_landed_check.test.ts spells it; an Edit that answers nothing and left the file as it was is booked as not having landed, so a fixture with no response is not a real session.
+  const raw = tool === 'Edit' ? { tool_response: { filePath: file, oldString: 'x', newString: 'y', structuredPatch: [], userModified: false } } : {}
+  postEditHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: tool, toolInput, sessionId: sid, raw }))
 }
 
 function rows(): string[] {

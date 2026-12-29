@@ -1,4 +1,5 @@
 import * as fs from 'fs'
+import { redactIfDotenv } from './dotenv_redact.js'
 import { redactReadText } from './fence_cap.js'
 import { FILTERS } from './filters.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -88,7 +89,8 @@ function applyFiltersAndFold(lines: string[], noNormalize: boolean, foldRepeats:
 function readInput(src: string | undefined): string {
   if (src !== undefined) {
     assertReadAllowed(src)
-    return decodeSource(fs.readFileSync(src))
+    // A named env file is masked by its name before anything else reads it; standard input has no name and is left to the shape patterns.
+    return redactIfDotenv(src, decodeSource(fs.readFileSync(src)))
   }
   return decodeSource(fs.readFileSync(0))
 }

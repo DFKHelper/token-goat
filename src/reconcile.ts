@@ -8,6 +8,7 @@ import { chunkingOwnedByAnotherBuild } from './embeddings.js'
 import { dirtyQueueKey, pendingDirtyPathKeys } from './dirty_queue.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 import { fileIsAbsent, fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
+import { indexSkipsFile } from './index_eligibility.js'
 import { getProjectFileEntries } from './index_reader.js'
 import { normalizePath, resolveIndexPath, toDisplayPath, displaySafeJson } from './paths.js'
 import { indexedPathSpellingIsStale, isParseSkipEligible, treeSitterCoreAvailable } from './parser.js'
@@ -325,7 +326,7 @@ export function reconcileDriftNote(result: ReconcileResult, handedToWorker: bool
   if (drifted > 0) clauses.push(`${countNoun(drifted, 'file')} that changed outside this session${breakdown}`)
   if (upgraded > 0) clauses.push(`${countNoun(upgraded, 'file')} unchanged on disk but indexed by an older version of token-goat`)
   // Said from what the queue took, not from what the sweep found: the queue refuses every path under the OS temp dir, and a note promising a reindex there told the model its stale lookups would heal on their own.
-  const unqueued = total - result.enqueued
+  const unqueued = total - result.enqueued - result.alreadyPending
   if (unqueued > 0) {
     const refused = unqueued < total ? `${unqueued} of them` : total === 1 ? 'it' : 'they'
     return `token-goat: found ${clauses.join(' and ')}${truncated}, but ${refused} could not be queued for reindexing, so symbol lookups may stay stale until token-goat index runs here.${owed}`
@@ -419,6 +420,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     if (entry === undefined) {
       // A file the indexer refuses on purpose (skip_dirs, skip_files, skip_minified, large_file_skip_kb) keeps no row: the drain purges it and stops there. Reporting it as added queued it again on every sweep, so the same files were enqueued forever. A tracked file gone from disk is not an addition, and a file the drain gave up on is reported again once its retry time passes or its mtime moves.
       if (fileIsAbsent(file) || givenUpHeld(givenUp, folded, file, clockMs)) continue
+      // The language is read from the file's head, so this runs only for a file with no row: an unchanged project costs no extra reads. A file that already has a row stays in the scan below.
+      if (indexSkipsFile(file)) continue
       if (ixCfg === undefined || !isParseSkipEligible(file, ixCfg, projectRoot)) added.push(file)
       continue
     }

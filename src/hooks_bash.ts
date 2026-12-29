@@ -10,7 +10,7 @@ import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, getCurlDownloadS
 import { resolveIndexPath, displaySafePath, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
-import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand } from './bash_output_cache.js'
+import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand, withRequestGitState } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { isBashCompressTimeoutExplicit, loadConfig } from './config.js'
 import { largeFileDenyBytes } from './hooks_read.js'
@@ -100,8 +100,7 @@ import {
   hasShellStateStatement,
 } from './bash_extractors.js'
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
-import { mentionRetryPasses } from './write_guard_hooks.js'
-import { findShellSafetyViolation } from './write_guards.js'
+import { findShellSafetyViolation, mentionRetryPasses } from './shell_guards.js'
 import { safeSlice } from './util.js'
 
 /** Token budget for an inline interpreter file read run under the wrapper: room for one registry entry or config block printed whole, well under a whole-file dump. */
@@ -947,7 +946,7 @@ function waitAdvice(command: string): string | null {
 
 /** Public wrapper: intercepts every `context` (hint) output from {@link preBashHandlerInner} for efficacy tracking/suppression — see hint_stats.ts's module doc comment for the category list and honesty design. */
 export function preBashHandler(event: HookEvent): HookOutput {
-  const output = preBashHandlerInner(event)
+  const output = withRequestGitState(() => preBashHandlerInner(event))
   const command = event.toolInput['command']
   if (output.hookType === 'pass' && typeof command === 'string') {
     const advice = waitAdvice(command)

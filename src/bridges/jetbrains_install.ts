@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { backupFile, ensureDirSync, extractErrorMessage } from '../util.js';
 import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings } from '../util_config.js';
-import { recordCreatedBy, removeCreatedBackups, removeCreatedIfEmpty } from './created_configs.js';
+import { recordCreatedBy, removeCreatedBackups, removeCreatedBackupsKeepingUserText, removeCreatedIfEmpty, removeCreatedTree } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 import { isDeepStrictEqual } from 'node:util';
 import { bundledCliPath, managedServerEntry, mergeUserKeys } from './mcp_servers_json.js';
@@ -283,6 +283,10 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
   if (instructionsError !== undefined) {
     throw new Error(`JetBrains Copilot instructions ${echoedValue(instrPath)} could not be updated: ${extractErrorMessage(instructionsError)}`);
   }
+  // The instructions file's backups go with our block unless one holds a user line the file lost; the folders install made come out once nothing is left in them.
+  const ourBlock = new RegExp(`\\n?${JETBRAINS_GUIDANCE_BEGIN}[\\s\\S]*?${JETBRAINS_GUIDANCE_END}\\n?`, 'g');
+  removeCreatedBackupsKeepingUserText(instrPath, (text) => text.replace(ourBlock, '\n'));
+  removeCreatedTree([mcpPath, instrPath]);
   return uninstalled;
 }
 

@@ -77,15 +77,31 @@ describe('pi session ids', () => {
     expect(sessionIdOf(calls[1])).toBe('pi-2026-12-28T10-00-00-000Z_0198f3a2-7b1c-7d2e-9a40-123456789abc')
   })
 
-  it('falls back to the process id for a session with no file, and for a path with no name', async () => {
+  it('gives a session with no file, or a path with no name, a fresh random id at each start', async () => {
     const { handlers, calls } = await loadPi()
     const cwd = tmpdir()
     await handlers['session_start']!({}, { cwd, sessionManager: { getSessionFile: () => undefined } })
     await readOnce(handlers, cwd)
+    await handlers['session_start']!({}, { cwd, sessionManager: { getSessionFile: () => undefined } })
+    await readOnce(handlers, cwd)
     await handlers['session_start']!({}, { cwd, sessionManager: { getSessionFile: () => '/sessions/.jsonl' } })
     await readOnce(handlers, cwd)
-    expect(sessionIdOf(calls[0])).toBe(`pi-${process.pid}`)
-    expect(sessionIdOf(calls[1])).toBe(`pi-${process.pid}`)
+    const ids = calls.map(sessionIdOf)
+    expect(new Set(ids).size).toBe(3)
+    for (const id of ids) {
+      expect(id).not.toBe(`pi-${process.pid}`)
+      expect(id).toMatch(/^pi-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    }
+  })
+
+  it('keeps the id of a session that has a file when the same file starts again', async () => {
+    const { handlers, calls } = await loadPi()
+    const cwd = tmpdir()
+    await handlers['session_start']!({}, { cwd, sessionManager: { getSessionFile: () => FIRST_FILE } })
+    await readOnce(handlers, cwd)
+    await handlers['session_start']!({}, { cwd, sessionManager: { getSessionFile: () => FIRST_FILE } })
+    await readOnce(handlers, cwd)
+    expect(sessionIdOf(calls[0])).toBe(sessionIdOf(calls[1]))
   })
 
   it('keeps one name through a compaction: before, during and after', async () => {

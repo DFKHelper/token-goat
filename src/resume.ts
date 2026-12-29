@@ -46,6 +46,18 @@ const MAX_RESUME_WEB_FETCHES = 8
 /** How many left-out files the packet lists beyond the ones its own sections already mark. The manifest samples 64 paths; a summary that dropped most of them is better answered by `token-goat compact-manifest` than by a long list here, and the cap keeps the sections after this one inside MAX_RESUME_CHARS. */
 const MAX_RESUME_DROPPED = 16
 
+/** Longest a command is printed in the "Recent bash commands" list: the rest stays behind its recall command, since a long command costs context after every compaction. */
+const MAX_RESUME_BASH_COMMAND_CHARS = 300
+
+/** One list row for a recent bash command: masked first so a secret cannot be cut short of its pattern, then made one display-safe line and cut at {@link MAX_RESUME_BASH_COMMAND_CHARS} characters with a visible mark, then the command that recalls its output (left out when `id` is not a hex id, so no recall command is ever invented). */
+function bashRow(command: string, id: string): string {
+  const oneLine = displaySafeText(redactSecrets(command).text)
+  const points = Array.from(oneLine)
+  const cut = points.length > MAX_RESUME_BASH_COMMAND_CHARS
+  const shown = cut ? `${points.slice(0, MAX_RESUME_BASH_COMMAND_CHARS).join('')} ... [cut at ${MAX_RESUME_BASH_COMMAND_CHARS} characters]` : oneLine
+  return /^[0-9a-f]{8,64}$/i.test(id) ? `- ${shown} (recall: token-goat bash-output ${id})` : `- ${shown}`
+}
+
 /** Row suffix for a file the latest compaction summary did not mention. */
 const DROPPED_MARK = ' (not in the compaction summary)'
 
@@ -163,7 +175,7 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
     if (Array.isArray(entry) && typeof entry[1] === 'string') {
       const bashEntry = getBashOutput(entry[1])
       // A multi-line command (heredoc, multi-line script) embeds literal newlines into bashEntry.command; pushed raw, each line becomes its own top-level markdown line with only the first prefixed `- `, breaking this list's structure for the model reading it. Collapse to one line, same defect class as mcp_compress.ts's cellText. displaySafeText replaces the old tab/newline squeeze rather than stacking with it: it already escapes C0 controls, and the two together would double-process the same bytes.
-      if (bashEntry !== null) bashRows.push(`- ${displaySafeText(bashEntry.command)}`)
+      if (bashEntry !== null) bashRows.push(bashRow(bashEntry.command, entry[1]))
     }
   }
   if (bashRows.length > 0) lines.push('## Recent bash commands', ...bashRows, '')

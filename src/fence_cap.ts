@@ -3,8 +3,9 @@ import { scanForInjectionPatterns, UNTRUSTED_FILE_TAG } from './injection_scan.j
 import { estimateTokens, trimToBudget } from './overflow_guard.js'
 import { GUARD_UNITS_PER_TOKEN, guardUnits } from './token_estimate.js'
 import { LargeInteger, parseJsonKeepingLargeIntegers } from './jsonc_text.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 import { redactOrWithhold, WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
+import { keyMarkerState, redactSecrets } from './secret_redact.js'
 import { fenceFileFieldIfMatched, fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
 
 /** {@link guardText}, then a fence under `tag` around what the cap kept, with the cap's marker below the closing tag. The cap keeps leading lines only, so fencing first lets it cut the closing tag off and leaves token-goat's marker inside the fence. */
@@ -57,6 +58,64 @@ export function redactReadLines(lines: readonly string[]): string[] {
   if (lines.some((line) => line.includes('\n'))) return lines.map(redactReadText)
   const redacted = redactReadText(lines.join('\n')).split('\n')
   return redacted.length === lines.length ? redacted : lines.map(redactReadText)
+}
+
+const DIFF_FILE_HEADER_RE = /^diff --git /
+const DIFF_HUNK_HEADER_RE = /^@@+ /
+
+/** A unified diff (or one hunk, or a hunk quoted under a comment) with the lines of each hunk redacted as a text of their own, so a private-key marker with its other half outside the hunk hides that hunk only and never a later one. File header and hunk header lines are redacted one line at a time and stay readable; every line break is kept. */
+export function redactDiffHunks(diff: string): string {
+  const lines = diff.split('\n')
+  const out: string[] = []
+  // The body lines of each hunk of the file section being read; a hunk is redacted with its siblings so a key spread over several hunks is hidden whole.
+  let section: Array<{ header: string; body: string[] }> = []
+  const flush = (): void => {
+    const redacted = redactCutPieces(section.map((h) => h.body.join('\n')))
+    section.forEach((h, i) => {
+      out.push(h.header)
+      if (h.body.length > 0) out.push(...(redacted[i] as string).split('\n'))
+    })
+    section = []
+  }
+  for (const line of lines) {
+    if (DIFF_FILE_HEADER_RE.test(line)) {
+      flush()
+      out.push(redactSecrets(line).text)
+    } else if (DIFF_HUNK_HEADER_RE.test(line)) {
+      section.push({ header: redactSecrets(line).text, body: [] })
+    } else if (section.length > 0) {
+      section[section.length - 1]!.body.push(line)
+    } else {
+      out.push(redactSecrets(line).text)
+    }
+  }
+  flush()
+  return out.join('\n')
+}
+
+const KEY_BLOCK_PLACEHOLDER = '[REDACTED:private_key_block]'
+
+/** The pieces of one text that a reader prints apart (the hunks of one file, the pages of one pdf), each redacted as a text of its own, so a lone marker hides its own piece only. A piece that leaves a key open with a later piece holding the matching end also hides every piece between them, which hold key body and no marker. */
+export function redactCutPieces(pieces: readonly string[]): string[] {
+  const states = pieces.map(keyMarkerState)
+  const hidden = new Set<number>()
+  for (let i = 0; i < pieces.length; i++) {
+    if (!states[i]!.opens) continue
+    let j = i + 1
+    while (j < pieces.length && !states[j]!.closes && !states[j]!.opens) j++
+    if (j < pieces.length && states[j]!.closes) for (let k = i + 1; k < j; k++) hidden.add(k)
+  }
+  return pieces.map((piece, i) => (hidden.has(i) ? piece.split('\n').map((l) => (l === '' ? l : KEY_BLOCK_PLACEHOLDER)).join('\n') : redactReadText(piece)))
+}
+
+/** Hunks of one file, each starting at its `@@` line: header lines one at a time, bodies as the pieces of one text. */
+export function redactHunkSet(hunks: readonly string[]): string[] {
+  const split = hunks.map((h) => {
+    const lines = h.split('\n')
+    return { head: redactSecrets(lines[0] ?? '').text, body: lines.slice(1).join('\n'), hasBody: lines.length > 1 }
+  })
+  const bodies = redactCutPieces(split.map((h) => h.body))
+  return split.map((h, i) => (h.hasBody ? `${h.head}\n${bodies[i]}` : h.head))
 }
 
 /** The keys of a `--json` payload whose array of strings is consecutive lines of one file, so a block spanning several elements has to be redacted across them rather than one element at a time. */
@@ -143,22 +202,29 @@ export function guardAndFenceFileText(text: string, command: string): string {
 }
 
 /** The text a `--json` listing prints, with its `key` list held to the cap by dropping trailing whole items, so it stays valid JSON. `render` is the caller's own serializer (fence, escape, indent), and the cap is measured on what it returns, so the printed text is what is held to the budget, not an estimate of it; a cut result carries `truncated` and `totalCount`, and an uncut one is rendered unchanged. */
-export function capListField<K extends string, T extends Record<K, unknown[]>>(obj: T, key: K, render: (o: T & { truncated?: true; totalCount?: number }) => string): string {
-  const full = render(obj)
+export function capListField<K extends string, T extends Record<K, unknown[]>>(obj: T, key: K, render: (o: T & { truncated?: true; totalCount?: number }, field: (text: string) => string) => string): string {
   const cfg = loadConfig()
-  if (!cfg.overflow_guard.enabled) return full
+  if (!cfg.overflow_guard.enabled) return render(obj, fenceFileFieldIfMatched)
   const budget = cfg.overflow_guard.max_tokens * GUARD_UNITS_PER_TOKEN
   const items = obj[key]
-  if (guardUnits(full) <= budget || items.length <= 1) return full
-  const cut = (kept: number): string => render({ ...obj, [key]: items.slice(0, kept), truncated: true, totalCount: items.length })
+  // Every render that only sizes a candidate scans without booking the injection_detected stat; the one returned is rendered again with the booking field, so a flagged name counts once.
+  if (guardUnits(render(obj, measureFileField)) <= budget || items.length <= 1) return render(obj, fenceFileFieldIfMatched)
+  const cut = (kept: number, field: (text: string) => string): string => render({ ...obj, [key]: items.slice(0, kept), truncated: true, totalCount: items.length }, field)
   let lo = 1
   let hi = items.length - 1
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1
-    if (guardUnits(cut(mid)) <= budget) lo = mid
+    if (guardUnits(cut(mid, measureFileField)) <= budget) lo = mid
     else hi = mid - 1
   }
-  return cut(lo)
+  return cut(lo, fenceFileFieldIfMatched)
+}
+
+/** {@link fenceFileFieldIfMatched} without the `injection_detected` stat, for sizing a candidate output that is not the one printed. */
+function measureFileField(text: string): string {
+  const redacted = redactOrWithhold(text, false, true)
+  const fenced = fenceWithMatches(redacted, scanUnrecorded(redacted), UNTRUSTED_FILE_TAG)
+  return fenced === redacted ? displaySafeText(redacted) : fenced
 }
 
 /** `result` with each cell hidden by the column it sits under, so a plain value in a `password` column is hidden as the key-anchored patterns hide it for json-query; the header and the counts are unchanged. */

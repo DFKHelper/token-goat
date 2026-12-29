@@ -127,8 +127,10 @@ function isKimiTokenGoatCommand(command: unknown): boolean {
   return typeof command === 'string' && KIMI_MARKER_PATTERN.test(command)
 }
 
-const AGENTS_BEGIN = '<!-- token-goat-kimi-begin -->'
-const AGENTS_END = '<!-- token-goat-kimi-end -->'
+export const KIMI_GUIDANCE_BEGIN = '<!-- token-goat-kimi-begin -->'
+export const KIMI_GUIDANCE_END = '<!-- token-goat-kimi-end -->'
+const AGENTS_BEGIN = KIMI_GUIDANCE_BEGIN
+const AGENTS_END = KIMI_GUIDANCE_END
 
 /** Routing-guidance block, adapted for Kimi Code's own tool names (see `docs/en/reference/tools.md` in MoonshotAI/kimi-code). */
 function buildKimiAgentsBlock(): string {

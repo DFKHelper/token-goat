@@ -16,6 +16,7 @@ import { listingAnchorStatus } from './note_anchor.js'
 import { findProject, getDisplayRoot, type Project } from './project.js'
 import { anchorLabel, clearScope, detailsLabel, loadScopeEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, notesScopeFor, oneLineNoteValue, setEntry, unsetScopeEntry, type NoteDetailsInput, type NoteEntry, type NotesScope } from './project_memory.js'
 import { getSessionFiles } from './session.js'
+import { resolveSavedSession } from './compact.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { decodeSource } from './encoding.js'
 import { foldPath, requirePositiveStrictInt } from './util.js'
@@ -725,19 +726,28 @@ interface RecentEntry {
 export function cmdRecent(nStr: string | undefined, opts: { json?: boolean }): void {
   // A limit of 0 would slice the sorted entries list down to zero and print "No files read in this session yet." -- an absolute claim about the session's contents -- even when files were genuinely read. Reject it with the same positive-number wording as a negative value, matching runFind's own --limit validation (read_commands.ts) and graph_commands.ts's --top validation for the same failure mode.
   const n = nStr !== undefined ? requirePositiveStrictInt('recent: limit', nStr) : 20
-  const sessionFiles = getSessionFiles()
-
-  const entries: RecentEntry[] = [...sessionFiles.values()]
+  // A command-line process holds nothing in memory, so it reads the saved session; a hook-process caller with files in memory keeps using them.
+  const inMemory = [...getSessionFiles().values()]
+  const saved = inMemory.length > 0 ? null : resolveSavedSession(process.env['CLAUDE_CODE_SESSION_ID'])
+  const scope = saved === null ? (inMemory.length > 0 ? 'current-session' : 'none') : saved.scope
+  const entries: RecentEntry[] = (saved === null ? inMemory : saved.files)
     .map((e) => ({ path: e.path, readCount: e.readCount, lastReadAt: e.lastReadAt, wasEdited: e.wasEdited }))
     .sort((a, b) => b.lastReadAt - a.lastReadAt)
     .slice(0, n)
 
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ entries, scope: 'current-session' }) + '\n')
+    process.stdout.write(displaySafeJson({ entries, scope }) + '\n')
     return
   }
 
-  process.stdout.write('# Recent files (current session only — use `token-goat hot` for cross-session)\n')
+  if (scope === 'none') {
+    process.stdout.write('# Recent files\nNo saved session found, so no read files can be listed.\n')
+    return
+  }
+  const header = scope === 'most-recent-session'
+    ? '# Recent files (most recent session, not necessarily the current one — use `token-goat hot` for cross-session)\n'
+    : '# Recent files (current session only — use `token-goat hot` for cross-session)\n'
+  process.stdout.write(header)
   if (entries.length === 0) {
     process.stdout.write('No files read in this session yet.\n')
     return

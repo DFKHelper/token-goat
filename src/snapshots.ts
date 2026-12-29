@@ -6,7 +6,7 @@ import * as path from 'node:path'
 import { fingerprintContent } from './fingerprint.js'
 import { decodeSource, ensureDirSync, foldPath, normalizePath, atomicWriteBytes } from './util.js'
 import { sanitizeId, tokenGoatHome } from './disk_cache.js'
-import { hasPreciseSecret } from './secret_redact.js'
+import { redactSecrets } from './secret_redact.js'
 
 export const MAX_SNAPSHOTS_PER_SESSION = 150
 export const MAX_SNAPSHOT_BYTES = 256 * 1024
@@ -141,8 +141,9 @@ export function store(
     return null
   }
 
-  // Checked on the whole content, before truncation, so a secret past the cut is still seen. A clean snapshot this file replaces is dropped too, or a later diff would print the secret.
-  if (hasPreciseSecret(decodeSource(content))) {
+  // Checked on the whole content, before truncation, so a secret past the cut is still seen; any text redactSecrets would change is refused, a named password with its value included. A clean snapshot this file replaces is dropped too, or a later diff would print the secret.
+  const decoded = decodeSource(content)
+  if (redactSecrets(decoded).text !== decoded) {
     discardSnapshot(sessionId, filePath)
     return null
   }

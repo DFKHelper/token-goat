@@ -136,7 +136,7 @@ describe('install --vscode and chat.useClaudeHooks', () => {
     expect(settingValue(settings)).toBe('false')
   })
 
-  it('keeps it off through the user-to-project migration and restores it when the project install is uninstalled', async () => {
+  it('turns it back on when the user-to-project migration removes the user-scope hooks, and says so', async () => {
     installHooks('user')
     const settings = writeSettings(SETTING_ON)
     await runCli(['install', '--vscode', '--user'])
@@ -144,11 +144,33 @@ describe('install --vscode and chat.useClaudeHooks', () => {
 
     const migrate = await runCli(['install', '--vscode'])
     expect(migrate.code).toBe(0)
-    expect(settingValue(settings)).toBe('false')
-
-    const uninstall = await runCli(['uninstall', '--vscode'])
-    expect(uninstall.code).toBe(0)
     expect(settingValue(settings)).toBe('true')
+    expect(migrate.output).toContain('Turned chat.useClaudeHooks back on')
+    expect(fs.readFileSync(settings, 'utf8')).toContain('// my own setting')
+  })
+
+  it('leaves a value the user changed after token-goat turned it off when the migration runs', async () => {
+    installHooks('user')
+    const settings = writeSettings(SETTING_ON)
+    await runCli(['install', '--vscode', '--user'])
+    // HAND-DERIVED: the user removed the key by hand before moving to project scope.
+    fs.writeFileSync(settings, '{\n  "editor.fontSize": 14\n}\n', 'utf8')
+    const migrate = await runCli(['install', '--vscode'])
+    expect(migrate.code).toBe(0)
+    expect(migrate.output).not.toContain('Turned chat.useClaudeHooks back on')
+    expect(settingValue(settings)).toBe('absent')
+  })
+
+  it('keeps the setting off when the project install fails, so the user-scope install stays as it was', async () => {
+    installHooks('user')
+    const settings = writeSettings(SETTING_ON)
+    await runCli(['install', '--vscode', '--user'])
+    // HAND-DERIVED: a malformed project mcp.json fails the project install before anything is migrated.
+    fs.mkdirSync(path.join(project, '.vscode'), { recursive: true })
+    fs.writeFileSync(path.join(project, '.vscode', 'mcp.json'), '{"servers": 3}', 'utf8')
+    const migrate = await runCli(['install', '--vscode'])
+    expect(migrate.code).not.toBe(0)
+    expect(settingValue(settings)).toBe('false')
   })
 
   it('keeps it off while user-scope VS Code hooks are still installed after a project-scope uninstall', async () => {

@@ -158,6 +158,20 @@ describe('diagnoseEditFailure on a near miss', () => {
     expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE')
   })
 
+  it('a masked credential line is not offered for copying, on the Claude Code and the Copilot CLI payload shape', () => {
+    // HAND-DERIVED: AWS's documented example access key id. The Copilot CLI keys (path, old_str) are the ones src/hook_adapters.ts documents diagnoseEditFailure reading on post_tool_use_failure.
+    const path = fileWith('KEY = "AKIAIOSFODNN7EXAMPLE"  \nnext\n')
+    const old = 'KEY = "AKIAIOSFODNN7EXAMPLE"\nnext'
+    const claude = diagnoseEditFailure(editEvent('Edit', { file_path: path, old_string: old }), 'String to replace not found in file.')
+    const copilot = diagnoseEditFailure(editEvent('edit', { path, old_str: old, new_str: 'x' }), 'No match found')
+    for (const out of [claude, copilot]) {
+      expect(out).not.toBeNull()
+      expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE')
+      expect(out).not.toContain('exactly')
+      expect(out).toMatch(/lines 1-2[^\n]*cannot be copied/)
+    }
+  })
+
   it('measures the byte cap on the redacted span, so a long key block collapses under it', () => {
     // HAND-DERIVED: a PEM private key block, the shape src/secret_redact.ts replaces whole; its 12 body lines make the raw span 1.6 KB, over MAX_SPAN_BYTES, while the redacted span is a few bytes.
     const body = Array.from({ length: 12 }, () => 'A'.repeat(130)).join('\n')
@@ -165,7 +179,9 @@ describe('diagnoseEditFailure on a near miss', () => {
     expect(block.length).toBeGreaterThan(MAX_SPAN_BYTES)
     const path = fileWith(`${block}  \nnext\n`)
     const out = diagnoseEditFailure(editEvent('Edit', { file_path: path, old_string: `${block}\nnext` }), 'String to replace not found in file.')
-    expect(out).toContain('Copy the on-disk text below')
+    // The masked span is still printed under the cap; since masking changed it, the advice no longer says to copy it.
+    expect(out).toContain('In the text below')
+    expect(out).toContain('cannot be copied')
     expect(out).not.toContain('AAAAAAAAAA')
   })
 
@@ -177,7 +193,8 @@ describe('diagnoseEditFailure on a near miss', () => {
     const path = fileWith(`${lines.map((line) => `${line}  `).join('\n')}\nnext\n`)
     const failed = editEvent('Edit', { file_path: path, old_string: `${lines.join('\n')}\nnext` })
     const out = diagnoseEditFailure(failed, 'String to replace not found in file.')
-    expect(out).toContain('Copy the on-disk text below')
+    expect(out).toContain('In the text below')
+    expect(out).toContain('cannot be copied')
     for (const line of lines) expect(out).not.toContain(line.slice(0, 24))
   })
 

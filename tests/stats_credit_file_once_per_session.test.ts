@@ -88,6 +88,27 @@ describe('a file is credited once per session', () => {
     expect(rows[1]).toBeGreaterThan(0)
   })
 
+  it('shares the credit between two spellings of one file, one through a linked folder', () => {
+    newSession()
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-credit-link-'))
+    const real = path.join(dir, 'real')
+    const link = path.join(dir, 'link')
+    try {
+      fs.mkdirSync(real)
+      fs.symlinkSync(real, link, 'junction')
+      fs.renameSync(writeDoc(), path.join(real, 'doc.md'))
+      runSection({ spec: `${path.join(link, 'doc.md')}::Alpha` })
+      runSection({ spec: `${path.join(real, 'doc.md')}::Beta` })
+      const rows = booked('section_read')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]).toBeGreaterThan(0)
+      expect(rows[1]).toBe(0)
+    } finally {
+      fs.rmSync(link, { force: true, recursive: false })
+      fs.rmSync(dir, { force: true, recursive: true })
+    }
+  })
+
   it('shares the credit between section and outline of one file', () => {
     newSession()
     const file = writeDoc()

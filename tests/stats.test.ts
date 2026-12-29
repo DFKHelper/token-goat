@@ -623,6 +623,10 @@ describe('stats', () => {
         'INSERT INTO stats (ts, kind, tokens_saved, bytes_saved) VALUES (?, ?, ?, ?)',
       ).run(now, 'session_hint', 100, 500)
       db.close()
+      // HAND-DERIVED: one hint shown, observable, resolved and not followed is the only row `stats` may call ignored (columns per src/db.ts hint_emissions).
+      const ledger = getDb(dbPath, { create: true })
+      ledger.prepare("INSERT INTO hint_emissions (category, session_id, harness, emitted_at, resolved, acted_on, observable, displayed) VALUES ('read_dedup', 's1', 'claudecode', ?, 1, 0, 1, 1)").run(Date.now())
+      closeAllDbs()
 
       let output = ''
       const originalLog = console.log
@@ -642,7 +646,7 @@ describe('stats', () => {
       }
 
       expect(output).toContain('0 direct command')
-      expect(output).toContain('1 hint fired but not acted on')
+      expect(output).toContain('1 hint ignored')
     })
   })
 
@@ -676,6 +680,31 @@ describe('stats', () => {
       expect(output).toContain('Bytes saved:')
       expect(output).toContain('Tokens saved:   1000')
       expect(output).toContain('Window:         30 days')
+    })
+
+    // HAND-DERIVED: windowDays 0 means all time (hookCallsDaysCounted in src/stats.ts documents it); the expected line is the owner's wording.
+    it('says all time, never 0 days, when no window was asked for', () => {
+      const { customHome, dbPath } = makeStatsHome('tg-home-short-all-')
+      const db = openStatsDb(dbPath)
+      db.prepare('INSERT INTO stats (ts, kind, tokens_saved, bytes_saved) VALUES (?, ?, ?, ?)').run(Math.floor(Date.now() / 1000), 'image_shrink', 1000, 5000)
+      db.close()
+      const origIsTty = process.stdout.isTTY
+      Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true })
+      let output = ''
+      const originalLog = console.log
+      console.log = (msg: string) => {
+        output += msg + '\n'
+      }
+      try {
+        _renderShortStats({ windowDays: 0, homeDir: customHome })
+      } finally {
+        console.log = originalLog
+        Object.defineProperty(process.stdout, 'isTTY', { value: origIsTty, configurable: true })
+        closeAllDbs()
+        fs.rmSync(customHome, { recursive: true, force: true })
+      }
+      expect(output).toContain('Window:         all time')
+      expect(output).not.toContain('0 days')
       expect(output).toContain('--full')
       expect(output).not.toContain('## By Source')
       expect(output).not.toContain('## By Command')

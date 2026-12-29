@@ -7,7 +7,8 @@ import { parse } from 'smol-toml'
 import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
 import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
-import { displaySafeText } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
+import { claudeConfigDir } from './claude_config_dir.js'
 import { availableDiskBytes } from './index_reclaim.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
@@ -18,19 +19,19 @@ import { dataDirWriteRefusal, workerErrorLogPath } from './worker_lifecycle.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath, runningPackageRoot } from './constants.js'
 import { findPackageLeftovers, partialLeftoverLine, removePackageLeftovers, runningPackageParent, stuckLeftoverLine } from './package_leftovers.js'
-import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
+import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo, nonAbsoluteFolderEntries } from './config.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 import type { Config } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
 import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
 import { lastDownloadFailure, RUNTIME_DOWNLOAD_HOST } from './model_download_gate.js'
 import { runContextStats } from './cli_context_stats.js'
-import { skillOutputsDir } from './skill_cache.js'
+import { extractCompactFromMarker, safeSkillName, skillOutputsDir } from './skill_cache.js'
 import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
 import { GUARD_VERSION } from './hook_guard.js'
-import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, wiredClaudeHookWords } from './install.js'
+import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, settingsPath, wiredClaudeHookWords } from './install.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { resolvePowerShell } from './shell.js'
 import { powerShellTextQueryArgs } from './windows_powershell.js'
@@ -279,7 +280,11 @@ export function checkConfigValid(configPath: string): DoctorResult {
   try {
     // Same decoder the loader uses, so doctor agrees with it about a BOM'd file.
     const content = readConfigSource(configPath)
-    parse(content)
+    const bad = nonAbsoluteFolderEntries(parse(content) as Record<string, unknown>)
+    if (bad.length > 0) {
+      const named = bad.map((b) => `${b.key} ${displaySafeJson(b.entries, 0)}`).join('; ')
+      return { name: 'Config', status: 'warn', message: `config file parses, but ${named} ${bad.length === 1 && bad[0]?.entries.length === 1 ? 'is' : 'are'} neither an absolute path nor a ~ path; write the full path` }
+    }
     return {
       name: 'Config',
       status: 'ok',
@@ -837,7 +842,7 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     }
     const nowTs = Math.floor(Date.now() / 1000)
     const budgetMs = loadConfig().hooks.latency_budget_ms
-    const label = (r: HookLatencyRow): string => `${r.event} (${r.harness || 'unrecorded harness'})`
+    const label = (r: HookLatencyRow): string => `${r.event} (${r.harness || 'unrecorded harness'}${r.tool === '' ? '' : `, ${displaySafeText(r.tool)}`})`
     // Only a pair with enough samples seen recently can fail the check: a p95 over a handful of calls is one outlier, and a pair last seen days ago describes a build that may no longer be running.
     const judged = rows.filter((r) => r.count >= MIN_LATENCY_SAMPLES && nowTs - r.newest_ts <= LATENCY_RECENT_WINDOW_SECONDS)
     const worst = judged[0] // hookLatencyBreakdown sorts worst p95 first.
@@ -861,6 +866,17 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     return { name, status: 'ok', message: `worst p95 ${shown.p95_ms}ms (${label(shown)}) across ${countNoun(shown.count, 'call')}` }
   } catch (e) {
     return { name, status: 'warn', message: `could not read hook latency stats: ${extractErrorMessage(e)}` }
+  }
+}
+
+/** True when an installed Claude skill's SKILL.md exists and carries no compact marker, so `token-goat install` (pregenerateSkillCompacts in cli_install.ts) skips it and can never add it to `pregen.json`. A skill not found under the Claude config folder is not judged: false. The text is only tested for the marker, never shown. */
+function installedSkillHasNoCompactMarker(skillName: string): boolean {
+  // The name comes from a stored .meta file: a name with a path separator or dots must never steer the read outside the skills folder.
+  if (safeSkillName(skillName) !== skillName) return false
+  try {
+    return extractCompactFromMarker(fs.readFileSync(path.join(claudeConfigDir(), 'skills', skillName, 'SKILL.md'), 'utf-8')) === null
+  } catch {
+    return false
   }
 }
 
@@ -1094,7 +1110,7 @@ function collectDoctorRows(
   const claudeProjectOnly = hookEventGaps('user') === null && hookEventGaps('project') !== null
   const claudeShimResult = checkHookShim('Claude Code', claudeHookScriptPath(), CLAUDECODE_HOOK_SCRIPT, claudeProjectOnly || (!isInstalled('user') && isInstalled('project')) ? 'token-goat install --project' : 'token-goat install', [...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')].flat())
   if (claudeShimResult) results.push(claudeShimResult)
-  const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')])
+  const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')], undefined, [...wiredClaudeHookWords('user').map(() => settingsPath('user')), ...wiredClaudeHookWords('project').map(() => settingsPath('project'))])
   if (hookEntryBuildResult) results.push(hookEntryBuildResult)
   const claudeGaps = { user: hookEventGaps('user'), project: hookEventGaps('project') }
   const claudeEventsResult = checkClaudeHookEvents(claudeGaps)
@@ -1350,7 +1366,8 @@ export async function runDoctorAndExit(opts?: string | {
             if (!entry.isFile() || !entry.name.endsWith('.meta')) continue
             try {
               const meta = JSON.parse(fs.readFileSync(path.join(dir, entry.name), 'utf-8')) as { skillName: string }
-              if (meta.skillName && !pregenNames.has(meta.skillName)) {
+              // A skill with no compact marker is skipped by `token-goat install`, so counting it would keep this notice alive after the advice is followed.
+              if (meta.skillName && !pregenNames.has(meta.skillName) && !installedSkillHasNoCompactMarker(meta.skillName)) {
                 skillsSeen.add(meta.skillName)
               }
             } catch {
@@ -1363,7 +1380,7 @@ export async function runDoctorAndExit(opts?: string | {
         const skills = [...skillsSeen]
         if (skills.length > 0) {
           console.log(`Missing from pregen.json: ${displaySafeText(skills.join(', '))}`)
-          console.log(`Remediation: token-goat skill-compact --all\n`)
+          console.log(`Remediation: token-goat install (it writes pregen.json from the skills that carry a compact marker)\n`)
         }
       }
     } catch {

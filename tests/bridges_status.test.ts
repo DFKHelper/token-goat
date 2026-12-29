@@ -166,7 +166,7 @@ describe('formatBridgesStatus', () => {
     expect(text).toMatch(/opencode:.*tool\.execute\.before/)
   })
 
-  it('shows a 9/11 score for claudecode, 8/11 for copilot_cli, 6/11 for kimi, vscode and codex, 5/11 for grok/qwen, 3/11 for opencode/gemini/openclaw/pi, 2/11 for antigravity', () => {
+  it('shows a 9/11 score for claudecode, 8/11 for copilot_cli, 6/11 for kimi, vscode and codex, 6/11 for qwen, 5/11 for grok, 4/11 for gemini, 3/11 for opencode/openclaw/pi, 2/11 for antigravity', () => {
     const text = formatBridgesStatus(BRIDGE_CAPABILITY_MATRIX)
     // copilot_cli and claudecode both wire post_tool_use_failure, their own event on both harnesses. claudecode reaches the stop handler through its settings.json Stop entry, while copilot_cli drops the advisory (STOP_CONTEXT_DROPPED) and lists stop as unsupported; claudecode's edge is post_compact, which no other harness has a confirmed equivalent event for. subagent_start is wired only on copilot_cli and vscode, the two harnesses whose subagent-start hook was shown to deliver the briefing into the subagent.
     expect(text).toMatch(/copilot_cli\s+.*\s8\/11/)
@@ -174,10 +174,11 @@ describe('formatBridgesStatus', () => {
     expect(text).toMatch(/kimi\s+.*\s6\/11/)
     expect(text).toMatch(/vscode\s+.*\s6\/11/)
     expect(text).toMatch(/codex\s+.*\s6\/11/)
-    for (const harness of ['grok', 'qwen']) {
-      expect(text).toMatch(new RegExp(`${harness}\\s+.*\\s5\\/11`))
-    }
-    for (const harness of ['opencode', 'gemini', 'openclaw', 'pi']) {
+    // gemini and qwen each gained session_start, which is why qwen reads 6 and gemini 4.
+    expect(text).toMatch(/grok\s+.*\s5\/11/)
+    expect(text).toMatch(/qwen\s+.*\s6\/11/)
+    expect(text).toMatch(/gemini\s+.*\s4\/11/)
+    for (const harness of ['opencode', 'openclaw', 'pi']) {
       expect(text).toMatch(new RegExp(`${harness}\\s+.*\\s3\\/11`))
     }
     // antigravity wires only PreToolUse and PostToolUse: agy documents no session-start, compact or subagent event to map the rest onto.
@@ -198,7 +199,7 @@ describe('drift guard: matrix reasons stay grounded in the real bridge source', 
 
   it("gemini's documented gap phrase still appears in gemini_install.ts", () => {
     const text = codeOnly('gemini_install.ts')
-    expect(text).toContain('["BeforeTool", "AfterTool", "PreCompress"]')
+    expect(text).toContain('["BeforeTool", "AfterTool", "PreCompress", "SessionStart"]')
   })
 
   it("opencode's documented gap phrase still appears in opencode.ts", () => {

@@ -28,7 +28,15 @@ const TIE_ORDER =
 interface ExactNameTerms {
   readonly whole: string[]
   readonly tokens: string[]
+  /** Whether the query is one word, the only query whose exact-name rows are listed ahead of the bm25 order. */
+  readonly single: boolean
 }
+
+// A path that isTestFile (util.ts) accepts, as a LIKE pattern list for the stored forward-slash path; `!` escapes the underscore wildcard.
+export const TEST_PATH_SQL = "(s.file_path LIKE '%/test/%' OR s.file_path LIKE '%/tests/%' OR s.file_path LIKE 'test/%' OR s.file_path LIKE 'tests/%' OR s.file_path LIKE 'test!_%' ESCAPE '!' OR s.file_path LIKE '%.test.%' OR s.file_path LIKE '%.spec.%' OR s.file_path LIKE '%!_test.%' ESCAPE '!' OR s.file_path LIKE '%/test!_%' ESCAPE '!')"
+
+// For a one-word query a symbol spelled that word comes first, one outside a test file before one inside; every other row keeps the order of TIE_ORDER.
+const EXACT_FIRST = `CASE WHEN TG_LOWER(s.name) IN (SELECT value FROM json_each(?)) THEN (CASE WHEN ${TEST_PATH_SQL} THEN 1 ELSE 0 END) ELSE 2 END, `
 
 function runKindFtsQuery(dbPath: string, match: string, queryTerms: ExactNameTerms, limit: number, rootDir: string | undefined, kind: SymbolKindFilter): SymbolEntry[] {
   const scope = rootDir !== undefined ? ownProjectScope('s.file_path', rootDir) : undefined
@@ -37,10 +45,12 @@ function runKindFtsQuery(dbPath: string, match: string, queryTerms: ExactNameTer
   const sql =
     `SELECT s.file_path, s.name, s.kind, s.line_start, s.line_end, s.body, s.docstring, s.parent ` +
     `FROM symbols_fts JOIN symbols s ON s.id = symbols_fts.rowid ` +
-    `WHERE symbols_fts MATCH ?${scope !== undefined ? ` AND ${scope.clause}` : ''} AND ${kindClause} ORDER BY ${TIE_ORDER} LIMIT ?`
+    `WHERE symbols_fts MATCH ?${scope !== undefined ? ` AND ${scope.clause}` : ''} AND ${kindClause} ORDER BY ${queryTerms.single ? EXACT_FIRST : ''}${TIE_ORDER} LIMIT ?`
   const params: (string | number)[] = [match]
   if (scope !== undefined) params.push(...scope.params)
-  params.push('equals' in kind ? kind.equals : kind.notEquals, JSON.stringify(queryTerms.whole), JSON.stringify(queryTerms.tokens), limit)
+  params.push('equals' in kind ? kind.equals : kind.notEquals)
+  if (queryTerms.single) params.push(JSON.stringify(queryTerms.whole))
+  params.push(JSON.stringify(queryTerms.whole), JSON.stringify(queryTerms.tokens), limit)
   const rows = getReadDb(dbPath).prepare(sql).all(...params) as SymbolRow[]
   return rows.map((row) => ({
     filePath: row.file_path,
@@ -60,7 +70,7 @@ function exactNameTerms(query: string): ExactNameTerms {
   // The whole word (and the word without wrapping punctuation) stays a term beside its tokens, so `foo_bar` and `$el` still equal a name spelled that way.
   const trimmed = (w: string): string => w.replace(/^[^\p{L}\p{N}_$]+|[^\p{L}\p{N}_$]+$/gu, '')
   const keep = (terms: string[]): string[] => terms.filter((t) => t !== '').map(foldCase)
-  return { whole: keep(words.flatMap((w) => [w, trimmed(w)])), tokens: keep(words.flatMap((w) => w.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [])) }
+  return { whole: keep(words.flatMap((w) => [w, trimmed(w)])), tokens: keep(words.flatMap((w) => w.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [])), single: words.length === 1 }
 }
 
 /** Same matching as index_reader.ts::searchSymbolsFts (every term first, any term when that finds nothing), restricted to one side of `kind`, but not the same ordering: this adds a tiebreak for equal bm25 scores (see TIE_ORDER), while index_reader.ts keeps `ORDER BY bm25` alone because editing it moves EMBED_FINGERPRINT and would make every user re-embed their index. Degrades to empty when FTS5 is missing or the MATCH expression is invalid; any other database error is thrown. */

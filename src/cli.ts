@@ -32,8 +32,7 @@ import { fingerprintFile } from './fingerprint.js'
 import { readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
 import { getFileEntry } from './index_reader.js'
 import { claimAuthorityForIndex, parserStampCurrent } from './stamp_authority.js'
-import { detectLanguageOfFile } from './parser_types.js'
-import { isEmbeddableDocument } from './doc_embed_extract.js'
+import { indexSkipsFile } from './index_eligibility.js'
 import { displaySafeText, hostPathOfTypedPath, resolveIndexPath, displaySafeJson } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -50,6 +49,7 @@ import { runSemantic, runSemanticMulti } from './read_semantic.js'
 import { runSemanticDistances } from './semantic_distances.js'
 import {
   runExitText,
+  warnConfigFaultOnce,
   requireInt,
   requireNonNegativeInt,
   requirePositiveInt,
@@ -77,7 +77,7 @@ import { buildCommandManifest, filterCommandManifest, formatCommandManifest } fr
 import { ensureNewline, extractErrorMessage, cappedSourceBytesSaved, isUnderBlockedRoot, countNoun } from './util.js'
 import { findProject } from './project.js'
 import { colorStdout, stripAnsiEscapes } from './render/ansi.js'
-import { loadConfig, getLastConfigParseError, getLastProjectConfigParseError, lastProjectConfigLockedKeys, withConfigProjectRoot } from './config.js'
+import { loadConfig, getLastProjectConfigParseError, lastProjectConfigLockedKeys, withConfigProjectRoot } from './config.js'
 import { COMPRESSION_PROFILES, parseCompressionProfile } from './config_types.js'
 import { applyIndexingPriority } from './process_priority.js'
 import { runStats } from './cli_stats.js'
@@ -335,7 +335,7 @@ export async function cmdIndex(
   // An explicit index takes the stamp authority (a version tie included; --force from any build) before any row is read, so this run reparses foreign stamps. See stamp_authority.ts.
   claimAuthorityForIndex(getDb(dbPath), force)
   const useWalk = opts.walk === true || opts.forceWalk === true
-  let files = requireTrackedFiles(root, { includeUntracked: true })
+  let files = requireTrackedFiles(root, { includeUntracked: true, walk: useWalk })
   if (files.length === 0) {
     if (!useWalk) {
       throw new CliError(
@@ -411,7 +411,7 @@ export async function cmdIndex(
       continue
     }
     // PDF/DOCX/PPTX/XLSX have no Language entry (no code symbols) so they report 'unknown', but they must still reach indexFileEmbeddings below for extracted-text embedding. The language is read from the file's head, as the walk that listed it did: a path-only check skipped every `.p`, `.w`, `.m` and `.t` a content sniff admits, so it was never indexed or counted.
-    if (detectLanguageOfFile(key) === 'unknown' && !isEmbeddableDocument(key)) continue
+    if (indexSkipsFile(key)) continue
     // indexing.skip_dirs / large_file_skip_kb: filter here, before the sha/entry work below. Without this pre-filter, indexFileSync's internal purge would run and then the unconditional indexFileEmbeddings call below would immediately re-embed a file meant to be fully excluded (origin's indexFileEmbeddings has no skip_dirs/size-cap branch).
     if (isParseSkipEligible(key, ixCfg, walkRootKey)) {
       removeFileFromIndex(getDb(dbPath), key)
@@ -1096,12 +1096,7 @@ export function buildProgram(): Command {
     async (...args: unknown[]): Promise<void> => {
       process.exitCode = undefined
       // loadConfig() silently falls back to defaults on a config.toml parse failure, same as when the file is simply missing -- surface the distinction here, once per invocation, so a corrupt config doesn't look identical to "no config yet" for every command.
-      loadConfig()
-      const parseErr = getLastConfigParseError()
-      if (parseErr !== null) {
-        // The parser quotes the offending line of the file back, so this banner carries file bytes in a line prefixed with token-goat's own name.
-        err(`token-goat: config.toml failed to parse (${displaySafeText(parseErr)}); using defaults — run \`token-goat config validate\` for details`)
-      }
+      warnConfigFaultOnce()
       // Same distinction as above, for the optional per-project .token-goat.toml override -- it fails open (global-only config still loads), but a corrupt project file should not look identical to "no project override" for every command.
       const projectParseErr = getLastProjectConfigParseError()
       if (projectParseErr !== null) {

@@ -26,18 +26,18 @@ function trackBigFile(dir: string, name: string): void {
 describe('reconcile sweep applies the parse skip policy to unindexed files', () => {
   it('does not queue a tracked file over large_file_skip_kb as added on every sweep', () => {
     const dir = gitRepoWithCommit()
-    fs.writeFileSync(path.join(dir, 'big.bin.txt'), 'x'.repeat((LARGE_FILE_SKIP_KB + 1) * 1024))
-    fs.writeFileSync(path.join(dir, 'small.txt'), 'small\n')
+    fs.writeFileSync(path.join(dir, 'big.bin.ts'), 'x'.repeat((LARGE_FILE_SKIP_KB + 1) * 1024))
+    fs.writeFileSync(path.join(dir, 'small.ts'), 'export const small = 1\n')
 
     const dbPath = path.join(indexableDir(), 'global.db')
     const listing = {
-      files: [resolveIndexPath('big.bin.txt', dir), resolveIndexPath('small.txt', dir)],
+      files: [resolveIndexPath('big.bin.ts', dir), resolveIndexPath('small.ts', dir)],
       timedOut: false,
     }
     const result = reconcileProjectWith({ cwd: dir, dbPath, dryRun: true }, listing)
 
-    expect(result.added).toContain(resolveIndexPath('small.txt', dir))
-    expect(result.added).not.toContain(resolveIndexPath('big.bin.txt', dir))
+    expect(result.added).toContain(resolveIndexPath('small.ts', dir))
+    expect(result.added).not.toContain(resolveIndexPath('big.bin.ts', dir))
   })
 })
 
@@ -53,7 +53,7 @@ function sweepOutcome(dir: string): string | null {
 describe('worker idles out when a reconcile sweep finds only skip-eligible drift', () => {
   it('keeps the skip-eligible file out of the sweep queue and leaves by itself once the idle period passes', async () => {
     const dir = gitRepoWithCommit()
-    trackBigFile(dir, 'big.bin.txt')
+    trackBigFile(dir, 'big.bin.ts')
     recordIndexedRoot(dir, globalDbPath())
     appendReconcileRequest(dataDir(), dir)
 
@@ -64,7 +64,8 @@ describe('worker idles out when a reconcile sweep finds only skip-eligible drift
     expect(outcome, 'the daemon swept the requested project').not.toBeNull()
     const counts = /: (\d+) scanned, (\d+) queued/.exec(outcome ?? '')
     expect(counts, 'the outcome line carries the scanned and queued counts').not.toBeNull()
-    // HAND-DERIVED: every tracked file is unindexed here, so the sweep queues all of them but the one the skip policy keeps out of the index.
-    expect(Number(counts?.[2]), 'the sweep queued every scanned file except the skip-eligible one').toBe(Number(counts?.[1]) - 1)
+    // HAND-DERIVED: the repo's other tracked file is plain text, which `index` skips for want of a language, and the one source file is over large_file_skip_kb, so the sweep has nothing to queue.
+    expect(Number(counts?.[1]), 'the sweep scanned the tracked files').toBeGreaterThan(1)
+    expect(Number(counts?.[2]), 'the sweep queued nothing').toBe(0)
   })
 })

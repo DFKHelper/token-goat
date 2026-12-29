@@ -41,7 +41,9 @@ async function waitFor(label: string, timeoutMs: number, check: () => boolean): 
 
 const FAKE_NPM = [
   "const args = process.argv.slice(2)",
+  "require('node:fs').appendFileSync(process.env.FAKE_NPM_LOG, args.join(' ') + '\\n')",
   "if (args[0] === 'view') { process.stdout.write('99.0.0\\n'); process.exit(0) }",
+  "if (args[0] === 'root') { process.stdout.write(process.env.FAKE_NPM_ROOT + '\\n'); process.exit(0) }",
   'process.exit(1)',
   '',
 ].join('\n')
@@ -50,6 +52,8 @@ const FAKE_NPM = [
 const IDLE_SCRIPT = `${OWNER_TIED_DECOY_SOURCE}\n`
 
 let work: string
+let globalRoot: string
+let npmLog: string
 let launcher: string
 let launcher2: string
 let dataBase: string
@@ -82,9 +86,14 @@ beforeEach(async () => {
   for (const base of [dataBase, dataBaseB, dataBaseC]) fs.mkdirSync(path.join(base, 'AppData', 'Roaming'), { recursive: true })
   const npmCli = path.join(work, 'npm-cli.js')
   fs.writeFileSync(npmCli, FAKE_NPM)
+  // HAND-DERIVED: npm's global folder holds this running copy through a junction, the way a normal npm install does, so upgrade reaches its install step.
+  globalRoot = path.join(work, 'groot')
+  fs.mkdirSync(globalRoot, { recursive: true })
+  fs.symlinkSync(work, path.join(globalRoot, 'token-goat'), 'junction')
+  npmLog = path.join(work, 'npm-calls.log')
   const isolated = (base: string): NodeJS.ProcessEnv => {
     // upgrade asks the registry this file serves on loopback, so these children opt out of offline.
-    return strayWorkerEnv(base, { npm_execpath: npmCli, NPM_CONFIG_REGISTRY: registryUrl, TOKEN_GOAT_OFFLINE: '0' })
+    return strayWorkerEnv(base, { npm_execpath: npmCli, NPM_CONFIG_REGISTRY: registryUrl, TOKEN_GOAT_OFFLINE: '0', FAKE_NPM_LOG: npmLog, FAKE_NPM_ROOT: globalRoot })
   }
   env = isolated(dataBase)
   envB = isolated(dataBaseB)
@@ -203,6 +212,7 @@ describe('stray resident processes on the built bundle', () => {
 
       const upgrade = await runAsync(['upgrade'])
       expect(upgrade.stdout + upgrade.stderr, 'upgrade must reach the install step through the fake npm').toContain('npm install failed')
+      expect(fs.readFileSync(npmLog, 'utf8'), 'the fake npm must have been the one asked to install, never the real npm').toMatch(/^install -g token-goat@latest$/m)
       // "Ended N": the note for an unreadable process list also says "other token-goat background processes", and must not pass for a retirement.
       expect(upgrade.stdout, `upgrade output: ${upgrade.stdout}${upgrade.stderr}`).toMatch(/Ended [0-9]+ other token-goat background process/)
 
@@ -227,6 +237,7 @@ describe('stray resident processes on the built bundle', () => {
 
       const upgrade = await runAsync(['upgrade'])
       expect(upgrade.stdout + upgrade.stderr, 'upgrade must reach the install step through the fake npm').toContain('npm install failed')
+      expect(fs.readFileSync(npmLog, 'utf8'), 'the fake npm must have been the one asked to install, never the real npm').toMatch(/^install -g token-goat@latest$/m)
       await waitFor('the home A daemon to be gone', 30000, () => !alive(inA))
       // A worker under another data home carries another install id, so it is left running.
       expect(alive(inB), 'a worker under another data home must survive').toBe(true)

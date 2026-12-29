@@ -80,7 +80,7 @@ describe('installGemini', () => {
     expect(matchersFor(settings, 'BeforeTool').join('|')).not.toContain('NotebookEdit')
   })
 
-  it('writes settings.json with the token-goat hook entries under all four Gemini events on a fresh install', () => {
+  it('writes settings.json with the token-goat hook entries under every Gemini event on a fresh install', () => {
     const result = installGemini()
     expect(result.alreadyInstalled).toBe(false)
     expect(fs.existsSync(result.settingsPath)).toBe(true)
@@ -132,10 +132,31 @@ describe('installGemini', () => {
     expect(preCompressCommands[0]).toContain(quotedHookPath(process.argv[1]!))
     expect(preCompressCommands[0]?.includes('hook pre_compact')).toBe(true)
 
-    // session_start is retired (its handler was a permanent no-op) -- Gemini's SessionStart must not get an entry at all, not even a dead one.
-    expect(settings.hooks?.['SessionStart']).toBeUndefined()
+    // FORMAT-DERIVED: Gemini CLI's SessionStart is a lifecycle event whose hookSpecificOutput.additionalContext reaches the model (https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md, as cited in the 401-P57 report); the session_start handler is real now, so the event gets one no-matcher group like PreCompress.
+    const sessionStartGroups = settings.hooks?.['SessionStart']
+    expect(sessionStartGroups).toHaveLength(1)
+    expect(sessionStartGroups?.[0]?.matcher).toBeUndefined()
+    const sessionStartCommands = (sessionStartGroups?.[0]?.hooks ?? []).map((h) => h.command)
+    expect(sessionStartCommands).toHaveLength(1)
+    expect(sessionStartCommands[0]?.includes('hook session_start')).toBe(true)
 
     expect(isGeminiInstalled()).toBe(true)
+  })
+
+  it('an install made before SessionStart was wired reads as not installed, is repaired by a reinstall, and uninstall removes the event', () => {
+    installGemini()
+    const p = geminiSettingsPath()
+    const old = readSettings()
+    delete old.hooks?.['SessionStart']
+    fs.writeFileSync(p, JSON.stringify(old, null, 2))
+    expect(isGeminiInstalled()).toBe(false)
+
+    expect(installGemini().alreadyInstalled).toBe(false)
+    expect(isGeminiInstalled()).toBe(true)
+    expect(commandsFor(readSettings(), 'SessionStart')).toHaveLength(1)
+
+    uninstallGemini()
+    expect(fs.existsSync(p) ? readSettings().hooks?.['SessionStart'] : undefined).toBeUndefined()
   })
 
   it('is idempotent (second call reports alreadyInstalled and does not duplicate entries)', () => {

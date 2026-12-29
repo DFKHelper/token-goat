@@ -2429,14 +2429,16 @@ describe('recent command', () => {
   it('returns exit 0 and prints the header in a fresh process', async () => {
     const r = await run(['recent', '5'])
     expect(r.status, r.stderr).toBe(0)
-    expect(r.stdout).toContain('current session')
+    // No session is saved in this isolated home: the answer says so rather than claiming the session read nothing.
+    expect(r.stdout).toContain('No saved session found')
+    expect(r.stdout).not.toContain('No files read')
   })
 
   it('--json emits parseable structured output', async () => {
     const r = await run(['recent', '--json'])
     expect(r.status, r.stderr).toBe(0)
     const parsed = JSON.parse(r.stdout) as { entries: unknown[]; scope: string }
-    expect(parsed.scope).toBe('current-session')
+    expect(parsed.scope).toBe('none')
     expect(Array.isArray(parsed.entries)).toBe(true)
   })
 

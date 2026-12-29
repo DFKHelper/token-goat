@@ -9,7 +9,7 @@ import { removeFileFromIndex } from './index_prune.js'
 import { querySymbols, queryRefCounts, getFileEntry } from './index_reader.js'
 import { indexedSourceText, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { sourceLines } from './source_lines.js'
-import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
+import { displaySafeText, normalizePath, displaySafeJson, realSpelling } from './paths.js'
 import { expandSpecPath, resolveSpecPath } from './spec_path.js'
 import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoundsDoc, treeSitterCoreAvailable, type DocCommentStyle } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
@@ -32,13 +32,12 @@ import { FIND_SCAN_LIMIT } from './query_limits.js'
 import { resolveProjectRoot } from './project.js'
 import { loadConfig } from './config.js'
 import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
-import { redactSecrets } from './secret_redact.js'
 import { fenceIfScanMatched } from './untrusted_fence.js'
-import { guardThenFence, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
+import { guardThenFence, redactDiffHunks, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
 import { trimToBudget, capJsonRows, type JsonRowCapResult, type TrimResume } from './overflow_guard.js'
 import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
-import { expandGlobs } from './cli_diagnostics.js'
+import { expandGlobs, skippedFolderNotice } from './cli_diagnostics.js'
 import { extractSignature } from './read_signature.js'
 import { clipLongMatchLine, clipPlainLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
 import {
@@ -60,6 +59,7 @@ import {
   PR_COMMENTS_PAGE_ROWS,
   PR_FILES_LIST_ROWS,
   formatDescriptionSlice,
+  parsePrUrl,
 } from './pr_slice.js'
 import { extractPdfMeta, extractPdfOutline, extractPdfText, locatePdfPages, readPdfFileWithinBounds, type PdfExtractResult, type PdfLocateResult, type PdfMeta, type PdfOutlineEntry } from './pdf_extract.js'
 import { canShrinkFormat, decoderRefusal, isImagePath, probeImageMeta, shrinkImage, ImageDecodeError, visionTokens } from './image_shrink.js'
@@ -621,8 +621,9 @@ function readCreditSessionId(): string | null {
   return null
 }
 
+// The real spelling, because one command holds the path as typed and another the resolved one: a short Windows name, macOS `/var` or a linked folder would else be credited twice.
 function readCreditKey(filePath: string): string {
-  const resolved = path.resolve(filePath)
+  const resolved = realSpelling(path.resolve(filePath))
   return createHash('sha256').update(process.platform === 'win32' ? resolved.toLowerCase() : resolved).digest('hex').slice(0, 16)
 }
 
@@ -1003,6 +1004,25 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
     return 1
   }
 
+  if (/^https?:\/\//i.test(opts.pr.trim())) {
+    const url = parsePrUrl(opts.pr)
+    if (!url.ok) {
+      emitErr(
+        formatCommandError(
+          url.reason === 'host'
+            ? `${echoedValue(opts.pr)} is on host ${echoedValue(url.host)}, not github.com -- pr-slice reads GitHub pull requests only`
+            : `${echoedValue(opts.pr)} is not a pull request URL -- expected https://github.com/owner/name/pull/123`,
+        ),
+      )
+      return 1
+    }
+    if (opts.repo !== undefined && opts.repo.toLowerCase() !== url.repo.toLowerCase()) {
+      emitErr(formatCommandError(`the pull request URL names ${echoedValue(url.repo)} but --repo is ${echoedValue(opts.repo)} -- drop one or make them agree`))
+      return 1
+    }
+    opts = { ...opts, pr: url.pr, repo: url.repo }
+  }
+
   if (!isGhAvailable()) {
     emitErr(formatCommandError('gh (GitHub CLI) not found on PATH -- install it from https://cli.github.com and run `gh auth login`'))
     return 1
@@ -1074,7 +1094,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
           return 1
         }
         // A committed-then-reverted secret is a well known way one leaks: it survives in the diff even though the file on disk was cleaned up. Redact before fencing/formatting, mirroring hooks_websearch.ts's "redact once, reuse everywhere" discipline.
-        const fileDiff = redactSecrets(rawFileDiff).text
+        const fileDiff = redactDiffHunks(rawFileDiff)
         // "Full source" is the whole multi-file PR diff fetched before slicing down to one file's hunk -- see the `files` case above for the same recordStat rationale.
         const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(diffText, 'utf8'))
         if (opts.json === true) {
@@ -1094,8 +1114,8 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // Review comments are authored by anyone with review access; redact body/diffHunk before formatting or fencing, same reasoning as the diff case above.
         const comments = rawComments.map((c) => ({
           ...c,
-          body: redactSecrets(c.body).text,
-          ...(c.diffHunk !== undefined ? { diffHunk: redactSecrets(c.diffHunk).text } : {}),
+          body: redactReadText(c.body),
+          ...(c.diffHunk !== undefined ? { diffHunk: redactDiffHunks(c.diffHunk) } : {}),
         }))
         const commentsCut = listMayBeCut(comments.length, PR_COMMENTS_PAGE_ROWS)
         if (opts.json === true) {
@@ -1124,8 +1144,8 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // Title/body are PR-author-controlled; redact before formatting or fencing, same reasoning as the diff and comments cases above.
         const desc = {
           ...rawDesc,
-          title: redactSecrets(rawDesc.title).text,
-          body: rawDesc.body !== null ? redactSecrets(rawDesc.body).text : null,
+          title: redactReadText(rawDesc.title),
+          body: rawDesc.body !== null ? redactReadText(rawDesc.body) : null,
         }
         if (opts.json === true) {
           const fencedDesc = {
@@ -1307,7 +1327,8 @@ export async function runScreenshot(
   if (opts.height !== undefined) screenshotOpts.height = requirePositiveStrictInt('--height', opts.height)
   if (opts.fullPage !== undefined) screenshotOpts.fullPage = opts.fullPage
   const result = await takeScreenshot(url, destPath, screenshotOpts)
-  return `Saved screenshot to ${result.path} (${result.originalBytes} -> ${result.finalBytes} bytes)`
+  const saved = `Saved screenshot to ${result.path} (${result.originalBytes} -> ${result.finalBytes} bytes)`
+  return result.status === undefined ? saved : `${saved}; the page answered HTTP ${result.status}, so the picture may show an error page`
 }
 
 export { sliceImage, diffImages, type ImageSliceOptions, type ImageSliceResult, type ImageDiffResult } from './image_slice.js'
@@ -1365,14 +1386,21 @@ export function runGrep(opts: GrepOptions): number {
         : [opts.path]
   const rootDir = opts.projectRoot ?? process.cwd()
   const searchPaths: string[] = []
+  let skippedGlobs = 0
   for (const raw of rawPaths) {
     if (opts.pathsAreLiteral !== true && (raw.includes('*') || raw.includes('?') || raw.includes('{'))) {
       // Under MCP confinement, globs are not allowed to expand to paths outside the root
-      const globbed = expandGlobs(rootDir, [raw])
+      const dropped: string[] = []
+      const globbed = expandGlobs(rootDir, [raw], undefined, dropped)
       if (globbed.length > 0) {
         for (const g of globbed) {
           searchPaths.push(anchorSearchPath(g))
         }
+        continue
+      }
+      if (dropped.length > 0) {
+        emitErr(formatCommandError(`${echoedValue(raw)}: ${skippedFolderNotice(dropped)}`))
+        skippedGlobs++
         continue
       }
     }
@@ -1500,7 +1528,7 @@ export function runGrep(opts: GrepOptions): number {
   }
 
   // A path that is missing or not a regular file is reported and the others are still searched, so one bad name does not discard the matches of the rest; the exit code is 1 at the end.
-  let badPaths = 0
+  let badPaths = skippedGlobs
   let namedUnreadable = 0
   for (const searchPath of searchPaths) {
     if (!pathExists(searchPath)) {

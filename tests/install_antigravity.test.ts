@@ -218,6 +218,23 @@ describe('uninstallAntigravity', () => {
     }
   })
 
+  // The hooks.json that could not be deleted still names the shim, so deleting the shim would make every agy hook call fail.
+  it('keeps its shim while the hooks.json it could not delete still names it, and says so', () => {
+    installAntigravity()
+    failUnlink.path = antigravityHooksPath()
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      uninstallAntigravity()
+      expect(fs.existsSync(antigravityHooksPath())).toBe(true)
+      expect(fs.existsSync(shimPath())).toBe(SHIM_WRITTEN)
+      if (SHIM_WRITTEN) expect(err.mock.calls.map((c) => String(c[0])).join('')).toContain(`kept ${shimPath()}`)
+    } finally {
+      err.mockRestore()
+      failUnlink.path = ''
+      takeFailedRemovals()
+    }
+  })
+
   it('reports a plugin.json it created that cannot be deleted, and returns instead of throwing', () => {
     installAntigravity()
     failUnlink.path = manifestPath()

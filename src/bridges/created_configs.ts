@@ -213,6 +213,36 @@ export function removeCreatedBackups(configPath: string): number {
   return withLedgerLock(() => removeCreatedBackupsLocked(configPath))
 }
 
+/** The trimmed, non-blank lines of `text`. */
+function textLines(text: string): Set<string> {
+  return new Set(text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== ''))
+}
+
+/** True when a line `linesOf` takes from the first backup (or from every one, with `every`) is missing from the config's own lines; an unreadable file counts as holding some. The one read of a config and its backups that both keeping-functions below share. */
+function backupsHoldLostLines(configPath: string, backups: readonly string[], linesOf: (text: string) => Set<string>, every: boolean): boolean {
+  try {
+    const now = linesOf(fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '')
+    for (const backup of every ? backups : backups.slice(0, 1)) {
+      if (every && !fs.existsSync(backup)) continue
+      for (const line of linesOf(fs.readFileSync(backup, 'utf8'))) {
+        if (!now.has(line)) return true
+      }
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** Removes the backups token-goat made for `configPath` like {@link removeCreatedBackups}, unless one holds a non-blank line the file lacks once `withoutOurs` has cut token-goat's own text from the backup: that line is the user's and the backup may be its only copy, so every backup stays and stderr names each path. An unreadable backup counts as holding user text. Returns how many went. */
+export function removeCreatedBackupsKeepingUserText(configPath: string, withoutOurs: (text: string) => string): number {
+  const backups = createdBackupsFor(configPath)
+  if (backups.length === 0) return 0
+  if (!backupsHoldLostLines(configPath, backups, (text) => textLines(withoutOurs(text)), true)) return removeCreatedBackups(configPath)
+  process.stderr.write(`token-goat: kept the backups of ${displaySafeText(configPath)} because they hold text the file no longer has: ${backups.map((b) => displaySafeText(b)).join(', ')}\n`)
+  return 0
+}
+
 /** The trimmed lines of `text` that start with one of `markers`, minus token-goat's own marker lines. */
 function commentLines(text: string, markers: readonly string[]): Set<string> {
   const lines = new Set<string>()
@@ -226,20 +256,7 @@ function commentLines(text: string, markers: readonly string[]): Set<string> {
 /** Removes the backups token-goat made for `configPath` like {@link removeCreatedBackups}, unless the oldest one holds a comment line (one starting with a `markers` entry) that the config no longer has, or `force` says this run lost comments: that backup is then the only copy of them, so every backup stays and stderr names each path. An unreadable oldest backup counts as holding comments. Returns how many went. */
 export function removeCreatedBackupsKeepingComments(configPath: string, markers: readonly string[], force = false): number {
   const backups = createdBackupsFor(configPath)
-  let keep = force && backups.length > 0
-  if (!keep && backups.length > 0) {
-    try {
-      const now = commentLines(fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '', markers)
-      for (const line of commentLines(fs.readFileSync(backups[0]!, 'utf8'), markers)) {
-        if (!now.has(line)) {
-          keep = true
-          break
-        }
-      }
-    } catch {
-      keep = true
-    }
-  }
+  const keep = backups.length > 0 && (force || backupsHoldLostLines(configPath, backups, (text) => commentLines(text, markers), false))
   if (!keep) return removeCreatedBackups(configPath)
   process.stderr.write(`token-goat: kept the backups of ${displaySafeText(configPath)} because they hold comments the file no longer has: ${backups.map((b) => displaySafeText(b)).join(', ')}\n`)
   return 0

@@ -4,18 +4,20 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { extractErrorMessage } from './util.js'
+import { mutatePersistedConfig } from './config_commands.js'
 import { displaySafeText } from './paths.js'
 import { dataDir as defaultDataDir } from './constants.js'
 import {
   isConfigUnread,
+  type loadPersistedConfig,
   loadConfig,
-  loadPersistedConfig,
-  saveConfig,
   invalidateConfigCache,
   resolveConfigKeyLayer,
   getProjectConfigInfo,
   type Config,
 } from './config.js'
+
+type PersistedConfig = ReturnType<typeof loadPersistedConfig>
 import { ensureModelFiles, modelFilesPresent } from './embed_model.js'
 import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
 import { withExplicitDownload } from './model_download_gate.js'
@@ -135,7 +137,8 @@ export async function runDoctorRepair(opts?: {
   const upgradeDriven = process.env['TG_SKIP_UPGRADE_IN_REPAIR'] === '1'
   // Decisions use the effective config, but only the persisted file's own values are mutated and saved: an environment override or a repository's .token-goat.toml must never be written into the global config.
   const projectInfo = getProjectConfigInfo(opts?.rootDir)
-  const persisted = loadPersistedConfig()
+  const edits: ((p: PersistedConfig) => void)[] = []
+  const repairedKeys: string[] = []
   // A config repair is applied only once the save below succeeds, so it waits here rather than in `repairs`.
   const configRepairs: string[] = []
   const offlineInConfig = cfg.network?.offline === true
@@ -147,14 +150,16 @@ export async function runDoctorRepair(opts?: {
   if (!upgradeDriven && cfg.mcp?.confine_reads_to_project_root) {
     const blocker = repairBlocker('mcp.confine_reads_to_project_root', cfg, projectInfo, 'allow reads outside the project root')
     if (blocker === null) {
-      persisted.mcp = { ...persisted.mcp, confine_reads_to_project_root: false }
+      edits.push((p) => { p.mcp = { ...p.mcp, confine_reads_to_project_root: false } })
+      repairedKeys.push('mcp.confine_reads_to_project_root')
       configRepairs.push('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
     } else notices.push(blocker)
   }
   if (!upgradeDriven && cfg.indexing?.cross_project_symbols === false) {
     const blocker = repairBlocker('indexing.cross_project_symbols', cfg, projectInfo, 'allow cross-project symbol search')
     if (blocker === null) {
-      persisted.indexing = { ...persisted.indexing, cross_project_symbols: true }
+      edits.push((p) => { p.indexing = { ...p.indexing, cross_project_symbols: true } })
+      repairedKeys.push('indexing.cross_project_symbols')
       configRepairs.push('Restored cross-project symbol search (indexing.cross_project_symbols = true)')
     } else notices.push(blocker)
   }
@@ -165,7 +170,8 @@ export async function runDoctorRepair(opts?: {
     if (cfg.network?.offline) {
       const blocker = repairBlocker('network.offline', cfg, projectInfo, 'allow the model download')
       if (blocker === null) {
-        persisted.network = { ...persisted.network, offline: false }
+        edits.push((p) => { p.network = { ...p.network, offline: false } })
+        repairedKeys.push('network.offline')
         offlineNow = false
         configRepairs.push('Restored network access (network.offline = false)')
       } else notices.push(blocker)
@@ -173,7 +179,8 @@ export async function runDoctorRepair(opts?: {
     if (!embeddingsNow) {
       const blocker = repairBlocker('indexing.embeddings_enabled', cfg, projectInfo, 'turn semantic embeddings on')
       if (blocker === null) {
-        persisted.indexing = { ...persisted.indexing, embeddings_enabled: true }
+        edits.push((p) => { p.indexing = { ...p.indexing, embeddings_enabled: true } })
+        repairedKeys.push('indexing.embeddings_enabled')
         embeddingsNow = true
         configRepairs.push('Enabled semantic embeddings (indexing.embeddings_enabled = true)')
       } else notices.push(blocker)
@@ -185,7 +192,11 @@ export async function runDoctorRepair(opts?: {
     notices.push('Left config.toml as it is: it could not be read (another program may hold it), so no setting was repaired. Run doctor --fix again.')
   } else if (configRepairs.length > 0) {
     try {
-      saveConfig(persisted)
+      // The same lock, parse check and backup as `config set`; a config.toml that does not parse is left as it is and named in the error below.
+      mutatePersistedConfig({ label: 'doctor repair', explicitKeys: repairedKeys, refuseUnparsed: true }, (p) => {
+        for (const edit of edits) edit(p)
+        return { changed: true, result: undefined }
+      })
       invalidateConfigCache()
       repairs.push(...configRepairs)
     } catch (e) {
@@ -404,7 +415,7 @@ export async function runDoctorRepair(opts?: {
         upgradeRan = true
         const outcome = await upgrade.performUpgrade()
         // Without npm, performUpgrade returns before its own retirement, so the repair below retires instead.
-        if (outcome.ok === false && outcome.noNpm === true) upgradeRan = false
+        if (outcome.ok === false && (outcome.noNpm === true || outcome.refused === true)) upgradeRan = false
         if (outcome.ok) {
           repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
           if (outcome.repairUnfinished === true) errors.push(`The upgrade to v${update.latest} installed, but its repair did not finish. Run \`token-goat doctor --repair\` to finish.`)

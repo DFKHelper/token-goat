@@ -3,7 +3,7 @@ import { loadConfig, withSettingsRead } from './config.js'
 import * as fs from 'fs'
 import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
-import { formatCsvProfile, formatCsvTable, parseWhereSpecs, profileCsv, queryCsv } from './csv_query.js'
+import { formatCsvProfile, formatCsvTable, parseColumnList, parseWhereSpecs, profileCsv, queryCsv } from './csv_query.js'
 import { displaySafeJson, displaySafeText } from './paths.js'
 import {
   extractNodeText,
@@ -77,12 +77,7 @@ function runCsvQueryPinned(opts: CsvQueryCliOptions): number {
     return 1
   }
 
-  const columns = opts.columns
-    ? opts.columns
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean)
-    : undefined
+  const columns = opts.columns ? parseColumnList(opts.columns) : undefined
 
   let head: number | undefined
   try {
@@ -299,7 +294,7 @@ function readQueryInput(file: string, decode?: (bytes: Buffer) => string): strin
 }
 
 /** The property name a query ends at, which the queried value sits under in the file: `.api_key` and `servers[0].api_key` name `api_key`, and a projection or an unparseable path names nothing; a secret name earlier on the path is returned in its place, since everything below it is hidden (`users[1].password.child` names `password`). The key-anchored redaction patterns need it, since the value alone carries no name. */
-function queriedKey(spec: string): string {
+export function queriedKey(spec: string): string {
   let ops: ReturnType<typeof parseJsonPath>
   try {
     ops = parseJsonPath(spec)

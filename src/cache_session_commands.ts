@@ -10,7 +10,7 @@ import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
 import { isInstalled } from './install.js'
 import { cleanupStaleDownloads } from './webfetch.js'
 import { buildResumePacket } from './resume.js'
-import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
+import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, resolveSavedSession, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
 import { buildManifest } from './manifest.js'
 import { loadSessionState } from './session_store.js'
 import { resolveSessionTranscript } from './session_read.js'
@@ -344,7 +344,11 @@ export async function cmdResume(opts: { sessionId: string; json?: boolean }): Pr
     if (problem !== null) {
       throw new Error(`the session file for ${echoedValue(opts.sessionId)} exists but ${problem === 'unreadable' ? 'cannot be read' : 'cannot be parsed'}, so no resume packet can be built — check the file's permissions and content in the sessions folder of the data directory`)
     }
-    throw new Error(`no session blob found for ${echoedValue(opts.sessionId)} — list sessions with: token-goat session-summary --json`)
+    const recent = listParentSessionBlobs().slice(0, 5)
+    const known = recent.length === 0
+      ? 'no sessions are saved'
+      : `recent sessions, newest first: ${recent.map((b) => `${echoedValue(b.id)} (${new Date(b.mtime).toISOString()})`).join(', ')}`
+    throw new Error(`no session blob found for ${echoedValue(opts.sessionId)} — ${known}`)
   }
   if (opts.json === true) {
     process.stdout.write(displaySafeJson({ sessionId: opts.sessionId, packet }) + '\n')
@@ -427,7 +431,7 @@ export function cmdSessionSummary(opts: { json?: boolean }): void {
 /** Tokens-saved / cost breakdown. Thin framing over runStats from cli_stats.ts. */
 export function cmdCost(opts: { session?: boolean; json?: boolean }): void {
   if (opts.session === true) {
-    const session = getNewestSessionFiles()
+    const session = resolveSavedSession(process.env['CLAUDE_CODE_SESSION_ID'])
     if (session === null) {
       if (opts.json === true) {
         process.stdout.write(displaySafeJson({ session: true, message: 'no session blobs found' }) + '\n')
@@ -436,15 +440,15 @@ export function cmdCost(opts: { session?: boolean; json?: boolean }): void {
       process.stdout.write('No session data found.\n')
       return
     }
-    const { id, filesArr } = session
+    const { id, files: filesArr } = session
     const totalFiles = filesArr.length
-    const totalReads = filesArr.reduce((sum, f) => sum + (typeof f['readCount'] === 'number' ? f['readCount'] : 0), 0)
-    const totalBytes = filesArr.reduce((sum, f) => sum + (typeof f['sizeBytes'] === 'number' ? f['sizeBytes'] : 0), 0)
+    const totalReads = filesArr.reduce((sum, f) => sum + f.readCount, 0)
+    const totalBytes = filesArr.reduce((sum, f) => sum + f.sizeBytes, 0)
     if (opts.json === true) {
       process.stdout.write(displaySafeJson({ session: true, sessionId: id, totalFiles, totalReads, totalBytes }) + '\n')
       return
     }
-    process.stdout.write(`Session: ${id}\n`)
+    process.stdout.write(session.scope === 'most-recent-session' ? `Session: ${displaySafeText(id)} (most recent session, not necessarily this one)\n` : `Session: ${displaySafeText(id)}\n`)
     process.stdout.write(`Files touched: ${totalFiles}, total reads: ${totalReads}, bytes scanned: ${totalBytes}\n`)
     return
   }
