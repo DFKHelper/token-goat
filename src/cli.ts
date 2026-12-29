@@ -296,6 +296,8 @@ async function cmdSearch(
 
 /** How long `index` spends embedding in the foreground, after the first file, before it leaves the rest to the background worker. */
 export const INDEX_INLINE_EMBED_BUDGET_MS = 20_000
+/** How many files `index` owes an embedding before it puts them on the worker's dirty queue, so a run that is stopped keeps all but the last batch on the queue. */
+export const INDEX_OWED_QUEUE_BATCH = 300
 
 function isUnderDevShmPath(value: string): boolean {
   if (process.platform !== 'linux') return false
@@ -319,7 +321,7 @@ function isPersistentDevShmIndexPath(root: string, dbPath: string): boolean {
 
 export async function cmdIndex(
   pathArg?: string,
-  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number } = {},
+  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number; owedQueueBatch?: number } = {},
 ): Promise<void> {
   if (opts.embed === true && opts.deferEmbed === true) {
     throw new CliError('--embed and --defer-embed cannot be combined: --embed waits for every file here, --defer-embed leaves them to the worker.')
@@ -371,8 +373,27 @@ export async function cmdIndex(
   let embedsInline = 0
   let embedSpentMs = 0
   let embedsBackground = 0
-  // Every file left for the worker to embed, deferred or past the budget, put on its dirty queue once the walk is done.
+  // Every file left for the worker to embed, deferred or past the budget. They go on its dirty queue in batches while the walk runs, so a run that is stopped keeps them, and the rest at the end.
   const leftForWorker: string[] = []
+  // The part of leftForWorker no write has queued yet, and how long it must grow before the next try: a failed batch stays here and doubles the wait, so a queue that cannot be written is tried a logarithmic number of times, not once per file.
+  let notYetQueued: string[] = []
+  const owedQueueBatch = Math.max(1, opts.owedQueueBatch ?? INDEX_OWED_QUEUE_BATCH)
+  let nextOwedFlushAt = owedQueueBatch
+  const flushOwed = (force: boolean): void => {
+    if (notYetQueued.length === 0 || (!force && notYetQueued.length < nextOwedFlushAt)) return
+    const n = enqueueDirtyPathsSafe(notYetQueued, { alreadyResolved: true })
+    if (n > 0) {
+      notYetQueued = []
+      nextOwedFlushAt = owedQueueBatch
+    } else {
+      nextOwedFlushAt = notYetQueued.length * 2
+    }
+  }
+  const leaveForWorker = (key: string): void => {
+    leftForWorker.push(key)
+    notYetQueued.push(key)
+    flushOwed(false)
+  }
   let failed = 0
   let skipped = 0
   let unchecked = 0
@@ -516,14 +537,14 @@ export async function cmdIndex(
     } else if (!embedFresh && depsAvailable && foregroundDownloadDeferred()) {
       if (workerWillEmbed) {
         embedsDeferred += 1
-        leftForWorker.push(key)
+        leaveForWorker(key)
       } else {
         embedsDeferredNoWorker += 1
       }
     } else if (workerWillEmbed && (opts.deferEmbed === true || (embedsInline > 0 && embedSpentMs >= embedBudgetMs))) {
       // Left with embed_sha unset and handed to the worker below. Only a file that would really embed is handed over: with embeddings off or their packages absent, the call below writes a terminal marker in no time and must still run.
       embedsBackground += 1
-      leftForWorker.push(key)
+      leaveForWorker(key)
     } else if (!embedFresh) {
       paintProgress('embedding')
       const embedStart = Date.now()
@@ -564,7 +585,7 @@ export async function cmdIndex(
   // The files left without an embed go on the worker's dirty queue, which wakes a worker that is running and starts one that is not; the worker is also the process whose downloads go through the proxy. Leaving them to its backlog sweep was not enough: the sweep walks the index once per worker start, so a worker an earlier hook started had finished that walk before this run began, and the files stayed out of `semantic` until it next restarted.
 
   // Zero for a non-empty list means nothing reached the queue, so the notice below must not say the worker has the files.
-  const handedToWorker = leftForWorker.length > 0 ? enqueueDirtyPathsSafe(leftForWorker, { alreadyResolved: true }) : 0
+  flushOwed(true)
   if (embedsDeferred > 0) {
     ensureWorkerAlive()
     const offlineNotice = offlineEmbedNotice(countNoun(embedsDeferred, 'file'), root)
@@ -579,8 +600,8 @@ export async function cmdIndex(
     err(`token-goat: index: ${countNoun(embedsOwnedElsewhere, 'file')} not embedded: a newer build of token-goat owns the embeddings in this index, and this build writes none into it. Update this install to embed them.`)
   }
   if (embedsBackground > 0) ensureWorkerAlive()
-  if (leftForWorker.length > 0 && handedToWorker === 0) {
-    err(`token-goat: index: ${countNoun(leftForWorker.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`token-goat index --embed\`.`)
+  if (notYetQueued.length > 0) {
+    err(`token-goat: index: ${countNoun(notYetQueued.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`token-goat index --embed\`.`)
   } else if (embedsBackground > 0) {
     err(`token-goat: index: ${countNoun(embedsBackground, 'file')} left for the background worker to embed; \`semantic\` uses keyword search for them until it finishes. To embed them here instead, run \`token-goat index --embed\`.`)
   }
