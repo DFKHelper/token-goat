@@ -593,6 +593,43 @@ describe('GhFilter gh pr view passthrough', () => {
     const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1', '--json', 'title'], { stderr })
     expect(out).toBe('{"title":"ok"}')
   })
+
+  // Provenance HAND-DERIVED: tip wording follows the existing rows; gh's own hint (cli/cli pkg/cmd/event/shared/hint.go) indents the command and its flags.
+  it('keeps an error line that follows a gh event listen tip', () => {
+    const f = new GhFilter()
+    const stderr = [
+      'Tip: Use gh event listen to wait for updates instead of polling:',
+      '  gh event listen --resource https://github.com/o/r/pull/1 --event com.github.pull_request.review.submitted.v1',
+      '  error: token expired',
+    ].join('\n')
+    const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).toContain('error: token expired')
+    expect(out).not.toContain('Tip: Use gh event listen')
+    expect(out).not.toContain('--resource')
+  })
+
+  it('drops the flag lines and backslash continuations of a gh event listen tip only', () => {
+    const f = new GhFilter()
+    const stderr = [
+      'Tip: Use gh event listen to wait for updates instead of polling:',
+      '  gh event listen --resource https://github.com/o/r/pull/1 \\',
+      '    the-continued-argument',
+      '    --event com.github.pull_request.review.submitted.v1',
+      '    --timeout 30m',
+      '  error: token expired',
+    ].join('\n')
+    const out = apply(f, '{"title":"ok"}', ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).not.toContain('the-continued-argument')
+    expect(out).not.toContain('--timeout 30m')
+    expect(out).toContain('error: token expired')
+  })
+
+  it('returns stderr text unchanged when no gh event listen tip is in it', () => {
+    const f = new GhFilter()
+    const stderr = '\n  indented warning\n\nerror: nope\n'
+    const out = apply(f, '', ['gh', 'pr', 'view', '1'], { stderr })
+    expect(out).toContain('\n  indented warning\n\nerror: nope')
+  })
 })
 
 // --------------------------------------------------------------------------- ActFilter — dispatch ---------------------------------------------------------------------------

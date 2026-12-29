@@ -460,22 +460,35 @@ function stripGhCliHints(stderr: string): string {
   if (!stderr) return stderr
   const lines = stderr.split('\n')
   const kept: string[] = []
-  let skippingEventBlock = false
+  let inTip = false
+  let continued = false
+  let removed = false
   for (const line of lines) {
     const trimmed = line.trim()
-    if (skippingEventBlock) {
-      if (!trimmed || /^\s/.test(line) || /^`?gh event listen\b/.test(trimmed)) continue
-      skippingEventBlock = false
+    if (inTip) {
+      const isCommand = /^`?\$?\s*gh event listen\b/.test(trimmed)
+      const isFlag = /^\s+--?[A-Za-z]/.test(line)
+      if (isCommand || isFlag || (continued && trimmed)) {
+        continued = trimmed.endsWith('\\')
+        continue
+      }
+      inTip = false
+      continued = false
     }
     if (/\bgh event listen\b/.test(line) && /^(?:Tip:|Hint:|Note:|Use |Wait |Watch |To wait )/i.test(trimmed)) {
-      skippingEventBlock = true
+      inTip = true
+      removed = true
       continue
     }
     if (/^\$?\s*gh event listen\b/.test(trimmed)) {
+      inTip = true
+      continued = trimmed.endsWith('\\')
+      removed = true
       continue
     }
     kept.push(line)
   }
+  if (!removed) return stderr
   return kept.join('\n').trim()
 }
 
