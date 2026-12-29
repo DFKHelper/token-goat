@@ -2,6 +2,7 @@
 
 import { displaySafeJson, displaySafeText } from './paths.js'
 import { extractErrorMessage } from './util.js'
+import { commandForEntry } from './entry_command.js'
 
 /** Thrown by command handlers for a clean exit-1 with a stderr message. Pass an array for a message of several lines: the stderr printer escapes each line on its own, so the breaks token-goat put between them survive while a newline inside a file-derived part stays escaped. */
 export class CliError extends Error {
@@ -74,7 +75,7 @@ export function isSqliteCorruptionError(error: unknown): boolean {
 function corruptionAdvice(e: unknown, text: string): string {
   if (text.includes('doctor --repair')) return ''
   if (!isSqliteCorruptionError(e) && !isSqliteCorruptionDetail(text)) return ''
-  return '\nrun: token-goat doctor --repair'
+  return `\nrun: ${commandForEntry('token-goat doctor --repair')}`
 }
 
 /** The one-line stderr error for a symbol-index search that failed on a database error, so a command prints a line and exits non-zero rather than a stack trace. */

@@ -13,6 +13,7 @@ import { dataDir, runningPackageRoot } from './constants.js'
 import { hookPointerPath } from './hook_pointer.js'
 import { ensureDirSync } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
+import { commandForEntry } from './entry_command.js'
 
 const require = createRequire(import.meta.url)
 
@@ -122,7 +123,7 @@ export function currentUpgradeDecision(status: VersionCheckResult): UpgradeDecis
   return upgradeDecision(status, loadConfig().network.offline, isDevCheckout(runningPackageRoot()))
 }
 
-export const DEV_CHECKOUT_ADVICE = 'git pull && npm run build && token-goat install --dev'
+export const DEV_CHECKOUT_ADVICE = `git pull && npm run build && token-goat install --dev`
 
 /** What to tell the user to do about an update, or null when there is nothing to do. Every surface that announces an update (doctor, stats, the session-start reminder) words it through here, so none tells a development checkout to run `upgrade`, which refuses there, and none announces an update while offline, when `upgrade` would make no check. */
 export function updateAdvice(decision: UpgradeDecision): string | null {
@@ -332,14 +333,14 @@ export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>,
   if (typeof pointed !== 'string' || pointed === running) return
   if (isLaterVersion(pointed, running)) return
   if (devCheckout) {
-    console.log(`The hooks were last synced by v${pointed}; this token-goat runs from a development checkout, so they were left as they are. To sync them for v${VERSION}, run: token-goat install --dev`)
+    console.log(`The hooks were last synced by v${pointed}; this token-goat runs from a development checkout, so they were left as they are. To sync them for v${VERSION}, run: ${commandForEntry('token-goat install --dev')}`)
     return
   }
   console.log(`The hooks were last synced by v${pointed}; syncing them for v${VERSION}...`)
   try {
     await onSyncHooks()
   } catch (e) {
-    console.error(formatCommandError(`syncing hooks failed (${e instanceof Error ? e.message : String(e)}). Run \`token-goat install\` to finish.`))
+    console.error(formatCommandError(`syncing hooks failed (${e instanceof Error ? e.message : String(e)}). Run \`${commandForEntry('token-goat install')}\` to finish.`))
     process.exitCode = 1
   }
 }
@@ -406,7 +407,7 @@ export async function cmdUpgrade(
 
 /** The last line of a finished upgrade: plain success, or the unfinished repair and the command that completes it. */
 export function upgradeClosingLine(outcome: { ok: true; repairUnfinished?: true }): string {
-  if (outcome.repairUnfinished === true) return '[!] token-goat was updated and the hooks synced, but the repair is not finished. Run `token-goat doctor --repair` to finish.'
+  if (outcome.repairUnfinished === true) return `[!] token-goat was updated and the hooks synced, but the repair is not finished. Run \`${commandForEntry('token-goat doctor --repair')}\` to finish.`
   return '[✓] token-goat successfully updated.'
 }
 
@@ -468,7 +469,7 @@ export function checkUpgradeTarget(npm: NpmInvocation, running: string | null = 
 
 /** Installs token-goat@latest after stopping residents (Windows locks their modules: EPERM); never exits. */
 export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm(), running: string | null = runningPackageRoot()): Promise<UpgradeOutcome> {
-  if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself, then run \`token-goat install\` to sync the hooks.`, noNpm: true }
+  if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself, then run \`${commandForEntry('token-goat install')}\` to sync the hooks.`, noNpm: true }
   const target = checkUpgradeTarget(npm, running)
   if (target.kind === 'mismatch') return { ok: false, message: target.message, refused: true }
   if (target.kind === 'unknown') console.log(target.note)
@@ -517,7 +518,7 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   }
   if (install.status !== 0) {
     const why = install.error ? install.error.message : `exit code ${install.status ?? 'unknown'}`
-    return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}, then run \`token-goat install\` to sync the hooks.` }
+    return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}, then run \`${commandForEntry('token-goat install')}\` to sync the hooks.` }
   }
   const globalRoot = npmGlobalRoot(npm)
   await clearOldPackageFolders(globalRoot)
@@ -526,7 +527,7 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   if (launcher) {
     const sync = spawnSync(process.execPath, [launcher, 'install', '--sync-installed'], { stdio: 'inherit', windowsHide: true })
     // A failed sync does not skip the repair: it still fixes stale shims and strays, and the failure is reported after it.
-    const syncFailure = sync.status === 0 ? null : `the new version installed, but \`token-goat install\` failed (exit code ${sync.status ?? 'unknown'}). Run \`token-goat install\` to finish.`
+    const syncFailure = sync.status === 0 ? null : `the new version installed, but \`${commandForEntry('token-goat install')}\` failed (exit code ${sync.status ?? 'unknown'}). Run \`${commandForEntry('token-goat install')}\` to finish.`
     console.log(`Running doctor repairs across configured harnesses and stray processes...`)
     const repair = spawnSync(process.execPath, [launcher, 'doctor', '--repair'], {
       stdio: 'inherit',
@@ -536,16 +537,16 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     const repairCode = repair.status ?? 'unknown'
     if (repair.status !== 0) {
       const lead = syncFailure === null ? 'the new version installed and synced hooks' : 'the new version installed, but hooks were not synced'
-      console.error(`token-goat: ${lead}, and \`token-goat doctor --repair\` exited ${repairCode}. Run \`token-goat doctor --repair\` to finish.`)
+      console.error(`token-goat: ${lead}, and \`${commandForEntry('token-goat doctor --repair')}\` exited ${repairCode}. Run \`${commandForEntry('token-goat doctor --repair')}\` to finish.`)
     }
-    if (syncFailure !== null) return { ok: false, message: repair.status === 0 ? syncFailure : `${syncFailure} \`token-goat doctor --repair\` also exited ${repairCode}; run it too.` }
+    if (syncFailure !== null) return { ok: false, message: repair.status === 0 ? syncFailure : `${syncFailure} \`${commandForEntry('token-goat doctor --repair')}\` also exited ${repairCode}; run it too.` }
     return repair.status === 0 ? { ok: true } : { ok: true, repairUnfinished: true }
   }
-  if (!onSyncHooks) return { ok: false, message: 'the new version installed, but its hooks were not synced: no installed copy was found to sync them from. Run `token-goat install` to finish.' }
+  if (!onSyncHooks) return { ok: false, message: `the new version installed, but its hooks were not synced: no installed copy was found to sync them from. Run \`${commandForEntry('token-goat install')}\` to finish.` }
   try {
     await onSyncHooks()
   } catch (e) {
-    return { ok: false, message: `the new version installed, but syncing hooks failed (${e instanceof Error ? e.message : String(e)}). Run \`token-goat install\` to finish.` }
+    return { ok: false, message: `the new version installed, but syncing hooks failed (${e instanceof Error ? e.message : String(e)}). Run \`${commandForEntry('token-goat install')}\` to finish.` }
   }
   return { ok: true }
 }

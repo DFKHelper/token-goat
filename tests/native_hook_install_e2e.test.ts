@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 
 import { describe, expect, it } from 'vitest'
 
-import { commandForEntry } from '../src/install_entry.js'
+import { commandForEntry } from '../src/entry_command.js'
 import { registerSandboxLifecycle } from './helpers/native_hook_e2e_rows.js'
 import { CLI_TIMEOUT_MS, CONFIG_FILE, NATIVE, WIN, makeSandbox, type Env, type Sandbox } from './helpers/native_hook_e2e_support.js'
 

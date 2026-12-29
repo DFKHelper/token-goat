@@ -524,6 +524,45 @@ describe('performUpgrade', () => {
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('npm install -g token-goat@latest')
   })
+
+  // HAND-DERIVED: a checkout is a package root holding .git, and every upgrade text is built with process.argv[1] as the entry (src/entry_command.ts commandForEntry); each scenario is one failure branch of performUpgrade.
+  it('names the dev command in every failure text only when this build runs from a checkout', async () => {
+    const bundle = (name: string, checkout: boolean): string => {
+      const dir = path.join(tmp, 'entry', name)
+      fs.mkdirSync(path.join(dir, 'dist'), { recursive: true })
+      if (checkout) fs.mkdirSync(path.join(dir, '.git'), { recursive: true })
+      const file = path.join(dir, 'dist', 'token-goat.mjs')
+      fs.writeFileSync(file, 'bundle')
+      return fs.realpathSync(file)
+    }
+    const scenarios: Array<{ name: string; env: Record<string, string>; run: () => Promise<string>; plain: string; dev: string }> = [
+      { name: 'no npm', env: {}, run: async () => { const o = await performUpgrade(undefined, null); return o.ok ? '' : o.message }, plain: '`token-goat install`', dev: '`token-goat install --dev`' },
+      { name: 'install failed', env: { FAKE_NPM_INSTALL_EXIT: '1' }, run: async () => { const o = await performUpgrade(undefined, npm(), installedHere()); return o.ok ? '' : o.message }, plain: '`token-goat install`', dev: '`token-goat install --dev`' },
+      { name: 'sync failed', env: { FAKE_LAUNCHER_EXIT: '3' }, run: async () => { const o = await performUpgrade(undefined, npm(), installedHere()); return o.ok ? '' : o.message }, plain: '`token-goat install` failed', dev: '`token-goat install --dev` failed' },
+      { name: 'repair also failed', env: { FAKE_LAUNCHER_EXIT: '3' }, run: async () => { const o = await performUpgrade(undefined, npm(), installedHere()); return o.ok ? '' : o.message }, plain: '`token-goat doctor --repair` also exited', dev: '`token-goat doctor --repair --dev` also exited' },
+      { name: 'no installed copy', env: { FAKE_NPM_ROOT: '' }, run: async () => { const o = await performUpgrade(undefined, npm(), installedHere()); return o.ok ? '' : o.message }, plain: 'no installed copy was found to sync them from. Run `token-goat install`', dev: 'no installed copy was found to sync them from. Run `token-goat install --dev`' },
+      { name: 'sync callback threw', env: { FAKE_NPM_ROOT: '' }, run: async () => { const o = await performUpgrade(async () => { throw new Error('boom') }, npm(), installedHere()); return o.ok ? '' : o.message }, plain: 'syncing hooks failed (boom). Run `token-goat install`', dev: 'syncing hooks failed (boom). Run `token-goat install --dev`' },
+    ]
+    const saved = process.argv[1]
+    try {
+      for (const s of scenarios) {
+        for (const [k, v] of Object.entries(s.env)) vi.stubEnv(k, v)
+        process.argv[1] = bundle('checkout', true)
+        const fromCheckout = await s.run()
+        process.argv[1] = bundle('installed', false)
+        const fromInstalled = await s.run()
+        expect(fromCheckout, `${s.name} from a checkout`).toContain(s.dev)
+        expect(fromInstalled, `${s.name} from an installed build`).toContain(s.plain)
+        expect(fromInstalled, `${s.name} from an installed build`).not.toContain(' --dev')
+        vi.stubEnv('FAKE_NPM_INSTALL_EXIT', '0')
+        vi.stubEnv('FAKE_LAUNCHER_EXIT', '0')
+        vi.stubEnv('FAKE_NPM_ROOT', globalRoot)
+      }
+    } finally {
+      if (saved === undefined) process.argv.length = 1
+      else process.argv[1] = saved
+    }
+  })
 })
 
 describe('against a registry', () => {

@@ -19,7 +19,7 @@ import { GROK_HOOK_SCRIPT } from './grok.js'
 import { LEGACY_SHIM_FILE, SHIM_FILE, legacyShimForwarder } from './shim_common.js'
 import { stripBom } from '../jsonc_text.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
-import { commandForEntry } from '../install_entry.js'
+import { commandForEntry } from '../entry_command.js'
 
 /** Grok's own hook event keys that token-goat wires -- mirrors `../install.ts`'s `HOOK_EVENT_MAP`. */
 const GROK_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PreCompact', 'UserPromptSubmit', 'SubagentStop'] as const

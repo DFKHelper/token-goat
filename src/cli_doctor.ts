@@ -57,7 +57,7 @@ import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLa
 import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
 import { checkHarnessRewriteDue, shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
-import { commandForEntry } from './install_entry.js'
+import { commandForEntry } from './entry_command.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
 import type { IntegrityCheckResult } from './db_integrity.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'

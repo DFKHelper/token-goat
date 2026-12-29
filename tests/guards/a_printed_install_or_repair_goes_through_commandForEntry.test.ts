@@ -46,7 +46,8 @@ const SHIM_NO_ENTRY = 'the script text is a module constant the generator writes
 /** The unrouted literals each file may hold: the count and why. */
 const ALLOWED: Record<string, { count: number; reason: string }> = {
   'src/cli.ts': { count: 2, reason: THE_ROUTER },
-  'src/install_entry.ts': { count: 3, reason: THE_ROUTER },
+  'src/install_entry.ts': { count: 1, reason: THE_ROUTER },
+  'src/entry_command.ts': { count: 2, reason: THE_ROUTER },
   'src/cli_doctor_native.ts': { count: 8, reason: ROUTED_AT_USE },
   'src/cli_cmd_integrations.ts': { count: 1, reason: 'help text describing what install writes' },
   'src/bridges/codex.ts': { count: 1, reason: COMMENT_IN_SHIM },
@@ -59,8 +60,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   'src/cli_doctor_build.ts': { count: 1, reason: 'the plain fix is the text for the PATH build, which commandForEntry rewrites with that build as its entry where it is printed' },
   'src/cli_doctor_index.ts': { count: 1, reason: 'the storage group command is data that doctor index routes through commandsForEntry where it is printed' },
   'src/cli_doctor_platforms.ts': { count: 3, reason: 'the VS Code notes are exported constants that cli_install prints through commandsForEntry (tests/printed_commands_remaining_texts.test.ts)' },
-  'src/cli_upgrade.ts': { count: 13, reason: 'install_entry imports this file, so routing here would make an import cycle that the architecture check refuses; the texts stay plain until commandForEntry moves out of the cycle' },
-  'src/command_error.ts': { count: 1, reason: 'every hook loads this file, and importing install_entry pulls cli_upgrade in and takes the hook eager set past MAX_HOOK_EAGER_BYTES' },
+  'src/cli_upgrade.ts': { count: 1, reason: 'DEV_CHECKOUT_ADVICE is a module constant that already names the dev form, the checkout own advice, so it needs no rewrite' },
 }
 
 describe('a printed install or repair command goes through commandForEntry', () => {

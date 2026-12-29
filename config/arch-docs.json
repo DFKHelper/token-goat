@@ -122,6 +122,7 @@
     ["src/image_shrink.ts","Hook Subsystem"],
     ["src/install.ts","Hook Subsystem"],
     ["src/install_entry.ts","Hook Subsystem"],
+    ["src/entry_command.ts","Hook Subsystem"],
     ["src/relay.ts","Hook Subsystem"],
     ["src/shell_writes.ts","Hook Subsystem"],
     ["src/compact.ts","Session, Compaction, and Audit"],

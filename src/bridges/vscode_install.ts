@@ -15,7 +15,7 @@ import { writeSettingsKeepingComments } from './commented_settings.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
 import { syncVisualStudioProjectGuidance } from './visualstudio_install.js'
-import { commandForEntry } from '../install_entry.js'
+import { commandForEntry } from '../entry_command.js'
 
 /** Markers of the VS Code guidance block; exported so the Visual Studio block can tell when it shares a file with this one. */
 export const VSCODE_GUIDANCE_BEGIN = '<!-- token-goat-vscode-begin -->'

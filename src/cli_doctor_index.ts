@@ -27,7 +27,7 @@ import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { indexSizeBytes } from './index_reclaim.js'
 import { openReadonlySqlite, quoteIdent } from './sqlite_query.js'
-import { commandForEntry, commandsForEntry } from './install_entry.js'
+import { commandForEntry, commandsForEntry } from './entry_command.js'
 
 /** Size at which the index DB stops being merely large and starts being a functional problem: write transactions scale with it, and once one outlasts db.ts's 15s `busy_timeout` the failure reaches the user as "database is locked" rather than as anything mentioning size. A healthy index for a large multi-project tree is tens of MB, so exceeding max_db_size_mb (default 1500 MB) is well clear of normal use and still catches the pathology early. */
 export const DB_SIZE_WARN_BYTES = 1500 * 1024 * 1024

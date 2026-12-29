@@ -812,6 +812,43 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(result.errors.some((e) => e.includes('token-goat doctor --repair'))).toBe(true)
     })
 
+    it('names the dev repair command in the unfinished-repair error only when this build is a checkout', async () => {
+      // HAND-DERIVED: a checkout is a package root holding .git, and the error text is built with process.argv[1] as the entry (src/entry_command.ts commandForEntry).
+      const bundle = (name: string, checkout: boolean): string => {
+        const dir = path.join(tmpRoot, name)
+        fs.mkdirSync(path.join(dir, 'dist'), { recursive: true })
+        if (checkout) fs.mkdirSync(path.join(dir, '.git'), { recursive: true })
+        const file = path.join(dir, 'dist', 'token-goat.mjs')
+        fs.writeFileSync(file, 'bundle')
+        return fs.realpathSync(file)
+      }
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-repair-dev-'))
+      const savedArgv1 = process.argv[1]
+      seedUpdateCheck('99.0.0')
+      vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
+      vi.spyOn(cliUpgrade, 'performUpgrade').mockResolvedValue({ ok: true, repairUnfinished: true })
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue({
+        mcp: { confine_reads_to_project_root: false },
+        indexing: { cross_project_symbols: true, embeddings_enabled: true },
+        network: { offline: false },
+      } as unknown as Config)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+      try {
+        process.argv[1] = bundle('checkout', true)
+        const fromCheckout = (await runDoctorRepair({ rootDir: projectRoot })).errors.join('\n')
+        process.argv[1] = bundle('installed', false)
+        const fromInstalled = (await runDoctorRepair({ rootDir: projectRoot })).errors.join('\n')
+        expect(fromCheckout).toContain('`token-goat doctor --repair --dev`')
+        expect(fromInstalled).toContain('`token-goat doctor --repair`')
+        expect(fromInstalled).not.toContain(' --dev')
+      } finally {
+        if (savedArgv1 === undefined) process.argv.length = 1
+        else process.argv[1] = savedArgv1
+        fs.rmSync(tmpRoot, { recursive: true, force: true })
+      }
+    })
+
     it('reports a finished upgrade with no error', async () => {
       seedUpdateCheck('99.0.0')
       vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')

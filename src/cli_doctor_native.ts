@@ -22,7 +22,7 @@ import type { SqliteDatabase } from './sqlite_driver.js'
 import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn, toLocalDateKey } from './stats.js'
 import { extractErrorMessage } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
-import { commandForEntry } from './install_entry.js'
+import { commandForEntry } from './entry_command.js'
 
 /** One harness scope's wiring, as its installer reads it back. */
 export interface NativeWiring {

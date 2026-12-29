@@ -15,7 +15,7 @@ import { displaySafeText } from '../paths.js'
 import { toLocalDateKey } from '../stats.js'
 import { currentUpgradeDecision, getCachedUpdateStatus, updateAdvice } from '../cli_upgrade.js'
 import { countNoun, safeSlice } from '../util.js'
-import { commandForEntry } from '../install_entry.js'
+import { commandForEntry } from '../entry_command.js'
 
 // Statistics messages for insights section
 interface StatsMessages {

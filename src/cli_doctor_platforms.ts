@@ -15,7 +15,7 @@ import type { DoctorResult } from './doctor_result.js'
 import { displaySafeText, normalizePath } from './paths.js'
 import { stripBom } from './jsonc_text.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
-import { commandForEntry } from './install_entry.js'
+import { commandForEntry } from './entry_command.js'
 import { countNoun } from './util.js'
 
 export function globalMcpConfigPath(): string {

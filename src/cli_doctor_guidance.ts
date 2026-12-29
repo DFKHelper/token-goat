@@ -12,7 +12,7 @@ import { copilotCliInstructionsPath, isCopilotCliInstalled } from './bridges/cop
 import { SIBLING_GATE_MARKERS, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from './bridges/visualstudio_install.js'
 import { KIMI_GUIDANCE_BEGIN, KIMI_GUIDANCE_END } from './bridges/kimi_install.js'
 import { AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END } from './bridges/aider_install.js'
-import { commandForEntry } from './install_entry.js'
+import { commandForEntry } from './entry_command.js'
 
 export const INSTRUCTION_GATE_BEGIN = '<!-- token-goat-begin -->'
 export const INSTRUCTION_GATE_END = '<!-- token-goat-end -->'

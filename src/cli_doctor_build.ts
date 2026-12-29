@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 import { reinstallCommand } from './cli_upgrade.js'
-import { commandForEntry, realEntryPath } from './install_entry.js'
+import { commandForEntry, realEntryPath } from './entry_command.js'
 import { resolveOnPath } from './process_util.js'
 import { extractErrorMessage } from './util.js'
 

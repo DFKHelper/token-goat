@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { installCopilotHooksFile } from '../src/bridges/copilot_cli_install.js'
-import { isDevCheckoutEntry } from '../src/install_entry.js'
+import { isDevCheckoutEntry } from '../src/entry_command.js'
 
 const home = mkdtempSync(join(tmpdir(), 'tg-runner-entry-'))
 afterAll(() => rmSync(home, { recursive: true, force: true }))

@@ -38,7 +38,7 @@ import { repairInstructionGates } from './cli_doctor_guidance.js'
 import { getDb } from './db.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
 import { pruneStalePatternCoveredUnmappedTools } from './stats.js'
-import { commandForEntry } from './install_entry.js'
+import { commandForEntry } from './entry_command.js'
 
 export interface DoctorRepairResult {
   readonly repairs: string[]

@@ -9,7 +9,7 @@ import { hasCreatedConfig, recordCreatedBy, recordCreatedConfig, removeCreatedBa
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
-import { commandsForEntry } from '../install_entry.js'
+import { commandsForEntry } from '../entry_command.js'
 import { sameDirectory } from '../path_containment.js'
 import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
 import { fencedCommand } from '../hint_suggestion_guard.js'

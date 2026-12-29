@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildVisualStudioGuidanceBlock } from '../src/bridges/visualstudio_install.js'
 import { oversizeDbMessage } from '../src/cli_doctor_index.js'
 import { VSCODE_PROJECT_SCOPE_COVERAGE_NOTE, VSCODE_USER_SCOPE_MIGRATED_NOTE, VSCODE_USER_SCOPE_MULTIROOT_NOTE } from '../src/cli_doctor_platforms.js'
-import { commandsForEntry } from '../src/install_entry.js'
+import { commandsForEntry } from '../src/entry_command.js'
 
 // HAND-DERIVED: a checkout is a package root holding `.git` (src/install_entry.ts isDevCheckoutEntry); the bundle sits at <root>/dist/token-goat.mjs, and the printed text is built with process.argv[1] set to it.
 let root: string

@@ -11,7 +11,8 @@ import { codexHookScriptPath, installCodex } from '../src/bridges/codex_install.
 import { copilotCliScriptPath } from '../src/bridges/copilot_cli_install.js'
 import { installHooks, settingsPath } from '../src/install.js'
 import { installedLauncher } from '../src/cli_upgrade.js'
-import { assertHookEntryAllowed, isDevCheckoutEntry, packageRootOf } from '../src/install_entry.js'
+import { assertHookEntryAllowed } from '../src/install_entry.js'
+import { isDevCheckoutEntry, packageRootOf } from '../src/entry_command.js'
 
 let TMP: string
 let origCwd: string
