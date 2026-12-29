@@ -23,6 +23,8 @@ const REDACTING_FENCE_HELPERS: ReadonlyArray<{ file: string; fn: string }> = [
   { file: 'untrusted_fence.ts', fn: 'fenceFileFieldIfMatched' },
   { file: 'fence_cap.ts', fn: 'guardRedactAndFence' },
   { file: 'fence_cap.ts', fn: 'guardAndFenceFileText' },
+  { file: 'fence_cap.ts', fn: 'redactReadText' },
+  { file: 'fence_cap.ts', fn: 'redactDiffHunks' },
 ]
 
 const REDACT_TERMINALS: readonly string[] = ['redactSecrets(', ...REDACTING_FENCE_HELPERS.map((h) => `${h.fn}(`)]
@@ -114,12 +116,13 @@ describe('every function reaching third-party content is adjudicated for redacti
     expect(stale, `EXEMPT names a site that no longer reaches a third-party source:\n  ${stale.join('\n  ')}`).toEqual([])
   })
 
-  it('runPrSlice reaches redactSecrets on the diff/comments/description branches', () => {
-    // Mechanism check, not prose: confirms the actual fix (redactSecrets calls added to the diff, comments, and description cases) stays present rather than being silently dropped by a future edit.
+  it('runPrSlice reaches the cut-text redactors on the diff/comments/description branches', () => {
+    // Mechanism check, not prose: confirms the actual fix (each hunk, comment body and description field redacted alone as a cut text) stays present rather than being silently dropped by a future edit.
     const src = fs.readFileSync(path.join(SRC_DIR, 'read_commands.ts'), 'utf8')
-    expect(src).toContain('const fileDiff = redactSecrets(rawFileDiff).text')
-    expect(src).toContain('body: redactSecrets(c.body).text')
-    expect(src).toContain('title: redactSecrets(rawDesc.title).text')
+    expect(src).toContain('const fileDiff = redactDiffHunks(rawFileDiff)')
+    expect(src).toContain('body: redactReadText(c.body)')
+    expect(src).toContain('diffHunk: redactDiffHunks(c.diffHunk)')
+    expect(src).toContain('title: redactReadText(rawDesc.title)')
   })
 
   it('every helper counted as a redaction terminal reaches redactSecrets in its own file', () => {

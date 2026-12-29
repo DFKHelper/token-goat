@@ -32,9 +32,8 @@ import { FIND_SCAN_LIMIT } from './query_limits.js'
 import { resolveProjectRoot } from './project.js'
 import { loadConfig } from './config.js'
 import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
-import { redactSecrets } from './secret_redact.js'
 import { fenceIfScanMatched } from './untrusted_fence.js'
-import { guardThenFence, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
+import { guardThenFence, redactDiffHunks, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
 import { trimToBudget, capJsonRows, type JsonRowCapResult, type TrimResume } from './overflow_guard.js'
 import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
@@ -1041,7 +1040,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
           return 1
         }
         // A committed-then-reverted secret is a well known way one leaks: it survives in the diff even though the file on disk was cleaned up. Redact before fencing/formatting, mirroring hooks_websearch.ts's "redact once, reuse everywhere" discipline.
-        const fileDiff = redactSecrets(rawFileDiff).text
+        const fileDiff = redactDiffHunks(rawFileDiff)
         // "Full source" is the whole multi-file PR diff fetched before slicing down to one file's hunk -- see the `files` case above for the same recordStat rationale.
         const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(diffText, 'utf8'))
         if (opts.json === true) {
@@ -1061,8 +1060,8 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // Review comments are authored by anyone with review access; redact body/diffHunk before formatting or fencing, same reasoning as the diff case above.
         const comments = rawComments.map((c) => ({
           ...c,
-          body: redactSecrets(c.body).text,
-          ...(c.diffHunk !== undefined ? { diffHunk: redactSecrets(c.diffHunk).text } : {}),
+          body: redactReadText(c.body),
+          ...(c.diffHunk !== undefined ? { diffHunk: redactDiffHunks(c.diffHunk) } : {}),
         }))
         const commentsCut = listMayBeCut(comments.length, PR_COMMENTS_PAGE_ROWS)
         if (opts.json === true) {
@@ -1091,8 +1090,8 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // Title/body are PR-author-controlled; redact before formatting or fencing, same reasoning as the diff and comments cases above.
         const desc = {
           ...rawDesc,
-          title: redactSecrets(rawDesc.title).text,
-          body: rawDesc.body !== null ? redactSecrets(rawDesc.body).text : null,
+          title: redactReadText(rawDesc.title),
+          body: rawDesc.body !== null ? redactReadText(rawDesc.body) : null,
         }
         if (opts.json === true) {
           const fencedDesc = {

@@ -5,6 +5,7 @@ import { GUARD_UNITS_PER_TOKEN, guardUnits } from './token_estimate.js'
 import { LargeInteger, parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { displaySafeJson } from './paths.js'
 import { redactOrWithhold, WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
+import { redactSecrets } from './secret_redact.js'
 import { fenceFileFieldIfMatched, fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
 
 /** {@link guardText}, then a fence under `tag` around what the cap kept, with the cap's marker below the closing tag. The cap keeps leading lines only, so fencing first lets it cut the closing tag off and leaves token-goat's marker inside the fence. */
@@ -57,6 +58,34 @@ export function redactReadLines(lines: readonly string[]): string[] {
   if (lines.some((line) => line.includes('\n'))) return lines.map(redactReadText)
   const redacted = redactReadText(lines.join('\n')).split('\n')
   return redacted.length === lines.length ? redacted : lines.map(redactReadText)
+}
+
+const DIFF_FILE_HEADER_RE = /^diff --git /
+const DIFF_HUNK_HEADER_RE = /^@@+ /
+
+/** A unified diff (or one hunk, or a hunk quoted under a comment) with the lines of each hunk redacted as a text of their own, so a private-key marker with its other half outside the hunk hides that hunk only and never a later one. File header and hunk header lines are redacted one line at a time and stay readable; every line break is kept. */
+export function redactDiffHunks(diff: string): string {
+  const lines = diff.split('\n')
+  const out: string[] = []
+  let body: string[] = []
+  let inHunk = false
+  const flush = (): void => {
+    if (body.length > 0) out.push(...redactReadText(body.join('\n')).split('\n'))
+    body = []
+  }
+  for (const line of lines) {
+    if (DIFF_FILE_HEADER_RE.test(line) || DIFF_HUNK_HEADER_RE.test(line)) {
+      flush()
+      inHunk = DIFF_HUNK_HEADER_RE.test(line)
+      out.push(redactSecrets(line).text)
+    } else if (inHunk) {
+      body.push(line)
+    } else {
+      out.push(redactSecrets(line).text)
+    }
+  }
+  flush()
+  return out.join('\n')
 }
 
 /** The keys of a `--json` payload whose array of strings is consecutive lines of one file, so a block spanning several elements has to be redacted across them rather than one element at a time. */
