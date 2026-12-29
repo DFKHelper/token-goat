@@ -315,6 +315,51 @@ export function handleTxt(filePath: string, content: string, contentLengthHint?:
   }
 }
 
+/** The ids of `<g ... id="x">` tags, up to `limit`: the answer of `/<g[^>]*\bid=["']([^"']+)["']/gi`, read in one pass so a file of `<g ` with no `>` costs a scan, not a square. */
+export function findGroupIds(content: string, limit: number): string[] {
+  const ids: string[] = []
+  const starts = /<g/gi
+  const attrs = /id=["']/gi
+  const value = /[^"']+["']/y
+  // The next `id=` and its quote at or after `pos`; the last answer is reused while it still holds, so no stretch is searched twice.
+  let cachedFrom = -1
+  let cachedAt = -1
+  const nextAttr = (pos: number): number => {
+    if (cachedFrom !== -1 && pos >= cachedFrom && (cachedAt === -1 || pos <= cachedAt)) return cachedAt
+    attrs.lastIndex = pos
+    const found = attrs.exec(content)
+    cachedFrom = pos
+    cachedAt = found ? found.index : -1
+    return cachedAt
+  }
+  let from = 0
+  while (ids.length < limit) {
+    starts.lastIndex = from
+    const start = starts.exec(content)
+    if (!start) break
+    const end = content.indexOf('>', start.index + 2)
+    const tagEnd = end === -1 ? content.length : end
+    // The old pattern backtracks to the last valid id before the tag's closing bracket, so find that one.
+    let bestAt = -1
+    let bestEnd = -1
+    for (let at = nextAttr(start.index + 2); at !== -1 && at < tagEnd; at = nextAttr(at + 1)) {
+      if (/\w/.test(content.charAt(at - 1))) continue
+      value.lastIndex = at + 4
+      if (value.test(content)) {
+        bestAt = at
+        bestEnd = value.lastIndex
+      }
+    }
+    if (bestAt >= 0) {
+      ids.push(content.slice(bestAt + 4, bestEnd - 1))
+      from = Math.max(bestEnd, tagEnd)
+    } else {
+      from = tagEnd
+    }
+  }
+  return ids
+}
+
 /** SVG handler — blocks when file exceeds threshold (8 KB) to prevent coordinate flooding. */
 export function handleSvg(filePath: string, content: string, contentLengthHint?: number): FileTypeResult {
   const length = contentLengthHint ?? content.length
@@ -334,12 +379,7 @@ export function handleSvg(filePath: string, content: string, contentLengthHint?:
 
   const title = findPageTitle(content) ?? ''
 
-  const groupIds: string[] = []
-  const idRegex = /<g[^>]*\bid=["']([^"']+)["']/gi
-  let match: RegExpExecArray | null
-  while ((match = idRegex.exec(content)) !== null && groupIds.length < 10) {
-    if (match[1]) groupIds.push(match[1])
-  }
+  const groupIds = findGroupIds(content, 10)
 
   const preview = [
     title ? `Title: ${title}` : '',

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The read hint for a large SVG no longer stalls on a file with many `<g ` tags that never close: finding the layer ids took time that grew with the square of the file size (about 348 seconds for 2 MiB of `<g `), and now takes about a millisecond. The ids listed, up to ten, and the rest of the hint are unchanged.
 - `token-goat image-slice --out crop.jpg` now writes a JPEG (the format comes from the `--out` ending when `--format` is absent; `--format` still wins), where it wrote a PNG under the `.jpg` name; a `--format` other than `png`, `jpeg` or `jpg` and a `--quality` that is not a whole number from 1 to 100 now print one error line and exit 1, where the first fell back to PNG and the second was passed on unchecked. `image-diff` and `screenshot` take neither option.
 - A three-component JPEG whose Adobe marker says transform 0 (RGB samples, as some Photoshop and print tools write) is no longer decoded as YCbCr, which gave it wrong colours in the shrunk copy; the shrink cache key changes so old wrong copies are not reused. Files with transform 1 or no Adobe marker decode as before, and the marker is read only from the header, never from the picture data.
 - A repeated read-only MCP call is no longer refused when the first result held a picture or other non-text block, since the stored copy has the text but not the picture; a repeat of a text-only result is still refused. Copilot CLI hands the hook text only, so there its repeat is judged as before.
