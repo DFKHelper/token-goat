@@ -195,10 +195,42 @@ describe('a check result is tied to the project it ran in', () => {
         const sid = newSession()
         inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(loose, 'p', 'src')), Date.now()))
         const roots = evaluateVerification(sid).runs.map((r) => (r.root === undefined ? undefined : fwd(r.root).toLowerCase()))
-        expect(roots).toEqual([fwd(path.join(loose, 'p')).toLowerCase()])
+        // The key is the real path: the temp folder is itself reached through a link on macOS and by a short name on a Windows runner.
+        expect(roots).toEqual([fwd(fs.realpathSync.native(path.join(loose, 'p'))).toLowerCase()])
       } finally {
         fs.rmSync(loose, { recursive: true, force: true })
       }
+    })
+
+    // Provenance: HAND-DERIVED. The row makes its own link, so one project reached by two spellings is tried on every machine and not only where the temp folder is a link or a short name.
+    it('a project with no repository reached by a link and by its real path has one key', () => {
+      const loose = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-perproj-linked-'))
+      try {
+        const real = path.join(loose, 'real')
+        const link = path.join(loose, 'link')
+        fs.mkdirSync(path.join(real, 'src'), { recursive: true })
+        fs.writeFileSync(path.join(real, 'package.json'), '{}')
+        fs.symlinkSync(real, link, 'junction')
+        const sid = newSession()
+        inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(link, 'src')), Date.now()))
+        inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(real, 'src')), Date.now() + 1))
+        const roots = evaluateVerification(sid).runs.map((r) => (r.root === undefined ? undefined : fwd(r.root).toLowerCase()))
+        expect(roots).toEqual([fwd(fs.realpathSync.native(real)).toLowerCase()])
+      } finally {
+        fs.rmSync(loose, { recursive: true, force: true })
+      }
+    })
+
+    it('a repository reached by a link and by its real path has one key, and a pass under one covers an edit under the other', () => {
+      const link = path.join(base, 'a-link')
+      fs.symlinkSync(repoA, link, 'junction')
+      const sid = newSession()
+      inSession(sid, () => recordFileEdit(fwd(path.join(repoA, 'src', 'x.ts'))))
+      inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(link, 'src')), Date.now() + LATER))
+      inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(repoA, 'src')), Date.now() + LATER + 1))
+      const state = evaluateVerification(sid, verificationScopeFor(fwd(repoA)))
+      expect(state.runs.map((r) => (r.root === undefined ? undefined : fwd(r.root).toLowerCase()))).toEqual([fwd(fs.realpathSync.native(repoA)).toLowerCase()])
+      expect(state.editedSinceLastPass).toEqual([])
     })
   })
 

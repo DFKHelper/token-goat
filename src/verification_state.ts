@@ -16,7 +16,7 @@ import {
 } from './verification_commands.js'
 import { readHeadCommit, repositoryRoot } from './git_hint.js'
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { canonicalize, foldPath, isInsideRoot } from './path_containment.js'
@@ -324,7 +324,14 @@ export function noteVerificationRun(
 
 /** The unit a command's result belongs to: the folder holding the nearest `.git` above where it ran (a repository is one unit, so a pass in one package covers the whole repository; a nested clone or submodule has its own `.git` and stays apart), else with no repository the nearest project marker above it, else the folder itself; undefined when no folder is known. A run keeps it so a pass in one project is never read as a pass in another. */
 function rootAt(cwd: string | undefined): string | undefined {
-  return cwd === undefined ? undefined : (repositoryRoot(cwd) ?? findProject(cwd)?.root ?? cwd)
+  if (cwd === undefined) return undefined
+  const found = repositoryRoot(cwd) ?? findProject(cwd)?.root ?? cwd
+  // The key is the real path, so one project reached through a link, another letter case, a short Windows name or a system alias (/var for /private/var) is one project; a folder that cannot be resolved keeps the spelling it was found under.
+  try {
+    return canonicalize(realpathSync.native(found))
+  } catch {
+    return found
+  }
 }
 
 /** The commit HEAD names in `cwd` now, or undefined when there is no cwd or it cannot be read. */
