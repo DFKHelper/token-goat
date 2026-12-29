@@ -9,6 +9,7 @@ import { hasBareBackgroundOrNewline, hasUnquotedOperator, isRedirectAmpersand } 
 import { dropFileLineRangesIfChanged, getFileLineRanges } from './session.js'
 import { escapeRegExp, pushAll, safeSlice } from './util.js'
 import { FALSY_ENV_VALUES } from './env.js'
+import { loadConfig } from './config.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
 import { NARROWING_FLAG, STDERR_ONLY_TAIL } from './served_extent.js'
@@ -1473,9 +1474,18 @@ function commandOptsOutOfCompression(cmd: string): boolean {
   return false
 }
 
-/** Whether compression is switched off for this command, by the hook's own environment or by the command's own `TOKEN_GOAT_BASH_COMPRESS=0` prefix. Takes the raw command: the one the extractors match has had its leading assignments stripped, that prefix among them. */
+/** Whether compression is switched off for this command: `bash_compress.enabled` false in the config, the hook's own `TOKEN_GOAT_BASH_COMPRESS` set to any falsy spelling (both read the way `loadConfig` folds them), or the command's own `TOKEN_GOAT_BASH_COMPRESS=0` prefix. Takes the raw command: the one the extractors match has had its leading assignments stripped, that prefix among them. Switching compression off never switches off a refusal or secret masking, which no caller gates on this. */
 export function compressionOptedOut(rawCmd: string): boolean {
-  return process.env['TOKEN_GOAT_BASH_COMPRESS'] === '0' || commandOptsOutOfCompression(rawCmd)
+  return !compressionEnabled() || commandOptsOutOfCompression(rawCmd)
+}
+
+/** The configured switch, which `loadConfig` already folds the environment variable into; a config that cannot load leaves the environment variable alone to decide. */
+function compressionEnabled(): boolean {
+  try {
+    return loadConfig().bash_compress.enabled
+  } catch {
+    return !FALSY_ENV_VALUES.has((process.env['TOKEN_GOAT_BASH_COMPRESS'] ?? '').trim().toLowerCase())
+  }
 }
 
 /** curl flags whose next word is a value rather than the request target. A URL sitting in one of these is not what curl fetches -- `-H 'Referer: https://cdn…'` and `-A 'Bot https://bot…'` both carry one -- so the target has to be picked by argument position, not by "first URL in the string". */
