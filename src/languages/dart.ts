@@ -84,7 +84,6 @@ export function extractDart(
   let prevCode: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
-    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 

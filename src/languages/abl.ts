@@ -137,11 +137,22 @@ export function extractAbl(content: string, filePath: string): StatementAdapterR
   const stack: Open[] = []
   let previous = 0
 
-  const owner = (): string => {
-    for (let k = stack.length - 1; k >= 0; k--) if (stack[k]!.role === 'type') return spans.name(stack[k]!.index)
-    return ''
+  // The open types, innermost last, and how many routines are open: kept beside the stack so each statement asks a question in one step and not by walking every open block.
+  const openTypes: Open[] = []
+  let openRoutines = 0
+  const push = (o: Open): void => {
+    stack.push(o)
+    if (o.role === 'type') openTypes.push(o)
+    else if (o.role === 'routine') openRoutines++
   }
-  const inRoutine = (): boolean => stack.some((o) => o.role === 'routine')
+  const pop = (): Open | undefined => {
+    const o = stack.pop()
+    if (o?.role === 'type') openTypes.pop()
+    else if (o?.role === 'routine') openRoutines--
+    return o
+  }
+  const owner = (): string => (openTypes.length === 0 ? '' : spans.name(openTypes[openTypes.length - 1]!.index))
+  const inRoutine = (): boolean => openRoutines > 0
 
   for (const st of statements) {
     const words = st.text.split(/\s+/)
@@ -150,18 +161,18 @@ export function extractAbl(content: string, filePath: string): StatementAdapterR
     if (st.terminator === ':') {
       if (words.length === 1 && !LONE_BLOCK_WORDS.has(w0.replace(/\(.*$/, ''))) continue
       if (keyword(w0, 'PROCEDURE', 5)) {
-        stack.push({ index: spans.open(words[1] ?? '', 'procedure', st.line), role: 'routine' })
+        push({ index: spans.open(words[1] ?? '', 'procedure', st.line), role: 'routine' })
       } else if (w0 === 'FUNCTION') {
-        stack.push({ index: spans.open(wordBeforeParen(words[1] ?? '', isWordChar) || (words[1] ?? ''), 'function', st.line), role: 'routine' })
+        push({ index: spans.open(wordBeforeParen(words[1] ?? '', isWordChar) || (words[1] ?? ''), 'function', st.line), role: 'routine' })
       } else if (TYPE_KINDS.has(w0)) {
-        stack.push({ index: spans.open(typeName(words[1] ?? ''), TYPE_KINDS.get(w0)!, st.line), role: 'type' })
+        push({ index: spans.open(typeName(words[1] ?? ''), TYPE_KINDS.get(w0)!, st.line), role: 'type' })
       } else if (MEMBER_KINDS.has(w0)) {
-        stack.push({ index: spans.open(wordBeforeParen(st.text, isWordChar), MEMBER_KINDS.get(w0)!, st.line, owner()), role: 'routine' })
+        push({ index: spans.open(wordBeforeParen(st.text, isWordChar), MEMBER_KINDS.get(w0)!, st.line, owner()), role: 'routine' })
       } else {
-        stack.push({ index: undefined, role: 'block' })
+        push({ index: undefined, role: 'block' })
       }
     } else if (w0 === 'END') {
-      const o = stack.pop()
+      const o = pop()
       if (o) spans.close(o.index, st.endLine)
     } else if (MEMBER_KINDS.has(w0) && owner() !== '' && !inRoutine()) {
       // An abstract or interface method: one statement, no body, so its span ends where the statement does.

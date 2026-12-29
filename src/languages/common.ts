@@ -463,28 +463,47 @@ function createStringProbe(line: string, from: number, opts: StripStringOpts): (
   }
 }
 
-/** Strip a ``/* ... *\/`` block-comment span from one line, carrying `inComment` state across calls (one per line, in order) so a comment spanning multiple lines is tracked correctly. A `/*` occurrence that falls inside an open single- or double-quoted string literal on the same line (e.g. `glob('src/*.php')`) is not treated as a comment opener, so a string that merely contains that two-character sequence doesn't swallow the rest of the file as a never-closed comment. */
-/** Index of the next real `/*` opener on `line` at or after `from`, or -1 -- skipping any that sits inside a string literal or after a `//`, for the reasons the two span strippers below spell out. Shared by both so they can never disagree about what counts as an opener. */
-function nextBlockCommentOpen(line: string, from: number, opts: StripStringOpts = {}): number {
-  const markers = opts.lineComments ?? DEFAULT_LINE_COMMENTS
-  const lineCommentIdx = markers.length === 0 ? -1 : lineCommentStartIndex(line, [...markers], from)
-  const inside = createStringProbe(line, from, opts)
-  for (let open = line.indexOf('/*', from); open !== -1; open = line.indexOf('/*', open + 1)) {
-    if (lineCommentIdx !== -1 && open >= lineCommentIdx) return -1
-    if (!inside(open)) return open
+/** Builds the finder of the next real `/*` opener on `line` at or after a start index, or -1 -- skipping any that sits inside a string literal or after a `//`, for the reasons the two span strippers below spell out. Shared by both so they can never disagree about what counts as an opener. The finder keeps the next position of each marker between calls (a position once past is looked up again, one never found is not), so a line of thousands of comments costs one pass and not one pass per comment. The string state restarts at each start index, as before. */
+function createBlockCommentOpenFinder(line: string, opts: StripStringOpts): (from: number) => number {
+  const markers = [...(opts.lineComments ?? DEFAULT_LINE_COMMENTS)]
+  const markerAt: number[] = markers.map(() => -2)
+  let openAt = -2
+  return (from) => {
+    const inside = createStringProbe(line, from, opts)
+    if (openAt !== -1 && openAt < from) openAt = line.indexOf('/*', from)
+    markers.forEach((marker, k) => {
+      if (markerAt[k] !== -1 && markerAt[k]! < from) markerAt[k] = line.indexOf(marker, from)
+    })
+    for (;;) {
+      // Take the earliest candidate; on a tie the line comment wins, as `open >= lineCommentIdx` did.
+      let markerK = -1
+      for (let k = 0; k < markers.length; k++) {
+        const at = markerAt[k]!
+        if (at !== -1 && (markerK === -1 || at < markerAt[markerK]!)) markerK = k
+      }
+      if (openAt === -1 && markerK === -1) return -1
+      if (markerK !== -1 && (openAt === -1 || markerAt[markerK]! <= openAt)) {
+        if (!inside(markerAt[markerK]!)) return -1
+        markerAt[markerK] = line.indexOf(markers[markerK]!, markerAt[markerK]! + 1)
+      } else {
+        if (!inside(openAt)) return openAt
+        openAt = line.indexOf('/*', openAt + 1)
+      }
+    }
   }
-  return -1
 }
 
 const DEFAULT_LINE_COMMENTS: readonly string[] = ['//']
 
+/** Strip a ``/* ... *\/`` block-comment span from one line, carrying `inComment` state across calls (one per line, in order) so a comment spanning multiple lines is tracked correctly. A `/*` occurrence that falls inside an open single- or double-quoted string literal on the same line (e.g. `glob('src/*.php')`) is not treated as a comment opener, so a string that merely contains that two-character sequence doesn't swallow the rest of the file as a never-closed comment. */
 export function stripBlockCommentSpan(line: string, inComment: boolean, opts: StripStringOpts = {}): { code: string; inComment: boolean } {
   let code = ''
   let j = 0
   let comment = inComment
+  const nextOpen = createBlockCommentOpenFinder(line, opts)
   while (j < line.length) {
     if (!comment) {
-      const open = nextBlockCommentOpen(line, j, opts)
+      const open = nextOpen(j)
       if (open === -1) {
         code += line.slice(j)
         break
@@ -520,9 +539,10 @@ export function stripNestedBlockCommentSpan(line: string, depth: number, opts: S
   let d = depth
   let open = -2
   let close = -2
+  const nextOpen = createBlockCommentOpenFinder(line, opts)
   while (j < line.length) {
     if (d === 0) {
-      const opener = nextBlockCommentOpen(line, j, opts)
+      const opener = nextOpen(j)
       if (opener === -1) {
         code += line.slice(j)
         break

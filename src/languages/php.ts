@@ -402,7 +402,6 @@ function extractPhpInternal(
   let openQuote: '"' | "'" | null = null
 
   for (let i = 0; i < lines.length; i++) {
-    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     flushMembers()
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
@@ -617,6 +616,8 @@ function extractPhpInternal(
   }
 
   flushMembers()
+  // Cut to the cap before the spans are built, so a generated file does not get a span for every declaration it holds.
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   const spannedSymbols = spanPhpArrayInitializers(symbols, codeLines, lines)
   const spannedSettled = new Set<SymbolEntry>()
   for (let symbolIndex = 0; symbolIndex < symbols.length; symbolIndex++) {
