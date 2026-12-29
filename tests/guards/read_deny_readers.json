@@ -480,9 +480,9 @@
     "reason": "own state: session-start core cache in the token-goat data directory; the sweep's readSync lists entry names only, never file text"
   },
   "hooks_skill.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "guarded at hooks_skill.ts:preSkillHandler+postSkillHandler: readDenial runs first"
+    "reason": "guarded at hooks_skill.ts:preSkillHandler+postSkillHandler+recallPrintsOtherSkill: readDenial runs first"
   },
   "hooks_stop.ts": {
     "reads": 1,

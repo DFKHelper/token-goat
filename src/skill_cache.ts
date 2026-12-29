@@ -906,6 +906,11 @@ export async function getSkillFilePath(skillName: string, ctx: SkillPathContext 
   }
 }
 
+/** True when two skill file paths name the same file, folding case where the filesystem does. */
+export function sameSkillPath(a: string, b: string): boolean {
+  return foldPath(resolve(a)) === foldPath(resolve(b))
+}
+
 /** True when `skill-body <name>` run from `cwd` by `sessionId` would print the skill that session loaded: the path it resolves is that entry's own file or its stored body. A refusal that points at a recall command asks this first, because a command that prints another skill of the same name is worse than none. */
 export async function skillRecallPrintsLoaded(sessionId: string, skillName: string, cwd: string | null): Promise<boolean> {
   try {
@@ -915,7 +920,7 @@ export async function skillRecallPrintsLoaded(sessionId: string, skillName: stri
     if (loaded === undefined) return false
     const resolved = await getSkillFilePath(name, { cwd, sessionId })
     if (resolved === null) return false
-    const same = (a: string, b: string): boolean => foldPath(resolve(a)) === foldPath(resolve(b))
+    const same = sameSkillPath
     if ((loaded.sourcePath !== undefined && loaded.sourcePath !== '' && same(resolved, loaded.sourcePath)) || same(resolved, storedBodyPath(loaded))) return true
     // An entry whose own file is gone cannot be told from the file now in reach (the same text is stored once for every project), so the file in reach is the one the skill was loaded from.
     return loaded.sourcePath !== undefined && loaded.sourcePath !== '' && !(await fileExists(loaded.sourcePath))

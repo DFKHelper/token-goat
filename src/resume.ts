@@ -87,7 +87,7 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
       // The model was handed a slice or the headings of this one, not the text: say how to get it.
       if (skill.refused === true) skillLines.push(`Refused at first load; full text: \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))}\``)
     } else {
-      skillLines.push(`**${displaySafeText(skill.name)}** — \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))} --section DoD\``)
+      skillLines.push(`**${displaySafeText(skill.name)}** — \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))}\``)
     }
   }
   skillLines.push('')
