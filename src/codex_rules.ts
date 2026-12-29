@@ -119,9 +119,91 @@ function loadCodexRulePatterns(cwd: string, { readIfExists, selfAndAncestors, so
   }
 }
 
+// Heads that run text they are given as a command, so a deletion named anywhere in their words may run.
+const RUNS_ITS_ARGUMENT = /^(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|eval|xargs|env|exec|nohup|time|nice|command|builtin|start-process|invoke-expression|iex|invoke-command|icm|wsl|ssh)$/
+// A deletion word anywhere in the text a command runner is handed.
+const DELETION_WORD = /(?:^|[\s;&|(`'"])(?:rm|rmdir|sudo|doas|unlink|shred|del|erase|rd|ri|remove-item|git\s+(?:reset|rm|clean))(?![\w-])/i
+// A PowerShell switch that is a prefix of -Force or -Recurse, with or without `:value`.
+const PWSH_FORCE_OR_RECURSE = /^-(?:f(?:o(?:r(?:c(?:e)?)?)?)?|r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?)(?::.*)?$/i
+
+/** Whether a word is a short-option bundle (`-rf`, `-Recurse`) holding an `f` or an `r`. */
+function forceOrRecurseLetters(word: string): boolean {
+  return /^-[a-z]+$/i.test(word) && /[fr]/i.test(word)
+}
+
+/** The segments of a shell line as word lists, split on `;`, `&`, `|`, newlines, parentheses, braces, backticks and `$(`, quotes removed; null when a quote is left open, so the line cannot be told apart from what it hides. */
+function shellSegments(line: string): string[][] | null {
+  const segments: string[][] = []
+  let words: string[] = []
+  let word = ''
+  let inWord = false
+  let quote = ''
+  const endWord = (): void => {
+    if (inWord || word !== '') words.push(word)
+    word = ''
+    inWord = false
+  }
+  const endSegment = (): void => {
+    endWord()
+    if (words.length > 0) segments.push(words)
+    words = []
+  }
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] as string
+    if (quote === "'") {
+      if (c === "'") quote = ''
+      else word += c
+      continue
+    }
+    if (quote === '"') {
+      if (c === '"') quote = ''
+      else if (c === '\\' && (line[i + 1] === '"' || line[i + 1] === '\\')) word += line[++i]
+      else if (c === '`' || (c === '$' && line[i + 1] === '(')) {
+        // A substitution runs its text as a command: read it unquoted, so the closing quote left over opens one that never ends and the line counts as unsplittable.
+        quote = ''
+        if (c === '$') i++
+        endSegment()
+      } else word += c
+      continue
+    }
+    if (c === "'" || c === '"') {
+      quote = c
+      inWord = true
+    } else if (/\s/.test(c) && c !== '\n' && c !== '\r') endWord()
+    else if (';&|(){}`\n\r'.includes(c)) endSegment()
+    else {
+      word += c
+      inWord = true
+    }
+  }
+  if (quote !== '') return null
+  endSegment()
+  return segments
+}
+
+/** Whether a line holds, in any segment of its chain, a command Codex asks about before it runs: a forced or recursive delete (`rm -rf`, `Remove-Item -Recurse -Force`, `del /f`, `rd /s`), `sudo`, `git reset`, `git rm`, `git clean`, `find -delete` and `-exec`, or a shell or runner handed text that names one. A rewrite moves the line into an argument of `token-goat compress`, where Codex's own check would no longer see the delete. The list is the Codex shell-safety class as the S/q3_*.rs copies do not hold it, so it errs toward true: a rewrite skipped costs tokens, a delete hidden from the prompt costs files. True too when the line cannot be split. */
+export function codexMayAskAboutLine(line: string): boolean {
+  const segments = shellSegments(line)
+  if (segments === null) return true
+  return segments.some((words) => {
+    let at = 0
+    while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at] as string)) at++
+    const head = ((words[at] ?? '').split(/[/\\]/).pop() ?? '').replace(/\.exe$/i, '').toLowerCase()
+    const rest = words.slice(at + 1)
+    if (head === 'sudo' || head === 'doas') return true
+    if (RUNS_ITS_ARGUMENT.test(head)) return DELETION_WORD.test(rest.join(' '))
+    if (head === 'rm') return rest.some((w) => forceOrRecurseLetters(w) || w === '--force' || w === '--recursive' || w === '--no-preserve-root')
+    if (head === 'git') return /^(?:reset|rm|clean)$/.test(rest.find((w) => !w.startsWith('-')) ?? '')
+    if (head === 'find') return rest.some((w) => w === '-delete' || w === '-exec' || w === '-execdir' || w === '-ok')
+    if (['remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir'].includes(head)) return rest.some((w) => PWSH_FORCE_OR_RECURSE.test(w) || /^\/[fsq]$/i.test(w) || (head !== 'rmdir' && forceOrRecurseLetters(w)))
+    return false
+  })
+}
+
 /** The verdict for a Codex shell rewrite: it ships only when no rule of any decision could match the original, since a forbidden or prompt rule would stop applying to it, and an allow rule, which runs the command outside the sandbox, would stop doing so. */
 export function decideCodex(req: RewriteRequest, helpers: CodexRuleHelpers): RewriteVerdict {
   const { containsPiece, haystacks } = helpers
+  if (codexMayAskAboutLine(req.original)) return 'skip'
   const patterns = loadCodexRulePatterns(req.cwd, helpers)
   if (patterns === null) return 'skip'
   const hays = haystacks([req.original])

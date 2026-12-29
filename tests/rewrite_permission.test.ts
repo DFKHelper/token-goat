@@ -730,6 +730,35 @@ describe('permissionNeutralRewrite on Codex: rules files', () => {
     expect(codex('git add . && rm build.log')).toEqual(shipped('git add . && rm build.log'))
   })
 
+  // FORMAT-DERIVED: the read is a capped interpreter read as token-goat's own preBash wraps it; the delete forms are Codex's dangerous-command class (rm with a force flag, PowerShell Remove-Item with -Force/-Recurse) from the Codex shell safety check, which the S/q3_*.rs copies do not hold, so the exact list is unverified here and the check errs toward skipping. Command values are HAND-DERIVED.
+  describe('with no rules file, a delete Codex would stop to ask about is never hidden in a rewrite', () => {
+    const read = `python3 -c "print(open('r.json').read())"`
+    it.each([
+      [`${read}; rm -rf build`],
+      [`${read} && rm -rf build`],
+      [`${read}\nrm -rf build`],
+      [`${read} && rm -f build.log`],
+      [`${read} || sudo rm -r build`],
+      [`${read}; Remove-Item -Recurse -Force build`],
+      [`${read}\nRemove-Item build -Force`],
+      [`${read}; ri -r -fo build`],
+      [`${read}; bash -c 'rm -rf build'`],
+      [`${read}; echo "$(rm -rf build)"`],
+      ['go build ./... && rm -rf "build'],
+    ])('skips %s', (command) => {
+      expect(codex(command)).toBeNull()
+    })
+
+    it('answers a long hostile line, and skips the one that ends in a delete', () => {
+      expect(codex(`bash -c ${'rm- '.repeat(40000)}`)).toEqual(shipped(`bash -c ${'rm- '.repeat(40000)}`))
+      expect(codex(`${'; '.repeat(40000)}rm -rf build`)).toBeNull()
+    })
+
+    it.each([[`${read}`], [`${read}; rm build.log`], [`${read} && echo "rm -rf is not run"`], ['go build ./... && Remove-Item build.log']])('still ships %s', (command) => {
+      expect(codex(command)).toEqual(shipped(command))
+    })
+  })
+
   it('a rule naming a shell stops every rewrite, since Codex matches an unsplittable script as the shell call', () => {
     rules('prefix_rule(pattern = ["bash", "-lc"], decision = "prompt")\n')
     expect(codex('go build ./...')).toBeNull()
