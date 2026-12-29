@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat worker stop` now knows a worker whose data folder has a space in its name, such as the macOS default `Library/Application Support/token-goat`, where it cut the folder at the space on macOS and Linux, left the worker running and still printed "Worker stopped."; the stray sweep of `doctor --fix` and `upgrade` likewise knows a worker whose launcher path has a space. a sibling folder that only starts with ours (`.../token-goat backup`, `.../token-goat-other`) and a line that only holds the flag after a different script are still not ours, and Windows reads its quoted paths as before.
+- The structural-navigation note after a Read of a long source file is no longer counted as a hint given when `hints.quiet_hours` dropped it.
 - A hint that `hints.quiet_hours` drops is no longer marked as given, so the missing-path, test-run, repeated `token-goat read`, structural-navigation and edited-markdown hints are still answered when the same case comes up after quiet hours end.
 - `config validate` no longer calls the keys older releases wrote unknown (`hooks.watchdog_ms`, nine `compact_assist` keys such as `triggers`, the `curator` and `hint_budget` sections and others, 27 in all); a misspelled key is still reported as unknown.
 - `token-goat ignores` now lists `indexing.skip_dirs`, `skip_files`, `skip_minified` and `large_file_skip_kb` with each value's source, in text and in `--json`, and says `map`, `todo` and `conflicts` also skip `indexing.skip_dirs`; a project file cannot set them and is shown as not in effect.

@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 
 import { parsePsProcessList } from '../src/cli_doctor_process.js'
 import { normalizePath } from '../src/paths.js'
-import { classifyPosixPsRun, commandLineOf, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
+import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, ownsInstallId,isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
 import { WORKER_RSS_RETIRE_BYTES } from '../src/worker.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
@@ -88,6 +88,52 @@ describe('isResidentOfInstall', () => {
 
   it.skipIf(process.platform !== 'win32')('reads a Windows command line whatever its slashes and case', () => {
     expect(isResidentOfInstall(normalizePath(WORKER).toLowerCase(), ENTRY, ['worker'])).toBe(true)
+  })
+})
+
+// FORMAT-DERIVED: macOS and Linux `ps -o args=` print the arguments joined by single spaces with no quotes (ps(1)), so a launcher under a folder with a space reads as several words; the argv is startDetachedWorker's, [entry, '--worker-daemon', ...]. No real macOS capture exists on this host.
+describe('a launcher path with a space on a process line without quotes', () => {
+  const PS_NODE = '/usr/local/bin/node'
+  const SPACED = '/Users/jo smith/.npm/lib/node_modules/token-goat/dist/token-goat.mjs'
+
+  it.each(['darwin', 'linux'] as const)('isResidentCommand reads the whole launcher on %s', (platform) => {
+    expect(isResidentCommand(`${PS_NODE} ${SPACED} --worker-daemon`, ['worker'], platform)).toBe(true)
+    expect(isResidentCommand(`${PS_NODE} ${SPACED} hook-server run --slot 2`, ['hook-server'], platform)).toBe(true)
+  })
+
+  it.each(['darwin', 'linux'] as const)('isResidentCommand still refuses a line that only holds the flag on %s', (platform) => {
+    expect(isResidentCommand(`${PS_NODE} /Users/jo smith/tool.js --worker-daemon`, ['worker'], platform)).toBe(false)
+    expect(isResidentCommand(`${PS_NODE} /Users/jo smith/token-goat.mjs --help --worker-daemon`, ['worker'], platform)).toBe(false)
+    expect(isResidentCommand(`grep -- --worker-daemon ${SPACED}`, ['worker'], platform)).toBe(false)
+    expect(isResidentCommand(`${PS_NODE} ${SPACED} --worker-daemon`, ['hook-server'], platform)).toBe(false)
+  })
+
+  it('isResidentCommand reads a Windows line as before: an unquoted launcher ends at its first space', () => {
+    expect(isResidentCommand(`${PS_NODE} C:\\Users\\jo smith\\token-goat.mjs --worker-daemon`, ['worker'], 'win32')).toBe(false)
+  })
+
+  it('isResidentOfInstall knows this install when the line spells its launcher another way', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg launcher space-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'sub'))
+      const real = path.join(dir, 'token-goat.mjs')
+      fs.writeFileSync(real, '')
+      // A string join: path.join would fold the `..` away and the line would spell the launcher exactly as the install does.
+      const spelled = `${dir}/sub/../token-goat.mjs`
+      expect(isResidentOfInstall(`${PS_NODE} ${spelled} --worker-daemon`, real, ['worker'], 'darwin')).toBe(true)
+      fs.writeFileSync(path.join(dir, 'other.mjs'), '')
+      expect(isResidentOfInstall(`${PS_NODE} ${path.join(dir, 'other.mjs')} --worker-daemon`, real, ['worker'], 'darwin')).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('ownsInstallId and hasInstallIdToken read the id with a spaced folder around it', () => {
+    const id = '0123456789abcdef0123456789abcdef'
+    const line = `${PS_NODE} ${SPACED} --worker-daemon --install-id ${id} --data-dir /Users/jo/Library/Application Support/token-goat`
+    expect(ownsInstallId(line, id)).toBe(true)
+    expect(ownsInstallId(line, 'fedcba9876543210fedcba9876543210')).toBe(false)
+    expect(hasInstallIdToken(line)).toBe(true)
   })
 })
 

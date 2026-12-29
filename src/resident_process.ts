@@ -90,9 +90,19 @@ export function isTokenGoatResidentProcess(cmd: string): boolean {
   return residentKindOf(cmd) !== null
 }
 
-function foldForMatch(text: string): string {
+function foldForMatch(text: string, platform: NodeJS.Platform = process.platform): string {
   const slashed = text.replace(/\\/g, '/')
-  return process.platform === 'win32' ? slashed.toLowerCase() : slashed
+  return platform === 'win32' ? slashed.toLowerCase() : slashed
+}
+
+/** The resident token that follows a launcher on a line: `--worker-daemon`, or `hook-server run`. */
+const KIND_TOKEN = /\s+(?:--worker-daemon|hook-server\s+run)(?=\s|$)/
+
+/** Splits the text after node into an unquoted launcher and what follows it. Windows keeps an unquoted launcher to its first space, as that system reads it. Elsewhere `ps` prints the arguments without quotes, so a launcher under a folder with a space runs up to the resident token. */
+function splitUnquotedLauncher(text: string, platform: NodeJS.Platform): { script: string; tail: string } | null {
+  const at = platform === 'win32' ? text.search(/\s/) : (KIND_TOKEN.exec(text)?.index ?? -1)
+  if (at < 0) return null
+  return { script: text.slice(0, at), tail: text.slice(at) }
 }
 
 const NODE_EXECUTABLE = /^(?:node|nodejs)(?:\.exe)?$/i
@@ -122,7 +132,7 @@ function afterNodeExecutable(cmd: string): string | null {
 }
 
 /** True when `cmd` is exactly `node <entryScript> <kind token>` [more arguments]: argv[0] a node binary, argv[1] equal to the launcher of this install (slashes normalised, case ignored on Windows), and the next argument exactly `--worker-daemon` or `hook-server run`. A line that merely contains these words, as `grep -- --worker-daemon <launcher>` or `sh -c "... <launcher> --worker-daemon"` does, is not a resident process, and neither is one run from another install, so two installs sharing a machine never retire each other's processes. */
-export function isResidentOfInstall(cmd: string, entryScript: string, kinds: readonly ResidentKind[]): boolean {
+export function isResidentOfInstall(cmd: string, entryScript: string, kinds: readonly ResidentKind[], platform: NodeJS.Platform = process.platform): boolean {
   const rest = afterNodeExecutable(cmd)
   if (rest === null) return false
   const args = foldForMatch(rest.trimStart())
@@ -150,14 +160,10 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
     candidateScript = text.slice(1, closingQuote)
     tail = text.slice(closingQuote + 1)
   } else {
-    const separator = text.search(/\s/)
-    if (separator < 0) {
-      candidateScript = text
-      tail = ''
-    } else {
-      candidateScript = text.slice(0, separator)
-      tail = text.slice(separator)
-    }
+    const split = splitUnquotedLauncher(text, platform)
+    if (split === null) return false
+    candidateScript = split.script
+    tail = split.tail
   }
   if (!/^\s/.test(tail)) return false
   const kindTail = foldForMatch(tail.trimStart())
@@ -174,7 +180,7 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
 }
 
 /** True when `cmd` launches a token-goat resident from any bundle using its immediate resident token. */
-export function isResidentCommand(cmd: string, kinds: readonly ResidentKind[]): boolean {
+export function isResidentCommand(cmd: string, kinds: readonly ResidentKind[], platform: NodeJS.Platform = process.platform): boolean {
   const rest = afterNodeExecutable(cmd)
   if (rest === null) return false
   const text = rest.trimStart()
@@ -187,10 +193,10 @@ export function isResidentCommand(cmd: string, kinds: readonly ResidentKind[]): 
     script = text.slice(1, closingQuote)
     tail = text.slice(closingQuote + 1)
   } else {
-    const separator = text.search(/\s/)
-    if (separator < 0) return false
-    script = text.slice(0, separator)
-    tail = text.slice(separator)
+    const split = splitUnquotedLauncher(text, platform)
+    if (split === null) return false
+    script = split.script
+    tail = split.tail
   }
   if (!/^\s/.test(tail)) return false
   const basename = foldForMatch(script.split(/[\\/]/).pop() ?? '')
@@ -203,8 +209,8 @@ export function isResidentCommand(cmd: string, kinds: readonly ResidentKind[]): 
 }
 
 /** Whether two data-dir spellings name one directory: resolved; case-folded on Windows, as foldForMatch. */
-export function sameDataDir(a: string, b: string): boolean {
-  const key = (dir: string): string => (process.platform === 'win32' ? foldForMatch(path.resolve(dir)) : path.resolve(dir))
+export function sameDataDir(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const key = (dir: string): string => (platform === 'win32' ? foldForMatch(path.resolve(dir), platform) : path.resolve(dir))
   return key(a) === key(b)
 }
 
@@ -405,13 +411,24 @@ export function ownsInstallId(cmd: string, id: string): boolean {
   return args.some((arg, i) => arg === `--install-id=${id}` || (arg === '--install-id' && args[i + 1] === id))
 }
 
-/** Whether `cmd` carries a `--data-dir` argument resolving to `dir`. */
-export function ownsDataDir(cmd: string, dir: string): boolean {
+/** Whether `cmd` carries a `--data-dir` argument resolving to `dir`. Off Windows `ps` prints the arguments without quotes, so the value is the text after the flag up to the next argument that starts with two dashes, or the end: a folder with a space is one value, and a longer path that only starts with ours is not ours. */
+export function ownsDataDir(cmd: string, dir: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') {
+    // limit: a folder whose own name holds " --" is cut there; revisit-when: POSIX argv is read from /proc/PID/cmdline or kept with quotes
+    for (const match of cmd.matchAll(/(?:^|\s)--data-dir(?:=|\s)/g)) {
+      const rest = cmd.slice(match.index + match[0].length)
+      const cut = rest.search(/\s--\S/)
+      const text = (cut < 0 ? rest : rest.slice(0, cut)).trim()
+      const value = /^(["'])(.*)\1$/.exec(text)?.[2] ?? text
+      if (value !== '' && sameDataDir(value, dir, platform)) return true
+    }
+    return false
+  }
   const args = argvOf(cmd)
   return args.some((arg, i) => {
-    if (arg.startsWith('--data-dir=')) return sameDataDir(arg.slice('--data-dir='.length), dir)
+    if (arg.startsWith('--data-dir=')) return sameDataDir(arg.slice('--data-dir='.length), dir, platform)
     const value = args[i + 1]
-    return arg === '--data-dir' && value !== undefined && sameDataDir(value, dir)
+    return arg === '--data-dir' && value !== undefined && sameDataDir(value, dir, platform)
   })
 }
 
