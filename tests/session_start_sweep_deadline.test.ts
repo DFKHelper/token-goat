@@ -43,7 +43,7 @@ const _testDbPath = path.join(_testDataDir, 'global.db')
 
 import { invalidateConfigCache } from '../src/config.js'
 import { closeAllDbs } from '../src/db.js'
-import { parseReconcileRequests, reconcileRequestPathFor } from '../src/dirty_queue.js'
+import { dirtyQueuePathFor, parseReconcileRequests, reconcileRequestPathFor } from '../src/dirty_queue.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { SESSION_START_LISTING_DEADLINE_MS, sessionStartHandler } from '../src/hooks_session_start.js'
 import { recordIndexedRoot } from '../src/indexed_roots.js'
@@ -228,5 +228,29 @@ describe('a complete sweep standing in for the next one', () => {
     expect(sweptRecently(root, _testDbPath, now)).toBe(false)
     writeSweepStamp(_testDbPath, root, now + 60_000)
     expect(sweptRecently(root, _testDbPath, now)).toBe(false)
+  })
+})
+
+describe('a recent sweep whose queued files wait in a draining file', () => {
+  it('still says files are queued, because a drain in progress holds them in `.draining` and not in dirty.txt', async () => {
+    // Provenance: FORMAT-DERIVED from src/dirty_queue.ts::liveDrainingNames, the worker renames dirty.txt to dirty.txt.draining while it drains.
+    git.answer = () => ok(`${projectDir}\n`)
+    writeSweepStamp(_testDbPath, root)
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(_testDataDir)), { recursive: true })
+    fs.writeFileSync(dirtyQueuePathFor(_testDataDir), '')
+    fs.writeFileSync(`${dirtyQueuePathFor(_testDataDir)}.draining`, `${path.join(projectDir, 'a.ts')}\n${path.join(projectDir, 'b.ts')}\n`)
+    const context = await contextOf()
+    expect(git.lsFilesCalls).toEqual([])
+    expect(context).toMatch(/reindexing 2 files queued by an earlier session start/)
+  })
+
+  it('counts a file once when it sits in both the live queue and a draining file', async () => {
+    git.answer = () => ok(`${projectDir}\n`)
+    writeSweepStamp(_testDbPath, root)
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(_testDataDir)), { recursive: true })
+    const a = path.join(projectDir, 'a.ts')
+    fs.writeFileSync(dirtyQueuePathFor(_testDataDir), `${a}\n`)
+    fs.writeFileSync(`${dirtyQueuePathFor(_testDataDir)}.draining`, `${a}\n`)
+    expect(await contextOf()).toMatch(/reindexing 1 file queued by an earlier session start/)
   })
 })

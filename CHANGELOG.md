@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The session-start note about files queued for reindexing now counts the files a drain in progress is holding, where it said the index was current while they waited; a project with nothing queued still gets no note.
+- The one-time savings receipt is no longer used up by the doctor probe or the install self-test, so the first real Claude Code session start still shows it; a session start on another host still shows none.
+- After a worker start that failed, the next hook call after 30 seconds tries again, where it waited five minutes; calls inside those 30 seconds and after a start that worked still skip the check.
 - A folder handed to a Read or view tool is no longer counted as a file read: the third view of the same folder was refused as "already read" without its listing, with a line-range read suggested that cannot work on a folder, and now every view passes and books nothing; the third whole read of an unchanged file is still refused, and a Grep of a folder is unchanged.
 - A repeated `curl -o` download is no longer refused as "already downloaded" when the saved file now holds something else, because another address was saved to the same path or the file was written since: the record keeps the file's size and modified time and the repeat runs once either differs, and a record from an older version, which holds neither, lets the repeat run too; a repeat of the same address with the file untouched is still refused.
 - The read hint for a large SVG no longer stalls on a file with many `<g ` tags that never close: finding the layer ids took time that grew with the square of the file size (about 348 seconds for 2 MiB of `<g `), and now takes about a millisecond. The ids listed, up to ten, and the rest of the hint are unchanged.

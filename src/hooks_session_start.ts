@@ -13,9 +13,10 @@ import { buildDeltaCapsule } from './evidence_cache.js'
 import { ENV_KEYS } from './constants.js'
 import { envBool, envInt } from './env.js'
 import * as path from 'node:path'
-import { getDirtyPaths, requestReconcileSafe } from './hooks_index.js'
+import { requestReconcileSafe } from './hooks_index.js'
+import { dirtyQueueKey, readPendingDirtyPathsStrict } from './dirty_queue.js'
 import { countNoun, ensureDirSync, extractErrorMessage } from './util.js'
-import { claimFirstSavingsReceipt, recordStat } from './stats.js'
+import { HOOK_PROBE_ENV, claimFirstSavingsReceipt, recordStat } from './stats.js'
 import { detectHarness } from './bridges/registry.js'
 import { projectNotesFor } from './project_memory.js'
 import { buildReminder } from './session_reminder.js'
@@ -148,10 +149,14 @@ async function reconcileNote(cwd: string, indexed: boolean): Promise<string | nu
     const projectRoot = resolveIndexPath('.', cwd)
     // A sweep inside the reuse window stamped the project as covered when it QUEUED drift, not when the worker applied it. Silence is right only once the queue holds nothing for this project; otherwise the index still disagrees with disk, and the note has to say so.
     if (sweptRecently(projectRoot)) {
-      const pending = getDirtyPaths().filter((p) => {
-        const rel = path.relative(projectRoot, resolveIndexPath(p, cwd))
-        return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
-      }).length
+      // The strict read covers dirty.txt and every `.draining` file: a drain in progress moves the queued paths out of dirty.txt, and they still wait there.
+      const queued = new Set<string>()
+      for (const p of readPendingDirtyPathsStrict(dataDir())) {
+        const abs = resolveIndexPath(p, cwd)
+        const rel = path.relative(projectRoot, abs)
+        if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) queued.add(dirtyQueueKey(abs))
+      }
+      const pending = queued.size
       if (pending === 0) return null
       return `token-goat: reindexing ${countNoun(pending, 'file')} queued by an earlier session start. Symbol lookups may be briefly stale.`
     }
@@ -212,6 +217,8 @@ export function withSavingsReceipt(output: HookOutput, homeDir?: string): HookOu
   if (output.hookType !== 'pass' && output.hookType !== 'context') return output
   // Uncached, as relay.ts serializes with: a long-lived host that memoized another harness must not spend the one-time claim on an answer that will drop the notice.
   if (detectHarness() !== 'claudecode') return output
+  // A diagnostic run (the doctor probe, the install self-test) is not a session the user sees: it must not spend the one-time claim.
+  if (process.env[HOOK_PROBE_ENV] === '1') return output
   const saved = claimFirstSavingsReceipt(undefined, homeDir)
   return saved === null ? output : { ...output, notice: savingsReceiptText(saved) }
 }

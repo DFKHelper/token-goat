@@ -186,6 +186,19 @@ describe('the receipt through the real relay', () => {
     expect((await sessionStart())['systemMessage']).toContain('20,004')
   })
 
+  it('does not spend the one-time claim on a probe run, so the user still gets it on the next real start', async () => {
+    const savedProbe = process.env['TOKEN_GOAT_HOOK_PROBE']
+    process.env['TOKEN_GOAT_HOOK_PROBE'] = '1'
+    try {
+      expect(JSON.stringify(await sessionStart())).not.toContain('saved about')
+      expect(firstReceiptShownAt()).toBeNull()
+    } finally {
+      if (savedProbe === undefined) delete process.env['TOKEN_GOAT_HOOK_PROBE']
+      else process.env['TOKEN_GOAT_HOOK_PROBE'] = savedProbe
+    }
+    expect((await sessionStart())['systemMessage']).toContain('20,004')
+  })
+
   it('still shows the receipt when the session-start reminder is turned off', async () => {
     const cfg = defaultConfig()
     cfg.hints.session_start_reminder = false
