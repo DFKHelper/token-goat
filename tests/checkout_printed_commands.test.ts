@@ -2,12 +2,16 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DEV_CHECKOUT_ADVICE, updateAdvice } from '../src/cli_upgrade.js'
 import { checkHookEntryBuild } from '../src/cli_doctor_build.js'
 import { nativeWirings } from '../src/cli_doctor_native.js'
 import { checkClaudeHookEvents } from '../src/cli_doctor_platforms.js'
+import { checkCopilotCli, checkHookShim } from '../src/cli_doctor.js'
+import { cmdCacheAudit } from '../src/cache_session_commands.js'
+import { checkHookBroken } from '../src/cli_doctor_native.js'
+import { hookBrokenPath } from '../src/hook_pointer.js'
 import { assertHookEntryAllowed } from '../src/install_entry.js'
 
 // HAND-DERIVED: a checkout is a package root holding `.git` (src/install_entry.ts isDevCheckoutEntry); the bundle sits at <root>/dist/token-goat.mjs.
@@ -102,5 +106,51 @@ describe('a command printed for a checkout is one the refusal check accepts ther
     for (const run of fromCheckout) expect(refusal(run, process.argv[1]), run).toBeNull()
     process.argv[1] = bundleIn('installed', { checkout: false })
     expect(nativeWirings().map((w) => w.install)).toEqual(plain)
+  })
+
+  // HAND-DERIVED: the shim row names its reinstall command and the repair, and a Copilot config no token-goat created names the hooks install; each is the same text a user pastes.
+  it('the doctor shim and Copilot rows name the dev flag from a checkout, and the plain commands from an installed package', () => {
+    const wired = ['node /x/token-goat-shim.cjs preToolUse']
+    const shim = (): string => checkHookShim('Claude Code', path.join(root, 'none', 'token-goat-shim.cjs'), 'x', 'token-goat install', wired)?.message ?? ''
+    const copilot = (): string => {
+      const dir = path.join(root, 'hooks')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'token-goat.json'), '{}')
+      return checkCopilotCli(path.join(dir, 'token-goat.json'), path.join(dir, 'token-goat-shim.cjs'), 'project')?.message ?? ''
+    }
+    process.argv[1] = bundleIn('checkout', { checkout: true })
+    const fromCheckout = [shim(), copilot()]
+    expect(fromCheckout[0]).toContain('`token-goat install --dev`')
+    expect(fromCheckout[0]).toContain('`token-goat doctor --repair --dev`')
+    expect(fromCheckout[1]).toContain('`token-goat install --copilot --local --dev`')
+    for (const run of ['token-goat install --dev', 'token-goat doctor --repair --dev', 'token-goat install --copilot --local --dev']) expect(refusal(run, process.argv[1]), run).toBeNull()
+    process.argv[1] = bundleIn('installed', { checkout: false })
+    const fromInstalled = [shim(), copilot()]
+    expect(fromInstalled.join(' | ')).not.toContain('--dev')
+    expect(fromInstalled[0]).toContain('`token-goat install`')
+    expect(fromInstalled[0]).toContain('`token-goat doctor --repair`')
+  })
+
+  it('the Hook fallback row and the cache-audit hooks line name the dev flag from a checkout, and the plain command from an installed package', () => {
+    const home = path.join(root, 'home')
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(hookBrokenPath(home), JSON.stringify({ schema: 1, first: 'a', last: 'b', count: 1, events: [{ time: 't', route: 'node-argv', path: '/x', error: 'cannot start' }] }))
+    const fallback = (): string => checkHookBroken(home).find((r) => r.name === 'Hook fallback')?.message ?? ''
+    const audit = (): string => {
+      const out: string[] = []
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation((c) => { out.push(String(c)); return true })
+      try { cmdCacheAudit({ json: true }) } finally { spy.mockRestore() }
+      const found = (JSON.parse(out.join('')) as { findings: Array<{ check: string; detail: string }> }).findings.find((f) => f.check === 'hooks:user')
+      return found?.detail ?? ''
+    }
+    process.argv[1] = bundleIn('checkout', { checkout: true })
+    expect(fallback()).toContain('`token-goat install --dev`')
+    expect(audit()).toContain('hooks not installed at user scope')
+    expect(audit()).toContain('run: token-goat install --dev')
+    expect(refusal('token-goat install --dev', process.argv[1])).toBeNull()
+    process.argv[1] = bundleIn('installed', { checkout: false })
+    expect(fallback()).toContain('`token-goat install`')
+    expect(fallback()).not.toContain('--dev')
+    expect(audit()).toMatch(/run: token-goat install$/)
   })
 })

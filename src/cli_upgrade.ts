@@ -254,6 +254,25 @@ export function isNewerRelease(latest: string, current: string): boolean {
   return order > 0 || (order === 0 && current.includes('-') && !latest.includes('-'))
 }
 
+/** True when `latest` is a later version than `current` by semver precedence: isNewerRelease plus an order among prereleases of the same numbers (identifiers split on dots, numeric ones as numbers, a longer set after its prefix), which the update check keeps leaving equal. */
+export function isLaterVersion(latest: string, current: string): boolean {
+  if (isNewerRelease(latest, current)) return true
+  if (compareSemver(latest, current) !== 0 || !latest.includes('-') || !current.includes('-')) return false
+  const a = latest.slice(latest.indexOf('-') + 1).split('.')
+  const b = current.slice(current.indexOf('-') + 1).split('.')
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn && yn) return Number(x) > Number(y)
+    if (xn !== yn) return yn
+    return x > y
+  }
+  return a.length > b.length
+}
+
 export async function checkUpdateStatus(
   timeoutMs = 3500,
   forceFresh = false,
@@ -302,7 +321,7 @@ export async function checkUpdateStatus(
 }
 
 /** An upgrade that installed the package and died before the hook sync leaves the pointer naming the old version; the up-to-date branch finishes it. No pointer, an unreadable one, an equal version or a newer one (another build owns the hooks) starts nothing, and a development checkout names `token-goat install --dev` instead of calling the installer, which refuses it. */
-export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>, devCheckout: boolean = isDevCheckout(runningPackageRoot())): Promise<void> {
+export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>, devCheckout: boolean = isDevCheckout(runningPackageRoot()), running: string = VERSION): Promise<void> {
   if (!onSyncHooks) return
   let pointed: unknown
   try {
@@ -310,8 +329,8 @@ export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>,
   } catch {
     return
   }
-  if (typeof pointed !== 'string' || pointed === VERSION) return
-  if (isNewerRelease(pointed, VERSION)) return
+  if (typeof pointed !== 'string' || pointed === running) return
+  if (isLaterVersion(pointed, running)) return
   if (devCheckout) {
     console.log(`The hooks were last synced by v${pointed}; this token-goat runs from a development checkout, so they were left as they are. To sync them for v${VERSION}, run: token-goat install --dev`)
     return

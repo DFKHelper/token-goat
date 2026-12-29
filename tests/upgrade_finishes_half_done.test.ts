@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
-import { performUpgrade, syncHooksIfPointerStale } from '../src/cli_upgrade.js'
+import { isLaterVersion, performUpgrade, syncHooksIfPointerStale } from '../src/cli_upgrade.js'
 import { hookPointerPath } from '../src/hook_pointer.js'
 import { VERSION } from '../src/version.js'
 import { dataDir } from '../src/constants.js'
@@ -88,5 +88,50 @@ describe('the pointer sync follows the pointer, not a difference', () => {
     await syncHooksIfPointerStale(sync, true)
     expect(sync).not.toHaveBeenCalled()
     expect(vi.mocked(console.log)).not.toHaveBeenCalled()
+  })
+})
+
+describe('prereleases of the same numbers are ordered', () => {
+  beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => undefined); vi.spyOn(console, 'error').mockImplementation(() => undefined); process.exitCode = undefined })
+  afterEach(() => { vi.restoreAllMocks(); fs.rmSync(hookPointerPath(), { force: true }); process.exitCode = undefined })
+
+  // FORMAT-DERIVED: semver.org item 11, identifiers split on dots, numeric ones compare as numbers, a release outranks its prereleases, and a longer set outranks its prefix.
+  it.each([
+    ['2.0.0-rc.2', '2.0.0-rc.1', true],
+    ['2.0.0-rc.10', '2.0.0-rc.9', true],
+    ['2.0.0-rc.9', '2.0.0-rc.10', false],
+    ['2.0.0-rc.1', '2.0.0-rc.1', false],
+    ['2.0.0-rc.1', '2.0.0-rc', true],
+    ['2.0.0-rc.1', '2.0.0-beta.9', true],
+    ['2.0.0', '2.0.0-rc.9', true],
+    ['2.0.0-rc.9', '2.0.0', false],
+    ['2.0.1-rc.1', '2.0.0', true],
+    ['2.0.0', '2.0.1-rc.1', false],
+  ])('isLaterVersion(%s, %s) is %s', (latest, current, later) => {
+    expect(isLaterVersion(latest, current)).toBe(later)
+  })
+
+  it('leaves every file alone when the pointer names rc.2 and rc.1 of the same numbers runs', async () => {
+    writePointer('2.0.0-rc.2')
+    const sync = vi.fn(async () => undefined)
+    await syncHooksIfPointerStale(sync, false, '2.0.0-rc.1')
+    expect(sync).not.toHaveBeenCalled()
+    expect(JSON.parse(fs.readFileSync(hookPointerPath(), 'utf8')).version).toBe('2.0.0-rc.2')
+  })
+
+  it('still syncs when the pointer names rc.1 and rc.2 runs, or a prerelease and the release runs', async () => {
+    for (const [pointed, running] of [['2.0.0-rc.1', '2.0.0-rc.2'], ['2.0.0-rc.9', '2.0.0']] as const) {
+      writePointer(pointed)
+      const sync = vi.fn(async () => undefined)
+      await syncHooksIfPointerStale(sync, false, running)
+      expect(sync, `${pointed} under ${running}`).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('leaves every file alone when the pointer names a release and a prerelease of the same numbers runs', async () => {
+    writePointer('2.0.0')
+    const sync = vi.fn(async () => undefined)
+    await syncHooksIfPointerStale(sync, false, '2.0.0-rc.9')
+    expect(sync).not.toHaveBeenCalled()
   })
 })

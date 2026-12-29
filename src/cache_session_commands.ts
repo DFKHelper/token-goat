@@ -8,6 +8,7 @@ import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR, sessionFileStem } from './session_store.js'
 import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
 import { isInstalled } from './install.js'
+import { commandForEntry } from './install_entry.js'
 import { cleanupStaleDownloads } from './webfetch.js'
 import { buildResumePacket } from './resume.js'
 import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, resolveSavedSession, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
@@ -293,7 +294,7 @@ export function cmdCacheAudit(opts: { json?: boolean }): void {
     ok: userOk,
     detail: userOk
       ? 'token-goat hooks installed at user scope (~/.claude/settings.json)'
-      : 'hooks not installed at user scope — run: token-goat install',
+      : 'hooks not installed at user scope — run: ' + commandForEntry('token-goat install'),
   })
   const projOk = isInstalled('project')
   findings.push({

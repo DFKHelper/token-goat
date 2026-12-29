@@ -318,7 +318,7 @@ export function checkHookBroken(home: string): DoctorResult[] {
   rows.push({
     name: 'Hook fallback',
     status: 'fail',
-    message: `hook calls left their first route ${times} time${shown === 1 ? '' : 's'} between ${notice.first} and ${notice.last}; last: ${what} (${HOOK_BROKEN_FILE}); run ${fencedCommand('token-goat install')} to repair it`,
+    message: `hook calls left their first route ${times} time${shown === 1 ? '' : 's'} between ${notice.first} and ${notice.last}; last: ${what} (${HOOK_BROKEN_FILE}); run ${fencedCommand(commandForEntry('token-goat install'))} to repair it`,
   })
   return rows
 }

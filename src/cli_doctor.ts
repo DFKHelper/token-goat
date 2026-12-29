@@ -57,6 +57,7 @@ import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLa
 import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
 import { checkHarnessRewriteDue, shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
+import { commandForEntry } from './install_entry.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
 import type { IntegrityCheckResult } from './db_integrity.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
@@ -409,7 +410,9 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     return null
   }
   const name = scope === 'project' ? 'Copilot CLI (project)' : 'Copilot CLI'
-  const { install, harness } = copilotHooksRecovery(path.dirname(configPath), scope)
+  const recovery = copilotHooksRecovery(path.dirname(configPath), scope)
+  const install = commandForEntry(recovery.install)
+  const harness = recovery.harness
   if (scope === 'project' && !hasCreatedConfig(configPath)) {
     return {
       name,
@@ -503,7 +506,7 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     return {
       name,
       status: 'warn',
-      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')} from an older token-goat build. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
+      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')} from an older token-goat build. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run ${commandForEntry('token-goat doctor --repair')}, then fully restart ${harness}.`,
     }
   }
   const hasNulDirectEntry = hasDirectExec && (
@@ -669,7 +672,7 @@ function hookShimFilesNamed(texts: readonly string[]): { current: boolean; legac
 
 /** The row for a hook shim that the hooks run but that is not on disk: every hook call dies at launch (Copilot's preToolUse fails closed on it), and nothing but an install puts the file back. */
 function missingShimResult(name: string, shimPath: string, harness: string, reinstall: string): DoctorResult {
-  return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand('token-goat doctor --repair')}), then fully restart ${harness}.` }
+  return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand(commandForEntry('token-goat doctor --repair'))}), then fully restart ${harness}.` }
 }
 
 /** The row for a native hook client binary that is gone, so the hook cannot start. */
@@ -684,7 +687,7 @@ function deniedReadRow(name: string, file: string, err: ReadDeniedError): Doctor
 
 /** A shim that exists but could not be read for a reason other than a deny rule: a warning naming the error, never a crash and never a silent stale verdict; `doctor --repair` rewrites it. */
 function unreadableShimRow(name: string, file: string, err: unknown, reinstall: string): DoctorResult {
-  return { name, status: 'warn', message: `could not read hook shim ${file}: ${extractErrorMessage(err)}. Recovery: run ${fencedCommand(reinstall)} or ${fencedCommand('token-goat doctor --repair')} to rewrite it.` }
+  return { name, status: 'warn', message: `could not read hook shim ${file}: ${extractErrorMessage(err)}. Recovery: run ${fencedCommand(reinstall)} or ${fencedCommand(commandForEntry('token-goat doctor --repair'))} to rewrite it.` }
 }
 
 function staleShimMessage(scriptPath: string, harness: string, reinstall: string): string {
@@ -692,7 +695,8 @@ function staleShimMessage(scriptPath: string, harness: string, reinstall: string
 }
 
 /** Checks one installed hook shim against the script this build would write in its place. Null when the shim is not installed, so a harness nobody uses adds no row. */
-export function checkHookShim(name: string, scriptPath: string, expected: string, reinstall: string, wiredCommands: readonly string[] = [], ctx?: ReadDenyContext): DoctorResult | null {
+export function checkHookShim(name: string, scriptPath: string, expected: string, plainReinstall: string, wiredCommands: readonly string[] = [], ctx?: ReadDenyContext): DoctorResult | null {
+  const reinstall = commandForEntry(plainReinstall)
   const legacyPath = path.join(path.dirname(scriptPath), LEGACY_SHIM_FILE)
   const named = hookShimFilesNamed(wiredCommands)
   if (!fs.existsSync(scriptPath)) {
