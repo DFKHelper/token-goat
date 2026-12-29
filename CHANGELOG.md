@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `refs` and `callers` on a TypeScript or JavaScript method now keep a caller whose line holds two calls of the same name (`Promise.all([db.close(), queue.close()])`) for the class that owns the second call, where only the first was checked and the other class lost the caller; a row is still set aside when no call of that name on its line belongs to the definition.
 - A `webfetch.deny` pattern now also refuses a page written with a user name and password, with a `#fragment`, or with `http` where the pattern says `https` (or the other way round), because none of those change which page is fetched; the allow list is not widened by any of them, so such a spelling is still refused when only an allow pattern names the page, and a different host, path or port is still allowed.
 - `lockdeps --package` on an npm lock now lists the dependencies of the copy whose version it prints, where it took them from the first copy in the file (an older copy nested under another package); the list of direct dependencies that need the package still covers every copy.
 - `lockdeps` now names a requirements line that is only an address (`git+https://host/MyProject.git@v1.0`, a wheel or source archive URL) by its last path segment instead of `git` or `https`, splits a pnpm key whose version is a tarball address at the `@` before the address, and no longer lets a Cargo `[[patch.unused]]` entry replace the last package; a requirements line with a `#egg=` fragment is still named by it.

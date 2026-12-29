@@ -330,9 +330,21 @@ function refMatchesDefinition(
     return null
   }
 
-  const node = findIdentifierNearPosition(ts, sourceFile, line0, position, symbolName) ?? findAliasedIdentifierNearPosition(ts, sourceFile, line0, position, symbolName)
-  if (node === null) return null
+  // One row stands for every call of the name on its line (extractRefs keeps one per name and line), so the row belongs to this definition when ANY of them binds to it, and is a proven mismatch only when all of them do not.
+  const direct = findIdentifiersNearPosition(ts, sourceFile, line0, position, symbolName)
+  const nodes = direct.length > 0 ? direct : findAliasedIdentifiersNearPosition(ts, sourceFile, line0, position, symbolName)
+  if (nodes.length === 0) return null
+  let uncertain = false
+  for (const node of nodes) {
+    const verdict = identifierMatchesDefinition(ts, checker, node, defSymbol)
+    if (verdict === true) return true
+    if (verdict === null) uncertain = true
+  }
+  return uncertain ? null : false
+}
 
+/** Whether the declaration the identifier `node` resolves to is `defSymbol`'s declaration; `null` when that cannot be decided from this program. */
+function identifierMatchesDefinition(ts: typeof TsModule, checker: TsModule.TypeChecker, node: TsModule.Identifier, defSymbol: TsModule.Symbol): boolean | null {
   // In `return { widget, other }` the identifier `widget` is both a property name and a use of the value, and getSymbolAtLocation hands back the PROPERTY symbol, which matches no definition and so drops the ref. Measured: `refs m.ts::widget` answered "No references found" for a file that plainly references it, while the byte-identical JavaScript answered correctly -- only .ts paths route through this checker (isTsPath in read_commands.ts), so the two languages disagreed about the same construct. getShorthandAssignmentValueSymbol is the TypeScript API's own answer to exactly this question.
   let symbol =
     ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node)
@@ -470,50 +482,47 @@ function declarationsOfExpression(ts: typeof TsModule, checker: TsModule.TypeChe
   return symbol?.getDeclarations() ?? []
 }
 
-/** The leftmost identifier at or after `position` on the line that is a local name `name` was imported under (`import { name as local }`), or null when the file aliases no such import or none of its local names sit there. `extractRefs` records a use of the alias under the imported name, so the identifier on that line is the alias and not `name` itself; resolving it follows the import to the definition, where a property of the same spelling resolves to something else and drops the row. */
-function findAliasedIdentifierNearPosition(
+/** Every identifier at or after `position` on the line that is a local name `name` was imported under (`import { name as local }`), or an empty list when the file aliases no such import or none of its local names sit there. `extractRefs` records a use of the alias under the imported name, so the identifier on that line is the alias and not `name` itself; resolving it follows the import to the definition, where a property of the same spelling resolves to something else and drops the row. */
+function findAliasedIdentifiersNearPosition(
   ts: typeof TsModule,
   sourceFile: TsModule.SourceFile,
   line0: number,
   position: number,
   name: string,
-): TsModule.Identifier | null {
-  let best: TsModule.Identifier | null = null
+): TsModule.Identifier[] {
+  const out: TsModule.Identifier[] = []
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue
     const bindings = statement.importClause?.namedBindings
     if (bindings === undefined || !ts.isNamedImports(bindings)) continue
     for (const element of bindings.elements) {
       if (element.propertyName === undefined || element.propertyName.text !== name) continue
-      const found = findIdentifierNearPosition(ts, sourceFile, line0, position, element.name.text)
-      if (found !== null && (best === null || found.getStart(sourceFile) < best.getStart(sourceFile))) best = found
+      out.push(...findIdentifiersNearPosition(ts, sourceFile, line0, position, element.name.text))
     }
   }
-  return best
+  return out.sort((a, b) => a.getStart(sourceFile) - b.getStart(sourceFile))
 }
 
-/** Finds the identifier matching `name` closest to (at or after) `position` on source line `line0` (0-based). `refs`' recorded (line, col) is the START of the enclosing expression the extractor matched (e.g. for `foo.run()` it is `foo`'s column, not `run`'s -- see `extractRefs`/`calleeName` in `parser.ts`, whose `record(name, node)` passes the whole call-expression node, not the callee identifier), so this can't require the position to land exactly inside the target identifier's span. Instead it scans every identifier on that line and picks the leftmost one whose text matches `name` and whose start is at or after `position` -- correct as long as `extractRefs`'s own per-(name, line) dedup holds (it does: see the `seen` set in `extractRefs`), since then there is at most one real occurrence of `name` at/after the recorded column on that line. */
-function findIdentifierNearPosition(
+/** Finds every identifier matching `name` at or after `position` on source line `line0` (0-based), leftmost first. `refs`' recorded (line, col) is the START of the enclosing expression the extractor matched (e.g. for `foo.run()` it is `foo`'s column, not `run`'s -- see `extractRefs`/`calleeName` in `parser.ts`, whose `record(name, node)` passes the whole call-expression node, not the callee identifier), so this can't require the position to land exactly inside the target identifier's span. Instead it scans every identifier on that line whose text matches `name` and whose start is at or after `position`. `extractRefs` keeps one row per (name, line) (see the `seen` set there), so a line with two calls of the name (`Promise.all([db.close(), queue.close()])`) has one row and several identifiers, and the caller has to ask about each. */
+function findIdentifiersNearPosition(
   ts: typeof TsModule,
   sourceFile: TsModule.SourceFile,
   line0: number,
   position: number,
   name: string,
-): TsModule.Identifier | null {
+): TsModule.Identifier[] {
   const lineStarts = sourceFile.getLineStarts()
   const lineStart = lineStarts[line0]
   const lineEnd = line0 + 1 < lineStarts.length ? (lineStarts[line0 + 1] as number) : sourceFile.text.length
-  if (lineStart === undefined) return null
+  if (lineStart === undefined) return []
 
-  let best: TsModule.Identifier | null = null
+  const found: TsModule.Identifier[] = []
   const visit = (node: TsModule.Node): void => {
     const start = node.getStart(sourceFile)
     if (node.getEnd() < lineStart || start >= lineEnd) return
-    if (ts.isIdentifier(node) && node.text === name && start >= position) {
-      if (best === null || start < best.getStart(sourceFile)) best = node
-    }
+    if (ts.isIdentifier(node) && node.text === name && start >= position && start < lineEnd) found.push(node)
     ts.forEachChild(node, visit)
   }
   visit(sourceFile)
-  return best
+  return found.sort((a, b) => a.getStart(sourceFile) - b.getStart(sourceFile))
 }
