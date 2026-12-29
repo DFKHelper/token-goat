@@ -109,7 +109,7 @@ export function installNeovim(options: NeovimScopeOptions = {}): NeovimInstallRe
   }
 
   const content = buildNeovimLuaModule();
-  atomicWriteText(cfgPath, `${content}\n`);
+  atomicWriteText(cfgPath, `${content}\n`, { flush: true });
 
   const note = options.project === true ? 'Neovim loads plugins only from your user config, so the Neovim integration was installed there and nothing was written into the project.' : undefined;
   return { configPath: cfgPath, alreadyInstalled, scope: 'user', ...(note === undefined ? {} : { note }) };

@@ -845,9 +845,9 @@
     "reason": "in-process: the text is parsed, hashed or listed in memory and never printed; the second read takes only the string `name` of a package.json (packageNameAbove) to compare two package names, and prints nothing"
   },
   "util.ts": {
-    "reads": 8,
+    "reads": 9,
     "accessors": 0,
-    "reason": "own state: token-goat pid, lock, shim and config files"
+    "reason": "own state: token-goat pid, lock, shim and config files; the ninth opens a backup copy only to flush it, and reads no text"
   },
   "util_config.ts": {
     "reads": 2,

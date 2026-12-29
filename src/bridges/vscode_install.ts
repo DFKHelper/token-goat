@@ -224,7 +224,7 @@ function writeGuidance(filePath: string, userScope: boolean): boolean {
   let created = false
   if (userScope && !fs.existsSync(filePath)) {
     ensureDirSync(path.dirname(filePath))
-    atomicWriteText(filePath, USER_INSTRUCTIONS_FRONTMATTER)
+    atomicWriteText(filePath, USER_INSTRUCTIONS_FRONTMATTER, { flush: true })
     created = true
   }
   const body = [
