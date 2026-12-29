@@ -15,6 +15,7 @@ import { _resetDataDirCacheForTesting, dataDir, dataDirForHome, globalDbPath } f
 import { getDb } from '../src/db.js'
 import { normalizePath } from '../src/paths.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { clearPerRequestCaches } from '../src/reset.js'
 import { collapseFencedBlocks, dedupeFencedBlocks, collapseBlankRunsInFences, parseAgentDefinition, findRestrictedAgentNames, resetProjectMapBriefingCache } from '../src/hooks_agent_spawn.js'
 import { requestProjectMap } from '../src/project_map_briefing.js'
 import { servePendingProjectMapRequests } from '../src/project_map_refresh.js'
@@ -381,9 +382,11 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   it('briefs every spawn tool through the field that tool carries its brief in', async () => {
     // HAND-DERIVED: one row per tool the spawn table names, each paired with the field its schema documents (Claude Code and Copilot CLI: prompt; Codex: message, per the FORMAT-DERIVED sources above).
     for (const [toolName, field] of [['Agent', 'prompt'], ['task', 'prompt'], ['Task', 'prompt'], ['spawn_agent', 'message']] as const) {
-      const result = await runHook(buildEvent('pre_tool_use', { tool_name: toolName, tool_input: { [field]: 'Check the build.' }, session_id: sessionId }))
+      // A distinct brief per tool: a repeat of the same text is a near-duplicate, which is answered with the notice instead of the briefing.
+      const brief = { Agent: 'Check the build.', task: 'Summarize open lint warnings across the repository.', Task: 'Draft release notes covering recent fixes.', spawn_agent: 'Locate the slowest vitest files today.' }[toolName]
+      const result = await runHook(buildEvent('pre_tool_use', { tool_name: toolName, tool_input: { [field]: brief }, session_id: sessionId }))
       expect(result.hookType, toolName).toBe('rewriteInput')
-      if (result.hookType === 'rewriteInput') expect((result.updatedInput[field] as string).startsWith('Check the build.'), toolName).toBe(true)
+      if (result.hookType === 'rewriteInput') expect((result.updatedInput[field] as string).startsWith(brief), toolName).toBe(true)
     }
   })
 
@@ -575,10 +578,10 @@ describe('Project map briefing when the top-symbols query fails', () => {
       expect(requestEntries()).toHaveLength(1)
       servePendingProjectMapRequests(dataDir())
       expect(savedEntries()).toEqual([])
-      await spawnPrompt(toolName, 'Map the repo again.')
+      await spawnPrompt(toolName, 'Inventory every directory under src and list its entry points.')
       expect(requestEntries()).toHaveLength(1)
       servePendingProjectMapRequests(dataDir())
-      const third = await spawnPrompt(toolName, 'Map the repo a third time.')
+      const third = await spawnPrompt(toolName, 'Summarize how the vitest configuration selects its setup files.')
       expect(third).toContain('- hotFn (function)')
     } finally {
       _failSymbolQueryOnce = false
@@ -592,11 +595,11 @@ describe('Project map briefing when the top-symbols query fails', () => {
     resetProjectMapBriefingCache()
     await spawnPrompt(toolName, 'Map the repo.')
     servePendingProjectMapRequests(dataDir())
-    const first = await spawnPrompt(toolName, 'Map the repo again.')
+    const first = await spawnPrompt(toolName, 'Inventory every directory under src and list its entry points.')
     expect(first).toContain('none — no files indexed')
     expect(savedEntries()).toHaveLength(1)
     seedHotFn(process.cwd())
-    const second = await spawnPrompt(toolName, 'Map the repo a third time.')
+    const second = await spawnPrompt(toolName, 'Summarize how the vitest configuration selects its setup files.')
     expect(second).not.toContain('- hotFn (function)')
     expect(savedEntries()).toHaveLength(1)
     expect(requestEntries()).toHaveLength(0)
@@ -1239,12 +1242,9 @@ describe('Duplicate-subagent-brief detection (real cross-process load/dispatch/s
     expect(first.hookType).toBe('rewriteInput')
 
     const second = await callAgentHook('pre_tool_use', { prompt: near }, sessionId)
-    expect(second.hookType).toBe('rewriteInput')
-    if (second.hookType === 'rewriteInput') {
-      const updatedPrompt = second.updatedInput['prompt']
-      expect(typeof updatedPrompt).toBe('string')
-      expect(updatedPrompt).toContain('already appears to be outstanding')
-    }
+    // The notice is for the parent: Claude Code gets it as added context, and the child's prompt is never rewritten to hold it.
+    expect(second.hookType).toBe('context')
+    if (second.hookType === 'context') expect(second.context).toContain('already appears to be outstanding')
   })
 
   // The advisory embeds the prior outstanding prompt verbatim (truncated) behind a raw, unescaped `[token-goat]` prefix -- unlike every other advisory in this file, which either hardcodes the pre-escaped `&#91;token-goat]` spelling or runs interpolated text through neutralizeSpokenMarkers first. A prompt that itself carries token-goat's own `[tg]` deny prefix (e.g. relayed from untrusted content the user pasted into the spawn prompt) forged that marker into the advisory raw, inside a channel shaped as token-goat speaking. PROVENANCE: HAND-DERIVED -- the payload is a prompt string the caller controls, and the expected escape is computed from neutralizeSpokenMarkers's own contract (bracket -> `&#91;`), not read off the code under test.
@@ -1257,14 +1257,51 @@ describe('Duplicate-subagent-brief detection (real cross-process load/dispatch/s
     expect(first.hookType).toBe('rewriteInput')
 
     const second = await callAgentHook('pre_tool_use', { prompt: near }, sessionId)
-    expect(second.hookType).toBe('rewriteInput')
-    if (second.hookType === 'rewriteInput') {
-      const updatedPrompt = second.updatedInput['prompt']
-      expect(typeof updatedPrompt).toBe('string')
-      expect(updatedPrompt).toContain('already appears to be outstanding')
-      expect(updatedPrompt, 'a relayed prompt cannot forge the deny voice unescaped inside the duplicate-spawn advisory').not.toContain('"[tg] Investigate')
-      expect(updatedPrompt).toContain('&#91;tg] Investigate')
+    expect(second.hookType).toBe('context')
+    if (second.hookType === 'context') {
+      expect(second.context).toContain('already appears to be outstanding')
+      expect(second.context, 'a relayed prompt cannot forge the deny voice unescaped inside the duplicate-spawn advisory').not.toContain('"[tg] Investigate')
+      expect(second.context).toContain('&#91;tg] Investigate')
     }
+  })
+
+  // PROVENANCE: HAND-DERIVED. The two prompts differ by one word (Jaccard >= 0.75); the host answer shapes come from src/types.ts HookOutput, and Copilot CLI's preToolUse forwarding of additionalContext is read off src/bridges/copilot_cli.ts.
+  describe.each(['claudecode', 'copilot_cli'])('duplicate notice on %s', (host) => {
+    const original = 'Investigate the failing tests in the payment module and fix the root cause of the failures.'
+    const near = 'Investigate the failing tests in the payment module and find the root cause of the failures.'
+    let hooksDir = ''
+    const saved = { harness: process.env['TOKEN_GOAT_HARNESS_OVERRIDE'], dir: process.env['TOKEN_GOAT_COPILOT_HOOKS_DIR'] }
+    const restoreVar = (name: string, value: string | undefined): void => {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    beforeEach(() => {
+      hooksDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-dupnotice-')))
+      // A wired subagentStart hook empties the briefing, so the near-duplicate has nothing to rewrite and only the notice remains.
+      fs.writeFileSync(path.join(hooksDir, 'token-goat.json'), JSON.stringify({ hooks: { subagentStart: [{ type: 'command', bash: 'x' }] } }), 'utf8')
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = host
+      process.env['TOKEN_GOAT_COPILOT_HOOKS_DIR'] = hooksDir
+      clearPerRequestCaches()
+    })
+    afterEach(() => {
+      restoreVar('TOKEN_GOAT_HARNESS_OVERRIDE', saved.harness)
+      restoreVar('TOKEN_GOAT_COPILOT_HOOKS_DIR', saved.dir)
+      clearPerRequestCaches()
+      fs.rmSync(hooksDir, { recursive: true, force: true })
+    })
+
+    it('hands the notice to the parent as context and leaves the child prompt untouched', async () => {
+      await callAgentHook('pre_tool_use', { prompt: original }, sessionId)
+      const second = await callAgentHook('pre_tool_use', { prompt: near }, sessionId)
+      expect(second.hookType).toBe('context')
+      if (second.hookType === 'context') expect(second.context).toContain('already appears to be outstanding')
+    })
+
+    it('says nothing for a first spawn', async () => {
+      const first = await callAgentHook('pre_tool_use', { prompt: original }, sessionId)
+      if (first.hookType === 'rewriteInput') expect(JSON.stringify(first.updatedInput)).not.toContain('already appears to be outstanding')
+      else expect(first.hookType === 'context' ? first.context : '').not.toContain('already appears to be outstanding')
+    })
   })
 
   it('does not fire the advisory for two genuinely different tasks that merely share some words', async () => {
@@ -1323,7 +1360,7 @@ describe('Duplicate-subagent-brief detection (real cross-process load/dispatch/s
   it('bounds the tracked outstanding-spawn set: spawning many distinct prompts in one session never exceeds the cap', async () => {
     const extra = 10
     for (let i = 0; i < MAX_OUTSTANDING_AGENT_SPAWNS + extra; i++) {
-      const result = await callAgentHook('pre_tool_use', { prompt: `Distinct standalone task number ${i} about topic ${i}.` }, sessionId)
+      const result = await callAgentHook('pre_tool_use', { prompt: `alpha${i} beta${i} gamma${i} delta${i} epsilon${i} zeta${i}` }, sessionId)
       expect(result.hookType).toBe('rewriteInput')
     }
 

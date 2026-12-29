@@ -523,7 +523,7 @@ describe('opencode plugin: in-process hook call replaces the second node spawn',
     expect(existsSync(markerPath)).toBe(false)
   })
 
-  it('task: a near-duplicate outstanding spawn gets the advisory appended to args.prompt via the updatedInput rewrite (previously unmapped: spawns got no briefing or duplicate warning)', async () => {
+  it('task: a near-duplicate outstanding spawn still gets the briefing rewrite but no duplicate notice in args.prompt (opencode drops pre-tool context)', async () => {
     const cwd = mkIsolated()
     const { entryPath, markerPath } = setupPoisonedEntryWithRealHookLib(cwd)
     writeFileSync(join(cwd, 'token-goat-entry.json'), JSON.stringify({ entryPath }), 'utf8')
@@ -548,7 +548,8 @@ describe('opencode plugin: in-process hook call replaces the second node spawn',
     await hooks['tool.execute.before']!({ tool: 'task', sessionID, args: {} }, output2)
     const rewritten = output2.args['prompt'] as string
     expect(rewritten.startsWith(prompt)).toBe(true)
-    expect(rewritten).toContain('A similar subagent spawn already appears to be outstanding')
+    // opencode drops pre-tool context, so the parent-bound notice has no channel there and is left out; it never goes into the child's prompt.
+    expect(rewritten).not.toContain('A similar subagent spawn already appears to be outstanding')
     expect(existsSync(markerPath)).toBe(false)
   })
 
