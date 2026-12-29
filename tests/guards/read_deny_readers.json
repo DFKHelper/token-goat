@@ -544,6 +544,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "main.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: requiredNodeRange reads the package.json shipped beside the bundle, on the failure path of a Node without node:sqlite, not a project file"
+  },
   "manifest_sweep.ts": {
     "reads": 1,
     "accessors": 0,
