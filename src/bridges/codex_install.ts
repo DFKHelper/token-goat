@@ -83,6 +83,16 @@ export function codexAgentsPath(): string {
   return path.join(codexHomeDir(), 'AGENTS.md')
 }
 
+/** The `AGENTS.override.md` path when that file holds text, else null: Codex reads a non-blank one in place of `AGENTS.md`, so guidance written there goes unread. An unreadable file counts as none. */
+function nonBlankAgentsOverride(): string | null {
+  const overridePath = path.join(codexHomeDir(), 'AGENTS.override.md')
+  try {
+    return readUserConfigFile(overridePath).trim() === '' ? null : overridePath
+  } catch {
+    return null
+  }
+}
+
 /** Absolute path the Codex hook shim script is installed to. */
 export function codexHookScriptPath(): string {
   return path.join(codexHomeDir(), 'hooks', SHIM_FILE)
@@ -326,6 +336,8 @@ export interface CodexInstallResult {
   readonly configPath: string
   readonly agentsPath: string
   readonly hookScriptPath: string
+  /** The non-blank `AGENTS.override.md` in the Codex home, which Codex reads in place of `AGENTS.md`; null when there is none. Never edited. */
+  readonly agentsOverridePath: string | null
   /** True when every artifact was already present and up to date (no write needed). */
   readonly alreadyInstalled: boolean
 }
@@ -563,6 +575,7 @@ function installCodexFiles(): CodexInstallResult {
     configPath,
     agentsPath,
     hookScriptPath: scriptPath,
+    agentsOverridePath: nonBlankAgentsOverride(),
     alreadyInstalled: !hooksChanged && !agentsChanged,
   }
 }

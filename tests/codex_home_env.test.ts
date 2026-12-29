@@ -126,3 +126,27 @@ describe('a CODEX_HOME reached through a link', () => {
     expect(Object.keys(stateOf())).toEqual([userKey])
   })
 })
+
+// Provenance: FORMAT-DERIVED from https://developers.openai.com/codex/guides/agents-md, which says Codex reads AGENTS.override.md in place of AGENTS.md in the same directory (the order src/host_file_limits.ts also uses).
+describe('an AGENTS.override.md in the Codex home', () => {
+  const overridePath = (): string => path.join(codexHome, 'AGENTS.override.md')
+
+  it('is named in the install result, and left byte for byte as it was', () => {
+    process.env['CODEX_HOME'] = codexHome
+    fs.writeFileSync(overridePath(), 'my own rules\n')
+    const result = installCodex()
+    expect(result.agentsOverridePath).toBe(overridePath())
+    expect(fs.readFileSync(overridePath(), 'utf8')).toBe('my own rules\n')
+  })
+
+  it.each([['', 'empty'], ['  \n\t\n', 'blank']])('is not named when it is %j (%s)', (text) => {
+    process.env['CODEX_HOME'] = codexHome
+    fs.writeFileSync(overridePath(), text)
+    expect(installCodex().agentsOverridePath).toBeNull()
+  })
+
+  it('is not named when there is none', () => {
+    process.env['CODEX_HOME'] = codexHome
+    expect(installCodex().agentsOverridePath).toBeNull()
+  })
+})

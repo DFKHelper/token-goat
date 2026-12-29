@@ -329,6 +329,9 @@ export async function cmdInstall(opts: {
         } else {
           out(`Installed token-goat Codex CLI integration → ${displaySafePath(codexResult.configPath)}, ${displaySafePath(codexResult.agentsPath)}`)
         }
+        if (codexResult.agentsOverridePath !== null) {
+          out(`Codex reads ${displaySafePath(codexResult.agentsOverridePath)} in place of AGENTS.md, so the token-goat guidance in AGENTS.md will not be read until that file is gone.`)
+        }
         printBridgeVerificationNotice('codex')
       } catch (e) {
         if (!(e instanceof UnquotablePathError)) throw e

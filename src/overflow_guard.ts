@@ -58,6 +58,14 @@ const CAP_MARKER_PREFIX = '[token-goat: output capped at ~'
 /** The flag a `--json` listing carries when {@link capJsonRows} or `capListField` dropped trailing items: valid JSON has no room for the note, so the cut says so in the `truncated` field instead. */
 const JSON_CUT_FLAG = /"truncated"\s*:\s*true\b/
 
+/** The header Codex puts on output it cut before the hook saw it, anchored to the start so a file that quotes the words mid-text does not match. Wording is from the Q3 report and unverified against a shipped build. */
+const CODEX_CUT_HEADER = /^Warning: truncated output \(original token count: \d+\)/
+
+/** Whether `text` opens with Codex's own truncation header, so the model got a cut copy of what the command printed. */
+export function opensWithCodexCutHeader(text: string): boolean {
+  return CODEX_CUT_HEADER.test(text)
+}
+
 /** Whether `text` carries the note {@link trimToBudget} adds to a result it cut, or the `"truncated": true` flag of a `--json` listing cut by {@link capJsonRows} or `capListField`. Text that merely quotes either reads as capped too, which errs toward counting less as seen. */
 export function isCappedOutput(text: string): boolean {
   return text.includes(CAP_MARKER_PREFIX) || JSON_CUT_FLAG.test(text)
