@@ -252,16 +252,28 @@ export class GoTestFilter extends ToolFilter {
         continue
       }
       if (TEST_RUN_RE.test(line)) {
-        // `=== RUN/PAUSE/CONT/NAME` inside a FAIL block closes it (keep for structure); outside a FAIL block, drop entirely (but remember it in case a panic follows).
-        if (inFailBlock) {
-          inFailBlock = false
-        } else {
+        // `=== NAME` resumes a held test, also right after a parallel sibling's FAIL block, so the log under it stays with that test. Otherwise it closes a FAIL block (kept for structure); outside a FAIL block it is dropped (but remembered in case a panic follows).
+        const name = TEST_HEADER_NAME_RE.exec(line)?.[1] ?? null
+        const resumes = name !== null && pendingTests.has(name)
+        if (inFailBlock) inFailBlock = false
+        else if (!resumes) {
           lastRunLine = line
           droppedRun += 1
-          const name = TEST_HEADER_NAME_RE.exec(line)?.[1] ?? null
-          if (name !== null && pendingTests.has(name)) currentTest = name
           continue
         }
+        if (resumes) {
+          currentTest = name
+          lastRunLine = line
+          droppedRun += 1
+          continue
+        }
+      }
+      // A package result line ends every test of that package: a test that ended the binary (os.Exit, a killed run) has no result line, so what is held for it is printed here and cannot be taken for the same-named test of the next package.
+      if (PASSING_PKG_RE.test(line) || FAIL_PKG_RE.test(line)) {
+        for (const name of [...pendingTests.keys()]) flushPendingTest(name)
+        currentTest = null
+        lastRunLine = null
+        inFailBlock = false
       }
       // Output emitted while a `-v` test is running belongs to that test: hold it until the test's result is known.
       if (currentTest !== null) {
