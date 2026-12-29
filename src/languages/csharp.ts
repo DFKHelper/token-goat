@@ -1,6 +1,7 @@
 /** C# symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: namespaces, classes, interfaces, enums, structs, records, delegates, methods, constructors, properties, and `using` import directives. */
 
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import { pushAll } from '../util.js'
 import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
@@ -336,6 +337,7 @@ export function extractCsharp(
   let prevCode: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
@@ -715,5 +717,6 @@ export function extractCsharp(
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, refs, imports, settled }
 }

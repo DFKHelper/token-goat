@@ -185,7 +185,8 @@ export function extractClojure(content: string, filePath: string): StatementAdap
         const kind = ch === '(' ? DEFINERS.get(tok.word.toLowerCase()) : undefined
         if (kind !== undefined) {
           const nameTok = readNameToken(masked, tok.end)
-          const name = nameTok?.word.replace(/^:+/, '') ?? ''
+          // An unquoted name (`~name`, `~@name`) in a syntax-quote template is filled in when the macro runs, so it defines nothing.
+          const name = nameTok === undefined || nameTok.word.startsWith('~') ? '' : nameTok.word.replace(/^:+/, '')
           const idx = spans.open(name, kind, lineOf(i), owner())
           stack.push({ index: idx, depth })
         }

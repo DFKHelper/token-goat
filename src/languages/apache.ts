@@ -1,6 +1,7 @@
 /** Extracts symbols from Apache HTTP Server configurations (<VirtualHost>, <Directory>, <Location>, etc.). */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 
 interface ApacheSection {
   readonly tag: string
@@ -34,6 +35,7 @@ export function extractApache(content: string, filePath: string): SymbolEntry[] 
   const sections: ApacheSection[] = []
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const lineNumber = i + 1
     const rawLine = lines[i] ?? ''
     const code = rawLine.replace(/^\s*#.*$/, '').trim()
@@ -72,5 +74,6 @@ export function extractApache(content: string, filePath: string): SymbolEntry[] 
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return symbols.sort((a, b) => a.lineStart - b.lineStart || a.lineEnd - b.lineEnd)
 }

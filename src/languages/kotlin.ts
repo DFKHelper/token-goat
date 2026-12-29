@@ -1,6 +1,7 @@
 /** Kotlin symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: classes, interfaces, objects, data classes, sealed classes, companion objects, top-level type aliases, top-level functions, methods, and SCREAMING_SNAKE const vals. Import directives are returned as import entries. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   ANNOTATION_ARGS,
   GENERIC_CLAUSE,
@@ -142,6 +143,7 @@ export function extractKotlin(
   let mlState: MultilineStringState | null = null
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
@@ -308,5 +310,6 @@ export function extractKotlin(
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, imports, settled }
 }

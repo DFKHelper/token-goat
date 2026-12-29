@@ -1,6 +1,7 @@
 /** PHP symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: namespaces, classes, interfaces, traits, enums, functions, methods, properties, constants, and use/require import directives. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   stripBlockCommentSpan,
   stripLineComment,
@@ -401,6 +402,7 @@ function extractPhpInternal(
   let openQuote: '"' | "'" | null = null
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     flushMembers()
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
@@ -627,5 +629,6 @@ function extractPhpInternal(
     pushAll(spannedSymbols, evalSymbols)
     for (const symbol of evalSymbols) spannedSettled.add(symbol)
   }
+  if (spannedSymbols.length > MAX_SYMBOLS_PER_FILE) spannedSymbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols: spannedSymbols, imports, settled: spannedSettled }
 }

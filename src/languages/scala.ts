@@ -1,6 +1,7 @@
 /** Scala symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: classes, objects, traits, case classes, Scala 3 enums, functions (def), fields (val/var), and `import` directives. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   ANNOTATION_ARGS,
   stripBlockCommentSpan,
@@ -303,6 +304,7 @@ export function extractScala(
   }
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
@@ -574,5 +576,6 @@ export function extractScala(
     if (top.colonBody) closeColonFrame(top, lastCodeLine)
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, imports, settled }
 }

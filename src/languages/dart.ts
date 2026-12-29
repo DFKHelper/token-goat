@@ -1,6 +1,7 @@
 /** Dart symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: classes, enums, mixins, extensions, extension types, type aliases, methods, properties, top-level functions and variables. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   GENERIC_CLAUSE,
   stripLineComment,
@@ -83,6 +84,7 @@ export function extractDart(
   let prevCode: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
@@ -271,5 +273,6 @@ export function extractDart(
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, imports }
 }

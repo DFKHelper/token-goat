@@ -3,8 +3,8 @@
 import { lastContentLine, type AdapterImport } from './common.js'
 import { SpanCollector, type StatementAdapterResult } from './span_collector.js'
 
-/** A statement only HLASM writes: an operation field of CSECT, DSECT, RSECT, MACRO or MEND, uppercase as every HLASM source writes them, with an optional name field before it. NASM's `section .text` and GAS's `.macro` do not match. */
-const HLASM_MARKER_RE = /^(?:[A-Z@#$][A-Z0-9@#$_]*)?[ \t]+(?:CSECT|DSECT|RSECT|MACRO|MEND)(?:[ \t]|$)/
+/** A statement only HLASM writes: an operation field of CSECT, DSECT or RSECT with an optional name field before it, or of MACRO or MEND with no name field (HLASM allows only a sequence symbol there), uppercase as every HLASM source writes them. MASM's `NAME MACRO args`, NASM's `section .text` and GAS's `.macro` do not match. */
+const HLASM_MARKER_RE = /^(?:(?:[A-Z@#$][A-Z0-9@#$_]*)?[ \t]+(?:CSECT|DSECT|RSECT)|(?:\.[A-Z@#$][A-Z0-9@#$_]*)?[ \t]+(?:MACRO|MEND))(?:[ \t]|$)/
 
 /** Columns 1-71 hold the statement; column 72 is the continuation-indicator field. */
 const HLASM_STATEMENT_COLUMNS = 71
