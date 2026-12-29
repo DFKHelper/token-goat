@@ -26,6 +26,7 @@ import {
   pushAll,
   runGit,
 } from './util.js'
+import { parseCatFileBatch } from './claude_hidden_rules.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { walkProject } from './baseline.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
@@ -629,6 +630,8 @@ export function runChanged(opts: ChangedOptions = {}): number {
 
     const endSide = rangeNewSide(ref)
     const allSymbols: SymbolEntry[] = []
+    // One batch read gives the range end's text of every file whose hunks are matched below.
+    const endTexts = endSide === undefined ? new Map<string, string>() : readTextsAtRevision(changedFiles.filter((f) => !hunklessFiles.has(f) && hunksByFile.has(f) && !isVirtualIndexedPath(f)), endSide, projectRoot)
     for (const f of changedFiles) {
       if (hunklessFiles.has(f)) continue
       // The indexed rows carry the line numbers of the last parse, so a file edited since then is healed first; the hunks are in the working tree's lines.
@@ -637,7 +640,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
       const fileSymbols = querySymbols({ filePath: indexPath, limit: FIND_SCAN_LIMIT })
       const hunks = hunksByFile.get(f)
       // The hunks' new-side lines are the range end's lines, so a range ending at a revision matches them against the symbols as that revision parses, not the working tree's.
-      const atEnd = hunks === undefined || endSide === undefined ? undefined : parseSymbolsAtRevision(f, endSide, projectRoot)
+      const atEnd = hunks === undefined || endSide === undefined ? undefined : parseSymbolsAtRevision(f, endTexts.get(f), projectRoot)
       const scoped =
         hunks === undefined || isVirtualIndexedPath(f)
           ? fileSymbols
@@ -997,12 +1000,35 @@ function nearestSameSymbol(symbols: readonly SymbolEntry[], match: SymbolEntry):
 }
 
 // The symbols of repo-relative `file` as `revision` holds it, or undefined when the revision has no such file or no symbols parse (the caller then keeps the index's lines).
-function parseSymbolsAtRevision(file: string, revision: string, cwd: string): SymbolEntry[] | undefined {
+function parseSymbolsAtRevision(file: string, text: string | undefined, cwd: string): SymbolEntry[] | undefined {
+  if (text === undefined) return undefined
   const abs = path.resolve(cwd, file)
-  const show = runGit(['show', `${revision}:${file}`], { cwd })
-  if (show.exitCode !== 0) return undefined
-  const symbols = parseSymbolsAsIndexed(show.stdout, abs, detectLanguage(abs))
+  const symbols = parseSymbolsAsIndexed(text, abs, detectLanguage(abs))
   return symbols.length === 0 ? undefined : symbols
+}
+
+// The text of each repo-relative file as `revision` holds it, from one `git cat-file --batch` however many files there are. A file git does not hand back (absent at the revision, or the batch failed or was cut short) is left out, and the caller keeps the index's lines for it. A name holding a line break cannot be put in the batch's one-name-per-line input, so it is read by its own `git show`. limit: one batch is read through runGit's 200 MB buffer; a range whose texts exceed it keeps the index's lines for every file revisit-when: a range that big is reported.
+function readTextsAtRevision(files: string[], revision: string, cwd: string): Map<string, string> {
+  const texts = new Map<string, string>()
+  const batched = files.filter((f) => !/[\r\n]/.test(f))
+  if (batched.length > 0) {
+    const queries = batched.map((f) => `${revision}:${f}`)
+    // GIT_NO_LAZY_FETCH keeps a partial clone from fetching the missing blobs one by one over the network.
+    const res = runGit(['cat-file', '--batch'], { cwd, env: { GIT_NO_LAZY_FETCH: '1' }, input: `${queries.join('\n')}\n` })
+    if (res.exitCode === 0) {
+      const answered = parseCatFileBatch(res.stdout, queries)
+      batched.forEach((f, i) => {
+        const text = answered.get(queries[i] as string)
+        if (text !== undefined) texts.set(f, text)
+      })
+    }
+  }
+  for (const f of files) {
+    if (!/[\r\n]/.test(f)) continue
+    const show = runGit(['show', `${revision}:${f}`], { cwd })
+    if (show.exitCode === 0) texts.set(f, show.stdout)
+  }
+  return texts
 }
 
 // The line range `match` had at `ref`, read from that revision's own text. `log -L` traces history from `ref`, so the range must be where the symbol sat there, not where the index places it now.

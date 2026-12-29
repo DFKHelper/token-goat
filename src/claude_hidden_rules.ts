@@ -519,17 +519,28 @@ function readIndexedBlobs(project: string, objects: Map<string, string>, scan: S
   if (files.length === 0) return out
   const res = scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input: `${files.map((f) => objects.get(f)).join('\n')}\n` })
   if (res.exitCode !== 0) return out
-  const buf = Buffer.from(res.stdout, 'utf8')
+  for (const [file, text] of parseCatFileBatch(res.stdout, files)) out.set(file, text)
+  return out
+}
+
+/** The blobs a `git cat-file --batch` run answered, keyed by the query that asked for each, read from its stdout in query order. An answer is `<oid> <type> <size>` + LF + the content + LF, or `<query> missing` / `<query> ambiguous` + LF for one git could not give. A missing or ambiguous answer, and an object that is not a blob, is left out and the answers after it are still read; an answer that does not parse, or whose size does not land on a line end (a file whose bytes are not UTF-8 changes length when decoded), stops the read there and keeps what came before. Callers keep their own fallback for a query this leaves out. */
+export function parseCatFileBatch(stdout: string, queries: string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  const buf = Buffer.from(stdout, 'utf8')
   let pos = 0
-  for (const file of files) {
+  for (const query of queries) {
     const eol = buf.indexOf(0x0a, pos)
     if (eol < 0) break
-    const header = /^[0-9a-f]+ blob (\d+)$/.exec(buf.toString('utf8', pos, eol))
-    if (header === null) break
-    const size = Number(header[1])
-    const end = eol + 1 + size
+    const line = buf.toString('utf8', pos, eol)
+    const header = /^[0-9a-f]+ (\w+) (\d+)$/.exec(line)
+    if (header === null) {
+      if (!/ (missing|ambiguous)$/.test(line)) break
+      pos = eol + 1
+      continue
+    }
+    const end = eol + 1 + Number(header[2])
     if (end >= buf.length || buf[end] !== 0x0a) break
-    out.set(file, buf.toString('utf8', eol + 1, end))
+    if (header[1] === 'blob') out.set(query, buf.toString('utf8', eol + 1, end))
     pos = end + 1
   }
   return out
