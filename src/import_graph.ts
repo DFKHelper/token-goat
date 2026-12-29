@@ -2,7 +2,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { extractImports, importsExtensionFor } from './import_export_extract.js'
+import { extractImports, importsExtensionFor, importsMayBeRead } from './import_export_extract.js'
 import { requireTrackedFiles } from './repomap.js'
 import { foldPath } from './util.js'
 import { buildWorkspaceResolver } from './workspace_imports.js'
@@ -186,10 +186,15 @@ export function buildImportGraph(cwd: string): ImportGraph {
   const untraced = new Map<string, number>()
 
   for (const file of files) {
+    const fileExt = path.extname(file).toLowerCase()
+    // A kind with no import reader, that is no untraced language either, holds nothing the graph could use: keep its entry and skip the read.
+    if (!importsMayBeRead(file) && untracedLanguageOf(file) === null && !TS_FAMILY_EXTENSIONS.has(fileExt) && fileExt !== '.py') {
+      graph.set(file, [])
+      continue
+    }
     let text: string
     try { text = fs.readFileSync(file, 'utf8') } catch { continue }
     const internal: string[] = []
-    const fileExt = path.extname(file).toLowerCase()
     const specs = extractImports(text, importsExtensionFor(file))
     if (fileExt === '.py') specs.push(...pythonFromImportModules(text))
     const noteUntraced = (label: string): void => { untraced.set(label, (untraced.get(label) ?? 0) + 1) }

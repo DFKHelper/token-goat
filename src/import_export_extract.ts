@@ -97,6 +97,14 @@ export function importsAreRead(text: string, filePath: string): boolean {
   return !scanImports(text, importsExtensionFor(filePath)).generic
 }
 
+/** The extensions whose reader is chosen by the file's content (see braceAdapterImportsFor), so the extension alone cannot say that no reader exists. */
+const CONTENT_READ_EXTENSIONS: ReadonlySet<string> = new Set(['.m', '.pp', '.h', '.pl', '.t'])
+
+/** False only when no import reader of any kind can apply to `filePath` by its name, so reading its text can never yield an import; a file whose reader depends on its content counts as readable. */
+export function importsMayBeRead(filePath: string): boolean {
+  return CONTENT_READ_EXTENSIONS.has(importsExtensionFor(filePath).toLowerCase()) || importsAreRead('', filePath)
+}
+
 /** The sentence `exports` and `imports` print instead of "none found" for a language they do not read, naming the command that does. */
 export function unreadLanguageNotice(filePath: string): string {
   return `Nothing to list: the language (${languageLabel(detectLanguage(filePath))}) is not read by this command. Try: token-goat outline ${quotedArg(filePath)}`

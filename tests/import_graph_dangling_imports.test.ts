@@ -1,11 +1,13 @@
 /** Declaration files beside a script, a dynamic import with an options argument, a relative import that leads to no file, and a tracked test file that is gone from disk. */
 // Provenance: HAND-DERIVED. The import-attributes form `import('./x.json', { with: { type: 'json' } })` follows https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import (read for this test); the files and their imports are written out below.
 import { execFileSync } from 'node:child_process'
+import fsDefault from 'node:fs'
 import * as fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { computeAffected } from '../src/affected.js'
 import { extractImports } from '../src/import_export_extract.js'
@@ -99,5 +101,40 @@ describe('a tracked test file that is gone from disk', () => {
     track()
     fs.rmSync(path.join(root, 'test/b.test.ts'))
     expect(computeAffected({ files: ['src/a.ts', 'test/b.test.ts'], cwd: root }).testFiles).toEqual(['test/a.test.ts'])
+  })
+})
+
+describe('the files the graph build reads', () => {
+  // A file counts as read when its path is the first argument of a readFileSync call made during the build.
+  function readDuringBuild(): { reads: Set<string>; graph: ReturnType<typeof buildImportGraph> } {
+    const real = fsDefault.readFileSync
+    const reads = new Set<string>()
+    const spy = vi.spyOn(fsDefault, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof file === 'string') reads.add(rel(file))
+      return (real as (...a: unknown[]) => unknown)(file, ...rest)
+    }) as typeof fs.readFileSync)
+    syncBuiltinESMExports()
+    try {
+      return { reads, graph: buildImportGraph(root) }
+    } finally {
+      spy.mockRestore()
+      syncBuiltinESMExports()
+    }
+  }
+
+  it('skips a file whose kind holds no import and still gives it an entry', () => {
+    put('src/a.ts', "import { b } from './b.js'\nvoid b\n")
+    put('src/b.ts', 'export const b = 1\n')
+    put('docs/notes.md', 'use the thing\n')
+    put('data/blob.bin', 'import x\n')
+    put('data/list.txt', 'require y\n')
+    put('src/c.go', 'package c\n')
+    put('src/d.m', '#import <Foundation/Foundation.h>\n@interface D\n@end\n')
+    track()
+    const { reads, graph } = readDuringBuild()
+    expect(['src/a.ts', 'src/b.ts', 'src/c.go', 'src/d.m'].filter((f) => !reads.has(f))).toEqual([])
+    expect(['docs/notes.md', 'data/blob.bin', 'data/list.txt'].filter((f) => reads.has(f))).toEqual([])
+    for (const f of ['docs/notes.md', 'data/blob.bin', 'data/list.txt']) expect(graph.graph.get(path.join(root, f))).toEqual([])
+    expect([...(graph.importedBy.get(path.join(root, 'src/b.ts')) ?? [])].map(rel)).toEqual(['src/a.ts'])
   })
 })
