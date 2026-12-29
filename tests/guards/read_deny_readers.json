@@ -656,8 +656,8 @@
   },
   "read_refs.ts": {
     "reads": 0,
-    "accessors": 6,
-    "reason": "guarded at read_refs.ts:collectRefs: dropDeniedRows filters rows, and the unbounded re-query after a denied row took a slot is filtered by the same call; probes print path, name, kinds"
+    "accessors": 7,
+    "reason": "guarded at read_refs.ts:collectRefs: dropDeniedRows filters rows, and both unbounded re-queries (after a denied row took a slot, and after the type check emptied a full page) are filtered by the same call; probes print path, name, kinds"
   },
   "read_section.ts": {
     "reads": 0,
