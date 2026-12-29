@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
-import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection, LINE_SPLIT_LIST_KEYS } from './config.js'
+import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection, LINE_SPLIT_LIST_KEYS, HOME_ROOT_RE, FOLDER_LIST_KEYS, nonAbsoluteFolderEntries } from './config.js'
 import { envStrList } from './env.js'
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
@@ -412,6 +412,14 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
           throw new Error(`config set: ${key} = ${echoedValue(coercedValue)} is not valid; must be one of: ${allowed.join(', ')}`)
         }
       }
+      // Folder lists are matched against absolute paths: a relative entry would be resolved against whatever directory each process happens to run in, so it is refused; a leading ~ is kept as typed, and the persisted view the check below loads keeps it as typed too.
+      if (FOLDER_LIST_KEYS.includes(key) && Array.isArray(coercedValue)) {
+        const entries = coercedValue as string[]
+        const relative = entries.filter((e) => !HOME_ROOT_RE.test(e) && !path.isAbsolute(e))
+        if (relative.length > 0) {
+          throw new Error(`config set: ${key} entries must be absolute paths or start with ~ (${displaySafeJson(relative, 0)} ${relative.length === 1 ? 'is' : 'are'} not absolute); rejected`)
+        }
+      }
       // The loader decides what a key holds: a value it would not keep as set (a fraction for a whole-number key, a value its table-array parser drops) is refused here, not saved and changed at load.
       const loaded = walkGet(buildPersistedConfig(cfg) as unknown as Record<string, unknown>, parts)
       if (!loaded.found || !isDeepStrictEqual(loaded.value, coercedValue)) {
@@ -480,6 +488,9 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
       findings.push({ kind: 'parse_error', key: cfgFile, suggestion: parseErr })
     } else {
       findings.push(...unknownConfigKeyFindings(raw, defCfg, ''))
+      for (const bad of nonAbsoluteFolderEntries(raw)) {
+        findings.push({ kind: 'value_ignored', key: bad.key, suggestion: `${displaySafeJson(bad.entries, 0)} ${bad.entries.length === 1 ? 'is' : 'are'} neither an absolute path nor a ~ path, so ${bad.entries.length === 1 ? 'it is' : 'they are'} resolved against each process's own directory; write the full path` })
+      }
       // The loader clamps or drops a bad config.toml value without a word, so `overflow_guard.max_tokens = 500` ran as 1000 while validate said "no issues". Judged against the file alone, so an env var or project file overriding the key neither hides nor excuses it.
       const persistedCfg = buildPersistedConfig(raw) as unknown as Record<string, unknown>
       const loadedCfg = loadConfig() as unknown as Record<string, unknown>

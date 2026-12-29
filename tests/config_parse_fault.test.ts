@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { indexableDir, tempConfigPath } from './helpers/temp-config.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
@@ -15,6 +16,7 @@ const _testProjectConfigPath = tempConfigPath('tg-config-parse-fault-project.tom
 const config = await import('../src/config.js')
 const { clearModuleCaches } = await import('../src/reset.js')
 const { drainOnce } = await import('../src/worker.js')
+const { dirtyQueuePathFor } = await import('../src/dirty_queue.js')
 const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
 const { sessionStartHandler } = await import('../src/hooks_session_start.js')
 
@@ -110,5 +112,23 @@ describe('a config.toml that does not parse', () => {
     fs.writeFileSync(_testConfigPath, REGEX_TYPO)
     drainOnce(dir, index, vi.fn())
     expect(lines()).toHaveLength(2)
+  })
+
+  it('files queued while the file is broken stay queued and are indexed on the first drain after it parses', () => {
+    const dir = indexableDir()
+    const file = path.join(dir, 'queued_while_broken.ts')
+    fs.writeFileSync(file, 'export const a = 1\n')
+    const queuePath = dirtyQueuePathFor(dir)
+    fs.mkdirSync(path.dirname(queuePath), { recursive: true })
+    fs.writeFileSync(queuePath, `${file}\n`)
+    fs.writeFileSync(_testConfigPath, PATH_TYPO)
+    const index = vi.fn()
+    drainOnce(dir, index, vi.fn())
+    expect(index).not.toHaveBeenCalled()
+    expect(fs.readFileSync(queuePath, 'utf8')).toContain('queued_while_broken.ts')
+    clearModuleCaches()
+    fs.writeFileSync(_testConfigPath, GOOD)
+    drainOnce(dir, index, vi.fn())
+    expect(index.mock.calls.map((c) => c[0] as string)).toContain(file)
   })
 })

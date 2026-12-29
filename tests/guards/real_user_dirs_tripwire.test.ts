@@ -185,6 +185,8 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/cli_doctor_hooks.ts': 1,
   'src/cli_mcp_audit.ts': 1,
   'src/codex_rules.ts': 1,
+  // Expands a leading ~ in the folder lists the settings file holds (expandHomeRoot); it opens nothing.
+  'src/config.ts': 1,
   'src/constants.ts': 7, // Includes the distinct TOKEN_GOAT_HOME fallback and isInDefaultDataFolder, which names the home-derived default data folder to tell the default index from one elsewhere; explicit TOKEN_GOAT_DATA_DIR and /dev/shm routing remain unchanged.
   'src/copilot_home.ts': 4,
   'src/copilot_skill_path.ts': 4,

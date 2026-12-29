@@ -7,7 +7,7 @@ import { parse } from 'smol-toml'
 import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
 import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
-import { displaySafeText } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { availableDiskBytes } from './index_reclaim.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
@@ -18,7 +18,7 @@ import { readMarker, type ServerStatus } from './hook_ipc.js'
 import { dataDirWriteRefusal, workerErrorLogPath } from './worker_lifecycle.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath } from './constants.js'
-import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
+import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo, nonAbsoluteFolderEntries } from './config.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 import type { Config } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
@@ -261,7 +261,11 @@ export function checkConfigValid(configPath: string): DoctorResult {
   try {
     // Same decoder the loader uses, so doctor agrees with it about a BOM'd file.
     const content = readConfigSource(configPath)
-    parse(content)
+    const bad = nonAbsoluteFolderEntries(parse(content) as Record<string, unknown>)
+    if (bad.length > 0) {
+      const named = bad.map((b) => `${b.key} ${displaySafeJson(b.entries, 0)}`).join('; ')
+      return { name: 'Config', status: 'warn', message: `config file parses, but ${named} ${bad.length === 1 && bad[0]?.entries.length === 1 ? 'is' : 'are'} neither an absolute path nor a ~ path; write the full path` }
+    }
     return {
       name: 'Config',
       status: 'ok',

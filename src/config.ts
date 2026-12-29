@@ -1,3 +1,4 @@
+import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { parse, stringify } from 'smol-toml'
@@ -127,9 +128,11 @@ function validatedStr(raw: unknown, def: string): string {
   return typeof raw === 'string' ? raw : def
 }
 
-function validatedStrList(raw: unknown, def: string[]): string[] {
+function validatedStrList(raw: unknown, def: string[], expandHome = false): string[] {
   if (!Array.isArray(raw)) return def
-  return raw.filter((x): x is string => typeof x === 'string')
+  const list = raw.filter((x): x is string => typeof x === 'string')
+  // The one place a leading ~ becomes the home folder: the folder lists are matched against absolute paths, where a literal `~` names a folder that does not exist.
+  return expandHome ? list.map((e) => (HOME_ROOT_RE.test(e) ? path.join(os.homedir(), e.slice(2)) : e)) : list
 }
 
 function validatedIntList(raw: unknown, def: number[]): number[] {
@@ -482,6 +485,8 @@ export function globalValueRejection(key: string, rawValue: unknown, persistedCf
     if (eff === null || typeof eff !== 'object' || !Object.prototype.hasOwnProperty.call(eff, part)) return null
     eff = (eff as Record<string, unknown>)[part]
   }
+  // An enum key is checked before the equal-value return: the loader keeps a value its own table refuses (worker.priority = high), so equal to what it holds is no proof the value is allowed.
+  if (typeof rawValue === 'string' && validateEnumField(key, rawValue) !== undefined) return `not one of ${(ownGet(ENUM_FIELD_VALUES, key) ?? []).join(', ')}`
   if (rawValueEquals(rawValue, eff)) return null
   return rejectionReason(key, rawValue, eff, persistedCfg)
 }
@@ -665,7 +670,7 @@ function withoutConfigEnv<T>(fn: () => T): T {
 
 /** Build a {@link Config} from `raw` TOML-shaped data with no env-var overlay — exactly what is (or would be) persisted to disk. Used by {@link loadPersistedConfig} and by `config set`'s write-time range check, so a transient TOKEN_GOAT_* env override active for one invocation never gets baked permanently into config.toml by a mutate-then-save command. */
 export function buildPersistedConfig(raw: Record<string, unknown>): Config {
-  return withoutConfigEnv(() => _buildConfig(raw))
+  return withoutConfigEnv(() => _buildConfig(raw, {}, true))
 }
 
 /** Like {@link loadConfig} but without env-var overlay — the config exactly as it exists on disk. `config set` / `project exclude` / `project prune` must load through this (not loadConfig()) before mutating and saving, or a TOKEN_GOAT_* env override active only for the current invocation would get written to config.toml permanently. */
@@ -686,7 +691,7 @@ export function nativeHooksEnabled(): boolean {
   return (nativeHooksModeFromEnv(process.env['TOKEN_GOAT_NATIVE_HOOKS']) ?? loadPersistedConfig().hooks.native) !== 'off'
 }
 
-function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, unknown> = {}): Config {
+function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, unknown> = {}, keepHomeRoots = false): Config {
   // Layer the per-project override (if any) on top of the global raw data before any field is read below, so every validatedInt/validatedBool/bounds-checked field, the legacy-sentinel guards, and the cross-field clamps all see one already-merged raw tree — the exact same validation path the global-only config always went through, with no divergent logic for the project layer.
   const { cleaned: safeProjectRaw, dropped: lockedKeys } = stripLockedProjectKeys(projectRaw)
   setLastProjectConfigLockedKeys(lockedKeys)
@@ -918,7 +923,8 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
 
   const wk_raw = section(raw, 'worker')
   const wk = getDefaultConfig('worker') as WorkerConfig
-  wk.blocked_roots = validatedStrList(wk_raw['blocked_roots'], wk.blocked_roots)
+  // The persisted view keeps a ~ entry as typed so a save never rewrites it; every other load expands it.
+  wk.blocked_roots = [...validatedStrList(wk_raw['blocked_roots'], wk.blocked_roots, !keepHomeRoots)]
   wk.max_pool_workers = validatedInt(wk_raw['max_pool_workers'], wk.max_pool_workers, ...boundsOf('worker.max_pool_workers'))
   wk.max_pool_workers = envInt('TOKEN_GOAT_WORKER_MAX_POOL', wk.max_pool_workers, ...boundsOf('worker.max_pool_workers'))
   wk.embed_threads = validatedInt(wk_raw['embed_threads'], wk.embed_threads, ...boundsOf('worker.embed_threads'))
@@ -989,7 +995,7 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   mcp.confine_reads_to_project_root = envBool('TOKEN_GOAT_MCP_CONFINE_READS', mcp.confine_reads_to_project_root)
   mcp.allowed_roots = validatedStrList(mcp_raw['allowed_roots'], mcp.allowed_roots)
   // Delimiter-separated like PATH (';' on Windows, ':' elsewhere) so an operator writes the list the same way the platform already spells one. envStrList trims and drops blank entries, so a trailing or doubled delimiter cannot leave an empty-string root that matches nothing and reads as a silently broken allowlist.
-  mcp.allowed_roots = envStrList('TOKEN_GOAT_MCP_ALLOWED_ROOTS', mcp.allowed_roots, path.delimiter)
+  mcp.allowed_roots = validatedStrList(envStrList('TOKEN_GOAT_MCP_ALLOWED_ROOTS', mcp.allowed_roots, path.delimiter), [], !keepHomeRoots)
 
   const hs_raw = section(raw, 'hint_stats')
   const hs = getDefaultConfig('hint_stats') as HintStatsConfig
@@ -1133,6 +1139,26 @@ export const CONFIG_KEY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+/** The home-folder spelling of a folder-list entry: `~`, `~/x` or `~\x`. The loader, `config set` and `config validate` all test entries with this one pattern. */
+export const HOME_ROOT_RE = /^~(?:$|[\\/])/
+
+/** The folder lists matched against absolute paths, so each entry must be absolute or start with `~`. */
+export const FOLDER_LIST_KEYS: readonly string[] = ['worker.blocked_roots', 'mcp.allowed_roots']
+
+/** Entries of {@link FOLDER_LIST_KEYS} in a raw config tree that are neither absolute (by the running system's rules) nor a home spelling: they would be resolved against each process's own cwd, so they match nothing reliably. */
+export function nonAbsoluteFolderEntries(raw: Record<string, unknown>): Array<{ key: string; entries: string[] }> {
+  const found: Array<{ key: string; entries: string[] }> = []
+  for (const key of FOLDER_LIST_KEYS) {
+    const [sectionName = '', name = ''] = key.split('.')
+    const section = raw[sectionName]
+    const list = section !== null && typeof section === 'object' ? (section as Record<string, unknown>)[name] : undefined
+    if (!Array.isArray(list)) continue
+    const bad = list.filter((e): e is string => typeof e === 'string' && e !== '' && !HOME_ROOT_RE.test(e) && !path.isAbsolute(e))
+    if (bad.length > 0) found.push({ key, entries: bad })
+  }
+  return found
 }
 
 /** String lists whose entries may hold a comma (a regex quantifier range or a character class), so the variable and `config set` split them on line breaks only. */
