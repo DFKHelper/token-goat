@@ -11,6 +11,8 @@ import { dataDir, globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { appendDirtyQueuePaths, dirtyQueuePathFor } from '../src/dirty_queue.js'
 import { querySymbols } from '../src/index_reader.js'
+import { isIndexedRoot } from '../src/indexed_roots.js'
+import { indexFileSync } from '../src/parser.js'
 import { formatInstallIndexResult, queueInstallIndex, type InstallIndexResult } from '../src/install_index.js'
 import { normalizePath } from '../src/paths.js'
 import { drainOnce } from '../src/worker.js'
@@ -56,6 +58,29 @@ function queued(): string[] {
 }
 
 const norm = (p: string): string => normalizePath(fs.realpathSync(p))
+
+// FIXTURE HAND-DERIVED: dirty.txt is a folder, so the queue write fails; one tracked file is owed, none can be queued.
+describe('queueInstallIndex with a queue that cannot be written', () => {
+  it('fails and leaves the project unmarked instead of reading the failed write as nothing to do', () => {
+    const { dir } = gitProject('installIndexUnwritable')
+    fs.mkdirSync(dirtyQueuePathFor(dataDir()), { recursive: true })
+    try {
+      const result = queueInstallIndex(dir)
+      expect(result.status).toBe('failed')
+      expect(isIndexedRoot(dir)).toBe(false)
+    } finally {
+      fs.rmSync(dirtyQueuePathFor(dataDir()), { recursive: true, force: true })
+    }
+  })
+
+  it('still marks a project with nothing to queue', () => {
+    const { dir, file } = gitProject('installIndexNothingOwed')
+    indexFileSync(file, globalDbPath())
+    const result = queueInstallIndex(dir)
+    expect(result).toMatchObject({ status: 'skipped', reason: 'nothing-queued' })
+    expect(isIndexedRoot(dir)).toBe(true)
+  })
+})
 
 describe('queueInstallIndex', () => {
   it('queues an unindexed git project by default, and the real worker drain makes its symbols resolve', () => {

@@ -4,7 +4,7 @@
 import { readStdinJson } from './stdin_json.js'
 import { colorStdout, stripAnsiEscapes, fg, RESET, C } from './render/ansi.js'
 import { dataDir } from './constants.js'
-import { getDirtyPathsFor } from './dirty_queue.js'
+import { pendingDirtyPathKeys } from './dirty_queue.js'
 import { summarize } from './stats.js'
 import { displaySafeJson, displaySafeText } from './paths.js'
 
@@ -57,7 +57,7 @@ function fmtTokens(n: number): string {
 /** Number of files queued for reindex (across the whole install, since the dirty queue is not project-scoped -- see project_global_symbol_index memory note). `null` when the queue can't be read (fresh install, permissions, etc). */
 function indexPendingCount(): number | null {
   try {
-    return getDirtyPathsFor(dataDir()).length
+    return pendingDirtyPathKeys(dataDir()).size
   } catch {
     return null
   }

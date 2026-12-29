@@ -7,7 +7,7 @@ import { findSystemTempFiles, findTopIndexedProjects, type ProjectIndexConsumer 
 import { displaySafeText } from './paths.js'
 import { isUnderSystemTemp } from './project.js'
 import { projectScopeClause } from './sql_path.js'
-import { getDirtyPathsFor } from './dirty_queue.js'
+import { pendingDirtyPathKeys } from './dirty_queue.js'
 import { isWorkerRunning, readSetAside, readWorkerCooldown } from './worker_lifecycle.js'
 import { emptyIndexMessage, suggestedIndexCommand, getProjectIndexCounts, getEmbeddingCoverage, getParserFreshness, EMBED_COVERAGE_WARN_FRACTION } from './index_health.js'
 import { loadConfig } from './config.js'
@@ -551,7 +551,7 @@ function activeRssHandoffHold(dataDir: string): { untilMs: number } | null {
 
 /** Check the health of the dirty-reindex queue: how many files are pending, counted the way the worker drains them (deduplicated), and whether the backlog is large enough to suggest a stalled drain. Whether the worker is alive and still draining is isWorkerRunning's heartbeat lease, which the 'Worker' check reports too: a loop that stops completing drain cycles lets its lease lapse, so it reads as not running here rather than as a separate stuck state. */
 export function checkDirtyQueueHealth(dataDir: string): DoctorResult {
-  const pendingCount = getDirtyPathsFor(dataDir).length
+  const pendingCount = pendingDirtyPathKeys(dataDir).size
 
   // The RSS handoff limit stops the worker without starting a successor and leaves this cooldown behind (worker.ts::maybeSpawnRssSuccessor): with paths still queued, indexing is paused until the hold ends and something starts a worker again.
   const hold = activeRssHandoffHold(dataDir)

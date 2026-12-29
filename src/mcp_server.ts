@@ -38,8 +38,8 @@ import {
   CONTENT_MAX_INPUT_CHARS,
 } from './content_store.js'
 import { resolveProjectRoot } from './project.js'
-import { getProjectIndexCounts, getEmbeddingCoverage, isIndexEmptyForProject } from './index_health.js'
-import { getDirtyPathsFor } from './dirty_queue.js'
+import { getProjectIndexCounts, getEmbeddingCoverage, indexCoverageLine, isIndexEmptyForProject } from './index_health.js'
+import { pendingDirtyPathKeys } from './dirty_queue.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
 import { getDb } from './db.js'
 import { embeddingsDepsAvailable } from './embeddings.js'
@@ -814,8 +814,9 @@ export async function createMcpServer(): Promise<McpServer> {
       }
 
       const resolvedDataDir = dataDir()
-      const dirtyQueueDepth = getDirtyPathsFor(resolvedDataDir).length
+      const dirtyQueueDepth = pendingDirtyPathKeys(resolvedDataDir).size
       const workerAlive = isWorkerRunning(resolvedDataDir)
+      const indexCoverage = databaseExists && queryError === undefined ? indexCoverageLine(dbPath, rootDir) : undefined
 
       let embeddingsAvailable = false
       let coverage: { indexedFiles: number; embeddedFiles: number } | undefined
@@ -840,6 +841,7 @@ export async function createMcpServer(): Promise<McpServer> {
         fileCount,
         symbolCount,
         ...(queryError !== undefined ? { queryError } : {}),
+        ...(indexCoverage !== undefined ? { indexCoverage } : {}),
         dirtyQueueDepth,
         workerAlive,
         embeddingsEnabled,
