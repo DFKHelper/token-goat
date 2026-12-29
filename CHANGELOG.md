@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A worker that was told to stop no longer starts a successor worker while it winds down; a stop that never arrived changes nothing, and a worker retiring on its own still hands its queue over.
+- A running worker whose build was deleted (the entry script it was started from is gone) is now replaced on the next edit, while a worker whose other-install script is still there, or cannot be read for a reason other than being gone, is left running.
+- The worker log no longer says "pid file lost and not re-claimable" for a plain retirement past its lifetime or memory ceiling with nothing queued; that line is kept for a retirement where an edit was queued and the pid file could not be re-claimed.
 - `token-goat worker stop` now knows a worker whose data folder has a space in its name, such as the macOS default `Library/Application Support/token-goat`, where it cut the folder at the space on macOS and Linux, left the worker running and still printed "Worker stopped."; the stray sweep of `doctor --fix` and `upgrade` likewise knows a worker whose launcher path has a space. a sibling folder that only starts with ours (`.../token-goat backup`, `.../token-goat-other`) and a line that only holds the flag after a different script are still not ours, and Windows reads its quoted paths as before.
 - The structural-navigation note after a Read of a long source file is no longer counted as a hint given when `hints.quiet_hours` dropped it.
 - A hint that `hints.quiet_hours` drops is no longer marked as given, so the missing-path, test-run, repeated `token-goat read`, structural-navigation and edited-markdown hints are still answered when the same case comes up after quiet hours end.

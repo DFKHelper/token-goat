@@ -1882,12 +1882,14 @@ export async function runWorkerLoop(
       }
       // An append that landed after the check is seen here: re-claim the pid file once and drain it.
       let reclaimed = false
+      let editQueuedAfterRemoval = false
       try {
-        reclaimed = queuedEditPending() && reclaimWorkerPidFile(dir, process.pid, retire?.pidFileWriter)
+        editQueuedAfterRemoval = queuedEditPending()
+        reclaimed = editQueuedAfterRemoval && reclaimWorkerPidFile(dir, process.pid, retire?.pidFileWriter)
       } catch (err) {
         appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not re-claim the pid file: ${extractErrorMessage(err)}\n`)
       }
-      if (!reclaimed) { endingReason = 'pid file lost and not re-claimable'; break }
+      if (!reclaimed) { endingReason = editQueuedAfterRemoval ? 'pid file lost and not re-claimable' : 'past its lifetime or memory ceiling with nothing queued'; break }
       // The re-claimed edit drains at the top of the loop before the idle check below may exit it.
       continue
     }
@@ -1984,7 +1986,7 @@ export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void 
       memoryRetirement = info
       abandonQueuedEmbeds()
       await sigtermDrainDeadline()
-      if (info.hasRemainingWork) {
+      if (info.hasRemainingWork && !sigtermReceived) {
         try {
           if (!maybeSpawnRssSuccessor(dir)) writeRssSuccessorFailureCooldown(dir)
         } catch (error) {
@@ -1995,7 +1997,8 @@ export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void 
   }).finally(() => {
     abandonQueuedEmbeds()
     void sigtermDrainDeadline().finally(() => {
-      if (memoryRetirement?.hasRemainingWork && !hardRssHandoffHandled) {
+      // A stop that arrived while the handoff waited means the owner wants no worker running: a successor started now would outlive that stop.
+      if (memoryRetirement?.hasRemainingWork && !hardRssHandoffHandled && !sigtermReceived) {
         try {
           if (!maybeSpawnRssSuccessor(dir)) writeRssSuccessorFailureCooldown(dir)
         } catch (error) {

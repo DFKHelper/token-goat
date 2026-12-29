@@ -281,7 +281,9 @@ describe('ensureWorkerAlive (auto-heal regression)', () => {
   it('does not restart a live worker whose stamp names a different install entry path', () => {
     fs.writeFileSync(workerPidPath(DIR), `${process.pid}\n`)
     writeWorkerHeartbeat(DIR)
-    fs.writeFileSync(workerStampPath(DIR), 'C:/other-worktree/dist/token-goat.mjs|123|456')
+    const otherEntry = path.join(DIR, 'other-install.mjs')
+    fs.writeFileSync(otherEntry, '// the other install')
+    fs.writeFileSync(workerStampPath(DIR), `${otherEntry}|123|456`)
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
     try {
       ensureWorkerAlive(DIR)
@@ -290,6 +292,22 @@ describe('ensureWorkerAlive (auto-heal regression)', () => {
       expect(fs.readFileSync(workerPidPath(DIR), 'utf8').trim()).toBe(String(process.pid))
     } finally {
       killSpy.mockRestore()
+    }
+  })
+
+  // Provenance: HAND-DERIVED. A stamp naming another install's script is honoured only while that file exists: a script deleted by an upgrade or a removed worktree leaves a daemon nobody can match to a bundle, which would otherwise outlive its build for good.
+  it('restarts a live worker whose stamp names another install entry script that is gone', () => {
+    fs.writeFileSync(workerPidPath(DIR), `${MISMATCHED_WORKER_PID}\n`)
+    writeWorkerHeartbeat(DIR, MISMATCHED_WORKER_PID)
+    identity.query = confirmedWorker
+    fs.writeFileSync(workerStampPath(DIR), `${path.join(DIR, 'deleted-install', 'token-goat.mjs')}|123|456`)
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    try {
+      ensureWorkerAlive(DIR)
+      expect(killSpy).toHaveBeenCalledWith(MISMATCHED_WORKER_PID)
+    } finally {
+      killSpy.mockRestore()
+      stopWorker(DIR)
     }
   })
 

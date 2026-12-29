@@ -1067,7 +1067,17 @@ export function currentDaemonStamp(): string {
   }
 }
 
-/** True when the daemon behind `dir` needs no restart: either its stamp names the exact bundle {@link currentDaemonStamp} resolves to right now, or its stamp names a different install's entry script entirely -- two installs (e.g. a global npm install and a worktree/temp-copy dist/) sharing one data dir must never restart each other's daemon just because their entry paths differ. False (restart) only for a missing/unparseable stamp (pre-upgrade pid-file format) or a stamp naming this same entry script with a different size/mtime (this install was rebuilt or upgraded). */
+/** False only when another install's entry script is definitely gone (ENOENT); any other read failure counts as present, so a busy disk never replaces a healthy worker. */
+function otherEntryMayStillRun(entry: string): boolean {
+  try {
+    fs.statSync(entry)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
+/** True when the daemon behind `dir` needs no restart: either its stamp names the exact bundle {@link currentDaemonStamp} resolves to right now, or its stamp names a different install's entry script that still exists -- two installs (e.g. a global npm install and a worktree/temp-copy dist/) sharing one data dir must never restart each other's daemon just because their entry paths differ. False (restart) only for a missing/unparseable stamp (pre-upgrade pid-file format) or a stamp naming this same entry script with a different size/mtime (this install was rebuilt or upgraded). */
 function workerBundleMatches(dir: string): boolean {
   let raw: string
   try {
@@ -1078,7 +1088,7 @@ function workerBundleMatches(dir: string): boolean {
   const parts = raw.split('|')
   if (parts.length !== 3) return false
   const [entry, sizeStr, mtimeStr] = parts
-  if (entry !== daemonEntryScript()) return true
+  if (entry !== daemonEntryScript()) return otherEntryMayStillRun(entry ?? '')
   const size = Number(sizeStr)
   const mtimeMs = Number(mtimeStr)
   if (!Number.isFinite(size) || !Number.isFinite(mtimeMs)) return false
