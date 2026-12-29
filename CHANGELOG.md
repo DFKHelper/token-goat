@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A picture (an image file or `.ico`), a PDF, or any file whose text holds a zero byte is no longer kept as cross-session evidence, so a second session reading the same unchanged picture is no longer told a full read is probably not needed and to run an outline on it, and an old stored row for a picture is no longer listed as changed; text, UTF-16 text with a byte-order mark and SVG are still kept.
 - A large image Read on Claude Code in auto permission mode no longer runs the shrink (decode, re-encode, cache entry, temporary copy) only to throw the copy away, since auto mode never takes a rewritten Read; default and bypass modes and Copilot CLI shrink as before.
 - A Grep of a `.tsbuildinfo` file, a bounded line window of it the session has not been served, and a read after the file changed are no longer refused, as for a lock file; a plain whole Read of it is still refused, and so is a repeat of a window already served.
 - `token-goat lockdeps` on an npm v1 `package-lock.json` no longer calls every top-level package direct: the direct ones come from the `package.json` beside it, and with no readable `package.json` (missing, malformed or denied by your Read rules) a top-level package counts as direct only when no other entry requires it; the same names now start the "depended on by" search, and v2 and v3 lock files are unchanged.
