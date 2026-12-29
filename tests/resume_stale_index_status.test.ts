@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as util from '../src/util.js'
 
+// The product gives this git call 50 ms and reads a git that ran past it as unknown, so on a loaded machine a changed tree got the clean room. These rows are about what git answered, so its answer is always waited for.
+const GIT_ROOM_MS = vi.hoisted(() => 60_000)
 const seen = vi.hoisted(() => ({ calls: [] as string[][] }))
 vi.mock('../src/util.js', async (importOriginal) => {
   const actual = await importOriginal<typeof util>()
@@ -15,11 +17,11 @@ vi.mock('../src/util.js', async (importOriginal) => {
     ...actual,
     runGit: (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => {
       seen.calls.push(args)
-      return actual.runGit(args, opts)
+      return actual.runGit(args, { ...opts, timeoutMs: GIT_ROOM_MS })
     },
     runGitAsyncLazy: async (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => {
       seen.calls.push(args)
-      return actual.runGit(args, opts)
+      return actual.runGit(args, { ...opts, timeoutMs: GIT_ROOM_MS })
     },
   }
 })
