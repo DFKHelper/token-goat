@@ -290,7 +290,7 @@ function renderValue(v: unknown): string {
 }
 
 /** The trailing `# ...` comment naming a non-default resolving layer, or `''` for `global`. Single source of every user-facing attribution string: `get` and `list` both call this, so they cannot drift into describing the same key differently. The empty string for `global` is load-bearing — that is the dominant path and its output must stay byte-identical. */
-function layerAnnotation(state: ConfigKeyLayer): string {
+export function layerAnnotation(state: ConfigKeyLayer): string {
   switch (state.layer) {
     case 'global':
       return ''
@@ -313,7 +313,7 @@ function layerAnnotation(state: ConfigKeyLayer): string {
 }
 
 /** The `--json` twin of {@link layerAnnotation}: a closed `source` discriminator plus that state's extra fields. `get` spreads this beside `key`/`value`; `list` files it under `_sources[key]`. */
-function layerJson(state: ConfigKeyLayer): Record<string, unknown> {
+export function layerJson(state: ConfigKeyLayer): Record<string, unknown> {
   switch (state.layer) {
     case 'global':
       return { source: 'global' }

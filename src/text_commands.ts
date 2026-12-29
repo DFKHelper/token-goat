@@ -6,7 +6,8 @@ import * as path from 'path'
 import { load as loadYaml } from 'js-yaml'
 
 import { SKIP_DIRS } from './baseline.js'
-import { loadConfig } from './config.js'
+import { getProjectConfigInfo, loadConfig, resolveConfigKeyLayer } from './config.js'
+import { layerAnnotation, layerJson } from './config_commands.js'
 import { tokenGoatHome } from './disk_cache.js'
 import { emitErr } from './emit.js'
 import { ownGet } from './own_lookup.js'
@@ -762,7 +763,11 @@ export function cmdRecent(nStr: string | undefined, opts: { json?: boolean }): v
 
 // ── ignores ──────────────────────────────────────────────────────────────────
 
+const USER_SKIP_KEYS = ['skip_dirs', 'skip_files', 'skip_minified', 'large_file_skip_kb'] as const
+
 interface IgnoresReport {
+  // The user's own skip settings with each value's source (the `source` field `config get --json` uses): the layer that set it, so a project file or an environment variable is told apart from the user file.
+  userSkipSettings: Record<string, Record<string, unknown>>
   walkMode: 'git' | 'non-git'
   // Scoped to `token-goat index` specifically -- it alone resolves files via requireTrackedFiles() (git ls-files in git mode, so .gitignore is genuinely honored there). `map`/`todo`/ `conflicts`/`hot --project` all resolve files via baseline.ts's walkProject instead, which never shells out to git and so never consults .gitignore regardless of walkMode -- see skipDirs below for what those commands actually exclude.
   indexRespectsGitignore: boolean
@@ -783,7 +788,21 @@ export function cmdIgnores(opts: { json?: boolean }): void {
   const walkMode = detectWalkMode(cwd)
   const walkIndexBuiltinExclusions = ['.env', '.env.*', '*.d.ts']
 
+  const projectInfo = getProjectConfigInfo()
+  const effective = cfg as unknown as Record<string, unknown>
+  const userSkipSettings: Record<string, Record<string, unknown>> = {}
+  const userSkipLines: string[] = []
+  for (const name of USER_SKIP_KEYS) {
+    const key = `indexing.${name}`
+    const value = cfg.indexing[name]
+    const state = resolveConfigKeyLayer(key, value, effective, projectInfo)
+    userSkipSettings[name] = { value, ...layerJson(state) }
+    const note = layerAnnotation(state)
+    userSkipLines.push(`  ${key}: ${displaySafeText(JSON.stringify(value))}${note === '' ? '  # config.toml or built-in default' : note}\n`)
+  }
+
   const report: IgnoresReport = {
+    userSkipSettings,
     walkMode,
     indexRespectsGitignore: walkMode === 'git',
     walkIndexBuiltinExclusions,
@@ -809,8 +828,9 @@ export function cmdIgnores(opts: { json?: boolean }): void {
   // map/todo/conflicts/hot --project all resolve files via a raw filesystem walk (baseline.ts's walkProject), never via git ls-files -- they never see .gitignore or the index --walk exclusions above, in git mode or non-git mode alike. The only exclusion they genuinely share is SKIP_DIRS plus hidden (dot-prefixed) directories.
   process.stdout.write(
     `map/todo/conflicts (and hot --project) ignore neither .gitignore nor ${walkIndexBuiltinExclusions.join(', ')} in either mode -- ` +
-      `they only skip: ${report.skipDirs.join(', ')} (and hidden directories).\n`,
+      `they only skip: ${report.skipDirs.join(', ')} (and hidden directories, and indexing.skip_dirs below).\n`,
   )
+  process.stdout.write('Your skip settings (indexing.skip_dirs also applies to those commands; the indexer reads all four):\n' + userSkipLines.join(''))
   // worker.blocked_roots is only ever consulted by `token-goat index`/`index --walk` (cli.ts's cmdIndex) and the worker's drain loop (worker.ts), both via isUnderBlockedRoot -- baseline.ts's walkProject (and so map/todo/conflicts/hot --project) never checks it. Name the enforcing commands explicitly so this line can't be misread as applying to the walk-based commands described immediately above it.
   if (cfg.worker.blocked_roots.length > 0) {
     process.stdout.write(`Blocked roots (config, enforced by token-goat index / index --walk / worker only): ${cfg.worker.blocked_roots.join(', ')}\n`)

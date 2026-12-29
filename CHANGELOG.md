@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A hint that `hints.quiet_hours` drops is no longer marked as given, so the missing-path, test-run, repeated `token-goat read`, structural-navigation and edited-markdown hints are still answered when the same case comes up after quiet hours end.
+- `config validate` no longer calls the keys older releases wrote unknown (`hooks.watchdog_ms`, nine `compact_assist` keys such as `triggers`, the `curator` and `hint_budget` sections and others, 27 in all); a misspelled key is still reported as unknown.
+- `token-goat ignores` now lists `indexing.skip_dirs`, `skip_files`, `skip_minified` and `large_file_skip_kb` with each value's source, in text and in `--json`, and says `map`, `todo` and `conflicts` also skip `indexing.skip_dirs`; a project file cannot set them and is shown as not in effect.
+- The README named the re-read denial setting `deny_reread`; the key is `hints.reread_deny`, and a new guard fails when README.md or docs/ name a settings key that does not exist.
 - `hints.quiet_hours` now silences the advice-only answers of the Bash, Grep, Glob, Write, Edit, repeated-call, path-miss and recovery hooks as it already did for Read, and a hint dropped that way is not counted as shown; refusals, rewrites, secret masking, injection warnings and the note naming a stored output are still given inside the window.
 - `compression.profile` now also applies to the shortening a hook does after a pipeline, a joined command or a VS Code Chat command has run, where only `token-goat compress` obeyed it and `aggressive` and `minimal` read as `balanced`
 - Turning Bash output compression off with `bash_compress.enabled = false` or `TOKEN_GOAT_BASH_COMPRESS=false` (or `no`, `off`) now stops what runs after a command too, where only the value `0` did: a big file printed with `cat` is no longer swapped for its heading tree, a repeat is no longer swapped for a pointer, and large outputs no longer bring advice to run `token-goat compress`; refusals and secret masking are unchanged
