@@ -1293,7 +1293,8 @@ export async function runScreenshot(
   if (opts.height !== undefined) screenshotOpts.height = requirePositiveStrictInt('--height', opts.height)
   if (opts.fullPage !== undefined) screenshotOpts.fullPage = opts.fullPage
   const result = await takeScreenshot(url, destPath, screenshotOpts)
-  return `Saved screenshot to ${result.path} (${result.originalBytes} -> ${result.finalBytes} bytes)`
+  const saved = `Saved screenshot to ${result.path} (${result.originalBytes} -> ${result.finalBytes} bytes)`
+  return result.status === undefined ? saved : `${saved}; the page answered HTTP ${result.status}, so the picture may show an error page`
 }
 
 export { sliceImage, diffImages, type ImageSliceOptions, type ImageSliceResult, type ImageDiffResult } from './image_slice.js'

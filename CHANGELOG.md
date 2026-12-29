@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `screenshot` now says when the page answered HTTP 400 or more (for example `the page answered HTTP 404, so the picture may show an error page`) and still saves the picture; a good page or a `file:` page is answered as before.
 - `coverage-report-gaps --file src/app/index.ts` no longer returns the gaps of a root-level `index.ts` that merely ends the same way; a report path shorter than the query now matches only when the query is an absolute path, and then the longest matching report path wins. A bare file name such as `index.ts` still matches every report path that ends with it.
 - `pr-slice` now accepts the pull request URL its help text names (`https://github.com/owner/name/pull/123`, with an optional `/files`, query or fragment), taking the repository and number from it and running both through the same checks as before; a URL on another host, a URL that is not a pull request, or one naming a different repository than `--repo` is refused with exit 1 and says which.
 - `transcript` on a file that holds no cues at all now prints the message `transcript-outline` prints (`no cues found (not a valid .vtt/.srt file?)`) and exits 1; a real transcript whose `--speaker`, `--from`, `--to` or `--grep` finds nothing still prints `no cues match` and exits 0.

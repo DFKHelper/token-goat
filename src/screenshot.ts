@@ -23,6 +23,8 @@ export interface ScreenshotResult {
   path: string
   originalBytes: number
   finalBytes: number
+  /** The page's HTTP status when it is 400 or more (the picture is kept); absent for a good page or one with no network response, such as a file: page. */
+  status?: number
 }
 
 // Narrow structural type for the one puppeteer-core surface this module uses, so the module compiles/tests without puppeteer-core's own types installed.
@@ -44,7 +46,7 @@ interface PuppeteerPage {
   evaluateOnNewDocument?(fn: () => void): Promise<unknown>
   on(event: 'request', handler: (req: PuppeteerRequest) => void): void
   on(event: 'response', handler: (res: PuppeteerResponse) => void): void
-  goto(url: string, opts: { waitUntil: string; timeout: number }): Promise<unknown>
+  goto(url: string, opts: { waitUntil: string; timeout: number }): Promise<{ status?: () => number } | null | undefined | unknown>
   screenshot(opts: { type: string; fullPage: boolean }): Promise<Buffer>
   mainFrame?(): unknown
 }
@@ -460,7 +462,16 @@ export function withdrawUninterceptedEgress(): void {
 }
 
 /** One browser launch + navigation. Resolves to the captured bytes, or -- when the main frame tries to navigate to a host that is not yet pinned (a cross-host redirect) -- to that hop's URL, so the caller can validate and pin it and try again. */
-async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: Buffer } | { redirectTo: string }> {
+/** The main document's HTTP status from a goto response, or undefined when the page has none (a file: page resolves to null) or the response is not the shape puppeteer returns. */
+function httpStatusOf(response: unknown): number | undefined {
+  if (typeof response !== 'object' || response === null) return undefined
+  const read = (response as { status?: unknown }).status
+  if (typeof read !== 'function') return undefined
+  const code: unknown = read.call(response)
+  return typeof code === 'number' && Number.isInteger(code) ? code : undefined
+}
+
+async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: Buffer; status?: number } | { redirectTo: string }> {
   // Puppeteer starts Chrome with --disable-popup-blocking, which lets a page open a window that request interception never sees; under enforcement the blocker stays on.
   const browser = await ctx.puppeteer.launch({
     headless: true,
@@ -523,8 +534,9 @@ async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: 
       })()
     })
 
+    let navResponse: unknown = null
     try {
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: 60_000 })
+      navResponse = await page.goto(url, { waitUntil: 'networkidle2', timeout: 60_000 })
     } catch (err) {
       const refused = peerRefusal()
       if (refused !== null) throw new Error(refused, { cause: err })
@@ -539,7 +551,9 @@ async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: 
     if (hop.url !== null) return { redirectTo: hop.url }
     // A blocked redirect can also resolve without rejecting (the browser lands on an error page), so refuse on any recorded navigation refusal rather than trusting goto's outcome alone.
     if (navRefusal.reason !== null) throw new Error(navRefusal.reason)
-    return { buffer: await page.screenshot({ type: 'png', fullPage: ctx.opts?.fullPage ?? false }) }
+    const status = httpStatusOf(navResponse)
+    const buffer = await page.screenshot({ type: 'png', fullPage: ctx.opts?.fullPage ?? false })
+    return status !== undefined && status >= 400 ? { buffer, status } : { buffer }
   } finally {
     await browser.close()
   }
@@ -570,6 +584,7 @@ export async function takeScreenshot(url: string, destPath: string, opts?: Scree
   const pins = new Map<string, string>()
   let targetUrl = url
   let buffer: Buffer | null = null
+  let status: number | undefined
   for (let attempt = 0; attempt < MAX_PIN_HOPS; attempt++) {
     if (enforce) {
       // Resolve the name, refuse on any private answer, then PIN the surviving address into Chromium's resolver. Validating a lookup and letting Chromium run its own is the rebinding hole; the pin makes the validated address the connected address.
@@ -590,6 +605,7 @@ export async function takeScreenshot(url: string, destPath: string, opts?: Scree
     const outcome = await captureOnce(targetUrl, ctx)
     if ('buffer' in outcome) {
       buffer = outcome.buffer
+      status = outcome.status
       break
     }
     targetUrl = outcome.redirectTo
@@ -608,5 +624,5 @@ export async function takeScreenshot(url: string, destPath: string, opts?: Scree
     throw new Error(`screenshot: ${echoedValue(finalPath)} already exists; the captured image would overwrite it. Pass a destination with the ${path.extname(finalPath)} extension to choose another name.`)
   }
   atomicWriteBytes(finalPath, finalBuffer)
-  return { path: finalPath, originalBytes: buffer.length, finalBytes: finalBuffer.length }
+  return { path: finalPath, originalBytes: buffer.length, finalBytes: finalBuffer.length, ...(status !== undefined ? { status } : {}) }
 }
