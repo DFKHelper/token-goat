@@ -30,7 +30,7 @@ import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
 import { GUARD_VERSION } from './hook_guard.js'
-import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, wiredClaudeHookWords } from './install.js'
+import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, settingsPath, wiredClaudeHookWords } from './install.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { resolvePowerShell } from './shell.js'
 import { powerShellTextQueryArgs } from './windows_powershell.js'
@@ -1090,7 +1090,7 @@ function collectDoctorRows(
   const claudeProjectOnly = hookEventGaps('user') === null && hookEventGaps('project') !== null
   const claudeShimResult = checkHookShim('Claude Code', claudeHookScriptPath(), CLAUDECODE_HOOK_SCRIPT, claudeProjectOnly || (!isInstalled('user') && isInstalled('project')) ? 'token-goat install --project' : 'token-goat install', [...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')].flat())
   if (claudeShimResult) results.push(claudeShimResult)
-  const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')])
+  const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')], undefined, [...wiredClaudeHookWords('user').map(() => settingsPath('user')), ...wiredClaudeHookWords('project').map(() => settingsPath('project'))])
   if (hookEntryBuildResult) results.push(hookEntryBuildResult)
   const claudeGaps = { user: hookEventGaps('user'), project: hookEventGaps('project') }
   const claudeEventsResult = checkClaudeHookEvents(claudeGaps)
