@@ -46,8 +46,8 @@ function session(): string {
   const sid = `stale-index-${seq}`
   importSessionState({ files: [], hintsShown: [], webFetches: [], bashOutputs: [], curlDownloads: [] })
   recordFileEdit(join(repo, 'read_me.txt'))
-  // Enough rows that the render outgrows the character cap, which is what makes the manifest ask git at all.
-  for (let i = 0; i < 80; i += 1) recordFileEdit(join(repo, 'sub', `a_rather_long_file_name_for_the_row_that_pads_the_manifest_well_past_its_cap_${i}.ts`))
+  // Enough rows that the render outgrows the character cap, which is what makes the manifest ask git at all. A row is a whole path and rows are dropped whole, so each stays well under the 108 characters a changed tree earns, even under a long temp folder (a macOS one, or one reached through a link); a longer row would fit in neither tree and the two manifests would be the same length.
+  for (let i = 0; i < 120; i += 1) recordFileEdit(join(repo, 'sub', `pad_${i}.ts`))
   saveSessionState(sid)
   return sid
 }
