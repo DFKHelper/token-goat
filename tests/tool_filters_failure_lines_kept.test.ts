@@ -158,3 +158,41 @@ describe('.NET failure block', () => {
     expect(result.text).toContain('collapsed 2 passed test lines')
   })
 })
+
+// Provenance (FORMAT-DERIVED): Jest prints `FAIL <path>` then `  ● <suite> › <test>` blocks and, with --verbose, a repeated column-0 `Failures:` section after a blank line (the shape tests/tool_filters_test_runners.test.ts already feeds jestFilter); the printed pass-looking and `Failures:` lines inside the failure are HAND-DERIVED test output.
+describe('Jest fail block stays open across blank lines', () => {
+  const failing = [
+    'FAIL src/a.test.js',
+    '  ● suite › case',
+    '',
+    '    expected 1 received 2',
+    '',
+    '  ✓ looks like a pass but is printed output',
+    '',
+    '    Failures:',
+    '    detail after a printed Failures line',
+  ]
+
+  it('keeps a pass-looking line after a blank line inside a failure and does not count it', () => {
+    const text = [...failing, 'PASS src/b.test.js', 'Tests: 1 failed, 1 passed'].join('\n')
+    const result = jestFilter.apply(text, '', 1, ['jest'])
+    expect(result.text).toContain('✓ looks like a pass but is printed output')
+    expect(result.text).toContain('detail after a printed Failures line')
+    expect(result.text).toContain('    Failures:')
+    expect(result.text).toContain('Tests: 1 failed, 1 passed')
+  })
+
+  it('still folds and counts real PASS files after the failing file block', () => {
+    const text = [...failing, '', 'PASS src/b.test.js', 'PASS src/c.test.js', 'Tests: 1 failed, 2 passed'].join('\n')
+    const result = jestFilter.apply(text, '', 1, ['jest'])
+    expect(result.text).not.toContain('src/b.test.js')
+    expect(result.text).toContain('collapsed 2 PASS files')
+  })
+
+  it('still drops the duplicate column-0 Failures section after a blank line', () => {
+    const text = ['FAIL src/a.test.js', '  ● suite › case', '', 'Failures:', '  1. suite case repeated body', '', 'Tests: 1 failed'].join('\n')
+    const result = jestFilter.apply(text, '', 1, ['jest'])
+    expect(result.text).not.toContain('repeated body')
+    expect(result.text).toContain('Tests: 1 failed')
+  })
+})
