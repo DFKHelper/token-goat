@@ -25,6 +25,9 @@ interface McpServerConfig {
   }
 }
 
+/** What `callCount` and the cost figures count: results the cache still holds, not calls made. */
+const STORED_RESULTS_SCOPE = 'stored results of the last 24 hours in all projects'
+
 interface McpAuditReport {
   projectRoot: string
   configFound: boolean
@@ -43,6 +46,8 @@ interface McpAuditReport {
     totalTokens: number
   }>
   totalCost: number
+  /** What `callCount`, `totalTokens` and `totalCost` count: stored results, not calls. */
+  callCountScope: string
 }
 
 interface McpConfigDiscovery {
@@ -226,6 +231,7 @@ export function buildMcpAuditReport(projectRoot: string, home: string = os.homed
     costKnown: discovery.sourcePaths.length > 0 || cacheMetrics.size > 0,
     servers,
     totalCost,
+    callCountScope: STORED_RESULTS_SCOPE,
   }
 }
 
@@ -242,15 +248,16 @@ export function printReport(report: McpAuditReport): void {
   if (report.servers.length === 0) {
     w(report.costKnown ? '  none\n' : '  none discovered from a readable config source\n')
   } else {
-    w('| Server | Per-Call (tok) | Calls | Total (tok) |\n')
+    w(`| Server | Per-Call (tok) | Stored results (${STORED_RESULTS_SCOPE}) | Total (tok) |\n`)
     w('|--------|---|---|---|\n')
     for (const server of report.servers) {
-      w(`| ${server.name} | ${server.perCallTokens} | ${server.callCount} | ${server.totalTokens} |\n`)
+      const none = server.callCount === 0
+      w(`| ${server.name} | ${none ? 'not recorded' : server.perCallTokens} | ${none ? 'not recorded' : server.callCount} | ${none ? 'not recorded' : server.totalTokens} |\n`)
     }
   }
 
   w(report.costKnown
-    ? `\nTotal cost: ${report.totalCost} tok\n`
+    ? `\nTotal cost: ${report.totalCost} tok (from ${report.callCountScope}, not every call made)\n`
     : "\nTotal cost: unknown -- no readable MCP config was found and no MCP calls have been recorded in this session's cache yet\n")
 
   w('\nNote: plugin-provided MCP servers have no on-disk config token-goat can read, so a live session may have MCP servers this audit cannot see or price.\n')
