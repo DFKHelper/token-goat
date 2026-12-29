@@ -449,6 +449,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "hooks_edit.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "guarded at hooks_edit.ts:editChangedNothing: asks readDenial before the read, and only compares the text, never emits it"
+  },
   "hooks_read.ts": {
     "reads": 7,
     "accessors": 4,
