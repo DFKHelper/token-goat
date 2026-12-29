@@ -16,6 +16,9 @@ const SVELTE = ['<script>', '  function svelteAlpha() {', '    return 2', '  }',
 const CSS = ['.css-multi {', '  color: red;', '  margin: 0;', '}', '', '.p,', '.q {', '  top: 0;', '}', ''].join('\n')
 const SCSS = ['.card {', '  .title {', '    color: red;', '  }', '}', ''].join('\n')
 
+const VUE_TYPES = ['<script setup lang="ts">', 'interface PanelProps {', '  title: string', '}', 'type PanelKind =', "  | 'wide'", "  | 'narrow'", 'enum PanelMode {', '  Open,', '}', '</script>', ''].join('\n')
+const SOLIDITY = ['contract Ledger {', '    mapping(address => uint256)', '        public ledgerBalances;', '    uint256 public constant LEDGER_CAP = 5;', '    function put() public {', '        uint256 ledgerLocal = 1;', '    }', '}', ''].join('\n')
+
 // [file name, content, symbol, first line, last line, body lines that must all come back from `read`]
 const CASES: Array<[string, string, string, number, number, string[]]> = [
   ['x.vue', VUE, 'vueMulti', 2, 4, ['function vueMulti() {', '  return 1', '}']],
@@ -25,6 +28,10 @@ const CASES: Array<[string, string, string, number, number, string[]]> = [
   ['x.css', CSS, '.q', 7, 9, ['.q {', '  top: 0;', '}']],
   ['x.scss', SCSS, '.card', 1, 5, ['.card {', '  .title {', '    color: red;', '  }', '}']],
   ['x.scss', SCSS, '.title', 2, 4, ['.title {', '    color: red;', '  }']],
+  ['Panel.vue', VUE_TYPES, 'PanelProps', 2, 4, ['interface PanelProps {', '  title: string', '}']],
+  ['Panel.vue', VUE_TYPES, 'PanelKind', 5, 7, ['type PanelKind =', "  | 'wide'", "  | 'narrow'"]],
+  ['Panel.vue', VUE_TYPES, 'PanelMode', 8, 10, ['enum PanelMode {', '  Open,', '}']],
+  ['Ledger.sol', SOLIDITY, 'ledgerBalances', 2, 3, ['mapping(address => uint256)', '        public ledgerBalances;']],
 ]
 
 let TMP: string
@@ -74,6 +81,15 @@ describe('multi-line spans reach the index through the production drain', () => 
       expect(r.stdout).toContain(`# ${end - start + 1} lines`)
     }, 60_000)
   }
+
+  it('stores no local variable of a Solidity function and no declaration a template literal spells', async () => {
+    await drain('Ledger.sol', SOLIDITY)
+    expect(span('LEDGER_CAP')).toEqual({ line_start: 4, line_end: 4 })
+    expect(span('ledgerLocal')).toBeUndefined()
+    await drain('Fake.vue', ['<script setup lang="ts">', 'const doc = `', 'interface FakeShape {', 'type FakeAlias = string', '`', '</script>', ''].join('\n'))
+    expect(span('FakeShape')).toBeUndefined()
+    expect(span('FakeAlias')).toBeUndefined()
+  }, 60_000)
 
   it('re-indexes an already-indexed file whose parser stamp predates the span fix, though its bytes never moved', async () => {
     await drain('x.vue', VUE)

@@ -40,7 +40,7 @@ const SNIFF_SCRIPT_ASSIGN_RE = /^[A-Za-z]\w*(?:\([^)]*\))?\s*=\s*[^=\s].*;$/
 const SNIFF_SCRIPT_BLOCK_RE = /^(?:for|while|if|switch)\b/
 const SNIFF_SCRIPT_END_RE = /^end;?$/
 const SNIFF_FOREIGN_LINE_RE = /^[#@]|^:-|\(\*|:=|\/\.|\b[A-Z]\w*\[/
-const SNIFF_CLASSDEF_RE =/^classdef\b\s*(?:\([^)]*\)\s*)?[A-Za-z]\w*\s*(?:<|[%#]|$)/
+const SNIFF_CLASSDEF_RE = /^classdef\b\s*(?:\([^)]*\)\s*)?[A-Za-z]\w*\s*(?:<|[%#]|$)/
 
 /** True when a `.m` file that is not Objective-C has a MATLAB or Octave `function` or `classdef` header line. */
 export function isMatlabSource(content: string): boolean {
