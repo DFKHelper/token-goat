@@ -105,6 +105,9 @@ interface RunResult {
   marker: string
 }
 
+// How long one run may take before its tree is ended.
+const RUN_LIMIT_MS = 60_000
+
 // Caps the children this file runs at once: the rows run concurrently, and each spawn takes a slot before it starts.
 const SLOT_LIMIT = 4
 let slotsFree = SLOT_LIMIT
@@ -168,7 +171,12 @@ async function run(
         })
         const { child } = owned
         // Ends the shell with everything it started, as the row's own time limit; the exit of this process does the same.
-        const limit = setTimeout(() => owned.kill(), 60_000)
+        const startedAt = performance.now()
+        let limitReached = false
+        const limit = setTimeout(() => {
+          limitReached = true
+          owned.kill()
+        }, RUN_LIMIT_MS)
         const out: Buffer[] = []
         const err: Buffer[] = []
         child.stdout?.on('data', (c: Buffer) => out.push(c))
@@ -178,17 +186,39 @@ async function run(
         child.stdin?.end(input)
         child.on('error', (error) => {
           clearTimeout(limit)
-          reject(error)
+          reject(new Error(`${shell} run did not start or could not be signalled after ${String(Math.round(performance.now() - startedAt))} ms: ${error.message}`))
         })
-        child.on('close', (status: number | null) => {
+        child.on('close', (status: number | null, signal: NodeJS.Signals | null) => {
           clearTimeout(limit)
           owned.endLeftovers()
           const bytes = Buffer.concat(out)
+          // A null status is never an answer: say which of the three ways it came about, so the next occurrence names itself.
+          if (status === null) {
+            const how = limitReached ? `ended by the run's own ${String(RUN_LIMIT_MS)} ms limit` : 'ended by a signal from outside the run'
+            reject(new Error(`${shell} run has no exit status: ${how}, signal ${signal ?? 'none'}, after ${String(Math.round(performance.now() - startedAt))} ms of ${String(RUN_LIMIT_MS)} ms, stdout ${String(bytes.length)} bytes, stderr ${String(Buffer.concat(err).length)} bytes`))
+            return
+          }
           resolve({ status, stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), bytes, marker })
         })
       }),
   )
 }
+
+describe('a run that ends without an exit status names why', () => {
+  // Provenance: HAND-DERIVED. A shell script that signals itself ends by SIGKILL, so Node reports a null status and the signal name.
+  it.runIf(!WIN && SHELLS.includes('sh'))('a shell ended by a signal fails the run naming the signal, the elapsed time and the limit', async () => {
+    const script = path.join(root, 'ends-by-signal.sh')
+    fs.writeFileSync(script, '#!/bin/sh\nkill -KILL $$\n')
+    fs.chmodSync(script, 0o755)
+    const failure = await run('sh', undefined, undefined, '', script).then(
+      () => 'the run resolved',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    )
+    expect(failure).toMatch(/signal SIGKILL/)
+    expect(failure).toMatch(/after \d+ ms/)
+    expect(failure).toContain('60000 ms')
+  })
+})
 
 describe('a broken Node shim falls through to the safe answer', () => {
   for (const shell of SHELLS) {
