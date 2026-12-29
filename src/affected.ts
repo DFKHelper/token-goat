@@ -1,4 +1,5 @@
 /** `token-goat affected` -- which test files a set of changed source files can reach. Walks the project's internal import graph *backwards* from each changed file: a test that imports a module that imports the changed file is affected, transitively, to a depth bound. The intended use is narrowing a CI or pre-commit run to the tests a diff can actually break: git diff --name-only HEAD | token-goat affected --stdin --quiet Distinct from `test-for`, which answers a different question: that one asks which tests reference a file's *symbols* by name, one hop, from the symbol index. This one asks which tests *transitively import* a file, from the import graph. A test that imports a helper that imports the changed module references none of its symbols and is invisible to `test-for`, while a test naming a same-named symbol defined elsewhere is visible to `test-for` and not here. Neither subsumes the other. Every way this command can return fewer files than exist says so, because a short list of affected tests and a complete one look identical, and acting on the short one means shipping an untested change believing it was covered: a seed that is not a tracked file is named rather than dropped, and a depth bound that actually cut the walk short is reported with the number of files still unexplored at the frontier. */
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { buildImportGraph, formatUntraced } from './import_graph.js'
@@ -107,6 +108,7 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
     return matcher === null ? isTestFile(rel) : matcher.test(rel)
   }
   const testFiles = [...seen]
+    .filter((f) => fs.existsSync(f))
     .filter(isAffectedTest)
     .map((f) => toDisplayPath(root, f))
     .sort()

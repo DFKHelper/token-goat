@@ -463,7 +463,7 @@ function scanImports(text: string, ext: string): { found: string[]; generic: boo
     const fromRe = /(?:import|export)\b(?:(?!\b(?:import|export)\b|\/[/*])[^'"=;(`])*?(?:(?:\/\/[^\n]{0,2000}(?=\n|$)|\/\*(?:(?!\*\/)[\s\S]){0,2000}\*\/)(?:(?!\b(?:import|export)\b|\/[/*])[^'"=;(`])*?){0,64}?\bfrom\s*['"]([^'"]+)['"]/g
     const bareRe = /^\s*import\s*['"]([^'"]+)['"]/gm
     const reqRe = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g
-    const dynRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+    const dynRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*(?:,[^)]{0,512})?\)/g
     const matches: Array<{ index: number; value: string }> = []
     let m: RegExpExecArray | null
     while ((m = fromRe.exec(text)) !== null) matches.push({ index: m.index, value: m[1] ?? '' })

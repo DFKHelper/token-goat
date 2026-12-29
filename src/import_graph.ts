@@ -48,6 +48,12 @@ const ALIAS_LABEL = 'TypeScript/JavaScript path-alias'
 /** The label for a specifier that starts with the name of a package in the same repository but leads to no tracked file. */
 const WORKSPACE_LABEL = 'TypeScript/JavaScript workspace-package'
 
+/** The label for a relative specifier in TypeScript/JavaScript that names no tracked file. */
+const UNRESOLVED_LABEL = 'TypeScript/JavaScript unresolved-relative'
+
+/** The declaration-file endings that sit beside a script a relative specifier names. */
+const DECLARATION_EXTENSIONS = ['.d.ts', '.d.mts', '.d.cts'] as const
+
 /** A specifier that looks like a project path alias rather than a package name. */
 function isAliasSpecifier(spec: string): boolean {
   return spec.startsWith('@/') || spec.startsWith('~/') || spec.startsWith('#') || spec.startsWith('$lib')
@@ -71,7 +77,7 @@ export function untracedNoticeFor(graph: ImportGraph, file: string): string | nu
   if (lang !== null) return `not traced: ${lang} imports are not traced, so the importers of this file cannot be listed`
   if (!TS_FAMILY_EXTENSIONS.has(path.extname(file).toLowerCase())) return null
   const seen = new Map<string, number>()
-  for (const label of [ALIAS_LABEL, WORKSPACE_LABEL]) {
+  for (const label of [ALIAS_LABEL, WORKSPACE_LABEL, UNRESOLVED_LABEL]) {
     const n = graph.untraced.get(label)
     if (n !== undefined) seen.set(label, n)
   }
@@ -158,13 +164,19 @@ export function buildImportGraph(cwd: string): ImportGraph {
     }
     return null
   }
+  /** The tracked declaration files (`model.d.ts`) beside the script a relative specifier names (`./model.js`), which a type-only change to either can reach. */
+  const declarationCompanions = (fromFile: string, spec: string): string[] => {
+    if (!TS_FAMILY_EXTENSIONS.has(path.extname(fromFile).toLowerCase())) return []
+    const base = path.resolve(path.dirname(fromFile), spec.replace(/\.(m?js|cjs|jsx)$/, ''))
+    return DECLARATION_EXTENSIONS.map((ext) => filesByFoldedPath.get(foldPath(base + ext))).filter((m): m is string => m !== undefined)
+  }
   const workspace = buildWorkspaceResolver(files, rootDir, resolveRelative)
 
   /** Every tracked file `spec` names from `fromFile`: a relative path, a Python module, or a package name or alias a tsconfig or a workspace package.json resolves. */
   const resolveAll = (fromFile: string, spec: string): string[] => {
     const ext = path.extname(fromFile).toLowerCase()
     if (ext === '.py') return [resolvePython(fromFile, spec)].filter((r): r is string => r !== null)
-    if (spec.startsWith('.')) return [resolveRelative(fromFile, spec)].filter((r): r is string => r !== null)
+    if (spec.startsWith('.')) return [resolveRelative(fromFile, spec), ...declarationCompanions(fromFile, spec)].filter((r): r is string => r !== null)
     return TS_FAMILY_EXTENSIONS.has(ext) ? workspace.resolveAll(fromFile, spec) : []
   }
   const resolve = (fromFile: string, spec: string): string | null => resolveAll(fromFile, spec)[0] ?? null
@@ -185,6 +197,7 @@ export function buildImportGraph(cwd: string): ImportGraph {
     const targets = specs.map((spec) => resolveAll(file, spec))
     if (language !== null && specs.length > 0) noteUntraced(language)
     else if (TS_FAMILY_EXTENSIONS.has(fileExt)) {
+      if (specs.some((spec, i) => spec.startsWith('.') && targets[i]?.length === 0)) noteUntraced(UNRESOLVED_LABEL)
       if (specs.some((spec, i) => isAliasSpecifier(spec) && targets[i]?.length === 0)) noteUntraced(ALIAS_LABEL)
       if (specs.some((spec, i) => !isAliasSpecifier(spec) && targets[i]?.length === 0 && workspace.namesWorkspacePackage(spec))) noteUntraced(WORKSPACE_LABEL)
     }
