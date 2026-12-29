@@ -158,6 +158,9 @@ export function combineStreams(stdout: string, stderr: string): string {
 export const ERROR_SIGNAL_RE =
   /error:|Error:|ERROR|FAILED|failed|fatal:|Traceback|exception:|Exception:|AssertionError|assert |panic:/i
 
+/** Failure lines of the test runners whose verdict words ERROR_SIGNAL_RE misses: Go's `--- FAIL: TestX`, `FAIL<tab>pkg` and bare `FAIL`, and Jest's and Vitest's `FAIL path` header and `● Suite › test` heading. Case-sensitive on purpose, so prose that says "fail" in lower case is not promoted. Every part is anchored at the line start, so a long line costs one scan, not one per start position. */
+export const TEST_FAILURE_LINE_RE = /^\s*(?:--- FAIL:|FAIL(?:\s|$)|● )/
+
 /** Compiler-warning diagnostics worth keeping when long output is truncated. */
 const COMPILER_WARNING_RE = /\bwarning(?:\s+[a-z]+\d+)?\s*:/i
 
@@ -458,7 +461,7 @@ export function truncateMiddleSmart(
   const errorIndices: number[] = []
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (ERROR_SIGNAL_RE.test(line) || COMPILER_WARNING_RE.test(line)) errorIndices.push(i)
+    if (ERROR_SIGNAL_RE.test(line) || TEST_FAILURE_LINE_RE.test(line) || COMPILER_WARNING_RE.test(line)) errorIndices.push(i)
   }
   // truncateMiddle adds one note to the lines it keeps, so it gets one line less to stay inside the budget.
   if (errorIndices.length === 0) return truncateMiddle(lines, Math.max(1, maxLines - 1), { markerFmt })
