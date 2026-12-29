@@ -92,6 +92,7 @@ export function storeMcpOutput(
   toolInput: Record<string, unknown>,
   resultText: string,
   offered = false,
+  repeatable = true,
 ): string | null {
   if (!sessionId || !resultText) return null
   const rawSizeBytes = Buffer.byteLength(resultText, 'utf-8')
@@ -114,8 +115,8 @@ export function storeMcpOutput(
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
   }
   if (!storeBlob(BASH_OUTPUT_SUBDIR, id, entry)) return null
-  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash.
-  if (id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, callKey, { latestId: id })
+  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash. A result that held a picture is stored for recall only: the text copy lacks the picture, so a repeat of the call must not be refused on its strength.
+  if (repeatable && id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, callKey, { latestId: id })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('mcp', id, label, `${label}\n${redactedOutput}`, entry.storedAt)
   return id
