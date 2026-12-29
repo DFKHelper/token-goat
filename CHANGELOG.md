@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The hint for an `.ods` or `.odp` file now suggests `soffice --headless --convert-to` (csv and pdf) instead of pandoc, which cannot read them, and the hint for an `.ott` template names `pandoc -f odt`; `.odt` still gets plain pandoc.
+- The numbered names in a large markdown file's heading hint (`Example #2`) now count every heading level and ignore case, the way `section` does, so each listed name opens the section the hint pointed at instead of another one with exit code 0.
+- `gh run view ... --log` and `cargo watch` now get their own recall hints in the monitoring list instead of the broader `gh run view` and `cargo test` ones, which matched them first; a bare `gh run view` and `cargo test` keep the broader hints.
 - `install --vscode` moving from user scope to project scope now turns `chat.useClaudeHooks` back on when token-goat had turned it off and it still reads off, and prints that it did; a value you changed since stays as you set it, and a project install that fails leaves the setting off with the user-scope install in place.
 - On pi, opencode and openclaw the compaction manifest now carries the project folder, so a stored project note appears in it, and on pi a hint that comes without a rewritten tool output is now added to the tool result as one more text block instead of being dropped.
 - A leading `~` in `worker.blocked_roots` and `mcp.allowed_roots` now means the home folder, expanded once when the settings load, so an excluded `~/private` matches and an allowed `~/work` lets that root in; `config set` keeps `~` entries as typed and refuses any other entry that is not an absolute path, while an absolute entry works as before; `config validate` and `doctor` name an entry in either list that is neither absolute nor a `~` path.

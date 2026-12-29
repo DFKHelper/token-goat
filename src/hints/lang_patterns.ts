@@ -263,9 +263,9 @@ export const MONITORING_COMMAND_PATTERNS: Array<{
   pattern: RegExp
   recallHint: string
 }> = [
-  // GitHub CI
-  { pattern: /^gh run (?:watch|view|list)/, recallHint: '--grep "fail|error|pass|✓|✗|conclusion"' },
+  // GitHub CI A more specific row goes before the broader one it would otherwise sit behind: the first row that matches decides the recall hint.
   { pattern: /^gh run view.*--log/, recallHint: '--tail 100 --grep "Error|FAIL|error"' },
+  { pattern: /^gh run (?:watch|view|list)/, recallHint: '--grep "fail|error|pass|✓|✗|conclusion"' },
   { pattern: /^gh pr checks/, recallHint: '--grep "fail|error|pass|pending"' },
   { pattern: /^gh pr view/, recallHint: '--grep "state|title|mergeable|review|OPEN|CLOSED|MERGED"' },
   { pattern: /^gh pr list/, recallHint: '--grep "OPEN|DRAFT|MERGED|#"' },
@@ -278,6 +278,7 @@ export const MONITORING_COMMAND_PATTERNS: Array<{
   { pattern: /^(?:npx\s+)?vitest(?:\s|$)/, recallHint: '--grep "FAIL|PASS|Error|✓|✗"' },
   { pattern: /^(?:npx\s+)?jest(?:\s|$)/, recallHint: '--grep "FAIL|PASS|Error|Tests:"' },
   { pattern: /^pytest(?:\s|$)/, recallHint: '--grep "FAILED|PASSED|ERROR|passed|failed"' },
+  { pattern: /^cargo watch/, recallHint: '--tail 20 --grep "error\\[|warning\\["' },
   { pattern: /^(?:cargo\s+test|cargo\s+watch)/, recallHint: '--grep "FAILED|ok|error\\["' },
   { pattern: /^go test/, recallHint: '--grep "FAIL|ok|---"' },
 
@@ -288,7 +289,6 @@ export const MONITORING_COMMAND_PATTERNS: Array<{
   // File watchers / hot-reload
   { pattern: /^nodemon/, recallHint: '--tail 20 --grep "error|crash|restart"' },
   { pattern: /^air(?:\s|$)/, recallHint: '--tail 20 --grep "error|build failed"' },
-  { pattern: /^cargo watch/, recallHint: '--tail 20 --grep "error\\[|warning\\["' },
   { pattern: /^watchexec/, recallHint: '--tail 20 --grep "error|warn"' },
 
   // Linters / formatters run repeatedly
@@ -300,8 +300,8 @@ export const MONITORING_COMMAND_PATTERNS: Array<{
   { pattern: /^(?:cargo\s+)?clippy(?:\s|$)/, recallHint: '--grep "error\\[|warning\\["' },
 
   // git diff (full diff output — can be very large; excludes --stat which is small)
-  { pattern: /^git diff(?!\s+--stat)(?:\s+HEAD)?(?:\s|$)/, recallHint: '--grep "@@|\\+\\+\\+|---|diff --git"' },
   { pattern: /^git diff\s+--cached(?!\s+--stat)/, recallHint: '--grep "@@|\\+\\+\\+|---|diff --git"' },
+  { pattern: /^git diff(?!\s+--stat)(?:\s+HEAD)?(?:\s|$)/, recallHint: '--grep "@@|\\+\\+\\+|---|diff --git"' },
 
   // git push — output is dominated by the pre-push hook (full test suite, often 10K+); cache it so failures/rejections are recallable without re-pushing
   { pattern: /^git push(?:\s|$)/, recallHint: '--tail 100 --grep "error|fail|FAIL|rejected|To "' },

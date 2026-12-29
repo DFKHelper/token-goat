@@ -261,7 +261,21 @@ const MORE_HEADINGS_LINE_RE = /^ {2}\.\.\. \(\d+ more headings\)$/
 
 /** formatHeadingTreeParts over a heading list the display extraction cut short: when `content` holds more H1-H3 headings than `headings`, the guidance says it shows the first N of the true total and the list ends with a count of the rest, instead of presenting the cut list as the whole file. (markdown_hints.ts is an embedding-fingerprinted source, so the true count is applied here.) */
 export function headingTreeParts(headings: MarkdownHeading[], filePath: string, content: string): { guidance: string; sectionsList: string } {
-  const tree = formatHeadingTreeParts(headings, filePath)
+  // Numbered the way `section` counts: over every heading level in the file, ignoring case.
+  const seen = new Map<string, number>()
+  const ordinals = new Map<number, number>()
+  for (const h of extractMarkdownHeadings(content, Infinity)) {
+    const key = h.text.toLowerCase()
+    const n = (seen.get(key) ?? 0) + 1
+    seen.set(key, n)
+    ordinals.set(h.lineNumber, n)
+  }
+  // Each repeat already carries its number, so every text handed on is unique and the formatter adds none.
+  const numbered = headings.map((h) => {
+    const n = ordinals.get(h.lineNumber) ?? 1
+    return n > 1 ? { ...h, text: `${h.text} #${n}` } : h
+  })
+  const tree = formatHeadingTreeParts(numbered, filePath)
   // The guidance's example names a literal "Heading Name", which `section` cannot find; every caller leads with a command naming a heading the file holds, so the example line is dropped here.
   const parts = { guidance: tree.guidance.split('\n').filter((line) => !line.includes('::Heading Name"')).join('\n'), sectionsList: redactReadText(tree.sectionsList) }
   const total = extractMarkdownHeadings(content, Number.MAX_SAFE_INTEGER).length
