@@ -87,16 +87,44 @@ interface V1PackageLockDependency {
 // npm v1 lockfiles (lockfileVersion: 1, npm 5/6) have no `packages` map; deps instead live in a nested `dependencies` tree. Recursively flatten it into the same DepEntry shape the v2/v3 `packages` path produces, so downstream output is format-agnostic.
 function collectV1Dependencies(
   deps: Record<string, V1PackageLockDependency>,
-  isDirect: boolean,
+  directNames: ReadonlySet<string> | null,
   out: DepEntry[],
 ): void {
   for (const [name, val] of Object.entries(deps)) {
-    out.push({ name, version: val.version ?? '', kind: isDirect ? 'direct' : 'transitive' })
-    if (val.dependencies !== undefined) collectV1Dependencies(val.dependencies, false, out)
+    out.push({ name, version: val.version ?? '', kind: directNames !== null && directNames.has(name) ? 'direct' : 'transitive' })
+    if (val.dependencies !== undefined) collectV1Dependencies(val.dependencies, null, out)
   }
 }
 
-function parsePackageLockJson(content: string): DepEntry[] {
+/** The names a v1 lock file's project declares directly. A v1 file has no root entry and hoists transitive packages to the top level, so the neighbouring package.json says which are direct; a package.json that is missing, unreadable, malformed or denied by the Read rules counts as absent, and then a top-level package is direct only when no entry in the tree lists it in `requires`. */
+function npmV1DirectNames(lockPath: string | undefined, top: Record<string, V1PackageLockDependency>): Set<string> {
+  if (lockPath !== undefined) {
+    try {
+      const manifest = path.join(path.dirname(lockPath), 'package.json')
+      assertReadAllowed(manifest)
+      const raw = JSON.parse(decodeSource(fs.readFileSync(manifest))) as Record<string, unknown>
+      const names = new Set<string>()
+      for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+        const map = raw[field]
+        if (typeof map === 'object' && map !== null && !Array.isArray(map)) for (const n of Object.keys(map)) names.add(n)
+      }
+      return names
+    } catch {
+      // absent, denied, unreadable or malformed: use the lock file's own requires below
+    }
+  }
+  const required = new Set<string>()
+  const walk = (deps: Record<string, V1PackageLockDependency>): void => {
+    for (const val of Object.values(deps)) {
+      for (const n of Object.keys(val.requires ?? {})) required.add(n)
+      if (val.dependencies !== undefined) walk(val.dependencies)
+    }
+  }
+  walk(top)
+  return new Set(Object.keys(top).filter((n) => !required.has(n)))
+}
+
+function parsePackageLockJson(content: string, lockPath?: string): DepEntry[] {
   const raw = JSON.parse(content) as {
     packages?: Record<string, { version?: string; dev?: boolean; peer?: boolean }>
     name?: string
@@ -104,7 +132,7 @@ function parsePackageLockJson(content: string): DepEntry[] {
   }
   if (raw.packages === undefined && raw.dependencies !== undefined) {
     const deps: DepEntry[] = []
-    collectV1Dependencies(raw.dependencies, true, deps)
+    collectV1Dependencies(raw.dependencies, npmV1DirectNames(lockPath, raw.dependencies), deps)
     return deps
   }
   const pkgs = raw.packages ?? {}
@@ -332,7 +360,7 @@ export function parseLockFile(filePath: string): { deps: DepEntry[]; format: str
     throw new Error(`Unknown lock file ${echoedValue(base)}; supported: ${SUPPORTED_LOCK_NAMES}`)
   }
   const content = decodeSource(fs.readFileSync(filePath))
-  if (base === 'package-lock.json') return { format: 'npm', deps: parsePackageLockJson(content) }
+  if (base === 'package-lock.json') return { format: 'npm', deps: parsePackageLockJson(content, filePath) }
   if (base === 'yarn.lock') return { format: 'yarn', deps: parseYarnLock(content) }
   if (base === 'pnpm-lock.yaml') return { format: 'pnpm', deps: parsePnpmLock(content) }
   if (base === 'poetry.lock') return { format: 'poetry', deps: parseTomlPackages(content) }
@@ -345,7 +373,7 @@ export function parseLockFile(filePath: string): { deps: DepEntry[]; format: str
 // ── lockdeps --package (single-package query) ────────────────────────────────
 
 // name -> declared direct-dependency names, plus the set of top-level/direct project dependency names. Only npm's lockfile (v1 nested `dependencies`, or v2/v3 `packages`) actually records edges between packages -- the other formats this file parses (yarn.lock, poetry/uv/Cargo's `[[package]]` TOML blocks, Pipfile.lock, requirements.txt) are flattened here into name/version/kind only, with no graph data to walk. Returns null for any format where edge extraction isn't implemented.
-function buildNpmEdges(content: string): { edges: Map<string, string[]>; directNames: Set<string> } | null {
+function buildNpmEdges(content: string, lockPath?: string): { edges: Map<string, string[]>; directNames: Set<string> } | null {
   const raw = JSON.parse(content) as {
     packages?: Record<
       string,
@@ -360,7 +388,7 @@ function buildNpmEdges(content: string): { edges: Map<string, string[]>; directN
 
   if (raw.packages === undefined && raw.dependencies !== undefined) {
     const edges = new Map<string, string[]>()
-    const directNames = new Set(Object.keys(raw.dependencies))
+    const directNames = npmV1DirectNames(lockPath, raw.dependencies)
     const walk = (deps: Record<string, V1PackageLockDependency>): void => {
       for (const [name, val] of Object.entries(deps)) {
         // First occurrence wins: a name can recur at deeper nesting with a different resolved version (diamond dependency); this query reports one declared edge set per name, not per lockfile path.
@@ -430,7 +458,7 @@ function cmdLockdepsPackage(lockfile: string, format: string, deps: DepEntry[], 
   const primary = matches.find((d) => d.kind === 'direct') ?? (matches[0] as DepEntry)
   const otherVersions = [...new Set(matches.filter((d) => d.version !== primary.version).map((d) => d.version))]
 
-  const graph = format === 'npm' ? buildNpmEdges(decodeSource(fs.readFileSync(lockfile))) : null
+  const graph = format === 'npm' ? buildNpmEdges(decodeSource(fs.readFileSync(lockfile)), lockfile) : null
   const graphAvailable = graph !== null
   const dependsOn = graph !== null ? [...(graph.edges.get(query) ?? [])].sort().map(hideAddressCredentials) : []
   const dependedOnBy = graph !== null ? findReverseDirectDeps(query, graph.edges, graph.directNames).map(hideAddressCredentials) : []

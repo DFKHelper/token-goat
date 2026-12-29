@@ -815,9 +815,9 @@
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },
   "text_commands.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "guarded at text_commands.ts:parseLockFile: assertReadAllowed runs before the lockfile read"
+    "reason": "guarded at text_commands.ts:parseLockFile+npmV1DirectNames: assertReadAllowed runs before the lockfile read, and before the neighbouring package.json read, which counts as absent when denied"
   },
   "text_logfold.ts": {
     "reads": 2,
