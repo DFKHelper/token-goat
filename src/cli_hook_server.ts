@@ -1,7 +1,7 @@
 /** `token-goat hook-server`: start, inspect and stop the resident hook servers in `hook_server.ts`. */
 import { CliError, out, run } from './cli.js'
-import { queryServers, serverStatuses } from './hook_client.js'
-import { touchMarker, type ServerStatus } from './hook_ipc.js'
+import { sweepServers } from './hook_client.js'
+import { SERVER_SLOTS, touchMarker, type ServerStatus } from './hook_ipc.js'
 import { displaySafeJson } from './paths.js'
 import { formatAge } from './skill_cache.js'
 
@@ -26,19 +26,30 @@ export function formatHookServerStatus(s: ServerStatus, now: number = Date.now()
 }
 
 export async function cmdHookServerStatus(opts: { json?: boolean }): Promise<void> {
-  const statuses = await serverStatuses()
+  const { replies, unanswered } = await sweepServers('status')
+  const statuses = replies.flatMap(({ reply }) => (reply.ok && 'info' in reply ? [reply.info] : []))
   if (opts.json === true) {
-    out(displaySafeJson(statuses))
+    // The plain list stays the shape when every slot answered; a slot that did not turns it into an object that says so.
+    out(displaySafeJson(unanswered === 0 ? statuses : { statuses, conclusive: false, unansweredSlots: unanswered }))
+    if (unanswered > 0) reportUnansweredSlots(unanswered)
     return
   }
-  if (statuses.length === 0) {
+  if (statuses.length === 0 && unanswered === 0) {
     out('No hook server is running. The next hook call starts one.')
     return
   }
   for (const s of statuses) out(formatHookServerStatus(s))
+  if (unanswered > 0) reportUnansweredSlots(unanswered)
+}
+
+/** Says on stderr how many slots did not answer and what to run next, and fails the command: a slot that did not answer may hide a live server, so "none is running" would be a guess. */
+function reportUnansweredSlots(unanswered: number): never {
+  throw new CliError(`${unanswered} of ${SERVER_SLOTS} hook server slots did not answer (busy for over 10 seconds or refusing the call), so a hook server may still be running; run \`token-goat hook-server status\` again in a moment, or \`token-goat doctor\`.`)
 }
 
 export async function cmdHookServerStop(): Promise<void> {
-  const stopped = await queryServers('stop')
-  out(stopped.length === 0 ? 'No hook server is running.' : `Stopped ${stopped.length} hook server${stopped.length === 1 ? '' : 's'}.`)
+  const { replies: stopped, unanswered } = await sweepServers('stop')
+  if (stopped.length > 0) out(`Stopped ${stopped.length} hook server${stopped.length === 1 ? '' : 's'}.`)
+  else if (unanswered === 0) out('No hook server is running.')
+  if (unanswered > 0) reportUnansweredSlots(unanswered)
 }

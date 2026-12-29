@@ -354,3 +354,16 @@ export async function serverStatusSweep(dir?: string, slotAttempt: typeof attemp
     conclusive: outcomes.every(({ outcome }) => outcome.kind === 'absent' || (outcome.kind === 'served' && outcome.reply.ok && 'info' in outcome.reply)),
   }
 }
+
+/** What the replies of one ask of every slot are, and how many slots did not answer: a slot that was refused, lost, stale, oversize or still busy at the deadline is unanswered, and a live server may sit behind it. An unreadable key file leaves every slot unanswered; no key file leaves none. */
+export async function sweepServers(kind: 'status' | 'stop', dir?: string): Promise<{ replies: Array<{ slot: number; reply: ServerReply }>; unanswered: number }> {
+  const key = readServerKey(dir)
+  if (key === undefined) return { replies: [], unanswered: fs.existsSync(serverKeyPath(dir ?? dataDir())) ? SERVER_SLOTS : 0 }
+  const outcomes = await querySlots(kind, key, dir)
+  const settled = ({ outcome }: { outcome: Outcome }): boolean =>
+    outcome.kind === 'absent' || (outcome.kind === 'served' && (kind === 'stop' || (outcome.reply.ok && 'info' in outcome.reply)))
+  return {
+    replies: outcomes.flatMap(({ slot, outcome }) => (outcome.kind === 'served' ? [{ slot, reply: outcome.reply }] : [])),
+    unanswered: outcomes.filter((entry) => !settled(entry)).length,
+  }
+}

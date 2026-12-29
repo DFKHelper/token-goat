@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat hook-server status` and `hook-server stop` no longer print "No hook server is running." when a slot was busy for over 10 seconds or refused the call; they say on stderr how many slots did not answer and what to run next, exit 1, and `status --json` then returns an object with `conclusive: false` and `unansweredSlots` instead of the plain list (the plain list and exit 0 stay when every slot answered or no key file exists).
 - `token-goat doctor --fix` no longer ends a live hook server of a second install that shares the data folder while that install's launcher file still exists, and no longer ends a stray that is the parent of the live worker; it names both as kept, and still ends a stray of this install and a server whose launcher file is gone.
 - `token-goat worker stop` and `doctor` no longer take a wrapper script for a worker or hook server when it only carries our launcher as an argument on macOS and Linux, as in `node /x/other.js /y/token-goat.mjs --worker-daemon`; a launcher under a folder with a space in its name, such as `Application Support`, is still recognised, and a line whose first script is not our launcher is still refused.
 - A worker that was told to stop no longer starts a successor worker while it winds down; a stop that never arrived changes nothing, and a worker retiring on its own still hands its queue over.
