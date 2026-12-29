@@ -50,6 +50,7 @@ import {
   mergeLineRanges,
   describeReadCoverage,
   holdsWholeFile,
+  isFolderView,
 } from './hooks_read_slice.js'
 
 import type { HookOutput } from './types.js'
@@ -890,6 +891,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   const shown = displaySafePath(normalized)
   // The index key the session, snapshots and hints are keyed on is not always a path this host can open: on WSL a drive-letter key (a path typed as `C:\x`, or one recorded by an earlier version) names its mount. Every stat and read below goes through `onDisk`.
   const onDisk = hostPathOfIndexKey(normalized)
+  // A folder is no file: its listing is booked, counted and refused as nothing, so the third view of one is never denied and no line range is suggested for it.
+  if (event.toolName !== 'Grep' && isFolderView(normalized, onDisk)) return passOutput()
   // One read of the file's bytes serves every hash check and the range record in this hook call; the next call makes its own.
   const hashNow = onceCurrentFileHash(normalized)
   // Several gates can inspect the same preimage during one hook decision. Keep a bounded raw-byte copy for the hash/type scan and a decoded view for later text checks, rather than reopening the file for every gate. Large files that were already read as bytes are not retained past this decision's existing scan cap.

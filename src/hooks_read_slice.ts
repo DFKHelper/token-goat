@@ -7,7 +7,7 @@ import { extractToolResponseField, getFilePath, OUTPUT_FIRST_TOOL_RESPONSE_KEYS,
 import { displaySafePath, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { fencedCommand, leadWithCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
 import { firstLinesCommand, hintTarget, sliceCommand, sliceForPath, structureCommandsRun } from './hint_target.js'
-import { getConsumedSectionTargets } from './session.js'
+import { getConsumedSectionTargets, getSessionFileEntry } from './session.js'
 import { addSectionReadReceipt } from './served_extent.js'
 import { countNoun, decodeSource, statSize, toKB } from './util.js'
 import { TIMESTAMP_TICK_SEC } from './fingerprint.js'
@@ -632,6 +632,16 @@ function parseNumberedReadResult(respText: string, firstLine: number): ParsedRea
   return plainReadResult(respText, firstLine)
 }
 
+/** True when `normalized` names an existing folder, which a read tool answers with a listing and which is no file to book, count or refuse as a repeat. At most one stat: a path the session already holds an entry for was booked as a file, so it is not asked again. */
+export function isFolderView(normalized: string, onDisk: string): boolean {
+  if (getSessionFileEntry(normalized) !== undefined) return false
+  try {
+    return fs.statSync(onDisk).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /** Whether a file the whole-file re-read denies are refusing still holds what the session last read, and how that was decided. */
 export interface RereadIdentity {
   readonly identity: 'identical' | 'changed' | 'unknown'
@@ -651,6 +661,8 @@ export function rereadIdentity(
   } catch {
     return { identity: 'unknown', basis: 'none' }
   }
+  // A folder holds no text to compare: the stat already in hand says so without another call.
+  if (current.isDirectory()) return { identity: 'unknown', basis: 'none' }
   const snap = snapshotLoad(sessionId, normalized)
   if (snap !== null && !snap.includes('\n<snapshot truncated at ') && current.size <= 256 * 1024) {
     try {

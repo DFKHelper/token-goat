@@ -30,6 +30,7 @@ import {
   readStartLine,
   readWindowFromDisk,
   SLICE_ESTIMATE_SCAN_CAP_BYTES,
+  isFolderView,
 } from './hooks_read_slice.js'
 import type { HookOutput } from './types.js'
 import { type ReadShape, recordReadShape } from './read_shape.js'
@@ -498,6 +499,8 @@ function foldCodeBodies(event: HookEvent, respText: string): { output: HookOutpu
 /** Public wrapper: the same hint tracking as hooks_read.ts's preReadHandler, plus the served-line elision. The order of these three lines is the whole correctness argument. The elision runs FIRST, before {@link recordReadAsServedOutput} puts this very read into the store it compares against -- otherwise every line matches itself and the entire result is withheld as "already served". It is the same self-contamination shape as a structural guard that scans its own source. It also runs before {@link postReadHandlerInner}, whose structural-navigation hint would otherwise be composed, booked as shown by {@link applyHintTracking}, and then thrown away in favour of the rewrite -- a hint charged to the efficacy ledger that no model ever saw. The flag is a required parameter rather than a defaulted one so no call site can silently take the un-suppressed path the shipping one does not. The rewrite wins over the hint where both apply, because it acts on the bytes instead of asking: a hint is followed a small fraction of the time, and a withheld run is withheld. */
 export function postReadHandler(event: HookEvent): HookOutput {
   const deliveredPath = isReadEvent(event) ? getReadTarget(event) : undefined
+  // A folder's listing books no read, as the pre hook let it through unbooked.
+  if (deliveredPath !== undefined && isFolderView(normalizePath(deliveredPath), hostPathOfIndexKey(normalizePath(deliveredPath)))) return passOutput()
   // A file that moved after the host read it is not what the model holds: take the read back, store nothing, and let the next Read run.
   if (deliveredPath !== undefined && !hookReadDenied(deliveredPath, getCwd(event)) && deliveredDiffersFromDisk(event, deliveredPath)) {
     unrecordFailedRead(deliveredPath, toolUseIdOf(event))
