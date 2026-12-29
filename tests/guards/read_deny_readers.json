@@ -620,9 +620,9 @@
     "reason": "own state: readdirSync lists the saved project-map entry names under the token-goat data directory, and each entry is read through readRegularFileBounded in handle_stat.ts; opendirSync and readSync count at most 65 entry names of the project root, and no file text is read from the project"
   },
   "project_memory.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "fixed path: the host memory directory, not a project file"
+    "reason": "own state: the notes file, and the small record beside it of the folder that owns it, both in the token-goat data directory; no project file is read"
   },
   "purge.ts": {
     "reads": 1,

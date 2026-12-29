@@ -14,7 +14,7 @@ import { displaySafeText, toDisplayPath, displaySafeJson } from './paths.js'
 import { autoNoteAnchor, resolveNoteAnchor } from './cli_file_ops.js'
 import { anchorStatus } from './note_anchor.js'
 import { findProject, getDisplayRoot, type Project } from './project.js'
-import { anchorLabel, clearAll, detailsLabel, loadDatedEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, oneLineNoteValue, setEntry, unsetEntry, type NoteDetailsInput, type NoteEntry } from './project_memory.js'
+import { adoptMovedNotes, anchorLabel, clearAll, detailsLabel, loadDatedEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, oneLineNoteValue, recordNotesHome, setEntry, unsetEntry, type NoteDetailsInput, type NoteEntry } from './project_memory.js'
 import { getSessionFiles } from './session.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { decodeSource } from './encoding.js'
@@ -496,6 +496,7 @@ export function cmdLockdeps(filePath: string | undefined, opts: { json?: boolean
 function resolveProject(): Project {
   const project = findProject(process.cwd())
   if (project === null) throw new Error('No project root found from cwd. Is this inside a project (git repo, package.json, etc.)?')
+  adoptMovedNotes(project.root, project.hash)
   return project
 }
 
@@ -581,6 +582,7 @@ export function cmdNote(
     // An explicit anchor that does not resolve is an error; one found in the note's own text is a convenience, and the note is set either way.
     const anchor = opts.anchor !== undefined ? resolveNoteAnchor(opts.anchor, project.root) : autoNoteAnchor(value, project.root) ?? undefined
     const { previous, evicted } = setEntry(project.hash, key, value, anchor, details)
+    recordNotesHome(project.root, project.hash)
     process.stdout.write(`Set: ${key} = ${noteValueForDisplay(value)}\n`)
     if (details.cue !== undefined) process.stdout.write(`Cue: ${noteValueForDisplay(details.cue)}\n`)
     if (details.evidence !== undefined) process.stdout.write(`Evidence: ${noteValueForDisplay(details.evidence)}\n`)
