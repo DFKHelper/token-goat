@@ -876,7 +876,7 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   const definedNames = new Set<string>()
   const deferredNoise: Array<Omit<RefEntry, 'filePath'>> = []
 
-  const record =(name: string, node: TsNode, member = false): void => {
+  const record = (name: string, node: TsNode, member = false): void => {
     recordName(name, node, member)
     const imported = aliases.get(name)
     if (imported !== undefined) recordName(imported, node, member)

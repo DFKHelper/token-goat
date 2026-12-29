@@ -1,5 +1,6 @@
 /** Type-resolved reference disambiguation for TypeScript, using the TypeScript compiler API. `read_refs.ts::runRefs` matches references by identifier NAME alone (the `refs` table has no def-site linkage — see `db.ts`'s `refs` schema), so two unrelated symbols sharing a name (two different classes each with a `run()` method) get conflated: a caller of one is reported as a reference to the other. This module adds an opt-in "exact" tier for `.ts`/`.tsx`/`.mts`/ `.cts` symbols: given the symbol's definition site and its name-matched candidate references, it uses `ts.Program` + the type checker's `getSymbolAtLocation` to resolve each candidate's actual bound symbol and keeps only the ones whose declaration falls inside the definition's own [lineStart, lineEnd] span. Takes `typescript` from ts_compiler.ts's lazy require, so a missing/broken install degrades to `null` instead of throwing, and `typescript` never gets bundled into `dist/token-goat.mjs`. Scoping / performance: building a `ts.Program` for a whole project is the exact cost this product exists to avoid paying on every `refs` call. Instead of the project's full tsconfig `include` set, the program's `rootNames` are just the definition file plus the (deduped) set of candidate reference files -- TypeScript still resolves each root's own `import` graph (that is unavoidable: correctly resolving `foo.run()` requires knowing `foo`'s type, which requires loading whatever module declares it), but never touches files outside that reachable closure. On this repo's own ~600-file tree a single-symbol `refs` call with a handful of candidate files type-checks in well under a second (see `tests/ts_refs.test.ts`'s perf-sanity case). As a second guard against a pathologically interconnected project, {@link MAX_CANDIDATE_FILES} caps how many distinct candidate files this tier will attempt before silently falling back to the existing name-based results. */
 
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type TsModule from 'typescript'
 import type { RefEntry } from './parser_types.js'
@@ -354,13 +355,51 @@ function refMatchesDefinition(
       if (d === dd) return true
     }
   }
-  // A sibling package imported by name resolves to its built .d.ts, whose declaration is never the source declaration the definition is: that is a different file for the same function, so the row stays rather than being dropped.
-  if (declarations.length > 0 && declarations.every((d) => d.getSourceFile().isDeclarationFile) && !defDeclarations.some((d) => d.getSourceFile().isDeclarationFile)) return null
   const destructured = declarations.find((d): d is TsModule.BindingElement => ts.isBindingElement(d))
   if (destructured !== undefined) return destructuredMatchesDefinition(ts, checker, destructured, defSymbol)
   // A `super.` call runs the ancestor's own body, so it never reaches the override that replaces that body.
   if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.SuperKeyword) return false
-  return isAncestorMember(ts, checker, declarations, defDeclarations)
+  const ancestor = isAncestorMember(ts, checker, declarations, defDeclarations)
+  if (ancestor !== false) return ancestor
+  // A sibling package imported by name resolves to its built .d.ts, never the source declaration the definition is: the row stays when that .d.ts belongs to the definition's own package (same package.json name), and a library or third-party .d.ts is still a mismatch.
+  const defPackage = packageNameAbove(defDeclarations[0]?.getSourceFile().fileName)
+  if (defPackage !== undefined && defDeclarations.every((d) => !d.getSourceFile().isDeclarationFile) && declarations.some((d) => d.getSourceFile().isDeclarationFile && packageNameAbove(d.getSourceFile().fileName) === defPackage)) return null
+  return false
+}
+
+// limit: the cache holds one entry per folder asked about and is dropped at 2000 entries; revisit-when: a project with more folders than that asks about them all in one run.
+const packageNameCache = new Map<string, string | null>()
+
+/** The `name` of the nearest package.json above `file` (undefined when none names one or the file is damaged), looked up once per folder. */
+function packageNameAbove(file: string | undefined): string | undefined {
+  if (file === undefined) return undefined
+  const visited: string[] = []
+  let dir = path.dirname(file)
+  let found: string | null = null
+  for (;;) {
+    const hit = packageNameCache.get(dir)
+    if (hit !== undefined) {
+      found = hit
+      break
+    }
+    visited.push(dir)
+    const manifest = path.join(dir, 'package.json')
+    if (fs.existsSync(manifest)) {
+      try {
+        const name = (JSON.parse(fs.readFileSync(manifest, 'utf8')) as { name?: unknown }).name
+        found = typeof name === 'string' && name !== '' ? name : null
+      } catch {
+        found = null
+      }
+      break
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  if (packageNameCache.size > 2000) packageNameCache.clear()
+  for (const d of visited) packageNameCache.set(d, found)
+  return found ?? undefined
 }
 
 /** A call to a name bound by `const { f } = await import('./m.js')` reaches the property `f` of that module, not the local variable; resolve the property to its declaration and compare. Returns null (keep the row) when the checker cannot name the property. */

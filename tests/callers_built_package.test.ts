@@ -61,6 +61,7 @@ describe('callers bound to a built package', () => {
   }
 
   it('lists a caller whose import resolves to the built .d.ts of the defining package', () => {
+    write('core/package.json', '{"name":"@wb478/core","version":"1.0.0"}\n', false)
     write('core/src/index.ts', 'export function wbBuilt478(): number { return 1 }\n', true)
     write('node_modules/@wb478/core/package.json', '{"name":"@wb478/core","version":"1.0.0","types":"lib/index.d.ts"}\n', false)
     write('node_modules/@wb478/core/lib/index.d.ts', 'export declare function wbBuilt478(): number;\n', false)
@@ -73,5 +74,29 @@ describe('callers bound to a built package', () => {
     write('app/src/other.ts', 'export function wbOther478(): number { return 2 }\n', true)
     write('app/src/use.ts', "import { wbOther478 } from './other'\nexport function runOther478() { return wbOther478() }\n", true)
     expect(callers('core/src/index.ts', 'wbOther478')).not.toContain('runOther478')
+  })
+
+  it('does not list a call of a TypeScript library method as a caller of a project function of the same name', () => {
+    write('core/package.json', '{"name":"@wb478/core","version":"1.0.0"}\n', false)
+    write('core/src/index.ts', 'export function map(): number { return 1 }\n', true)
+    write('app/src/use.ts', 'export function runLibMap478() { return [1].map((x) => x) }\n', true)
+    expect(callers('core/src/index.ts', 'map')).not.toContain('runLibMap478')
+  })
+
+  it('does not list a call bound to a .d.ts of a package with another name', () => {
+    write('core/package.json', '{"name":"@wb478/core","version":"1.0.0"}\n', false)
+    write('core/src/index.ts', 'export function read478(): number { return 1 }\n', true)
+    write('node_modules/other/package.json', '{"name":"other","version":"1.0.0","types":"index.d.ts"}\n', false)
+    write('node_modules/other/index.d.ts', 'export declare function read478(): number;\n', false)
+    write('app/src/use.ts', "import { read478 } from 'other'\nexport function runOtherPkg478() { return read478() }\n", true)
+    expect(callers('core/src/index.ts', 'read478')).not.toContain('runOtherPkg478')
+  })
+
+  it('does not match a definition with no package name above it to a third-party .d.ts', () => {
+    write('core/src/index.ts', 'export function read479(): number { return 1 }\n', true)
+    write('node_modules/other/package.json', '{"name":"other","version":"1.0.0","types":"index.d.ts"}\n', false)
+    write('node_modules/other/index.d.ts', 'export declare function read479(): number;\n', false)
+    write('app/src/use.ts', "import { read479 } from 'other'\nexport function runNoName479() { return read479() }\n", true)
+    expect(callers('core/src/index.ts', 'read479')).not.toContain('runNoName479')
   })
 })
