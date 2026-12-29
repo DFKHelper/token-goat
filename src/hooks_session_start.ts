@@ -23,6 +23,8 @@ import { recordSessionStartBegun, recordSessionStartSettled } from './session_st
 import { displaySafeText, resolveIndexPath } from './paths.js'
 import { clearListingSlow, listingKnownSlow, markListingSlow, sweptRecently } from './reconcile_stamp.js'
 import { registerReset } from './reset.js'
+import { markCompacted } from './session.js'
+import { recordSessionCompaction } from './hooks_compact.js'
 import { requestProjectMapIfStale } from './project_map_briefing.js'
 
 const SESSION_START_CORE_CACHE_TTL_MS = 60_000
@@ -186,9 +188,21 @@ async function postCompactRecovery(event: HookEvent): Promise<string | null> {
   }
 }
 
+/** True when the host says the conversation was emptied: Claude Code `clear`, Copilot CLI `new` (schemas/copilot_cli.hooks.json). `startup`, `resume`, `fork` and `compact` are not. */
+function isContextCleared(event: HookEvent): boolean {
+  const source = event.raw['source']
+  return source === 'clear' || source === 'new'
+}
+
 export async function sessionStartHandler(event: HookEvent): Promise<HookOutput> {
   // Stamped begun first and settled last, so a settled marker on disk always means this run reached its end.
   recordSessionStartBegun(event)
+  if (isContextCleared(event)) {
+    // A clear empties the model's context without a pre_compact, so the epoch moves here: reads before it no longer count as held, and no recovery packet is built (only source "compact" builds one).
+    const now = Date.now()
+    markCompacted(now)
+    recordSessionCompaction(event, now)
+  }
   const output = withSavingsReceipt(await sessionStartOutput(event))
   recordSessionStartSettled(event, { finishedAtMs: Date.now(), deadlineEpoch: shimDeadlineEpoch() })
   return output

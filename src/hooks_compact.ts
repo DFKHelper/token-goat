@@ -26,7 +26,7 @@ function manifestScope(event: HookEvent): { ownOnly: boolean } {
 }
 
 /** Publishes the compaction epoch of the agent that compacted: its own key when the event names an agent, else the session's, which every agent reads. See session_store.ts::loadSessionState. Fail-soft: a write failure must never break PreCompact. */
-function recordSessionCompaction(event: HookEvent, now: number): void {
+export function recordSessionCompaction(event: HookEvent, now: number): void {
   const p = sessionSidecarPath(event.sessionId ? sessionStateKey(event) : '', COMPACTED_AT_SUFFIX)
   if (!p) return
   try {

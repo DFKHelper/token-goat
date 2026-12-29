@@ -367,7 +367,8 @@ export default function (pi: ExtensionAPI) {
     const file = ctx.sessionManager?.getSessionFile?.();
     // The file's own name (a timestamp and a uuid) tells sessions apart; the directory in front of it is the same for every session of a project.
     const stem = typeof file === "string" ? file.split(/[\\\\/]/).pop()!.replace(/\\.jsonl$/, "").replace(/[^A-Za-z0-9._-]/g, "_") : "";
-    sessionId = stem ? \`pi-\${stem}\` : \`pi-\${process.pid}\`;
+    // No file means an ephemeral session: a fresh id at each start, so a new session never inherits the read ledger of an earlier one in the same process.
+    sessionId = stem ? \`pi-\${stem}\` : \`pi-\${crypto.randomUUID()}\`;
   });
 
   pi.on("tool_call", async (event, ctx) => {
