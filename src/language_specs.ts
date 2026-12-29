@@ -229,3 +229,31 @@ export function basenameImportsExtension(language: Language): string | undefined
 export function partialRefsReason(language: Language): string | undefined {
   return SPEC_BY_ID.get(language)?.partialRefsReason
 }
+
+/** Languages whose files really call each other's exports: a .js caller calls a .ts export. */
+export const JS_FAMILY_LANGUAGES: readonly string[] = ['typescript', 'javascript']
+
+/** The call family of a language id: one shared id for typescript and javascript, every other language its own id, and `''` for none. */
+export function languageFamily(language: string | null | undefined): string {
+  if (language === null || language === undefined) return ''
+  return JS_FAMILY_LANGUAGES.includes(language) ? 'js' : language
+}
+
+/** The same family rule as {@link languageFamily}, as a SQL expression over a language column. */
+export function languageFamilySql(column: string): string {
+  const list = JS_FAMILY_LANGUAGES.map((l) => ["'", l, "'"].join('')).join(', ')
+  return `CASE WHEN ${column} IN (${list}) THEN 'js' ELSE COALESCE(${column}, '') END`
+}
+
+const C_INTEROP_LANGUAGES: readonly string[] = ['go', 'python', 'rust', 'cpp']
+
+/** Files that embed another language's code (a Vue or Svelte script, a notebook cell, a template): their calls are never set aside for their own language id. */
+const EMBEDDING_HOST_LANGUAGES: readonly string[] = ['vue', 'svelte', 'astro', 'html', 'ipynb', 'markdown', 'ejs', 'erb', 'handlebars', 'nunjucks', 'twig', 'liquid']
+
+/** True when a call from a file of language `a` can reach a definition in a file of language `b`: the same family, C and go/python/rust/cpp either way, or a language we cannot name (`unknown`, empty) which is never set aside. */
+export function languagesInteroperate(a: string, b: string): boolean {
+  if (a === '' || b === '' || a === 'unknown' || b === 'unknown') return true
+  if (EMBEDDING_HOST_LANGUAGES.includes(a) || EMBEDDING_HOST_LANGUAGES.includes(b)) return true
+  if (languageFamily(a) === languageFamily(b)) return true
+  return (a === 'c' && C_INTEROP_LANGUAGES.includes(b)) || (b === 'c' && C_INTEROP_LANGUAGES.includes(a))
+}

@@ -7,6 +7,7 @@ import { globalDbPath } from './constants.js'
 import { loadConfig } from './config.js'
 import { getDb } from './db.js'
 import { detectLanguageOfFile } from './parser_types.js'
+import { languageFamilySql } from './language_specs.js'
 import type { Language, SymbolEntry } from './parser_types.js'
 import { extractExportNames } from './import_export_extract.js'
 import { regexLiteralEnd, scanQuotedStringEnd, startsRegexLiteral } from './languages/common.js'
@@ -180,7 +181,7 @@ export function buildTopSymbolsSql(rootDir: string, excluded: readonly ExcludedS
   // The ref-credit join below turns the symbols read into a left-deep join the planner would otherwise start with a full scan of; pin the same path index projectScopeClause's expression matches.
   const symbolsPathIndex = isCaseInsensitiveFs() ? 'idx_symbols_file_folded' : 'idx_symbols_file'
   // typescript and javascript share one family (a .js caller really does call a .ts export); every other language matches only itself, so a Rust `join` no longer collects every TS `path.join(`.
-  const family = (col: string): string => `CASE WHEN ${col} IN ('typescript', 'javascript') THEN 'js' ELSE COALESCE(${col}, '') END`
+  const family = languageFamilySql
   // refs carry only a bare name, so a name defined N times cannot claim all N copies' references: divide by the number of same-named definitions, and keep one representative per name so a generic helper like `apply` occupies one slot instead of seven.
         // Ranking selects only each body's LENGTH, never its text, and the rowid join pulls bodies back for the `limit` survivors alone. Selecting `body` inside the window query instead makes SQLite carry every symbol's full text (up to boundSymbolBody's 131072 chars) through both window functions before LIMIT discards nearly all of it. Both path filters are range predicates (sql_path.ts), so the planner picks the file_path index on its own and no INDEXED BY override is needed to keep it off a full scan of the machine-wide index. An earlier LIKE-based clause did need one on the refs aggregate, because a LIKE carrying an ESCAPE cannot drive an index at all and the planner then preferred whichever index made GROUP BY sort-free.
   return `${excludedCte(excluded)}

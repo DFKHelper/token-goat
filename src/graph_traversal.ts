@@ -15,6 +15,7 @@ import { isTsPath, resolveTypedRefs, resolveTypedRefsBatch, type ResolveTypedRef
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
 import { buildContextWindow } from './util_context.js'
 import { detectLanguage, type SymbolEntry, type RefEntry } from './parser_types.js'
+import { languagesInteroperate } from './language_specs.js'
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -363,8 +364,18 @@ export function filterRefsForSymbol(
   const defFile = foldPath(filePath)
   const verdicts = new Map<string, FileVerdict | undefined>()
   const lines = new Map<string, Map<number, string>>()
+  const defLanguage = detectLanguage(filePath)
+  const languages = new Map<string, string>()
   return refs.filter((ref) => {
     if (foldPath(ref.filePath) === defFile) return true
+    if (!languages.has(ref.filePath)) languages.set(ref.filePath, detectLanguage(ref.filePath))
+    if (!languagesInteroperate(languages.get(ref.filePath) ?? '', defLanguage)) {
+      if (setAside !== undefined) {
+        setAside.rows += 1
+        setAside.language = (setAside.language ?? 0) + 1
+      }
+      return false
+    }
     if (!verdicts.has(ref.filePath)) verdicts.set(ref.filePath, verdictForFile(ref.filePath, name, getSyms))
     const verdict = verdicts.get(ref.filePath)
     if (verdict === undefined || verdict === 'binds') return true
