@@ -33,6 +33,12 @@ export const MAX_TRACKED_FAILURES = 64
 /** Truncation point for the error text inside a signature. */
 const SIGNATURE_ERROR_CHARS = 200
 
+/** How much of each end of a very large error text the signature reads. */
+const SIGNATURE_WINDOW_CHARS = 131_072
+
+/** Times and durations that differ between two runs of the same failing command: an ISO date with a time, a clock time, `0m1.5s`, and a number with a time unit. Each alternative starts at a number not preceded by a digit or a dot, so a long run of digits is scanned once. */
+const RUN_TIME_RE = /(?<![\d.])(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?|\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?|\d+m\d+(?:\.\d+)?s|\d+(?:\.\d+)?\s?(?:ms|us|ns|s|sec|secs|seconds|min|mins|minutes)\b)/g
+
 /** Bumped when the stored shape changes meaning. A file without this number, or with another, is an older writer's and is dropped unread: the first version stored the failure text itself, not its digest, so reading one back would keep text that may hold a secret. */
 const LEDGER_VERSION = 2
 
@@ -46,7 +52,13 @@ interface FailureLedger {
 /** Collapse a failed call to a signature that is stable across a retry but distinct across a genuinely different failure. Whitespace is squeezed and the text truncated because the same underlying error frequently arrives with a different wrapping, and a signature that changes on every occurrence would never match itself. */
 export function failureSignature(toolName: string | undefined, errorText: string, target?: string): string {
   const tool = toolName === undefined || toolName === '' ? 'unknown' : toolName
-  const normalized = errorText.replace(/\s+/g, ' ').trim().slice(0, SIGNATURE_ERROR_CHARS)
+  // limit: only the first and last SIGNATURE_WINDOW_CHARS of a text are read, so work stays bounded; revisit-when: a retry needs telling apart by a difference in the middle of a text over 128 KiB.
+  const windowed = errorText.length > 2 * SIGNATURE_WINDOW_CHARS ? `${errorText.slice(0, SIGNATURE_WINDOW_CHARS)} ${errorText.slice(-SIGNATURE_WINDOW_CHARS)}` : errorText
+  const squeezed = windowed.replace(/\s+/g, ' ').trim()
+  const head = squeezed.slice(0, SIGNATURE_ERROR_CHARS)
+  // What follows the first 200 characters is hashed, with times and durations masked so a retry whose run time differs still matches; a text that ends inside the first 200 characters keeps the signature it always had.
+  const rest = squeezed.slice(SIGNATURE_ERROR_CHARS)
+  const normalized = rest === '' ? head : `${head} #${createHash('sha256').update(rest.replace(RUN_TIME_RE, '#')).digest('hex').slice(0, 16)}`
   // A missing-file error does not name the file, so two different missing files would share one signature; the path joins it.
   return target === undefined || target === '' ? `${tool} :: ${normalized}` : `${tool} :: ${normalized} :: ${target}`
 }
