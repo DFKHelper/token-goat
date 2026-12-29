@@ -204,6 +204,58 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(savedConfig.indexing.cross_project_symbols).toBe(true)
     })
 
+    // HAND-DERIVED: the config text below is written here and read back as bytes; no host payload is involved.
+    describe('saving through the one config writer', () => {
+      const restrictive = {
+        mcp: { confine_reads_to_project_root: true },
+        indexing: { cross_project_symbols: true, embeddings_enabled: true },
+        network: { offline: false },
+      } as unknown as Config
+
+      function writeConfig(text: string): void {
+        fs.mkdirSync(path.dirname(configPath()), { recursive: true })
+        fs.writeFileSync(configPath(), text)
+      }
+
+      afterEach(() => {
+        fs.rmSync(configPath(), { force: true })
+        for (const f of fs.readdirSync(path.dirname(configPath()))) if (f.startsWith('config.toml.')) fs.rmSync(path.join(path.dirname(configPath()), f), { force: true })
+      })
+
+      // limit: the shared writer saves sparsely and drops comments, as `config set` does; revisit-when: saveConfig keeps comments.
+      it('keeps a setting it did not repair and writes the repaired one', async () => {
+        writeConfig('[mcp]\nconfine_reads_to_project_root = true\n[indexing]\ncross_project_symbols = true\n')
+        vi.spyOn(configModule, 'loadConfig').mockReturnValue(restrictive)
+        vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+        const result = await runDoctorRepair({ rootDir: projectRoot })
+        expect(result.repairs).toContain('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
+        const after = fs.readFileSync(configPath(), 'utf8')
+        expect(after).toMatch(/cross_project_symbols = true/)
+        expect(after).toMatch(/confine_reads_to_project_root = false/)
+      })
+
+      it('leaves a config.toml that does not parse byte for byte and names it', async () => {
+        const broken = '[mcp\nconfine_reads_to_project_root = true # hand edited\n'
+        writeConfig(broken)
+        vi.spyOn(configModule, 'loadConfig').mockReturnValue(restrictive)
+        vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+        const result = await runDoctorRepair({ rootDir: projectRoot })
+        expect(fs.readFileSync(configPath(), 'utf8')).toBe(broken)
+        expect(result.repairs).not.toContain('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
+        expect(result.errors.join('\n')).toContain('config.toml failed to parse')
+      })
+
+      it('writes nothing when there is nothing to repair', async () => {
+        const text = '# untouched\n[mcp]\nconfine_reads_to_project_root = false\n'
+        writeConfig(text)
+        vi.spyOn(configModule, 'loadConfig').mockReturnValue({ mcp: { confine_reads_to_project_root: false }, indexing: { cross_project_symbols: true, embeddings_enabled: true }, network: { offline: false } } as unknown as Config)
+        vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+        const result = await runDoctorRepair({ rootDir: projectRoot })
+        expect(result.repairs).not.toContain('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
+        expect(fs.readFileSync(configPath(), 'utf8')).toBe(text)
+      })
+    })
+
     it('leaves the settings the user chose alone when the repair runs inside an upgrade', async () => {
       // HAND-DERIVED: the user's own choices, written as the keys the repair would rewrite; the env flag is the one performUpgrade sets.
       vi.stubEnv('TG_SKIP_UPGRADE_IN_REPAIR', '1')

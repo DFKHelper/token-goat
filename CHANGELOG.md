@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `doctor --fix` and `--repair` now save the settings they repair through the same locked writer as `config set`, so a `config.toml` that does not parse is left byte for byte as it was and named in the error instead of being overwritten with defaults.
 - `doctor` now compares every distinct token-goat bundle the Claude Code hooks run with the PATH CLI build, not only the first, and names each one that differs or is missing together with the settings file that wires it.
 - A Node.js without the built-in `node:sqlite` module (older than the `engines` range in package.json) now gets one line naming the running and the required version and exit code 1, where it got a raw stack; a hook run on such a Node still answers `{}` and exits 0 on Claude Code, Copilot CLI and Codex, and the hook server exits with that one line.
 - `upgrade` and `doctor --fix` now check, before they stop or install anything, that npm's global folder holds the copy that is running, and when it holds none or another one (a pnpm or bun install, or a different npm prefix) they install nothing, name the running folder and print the owning tool's command, such as `pnpm add -g token-goat@latest`; a normal or linked npm install still upgrades as before, an `npm root -g` that gives no answer still upgrades and says so, and the hook build warning names the same tool's command (the sqlite-vec reinstall advice still names the npm command).

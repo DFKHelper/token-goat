@@ -63,7 +63,7 @@ function backupUnparsedConfig(): string | null {
 }
 
 /** The one load, lock, backup, warning and save path for a `config.toml` writer. `mutate` edits the persisted config and says whether it changed; nothing is written unless it did. An unparsed file is copied aside first. With `refuseUnparsed`, or when no copy could be made, the command stops there and the file stays as it is; otherwise the save goes ahead from defaults after a warning, as `config set` always has. */
-function mutatePersistedConfig<T>(
+export function mutatePersistedConfig<T>(
   opts: { label: string; explicitKeys?: readonly string[]; refuseUnparsed: boolean },
   mutate: (cfg: PersistedConfig) => { changed: boolean; result: T },
 ): T {
