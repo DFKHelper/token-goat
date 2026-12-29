@@ -17,6 +17,7 @@ import { foldPath, isUnderBlockedRoot } from './util.js'
 import { normalizePath, resolveIndexPath } from './paths.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
 import { mtimeEqualsRow } from './fingerprint.js'
+import { isIndexedRoot } from './indexed_roots.js'
 
 /** Raw indexed file/symbol counts for `dbPath`, scoped to `rootDir` when given. Extracted from cli_doctor_index.ts's checkSymbolCount (which still owns the human-readable message) so index_status (mcp_server.ts) can report the same numbers as structured JSON instead of duplicating the SQL. Throws on a DB error -- callers that want the doctor-style "could not query" fallback must catch it themselves, matching checkSymbolCount's own try/catch. */
 export function getProjectIndexCounts(dbPath: string, rootDir?: string): { fileCount: number; symbolCount: number } {
@@ -150,11 +151,15 @@ function isCurrentFolder(dir: string): boolean {
   return foldPath(normalizePath(path.resolve(dir))) === foldPath(normalizePath(path.resolve(process.cwd())))
 }
 
-/** The exact doctor wording (checkSymbolCount's warn message) for an empty index, with the git-aware suggested command spliced in. Shared verbatim so every query command's empty-index hint and doctor's own Symbols warning never drift apart. */
+/** What an empty index means in a project an index run already covered: the run found no file it could take, so the usual advice to index would send the reader round again. */
+export const NOTHING_INDEXABLE_NOTE = 'this project was indexed already and no file in it can be indexed'
+
+/** The exact doctor wording (checkSymbolCount's warn message) for an empty index, with the git-aware suggested command spliced in. Shared verbatim so every query command's empty-index hint and doctor's own Symbols warning never drift apart. A project an index run already covered gets {@link NOTHING_INDEXABLE_NOTE} in place of the command. */
 export function emptyIndexMessage(rootDir: string, projectRootWasOmitted = false): string {
   const omittedNote = projectRootWasOmitted
     ? ` (projectRoot was omitted and defaulted to server process cwd ${echoedValue(rootDir)}; pass projectRoot: "<workspace-path>" to target your workspace)`
     : ''
+  if (isIndexedRoot(rootDir)) return `no files indexed for this project — ${NOTHING_INDEXABLE_NOTE}${omittedNote}`
   return (
     `no files indexed for this project — every read command will return empty, which looks ` +
     `like a genuine "not found" rather than a missing index; run ${fencedCommand(suggestedIndexCommand(rootDir))} here${omittedNote}`

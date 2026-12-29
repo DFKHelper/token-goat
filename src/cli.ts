@@ -27,6 +27,7 @@ import { allowReadOnlyIndex, getDb, limitDbWaitsForHook } from './db.js'
 import { armHookWatchdog, writeHookStdout } from './hook_watchdog.js'
 import { pruneDeletedFiles, removeFileFromIndex } from './index_prune.js'
 import { recordIndexedRoot } from './indexed_roots.js'
+import { dropSavedProjectMap } from './project_map_briefing.js'
 import { recordKnownRootThrottled } from './known_roots.js'
 import { fingerprintFile } from './fingerprint.js'
 import { readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
@@ -576,6 +577,8 @@ export async function cmdIndex(
   const pruned = pruneDeletedFiles(resolveIndexPath(root), dbPath)
   // What session start and install read as "this project is indexed": the symbols this walk wrote cannot say it, because the edit hook writes symbols for single files too.
   if (!nothingChecked) recordIndexedRoot(root, dbPath)
+  // A map saved before this run (or partway through it) describes the index as it was, and a subagent would be served it for days.
+  dropSavedProjectMap(dataDir(), root)
   out(
     `Indexed ${countNoun(indexed, 'file')} into the symbol index.` +
       `${skipped > 0 ? ` Skipped ${countNoun(skipped, 'unchanged file')}.` : ''}` +
