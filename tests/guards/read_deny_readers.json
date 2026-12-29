@@ -362,7 +362,7 @@
   "evidence_cache.ts": {
     "reads": 4,
     "accessors": 0,
-    "reason": "own state: cache and spool files in the token-goat data directory"
+    "reason": "guarded at read_semantic.ts:runSemantic: the cache holds copied text of files that were read, and the one path that shows it, the cached-entry fallback of semantic, drops an entry the Read rules deny through keepAllowedRows before it is embedded or shown"
   },
   "failures_state.ts": {
     "reads": 1,

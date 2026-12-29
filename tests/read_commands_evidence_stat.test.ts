@@ -12,6 +12,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   return { ...original, dataDir: () => testDataDir }
 })
 
+import { invalidateConfigCache } from '../src/config.js'
 import { recordEvidence } from '../src/evidence_cache.js'
 import { setPipelineFnForTesting } from '../src/embeddings.js'
 import { runSemantic } from '../src/read_semantic.js'
@@ -19,8 +20,14 @@ import { summarize } from '../src/stats.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES, CLAUDE_CODE_PERSISTED_PREVIEW_BYTES } from '../src/delivery_cap.js'
 
+let savedEmbeddings: string | undefined
+
 beforeEach(() => {
   testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-evidence-stat-'))
+  // The fallback reads cached entries by meaning, so it runs only with matching on meaning switched on.
+  savedEmbeddings = process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED']
+  process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED'] = 'true'
+  invalidateConfigCache()
   setPipelineFnForTesting(async () => async () => {
     const vector = new Float32Array(384)
     vector[0] = 1
@@ -29,6 +36,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  if (savedEmbeddings === undefined) delete process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED']
+  else process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED'] = savedEmbeddings
+  invalidateConfigCache()
   clearModuleCaches()
   fs.rmSync(testDataDir, { recursive: true, force: true })
 })

@@ -522,10 +522,19 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     }
     return { text: `token-goat: no non-test matches for ${echoedValue(query)} (${hidden})`, code: 0 }
   }
-  // Evidence is a project-scoped fallback, not a replacement for source-index matches: its entries are redacted historical observations and carry no source line contract. Only consult it after both source retrieval paths miss and when no source-specific filter was requested.
-  if (!anyFilter) {
-    const evidenceHits = await searchEvidenceSemantically(rootDir, query, n)
+  // Evidence is a project-scoped fallback, not a replacement for source-index matches: its entries are redacted historical observations and carry no source line contract. Only consult it after both source retrieval paths miss and when no source-specific filter was requested. It matches by meaning, so it keeps to what the dense half keeps to: not with matching on meaning switched off or the model download left to the worker, which would load the model the notices above said this call leaves alone; not for an entry whose source the Read rules deny or cannot be judged; and not beyond the relevance floor.
+  if (!anyFilter && embeddingsEnabled && !deferred) {
+    const found = await searchEvidenceSemantically(rootDir, query, n, {
+      keepAllowed: (entries) => keepAllowedRows(entries.filter((entry) => path.isAbsolute(entry.source) && !entry.source.includes('\0')), (entry) => entry.source),
+      onLeftOut: (count) => warn(`Left out of the cached-entry search to bound its cost: ${countNoun(count, 'entry', 'entries')} without a stored vector. Searching again embeds the next ones.`),
+    })
+    const evidenceRelevance = assessDenseRelevance(found)
+    const evidenceHits = evidenceRelevance.kept
+    const evidenceWeakPhrase = weakMatchPhrase(evidenceRelevance)
     if (evidenceHits.length > 0) {
+      if (evidenceWeakPhrase !== null) {
+        warn(`Matching on meaning found nothing close for ${echoedValue(query)} (${evidenceWeakPhrase}); these cached entries may be unrelated.`)
+      }
       // What this hit avoids is re-reading the cached entries in full, so the saving is measured against their whole text: the preview below is what gets emitted, and recordReadStat subtracts it. Each entry is recalled by its own shell command, so each is priced at what the harness would have delivered of it.
       const evidenceFullBytes = evidenceHits.reduce((sum, entry) => sum + deliveredOutputBytes(Buffer.byteLength(entry.text, 'utf8')), 0)
       if (opts.json === true) {
@@ -536,7 +545,12 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
           cachedAt: entry.createdAt,
         }))
         const capped = guardJsonRows(items)
-        const text = redactReadJson({ source: 'workspace-evidence', ...capped })
+        const weak = evidenceRelevance.weakClosestDistance
+        const text = redactReadJson({
+          source: 'workspace-evidence',
+          ...capped,
+          ...(weak !== null ? { lowConfidence: { closestDistance: weak, threshold: evidenceRelevance.weakDistance } } : {}),
+        })
         recordReadStat('semantic_search', evidenceFullBytes, text, query)
         return { text, code: 0 }
       }
