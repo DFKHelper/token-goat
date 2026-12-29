@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `pack` now names every path it leaves out because it is a folder or other non-regular entry, on stderr with the reason, and exits 1 without writing `--output` when nothing at all was packed; a folder beside a file still lets the file through with exit 0.
+- A glob given to `pack`, `tokens`, `budget`, `search` and the MCP path arguments no longer lists files under folders the indexer skips (`node_modules`, `dist`, `build`, `.git` and the rest of that list) unless the glob names that folder itself, and `pack` leaves the file named by `--output` out of its own input.
+- `pack --format md` now fences each file with more backticks than the longest run inside it, so a Markdown file holding its own code block can no longer close the fence early; a file without backticks keeps the three-backtick fence.
+- `pack --format` with a value other than `md`, `xml` or `text` (`markdown` is still accepted) is now refused with exit 1 and the valid values, where it used to print Markdown.
 - The read snapshot store now refuses a file, and drops any earlier copy, when it holds a line that names a password with its value (for example `DATABASE_PASSWORD=...` in a Markdown file), not only a token-shaped secret; a file that merely talks about passwords is still stored.
 - `mcp-output --file ... --json-query` no longer prints a password, token or other value that sits under a secret-named key in the queried JSON, as one value, a whole table, or a wildcard list, as text or `--json`; it masks the value the way `json-query` does, and a harmless key prints as before.
 - `replace`, when old_string is not found in an env file (`.env`, `.env.*`, `.envrc`, `prod.env`), no longer prints the file's real values in its closest-match text, including a value continued from an earlier line; an ordinary source file still shows its exact text.

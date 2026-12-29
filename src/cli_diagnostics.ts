@@ -8,9 +8,10 @@ import { displaySafeJson, displaySafePath, displaySafeText } from './paths.js'
 import { runScreenshot } from './read_commands.js'
 import { runCoverageReportGaps } from './read_inspect.js'
 import { runConflicts } from './read_git.js'
-import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget, formatBudgetText, type BudgetResult, type PackResult } from './pack.js'
+import { collectFiles, collectFromStdin, formatPack, NOT_A_FILE_REASON, scanSecrets, estimateBudget, formatBudgetText, type BudgetResult, type PackResult } from './pack.js'
 import { estimateTokens } from './overflow_guard.js'
-import { countNoun } from './util.js'
+import { countNoun, foldPath } from './util.js'
+import { SKIP_DIRS } from './baseline.js'
 import { loadConfig } from './config.js'
 import {
   extractFailures,
@@ -59,6 +60,20 @@ export async function cmdScreenshot(
   out(await runScreenshot(url, destPath, opts))
 }
 
+/** The folded path segments of a glob pattern, for telling a skip folder the pattern names from one it only sweeps over. */
+function patternSegments(pattern: string): Set<string> {
+  return new Set(pattern.split(/[\\/]/).map((seg) => foldPath(seg)))
+}
+
+/** True when a glob hit runs through a folder the indexer skips (installed packages, build output, version-control metadata) that the pattern did not name itself. */
+function hitsSkippedTree(hit: string, named: ReadonlySet<string>): boolean {
+  for (const seg of hit.split(/[\\/]/)) {
+    const folded = foldPath(seg)
+    if (SKIP_DIRS.has(folded) && !named.has(folded)) return true
+  }
+  return false
+}
+
 /** Expand a list of literal paths and/or glob patterns relative to `root`. Patterns that don't contain glob metacharacters (*, ?, {) are kept as-is. Absolute paths are preserved; relative matches are resolved to absolute paths. `globFnOverride` exists only for unit tests that need to exercise glob branching (e.g. the large-match-set path below) without writing real files to disk; production callers never pass it, so the real `fs.globSync` is always used. */
 export function expandGlobs(
   root: string,
@@ -76,7 +91,11 @@ export function expandGlobs(
       try {
         const hits = globFn(p, { cwd: root })
         // Plain loop instead of out.push(...array): spreading a large glob match set (e.g. `**/*` on a big project) as call arguments blows the engine's call-stack limit well within realistic file counts (RangeError: Maximum call stack size exceeded), which this function's own try/catch then silently swallows as "not a valid glob, fall through to literal path" -- turning a huge, legitimate match set into zero matched files instead of throwing or reporting the real count.
-        for (const h of hits) out.push(path.isAbsolute(h) ? h : path.join(root, h))
+        const named = patternSegments(p)
+        for (const h of hits) {
+          if (hitsSkippedTree(h, named)) continue
+          out.push(path.isAbsolute(h) ? h : path.join(root, h))
+        }
         continue
       } catch {
         // fall through to literal path
@@ -120,6 +139,9 @@ function redactPackResult(result: PackResult): PackResult {
   }
 }
 
+// `markdown` stays accepted: it was the long name of the default style before the value was checked.
+const PACK_FORMATS: readonly string[] = ['md', 'markdown', 'xml', 'text']
+
 export function cmdPack(
   patterns: string[] | undefined,
   opts: {
@@ -134,6 +156,9 @@ export function cmdPack(
   },
 ): void {
   const root = process.cwd()
+  if (opts.format !== undefined && !PACK_FORMATS.includes(opts.format)) {
+    throw new CliError(`unknown --format ${JSON.stringify(displaySafeText(opts.format))}; use one of: md, xml, text`)
+  }
   const style = opts.format === 'xml' ? 'xml' : opts.format === 'text' ? 'plain' : 'markdown'
   const ignorePatterns = opts.ignore !== false ? readIgnoreFile(root) : undefined
   const collectOpts = {
@@ -143,7 +168,11 @@ export function cmdPack(
   const patternList = patterns ?? []
   // Per pattern: the flattened result equals expandGlobs over the list; a miss can then be named.
   const perPattern = patternList.map((pattern) => ({ pattern, files: expandGlobs(root, [pattern]) }))
-  const expandedList = perPattern.flatMap((entry) => entry.files)
+  // The file --output writes is never its own input: a second pack over `**/*.md` would otherwise take the first run's bundle in.
+  const outputKey = opts.output !== undefined ? foldPath(path.resolve(root, opts.output)) : undefined
+  const expandedList = perPattern
+    .flatMap((entry) => entry.files)
+    .filter((file) => outputKey === undefined || foldPath(path.resolve(root, file)) !== outputKey)
   // A literal path expands to itself whether or not it exists, so "matched" is judged on disk, before anything is written.
   if (patternList.length > 0 && !expandedList.some((file) => fs.existsSync(file))) {
     throw new CliError(`no files matched: ${patternList.join(' ')}`)
@@ -185,6 +214,15 @@ export function cmdPack(
     // The markdown form names skipped files in its own output; xml and plain say nothing, so stderr does.
     for (const skipped of result.skipped.slice(0, MAX_SKIPPED_LINES)) err(formatCommandError(`pack: skipped ${displaySafeText(skipped)}`))
     if (result.skipped.length > MAX_SKIPPED_LINES) err(formatCommandError(`pack: ${result.skipped.length - MAX_SKIPPED_LINES} more skipped`))
+  } else {
+    // The markdown form lists only three skipped names, so a path that is not a file is always named here as well.
+    const notFiles = result.skipped.filter((entry) => entry.endsWith(`(${NOT_A_FILE_REASON})`))
+    for (const skipped of notFiles.slice(0, MAX_SKIPPED_LINES)) err(formatCommandError(`pack: skipped ${displaySafeText(skipped)}`))
+    if (notFiles.length > MAX_SKIPPED_LINES) err(formatCommandError(`pack: ${countNoun(notFiles.length - MAX_SKIPPED_LINES, 'more path')} skipped as not regular files`))
+  }
+  if (result.files.length === 0 && result.skipped.some((entry) => entry.endsWith(`(${NOT_A_FILE_REASON})`))) {
+    // Nothing was packed, so a bundle written now would replace the file --output names with an empty one.
+    throw new CliError('no file was packed: every named path was skipped')
   }
   // Each file and the instruction text are redacted alone: redactReadText treats its input as ONE cut text, so a lone key marker quoted in one file would hide every file after (or before) it in a joined bundle.
   const printable = redactPackResult(result)

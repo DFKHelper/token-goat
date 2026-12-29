@@ -79,18 +79,23 @@ function isPathWithinRoot(rootReal: string, resolvedPath: string): boolean {
 }
 
 /** Opens `p` exactly once and returns a descriptor already bound to a file that has been validated as living inside `rootReal`. This closes the TOCTOU gap between "check" and "use": `collectFiles`/`estimateBudget` used to resolve `p` via `fs.realpathSync` to check containment, then separately `fs.statSync(p)` and `fs.readFileSync(p)` the same path again to get the size and content — three independent path lookups, each free to land on a different filesystem entry if whatever `p` points to (a symlink at `p` itself, or at any ancestor directory) is swapped out by a concurrent process between calls. Opening the fd first binds it to one specific inode; everything the caller does afterward via that same fd (`fstatSync`, `readFileSync`) is guaranteed to operate on that exact inode no matter what happens to the path afterward. Node has no cross-platform fd -> realpath call, so the containment check still has to resolve `p` by path — racy relative to the open by itself — but the result is cross-checked against the already-open fd's own `fstatSync` device/inode via an fstat of a second handle opened on the resolved path. A mismatch means the path resolved to something other than what the fd is bound to (i.e. it was repointed between the open and the check), so the candidate is rejected rather than trusted. Returns `null` when `p` can't be opened or isn't a regular file (silent skip, matching the previous pre-check), `'outside-root'` when the validated target doesn't resolve inside `rootReal` (or the identity cross-check fails), or `{ fd, stat }` on success — `stat` is the fd's own `fstatSync`, safe to use for the size check. The caller owns the returned fd and must close it. */
-function openWithinRoot(rootReal: string, p: string): { fd: number; stat: fs.Stats } | 'outside-root' | null {
+function openWithinRoot(rootReal: string, p: string): { fd: number; stat: fs.Stats } | 'outside-root' | 'not-a-file' | null {
   let fd: number
   try {
     fd = fs.openSync(p, 'r')
   } catch {
-    return null
+    // A folder cannot be opened as a file on some hosts: it exists but is not a regular file, which is told apart from a path that is simply absent.
+    try {
+      return fs.statSync(p).isFile() ? null : 'not-a-file'
+    } catch {
+      return null
+    }
   }
 
   let ownershipTransferred = false
   try {
     const stat = fs.fstatSync(fd)
-    if (!stat.isFile()) return null
+    if (!stat.isFile()) return 'not-a-file'
 
     let realPath: string
     try {
@@ -124,6 +129,9 @@ function openWithinRoot(rootReal: string, p: string): { fd: number; stat: fs.Sta
   }
 }
 
+/** The reason a named path that exists but is a folder, device or other non-regular entry is left out of a pack; cmdPack names these on stderr whatever the output style. */
+export const NOT_A_FILE_REASON = 'not a regular file'
+
 interface OpenCandidate {
   readonly p: string
   readonly rel: string
@@ -154,6 +162,10 @@ function* resolveOpenCandidates(
 
     const opened = openWithinRoot(rootReal, p)
     if (opened === null) continue
+    if (opened === 'not-a-file') {
+      skipped.push(`${rel} (${NOT_A_FILE_REASON})`)
+      continue
+    }
     if (opened === 'outside-root') {
       skipped.push(`${rel} (symlink points outside project root)`)
       continue
@@ -942,6 +954,21 @@ function addLineNumbers(content: string): string {
   return lines.map((line, i) => `${String(i + 1).padStart(width, ' ')}  ${line}`).join('\n')
 }
 
+/** Length of the longest run of consecutive backticks in `text`, in one linear pass. */
+function longestBacktickRun(text: string): number {
+  let longest = 0
+  let run = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 96) {
+      run++
+      if (run > longest) longest = run
+    } else {
+      run = 0
+    }
+  }
+  return longest
+}
+
 export function formatMarkdown(
   result: PackResult,
   opts: { line_numbers?: boolean; instruction?: string } = {},
@@ -983,9 +1010,11 @@ export function formatMarkdown(
     const body = opts.line_numbers ? addLineNumbers(pf.content) : pf.content
     const lang = getLang(pf.path)
     parts.push(`## \`${pf.rel_path}\`\n`)
-    parts.push(`\`\`\`${lang}`)
+    // A fence longer than any backtick run in the body, so a file holding its own triple-backtick block cannot close the fence early.
+    const fence = '`'.repeat(Math.max(3, longestBacktickRun(body) + 1))
+    parts.push(`${fence}${lang}`)
     parts.push(body.trimEnd())
-    parts.push('```\n')
+    parts.push(`${fence}\n`)
   }
 
   if (opts.instruction) {
