@@ -164,8 +164,8 @@ export function extractAbl(content: string, filePath: string): StatementAdapterR
       const o = stack.pop()
       if (o) spans.close(o.index, st.endLine)
     } else if (MEMBER_KINDS.has(w0) && owner() !== '' && !inRoutine()) {
-      // An abstract or interface method: one statement, no body.
-      spans.open(wordBeforeParen(st.text, isWordChar), MEMBER_KINDS.get(w0)!, st.line, owner())
+      // An abstract or interface method: one statement, no body, so its span ends where the statement does.
+      spans.close(spans.open(wordBeforeParen(st.text, isWordChar), MEMBER_KINDS.get(w0)!, st.line, owner()), st.endLine)
     } else if (keyword(w0, 'DEFINE', 3) && !inRoutine()) {
       let k = 1
       while (k < upper.length && DEFINE_MODIFIERS.has(upper[k]!)) k++

@@ -349,8 +349,13 @@ export function assignBraceBlockSpans(
     }
     // Cap the window so the last symbol in a file cannot reach an unrelated brace far below it.
     const lastSearchLine = Math.min(nextStart !== undefined ? nextStart - 1 : totalLines, sym.lineStart + BRACE_SEARCH_HARD_MAX_LINES)
-    const openIndex = findBlockOpenBrace(scanContent, lineIndex, sym.lineStart, lastSearchLine, lineCommentPrefix, TYPE_HEADER_KINDS.test(sym.kind) ? { ...scanOpts, typeHeader: true } : scanOpts, BRACE_SEARCH_MAX_LINES)
-    if (openIndex === null) return sym
+    const headerEnd: HeaderEnd = { offset: -1 }
+    const openIndex = findBlockOpenBrace(scanContent, lineIndex, sym.lineStart, lastSearchLine, lineCommentPrefix, TYPE_HEADER_KINDS.test(sym.kind) ? { ...scanOpts, typeHeader: true } : scanOpts, BRACE_SEARCH_MAX_LINES, headerEnd)
+    if (openIndex === null) {
+      // No body: a header whose parentheses wrap keeps every line up to the one that closes them.
+      const headerLine = headerEnd.offset >= 0 ? offsetToLine(lineIndex, headerEnd.offset) : sym.lineStart
+      return headerLine > sym.lineStart ? { ...sym, lineEnd: headerLine, body: lines.slice(sym.lineStart - 1, headerLine).join('\n') } : sym
+    }
     if (opts.expressionBodies === 'kotlin' && isAbstractValueFollowedByBareBlock(sym, scanContent, lineIndex, openIndex)) return sym
     // noMatchValue -1: an unbalanced/unclosed brace must not stretch the symbol to end-of-file.
     const endLine = findMatchingBraceEndLine(scanContent, openIndex, totalLines, lineIndex, lineCommentPrefix,
@@ -685,6 +690,11 @@ export function maskMultilineStrings(content: string, lang: MultilineStringLang)
   return parts.join('')
 }
 
+/** Where a declaration's header ends when it has no body: the offset of the `)` that closes its own parenthesis, or of the `;` that ends it. Filled by {@link findBlockOpenBrace} only when the search ends with no brace and the end of the header can be told. */
+interface HeaderEnd {
+  offset: number
+}
+
 /** Offset of the brace that opens `startLine`'s block, or null when there is none to find within `lastSearchLine`. Skips braces inside quoted strings and line comments for the same reason {@link findMatchingBraceEndLine} does, and stops at a `;` because a closed statement cannot be the thing the following brace belongs to. */
 function findBlockOpenBrace(
   content: string,
@@ -694,6 +704,7 @@ function findBlockOpenBrace(
   lineCommentPrefix?: string | readonly string[],
   opts?: BraceScanOpts,
   softLines = Infinity,
+  header?: HeaderEnd,
 ): number | null {
   const blockComment = opts?.blockComment
   const stringEscapes = opts?.stringEscapes ?? 'backslash'
@@ -717,6 +728,13 @@ function findBlockOpenBrace(
   let atLineStart = false
   // Mirrors findMatchingBraceEndLine's verbatim tracking, so the two halves of the span walk agree on where a C# verbatim string ends.
   let verbatim = false
+  // The header's own brackets: the first group opens on the declaration line and each later group opens on the line the one before closed on, so a call on a later line is never taken for part of the header. `headerClose` is the offset of the last such closing bracket, or -1.
+  let headerClose = -1
+  let headerCloseLine = -1
+  let headerBroken = false
+  const headerEndsAt = (end: number): void => {
+    if (header !== undefined && !headerBroken && headerClose >= 0) header.offset = end
+  }
   for (let i = from; i < to; i++) {
     const ch = content[i]
     if (ch === undefined) break
@@ -764,7 +782,10 @@ function findBlockOpenBrace(
     if (atLineStart && !/\s/.test(ch)) {
       atLineStart = false
       // A continuation line (one past the declaration) that begins with a block-opening control keyword, at bracket depth 0, means the declaration already ended and the next brace opens that statement -- not this symbol's body. Stop so a `val x = 10` above a bare `if (...) {}` does not swallow the if-block (semicolon-optional languages have no `;` to mark the end).
-      if (parenDepth === 0 && linesSeen >= 1 && startsWithBlockKeyword(content, i, to, opts?.typeHeader !== true)) return null
+      if (parenDepth === 0 && linesSeen >= 1 && startsWithBlockKeyword(content, i, to, opts?.typeHeader !== true)) {
+        headerEndsAt(headerClose)
+        return null
+      }
     }
     // Mirrors findMatchingBraceEndLine's line-string skip, so both halves of the span walk agree that a Zig `\\` line is text rather than code.
     if (lineString !== undefined && content.startsWith(lineString, i)) {
@@ -800,14 +821,28 @@ function findBlockOpenBrace(
       interpolated = interpolation !== undefined && opensInterpolatedString(content, i, interpolation)
       continue
     }
-    if (ch === '(' || ch === '[') parenDepth++
-    else if (ch === ')' || ch === ']') { if (parenDepth > 0) parenDepth-- }
+    if (ch === '(' || ch === '[') {
+      if (parenDepth === 0 && !headerBroken && linesSeen !== (headerClose < 0 ? 0 : headerCloseLine)) headerBroken = true
+      parenDepth++
+    } else if (ch === ')' || ch === ']') {
+      if (parenDepth > 0 && --parenDepth === 0 && !headerBroken) {
+        headerClose = i
+        headerCloseLine = linesSeen
+      }
     // A { or ; inside a parameter list is a default value or closure, not the end of the declaration.
-    else if (ch === ';') { if (parenDepth === 0) return null }
+    } else if (ch === ';') {
+      if (parenDepth === 0) {
+        headerEndsAt(i)
+        return null
+      }
+    }
     // A `}` reached before any `{`, outside brackets, closes an enclosing block, so this declaration has no body of its own and every later brace belongs to something else. Without this stop a brace-less member such as Scala's `val timeout = 30` at the end of an object body latched onto the next unindexed brace construct below the object and recorded a span running past its own parent.
-    else if (ch === '}' && parenDepth === 0) return null
-    else if (ch === '{') { if (parenDepth === 0) return i }
+    else if (ch === '}' && parenDepth === 0) {
+      headerEndsAt(headerClose)
+      return null
+    } else if (ch === '{') { if (parenDepth === 0) return i }
   }
+  if (parenDepth === 0) headerEndsAt(headerClose)
   return null
 }
 
