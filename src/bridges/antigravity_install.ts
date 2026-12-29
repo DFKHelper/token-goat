@@ -204,7 +204,7 @@ export function uninstallAntigravity(): boolean {
   removeCreatedBackups(hooksPath)
 
   const shim = readShim()
-  // hooks.json names the shim by its bare file name, which the reference scan cannot match, so a hooks.json a refused delete left behind is tracked here: while it still holds our entry the shim the shim stays and stderr says so.
+  // hooks.json names the shim by its bare file name, which the reference scan cannot match, so a hooks.json a refused delete left behind is tracked here: while it still holds our entry the shim stays and stderr says so.
   if (shim?.includes(SHIM_MARKER) === true && hooksKeptWithOurEntry) {
     process.stderr.write(`token-goat: kept ${shimPath()}: ${hooksPath} could not be deleted and still names it\n`)
   } else if (shim?.includes(SHIM_MARKER) === true && removeHookTargetFile(shimPath(), { skipConfigs: [hooksPath] })) {

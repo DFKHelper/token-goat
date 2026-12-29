@@ -230,7 +230,7 @@ export default definePluginEntry({
     // sync with real compaction events.
     api.on("before_compaction", async (event, ctx) => {
       const sid = (ctx && (ctx.sessionId || ctx.sessionKey)) || sessionId;
-      await callHook("pre_compact", { session_id: sid, trigger: "auto" });
+      await callHook("pre_compact", { session_id: sid, trigger: "auto", cwd: workspaceFor(api, ctx) });
     });
   },
 });
