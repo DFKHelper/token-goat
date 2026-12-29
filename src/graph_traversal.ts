@@ -13,7 +13,8 @@ import { foldPath } from './util.js'
 import { resolveQualifiedSpec, type SymbolResolution } from './read_spec.js'
 import { isTsPath, resolveTypedRefs, resolveTypedRefsBatch, type ResolveTypedRefsInput, type TypedRefsSession, type TypedSetAside } from './ts_refs.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
-import type { SymbolEntry, RefEntry } from './parser_types.js'
+import { buildContextWindow } from './util_context.js'
+import { detectLanguage, type SymbolEntry, type RefEntry } from './parser_types.js'
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -172,9 +173,30 @@ export function narrowRefsToDef(refs: RefEntry[], def: SymbolEntry | undefined, 
   return typedRefsForDef(refs, def, setAside) ?? refs
 }
 
-/** The stderr note that refs, callers, brief, impact and dead print for rows the type checker set aside. */
-export function setAsideNotice(rows: number, subject: string): string {
-  return `${rows} ${rows === 1 ? 'reference row' : 'reference rows'} set aside for ${subject}: the type checker binds each call to another declaration of the same name (a different class's method, or a super.<name> call, which runs the ancestor's body).`
+/** How many of the set-aside rows the name rules set aside; the rest were the type checker's. */
+export type SetAsideDetail = Pick<TypedSetAside, 'sameFile' | 'language'>
+
+/** The stderr note that refs, callers, brief, impact and dead print for rows set aside, with the reason for each group. */
+export function setAsideNotice(rows: number, subject: string, detail: SetAsideDetail = {}): string {
+  const sameFile = detail.sameFile ?? 0
+  const language = detail.language ?? 0
+  const typed = rows - sameFile - language
+  const noun = rows === 1 ? 'reference row' : 'reference rows'
+  const typedWhy = "the type checker binds each call to another declaration of the same name (a different class's method, or a super.<name> call, which runs the ancestor's body)"
+  if (sameFile === 0 && language === 0) return `${rows} ${noun} set aside for ${subject}: ${typedWhy}.`
+  const parts: string[] = []
+  if (typed > 0) parts.push(`${typed} because ${typedWhy}`)
+  if (sameFile > 0) parts.push(`${sameFile} because the calling file defines its own symbol of that name`)
+  if (language > 0) parts.push(`${language} because the calling language cannot call this definition`)
+  return `${rows} ${noun} set aside for ${subject}: ${parts.join('; ')}.`
+}
+
+/** The --json field for set-aside rows: absent when none were set aside, so an unchanged answer keeps its shape. */
+export function setAsideJson(setAside: TypedSetAside): { setAside?: { rows: number; typed: number; sameFile: number; language: number } } {
+  if (setAside.rows <= 0) return {}
+  const sameFile = setAside.sameFile ?? 0
+  const language = setAside.language ?? 0
+  return { setAside: { rows: setAside.rows, typed: setAside.rows - sameFile - language, sameFile, language } }
 }
 
 export function buildFileSymCache(): (fp: string) => SymbolEntry[] {
@@ -264,14 +286,98 @@ export function fileDefinesName(fp: string, name: string, getSyms: (fp: string) 
   return getSyms(fp).some((s) => s.name === name)
 }
 
-/** Filter `refs` down to the ones plausibly attributable to the symbol defined at `filePath`. */
+/** A require or import binding, or a prototype with no body: it names the symbol without defining a second one, so a call in its file may still be a call of the definition. */
+function bindsWithoutDefining(s: SymbolEntry): boolean {
+  const body = s.body.trim()
+  if (s.kind !== 'function' && s.kind !== 'method' && s.kind !== 'class') {
+    const first = body.split('\n', 1)[0] ?? ''
+    return /^(?:export\s+)?(?:const|let|var)\b[^=]*=\s*(?:await\s+)?require\s*\(|^import\b/.test(first)
+  }
+  return s.kind !== 'class' && body.endsWith(';') && !body.includes('{')
+}
+
+/** For each line, whether an `impl` or `trait` block covers it: one pass over the file's symbols, so asking per method stays linear. */
+function implCoverage(syms: readonly SymbolEntry[]): (line: number) => boolean {
+  const blocks = syms.filter((s) => s.kind === 'impl' || s.kind === 'trait')
+  if (blocks.length === 0) return () => false
+  let last = 0
+  for (const b of blocks) last = Math.max(last, b.lineEnd + 1)
+  const delta = new Int32Array(last + 2)
+  for (const b of blocks) {
+    delta[b.lineStart] = (delta[b.lineStart] ?? 0) + 1
+    delta[b.lineEnd + 1] = (delta[b.lineEnd + 1] ?? 0) - 1
+  }
+  const covered = new Uint8Array(last + 2)
+  let run = 0
+  for (let i = 0; i <= last; i++) {
+    run += delta[i] ?? 0
+    covered[i] = run > 0 ? 1 : 0
+  }
+  return (line) => line >= 0 && line <= last && covered[line] === 1
+}
+
+/** True when the call at `col` of `text` is a `.name` member access: such a call runs a method, never a free function of that name. The column is where the call expression starts, so a receiver comes first. A line that cannot be read or does not show the name is not proof, so it returns false. */
+function isMemberCallAt(text: string | undefined, col: number, name: string): boolean {
+  if (text === undefined || col < 0) return false
+  const tail = text.slice(col)
+  let from = 0
+  for (;;) {
+    const at = tail.indexOf(name, from)
+    if (at === -1) return false
+    from = at + name.length
+    if (/[A-Za-z0-9_]/.test(tail.charAt(at + name.length)) || (at > 0 && /[A-Za-z0-9_]/.test(tail.charAt(at - 1)))) continue
+    return at > 0 && tail.charAt(at - 1) === '.'
+  }
+}
+
+/** The text of every line of `fp`, by 1-based line number, read once; empty when it cannot be read. */
+function sourceLines(fp: string): Map<number, string> {
+  const out = new Map<number, string>()
+  for (const l of buildContextWindow(fp, 1, Number.MAX_SAFE_INTEGER) ?? []) out.set(l.line, l.text)
+  return out
+}
+
+type FileVerdict = 'defines' | 'binds' | 'members-only'
+
+/** How a ref's file relates to `name`: it has a real definition of its own, only bindings of it, or (Rust) only methods of its own types, which a bare call cannot reach. */
+function verdictForFile(fp: string, name: string, getSyms: (fp: string) => SymbolEntry[]): FileVerdict | undefined {
+  const all = getSyms(fp)
+  const same = all.filter((s) => s.name === name)
+  if (same.length === 0) return undefined
+  if (same.every(bindsWithoutDefining)) return 'binds'
+  if (detectLanguage(fp) === 'rust') {
+    const covered = implCoverage(all)
+    if (same.every((s) => bindsWithoutDefining(s) || covered(s.lineStart))) return 'members-only'
+  }
+  return 'defines'
+}
+
+/** Filter `refs` down to the ones plausibly attributable to the symbol defined at `filePath`. A file with a real second definition of the name loses its rows, and `setAside` counts them; a file that only binds the name (a require or import, a prototype) keeps them, and so does a bare call in a Rust file whose own types have a method of that name. */
 export function filterRefsForSymbol(
   refs: RefEntry[],
   name: string,
   filePath: string,
   getSyms: (fp: string) => SymbolEntry[],
+  setAside?: TypedSetAside,
 ): RefEntry[] {
-  return refs.filter((ref) => foldPath(ref.filePath) === foldPath(filePath) || !fileDefinesName(ref.filePath, name, getSyms))
+  const defFile = foldPath(filePath)
+  const verdicts = new Map<string, FileVerdict | undefined>()
+  const lines = new Map<string, Map<number, string>>()
+  return refs.filter((ref) => {
+    if (foldPath(ref.filePath) === defFile) return true
+    if (!verdicts.has(ref.filePath)) verdicts.set(ref.filePath, verdictForFile(ref.filePath, name, getSyms))
+    const verdict = verdicts.get(ref.filePath)
+    if (verdict === undefined || verdict === 'binds') return true
+    if (verdict === 'members-only') {
+      if (!lines.has(ref.filePath)) lines.set(ref.filePath, sourceLines(ref.filePath))
+      if (!isMemberCallAt(lines.get(ref.filePath)?.get(ref.line), ref.col, name)) return true
+    }
+    if (setAside !== undefined) {
+      setAside.rows += 1
+      setAside.sameFile = (setAside.sameFile ?? 0) + 1
+    }
+    return false
+  })
 }
 
 /** The references attributable to the symbol `name` defined at `filePath`, tiered like `refs --callers`: the type checker's binding when it can tell, and the same-name-in-another-file heuristic only as the fallback. The heuristic must not run first: it drops every reference in a file that defines its own same-named symbol, including a typed call that binds to this definition. Without a `def` (a plain `file::name` spec) the definition is the one symbol of that name in the file, when there is exactly one. */
@@ -284,7 +390,7 @@ export function scopeRefsToDefinition(
   setAside?: TypedSetAside,
 ): RefEntry[] {
   const target = def ?? soleDefinitionIn(name, filePath)
-  return typedRefsForDef(refs, target, setAside) ?? filterRefsForSymbol(refs, name, filePath, getSyms)
+  return typedRefsForDef(refs, target, setAside) ?? filterRefsForSymbol(refs, name, filePath, getSyms, setAside)
 }
 
 export interface ScopeRequest {
@@ -311,7 +417,7 @@ export function scopeRefsToDefinitions(session: TypedRefsSession, requests: read
     typed = inputs.map(() => null)
   }
   const typedByRequest = new Map(typedAt.map((i, k) => [i, typed[k] ?? null]))
-  return requests.map((r, i) => typedByRequest.get(i) ?? filterRefsForSymbol(r.refs, r.name, r.filePath, getSyms))
+  return requests.map((r, i) => typedByRequest.get(i) ?? filterRefsForSymbol(r.refs, r.name, r.filePath, getSyms, setAside))
 }
 
 /** The one symbol named `name` in `filePath`, or undefined when there are none or several. */
@@ -321,7 +427,7 @@ function soleDefinitionIn(name: string, filePath: string): SymbolEntry | undefin
 }
 
 /** Resolves callers of a symbol. */
-export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number; deniedRows: number; notedDenials?: Set<string>; setAsideRows?: number }): CallerEntry[] {
+export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number; deniedRows: number; notedDenials?: Set<string>; setAsideRows?: number; setAsideDetail?: TypedSetAside }): CallerEntry[] {
   const resolvedRootDir = rootDir ?? resolveProjectRoot({ project: process.cwd() })
   const queryLimit = excludeTests === true ? UNBOUNDED_REF_LIMIT : (limit ?? 500)
   if (filePath === undefined && def === undefined) {
@@ -335,7 +441,10 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
   const getSyms = buildFileSymCache()
   const setAside = { rows: 0 }
   const scoped = filePath === undefined ? narrowRefsToDef(refs, def, setAside) : scopeRefsToDefinition(refs, name, filePath, getSyms, def, setAside)
-  if (report !== undefined) report.setAsideRows = setAside.rows
+  if (report !== undefined) {
+    report.setAsideRows = setAside.rows
+    report.setAsideDetail = setAside
+  }
 
   const callers = scoped.map((ref) => {
     const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)

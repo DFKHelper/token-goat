@@ -14,7 +14,8 @@ import {
   renderContextWindow,
 } from './util_context.js'
 import { resolveCallers, type CallerEntry } from './graph_commands.js'
-import { setAsideNotice } from './graph_traversal.js'
+import { setAsideJson, setAsideNotice } from './graph_traversal.js'
+import type { TypedSetAside } from './ts_refs.js'
 import { resolveProjectRoot } from './project.js'
 import { globalDbPath } from './constants.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
@@ -56,6 +57,8 @@ export interface BriefResult {
   /** Present and `true` only when the resolved symbol's file is no longer on disk, mirroring `runRead`'s json branch -- omitted for a live file so existing output keeps its shape. */
   deleted?: boolean
   section: SectionResult | null
+  /** Present only when callers were set aside; the counts behind the stderr note. */
+  setAside?: ReturnType<typeof setAsideJson>['setAside']
 }
 
 /** Core of ``token-goat brief "file::symbol"``: bundles the symbol body, its resolved callers (enclosing-function-aware, via graph_commands.ts's real caller-resolution logic), and its containing doc section (if the file has heading structure) into one response -- cutting the common "understand this function" pattern from 2-3 round-trips to 1. Returns text+code instead of emitting directly so {@link runBrief} can both dispatch to {@link runBriefMulti} for a comma-separated spec and reuse this exact single-symbol path for each sub-call, mirroring runRead/runSection's core-vs-dispatcher split. Note that --limit validation deliberately lives in {@link runBrief}, not here: it is a whole-invocation flag, so validating per sub-call would repeat one usage error once per symbol and frame it as a per-symbol resolution failure. */
@@ -115,14 +118,14 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
   const rootDir = specScopeRoot(opts.spec, resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })).root
   const excludeTests = opts.excludeTests === true
   // The unbounded scan also covers --grep and --exclude-tests, which both filter client-side below -- otherwise a high-fanout symbol's grep match could hide inside the callers that fell past resolveCallers' 500-row default page before the filter ever ran. resolveCallers' last argument makes it scan unbounded instead of stopping at its 500 default, but it does NOT filter -- like runCallers, the test-file drop happens here, on the call SITE (c.file), so a production symbol exercised mostly by tests still yields a full page of real callers rather than whatever survived a pre-filter cap. rootDir is threaded in for the same reason runCallers threads it: it is already resolved, and resolveCallers would otherwise shell out to git a second time for the identical value. Only a method can share its name with a sibling in the same file, which is what the checker tier tells apart.
-  let briefReport = { scannedRows: 0, deniedRows: 0, setAsideRows: 0 }
+  let briefReport: { scannedRows: number; deniedRows: number; setAsideRows: number; setAsideDetail?: TypedSetAside } = { scannedRows: 0, deniedRows: 0, setAsideRows: 0 }
   let allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, match.kind === 'method' ? match : undefined, briefReport)
   // The caller lines come from the index: refresh the files they sit in and ask again, so an edited file does not print pre-edit lines.
   if (healStaleResultFiles(allCallers.map((c) => c.file)).healed) {
     briefReport = { scannedRows: 0, deniedRows: 0, setAsideRows: 0 }
     allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, match.kind === 'method' ? match : undefined, briefReport)
   }
-  if (briefReport.setAsideRows > 0) emitErr(setAsideNotice(briefReport.setAsideRows, echoedValue(match.name)))
+  if (briefReport.setAsideRows > 0) emitErr(setAsideNotice(briefReport.setAsideRows, echoedValue(match.name), briefReport.setAsideDetail))
   const testFiltered = excludeTests ? allCallers.filter((c) => !isTestFile(toDisplayPath(rootDir, c.file))) : allCallers
   const hiddenByExcludeTests = excludeTests ? allCallers.length - testFiltered.length : 0
   // --grep narrows by the caller's enclosing symbol NAME, same field/convention as runCallers'/call-chain's own --grep -- runs after the exclude-tests drop so both filters compose (grep sees the already test-filtered set, matching runCallers' ordering).
@@ -157,6 +160,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
       ...(fileIsGone(match.filePath) ? { deleted: true } : {}),
       ...(freshness === 'stale' ? { stale: true } : {}),
       section,
+      ...(briefReport.setAsideDetail !== undefined ? setAsideJson(briefReport.setAsideDetail) : {}),
     }
     const jsonText = redactReadJson(result)
     recordStaleServed('brief', freshness)

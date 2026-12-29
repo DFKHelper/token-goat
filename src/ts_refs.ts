@@ -58,9 +58,11 @@ export function resolveTypedRefsBatch(inputs: readonly ResolveTypedRefsInput[], 
   return createTypedRefsSession().resolve(inputs, setAside)
 }
 
-/** Rows the typed tier set aside: a name match whose call binds to another declaration of the same name. */
+/** Rows set aside as not calling the definition. `rows` counts every one; `sameFile` and `language` count the rows the name rules set aside (a call in a file with its own same-named definition, a call from a language that cannot call it), and the type checker set aside the rest. */
 export interface TypedSetAside {
   rows: number
+  sameFile?: number
+  language?: number
 }
 
 /** A run-scoped typed-refs resolver for a caller that asks in several rounds, such as `impact` expanding one hop at a time. */

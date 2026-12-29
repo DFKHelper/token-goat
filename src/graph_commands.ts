@@ -40,7 +40,7 @@ import { globalDbPath } from './constants.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import { fenceUntrustedFileContent } from './injection_scan.js'
 import { redactSecrets } from './secret_redact.js'
-import { createTypedRefsSession } from './ts_refs.js'
+import { createTypedRefsSession, type TypedSetAside } from './ts_refs.js'
 
 import {
   DEFAULT_REF_QUERY_LIMIT,
@@ -57,6 +57,7 @@ import {
   queryCallGraphCallers,
   refBlindKindVerdict,
   setAsideNotice,
+  setAsideJson,
 } from './graph_traversal.js'
 import { compareImpactHops } from './impact_order.js'
 import { emit, emitErr } from './emit.js'
@@ -126,7 +127,7 @@ export function runCallers(opts: CallersOptions): number {
 
   const unbounded = opts.excludeTests === true || opts.grep !== undefined || fileHint !== undefined
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
-  const newReport = () => ({ scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 })
+  const newReport = (): { scannedRows: number; deniedRows: number; notedDenials: Set<string>; setAsideRows: number; setAsideDetail?: TypedSetAside } => ({ scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 })
   let report = newReport()
   let probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
   // A caller's line comes from the index, so a file edited since is refreshed and the query asked again: the first answer would print pre-edit line numbers.
@@ -140,7 +141,7 @@ export function runCallers(opts: CallersOptions): number {
   const allowedCallers = fullScan ? resolveCallers(name, undefined, fileHint, rootDir, true, def, report) : probed
   const sqlTruncated = windowFull && (!fullScan || allowedCallers.length > requestedLimit)
   const resolved = windowFull ? (fullScan ? allowedCallers : probed).slice(0, requestedLimit) : probed
-  if (report.setAsideRows > 0) emitErr(setAsideNotice(report.setAsideRows, echoedValue(opts.symbol)))
+  if (report.setAsideRows > 0) emitErr(setAsideNotice(report.setAsideRows, echoedValue(opts.symbol), report.setAsideDetail))
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
   let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
@@ -217,6 +218,7 @@ export function runCallers(opts: CallersOptions): number {
       items: capped.items,
       truncated: capped.truncated || limitTruncated,
       totalCount: totalCallers,
+      ...(report.setAsideDetail !== undefined ? setAsideJson(report.setAsideDetail) : {}),
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(opts.excludeTests === true && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
     }))
@@ -295,7 +297,7 @@ export function runCallChain(opts: CallChainOptions): number {
 
   const getSyms = buildFileSymCache()
   let suppressedCount = 0
-  const setAside = { rows: 0 }
+  const setAside: TypedSetAside = { rows: 0 }
 
   const callersOf: CallersOfFn = (n: string): string[] => {
     if (fileHint === undefined || n !== name) {
@@ -326,7 +328,7 @@ export function runCallChain(opts: CallChainOptions): number {
   }
 
   const chains = bfsCallChains(name, callersOf, maxDepth)
-  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
   const noCallers = chains.length === 1 && chains[0]?.length === 1 && chains[0][0] === name
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const filteredChains = matchesGrep !== undefined && !noCallers ? chains.filter((chain) => chain.some((n) => matchesGrep(n))) : chains
@@ -440,7 +442,7 @@ export function runImpact(opts: ImpactOptions): number {
   }
   let suppressedCount = 0
   let depthCapped = 0
-  const setAside = { rows: 0 }
+  const setAside: TypedSetAside = { rows: 0 }
 
   // The queue is breadth-first, so it is drained one hop level at a time and every node of a level that needs scoping is scoped in one call through one session: a wide graph then grows a single compiler program about once per level, where scoping node by node built a fresh ~600ms program for each shared name and ran for minutes.
   const typedSession = createTypedRefsSession()
@@ -469,7 +471,7 @@ export function runImpact(opts: ImpactOptions): number {
       expandNode(depth, scoped)
     }
   }
-  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
 
   function expandNode(depth: number, scoped: RefEntry[]): void {
     for (const ref of scoped) {

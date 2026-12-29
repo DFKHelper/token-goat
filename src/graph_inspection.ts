@@ -19,6 +19,7 @@ import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { buildImportGraph, untracedLanguageOf, untracedNoticeFor } from './import_graph.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
 import { globalDbPath } from './constants.js'
+import type { TypedSetAside } from './ts_refs.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import {
@@ -32,6 +33,7 @@ import {
   filterRefsForSymbol,
   typedRefsForDefs,
   setAsideNotice,
+  setAsideJson,
   hasAncestorDispatchRef,
   REF_BLIND_KINDS,
   CORE_SYMBOL_KINDS,
@@ -109,6 +111,8 @@ export function runDead(opts: DeadOptions): number {
   let suppressed = 0
   let refBlindByLanguage = 0
   const suspects: Array<{ sym: SymbolEntry; refs: RefEntry[] }> = []
+  // The rows the same-name rule set aside for each suspect: they count in the note only for a symbol that ends up reported dead.
+  const droppedByName = new Map<SymbolEntry, number>()
   for (const sym of syms) {
     if (!isRefIndexedFile(sym.filePath)) {
       refBlindByLanguage += 1
@@ -117,19 +121,23 @@ export function runDead(opts: DeadOptions): number {
     if (opts.includePrivate !== true && sym.name.startsWith('_')) continue
     let fetched = queryRefs({ name: sym.name, limit: DEFAULT_REF_QUERY_LIMIT, rootDir })
     let refs = fetched.filter((r) => isAllowed(r.filePath))
-    let scoped = filterRefsForSymbol(refs, sym.name, sym.filePath, getSyms)
+    let dropped: TypedSetAside = { rows: 0 }
+    let scoped = filterRefsForSymbol(refs, sym.name, sym.filePath, getSyms, dropped)
     if (scoped.length === 0 && fetched.length >= DEFAULT_REF_QUERY_LIMIT) {
       fetched = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
       refs = fetched.filter((r) => isAllowed(r.filePath))
-      scoped = filterRefsForSymbol(refs, sym.name, sym.filePath, getSyms)
+      dropped = { rows: 0 }
+      scoped = filterRefsForSymbol(refs, sym.name, sym.filePath, getSyms, dropped)
     }
-    if (isDeadSymbol(sym.name, scoped.length)) suspects.push({ sym, refs })
+    if (isDeadSymbol(sym.name, scoped.length)) {
+      suspects.push({ sym, refs })
+      droppedByName.set(sym, dropped.rows)
+    }
   }
   // The name heuristic drops every ref in a file that defines its own same-named symbol, so before calling a symbol dead the typed binding gets to claim those refs, as callers does; every suspect with refs shares one compiler program, which keeps the scan to a single build.
   const typedInputs = suspects.filter((s) => s.refs.length > 0).map((s) => ({ refs: s.refs, def: s.sym }))
-  const setAside = { rows: 0 }
+  const setAside: TypedSetAside = { rows: 0 }
   const typedRefs = typedInputs.length > 0 ? typedRefsForDefs(typedInputs, setAside) : []
-  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, 'the dead-code check'))
   const typed = new Map(typedInputs.map((t, i) => [t.def, typedRefs[i]] as const))
   for (const { sym } of suspects) {
     if (!isDeadSymbol(sym.name, typed.get(sym)?.length ?? 0)) continue
@@ -142,7 +150,11 @@ export function runDead(opts: DeadOptions): number {
       continue
     }
     results.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
+    const byName = droppedByName.get(sym) ?? 0
+    setAside.rows += byName
+    setAside.sameFile = (setAside.sameFile ?? 0) + byName
   }
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, 'the dead-code check', setAside))
 
   if (refBlindByLanguage > 0 && opts.json !== true) {
     emitErr(`Note: ${countNoun(refBlindByLanguage, 'symbol')} skipped -- defined in a language whose call sites token-goat does not index, so deadness cannot be determined for them.`)
@@ -168,6 +180,7 @@ export function runDead(opts: DeadOptions): number {
       items: capped.items,
       truncated: capped.truncated || topTruncated,
       totalCount: grepped.length,
+      ...setAsideJson(setAside),
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(opts.excludeTests === true && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
       ...(blindKinds.length > 0 ? { excludedKinds: blindKinds, excludedKindsReason: REF_BLIND_KIND_REASON } : {}),
