@@ -1732,7 +1732,8 @@ describe('runDead integration', () => {
   it('does not scan the index for known kinds when the static list already covers them', () => {
     // The scoped distinct-kind query cannot use an index (project scope is a LIKE over a lowercased column), so it scans the whole shared index: measured at 167ms of a 785ms `dead` on this machine. Every kind in CORE_SYMBOL_KINDS is answerable without it, and the default kind is 'function'. Nothing about skipping it is visible in the output, so this call-count assertion is the only thing that fails if the query moves back ahead of the static check.
     vi.mocked(distinctSymbolKinds).mockClear()
-    vi.mocked(querySymbols).mockReturnValueOnce([])
+    // One row, not none: an empty scan makes dead list the kinds the index holds, which is its own distinctSymbolKinds call and not the kind check this row pins.
+    vi.mocked(querySymbols).mockReturnValueOnce([makeSymbol('knownKindProbeFn', 1, 2)])
     expect(runDead({ kind: 'function' })).toBe(0)
     expect(vi.mocked(distinctSymbolKinds)).not.toHaveBeenCalled()
   })
@@ -1742,7 +1743,7 @@ describe('runDead integration', () => {
     vi.mocked(distinctSymbolKinds).mockClear()
     // Stubbed rather than relying on this suite's index: the point here is the wiring, that a kind the static list misses is looked up and then accepted, not which kinds this fixture holds.
     vi.mocked(distinctSymbolKinds).mockReturnValueOnce(['newly_added_kind_not_yet_static'])
-    vi.mocked(querySymbols).mockReturnValueOnce([])
+    vi.mocked(querySymbols).mockReturnValueOnce([makeSymbol('newKindProbeFn', 1, 2, 'newly_added_kind_not_yet_static')])
     const errCaptured = captureStderr(() => {
       expect(runDead({ kind: 'newly_added_kind_not_yet_static' })).toBe(0)
     })
