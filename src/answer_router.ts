@@ -265,6 +265,15 @@ function refuseAmbiguousDefs(subject: string, picks: DefinitionPick[], rootDir: 
   return refuse('ambiguous', `${echoedValue(subject)} has ${specs.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, runnable !== undefined ? `token-goat ${command} ${quotedArg(runnable)}` : outline, runnable !== undefined ? outline : `token-goat search ${quotedArg(subject)} -p`)
 }
 
+/** Refuses a tests question on a bare name defined in several non-test files, naming each file with the question that asks for it alone. */
+function refuseAmbiguousTestsFor(subject: string, files: string[], rootDir: string): number {
+  const shown = files.slice(0, 5).map((f) => displaySafeText(toDisplayPath(rootDir, f)))
+  const more = files.length - shown.length
+  const ask = (display: string): string => `token-goat answer ${quotedArg(`tests for ${display}`)}`
+  const commands = shown.map(ask)
+  return refuse('ambiguous', `${echoedValue(subject)} has ${files.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, commands.join('\n     or: '), `token-goat search ${quotedArg(subject)} -p`)
+}
+
 /** The bare name's definitions as pickable specs. */
 function picksFor(subject: string, defs: SymbolEntry[]): DefinitionPick[] {
   return ambiguityPicks(subject, defs).map((p) => ({ file: p.candidate.filePath, qualifier: p.qualifier }))
@@ -586,7 +595,13 @@ function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
   }
 
   if (FILE_INTENTS.has(cls.intent)) {
-    const file = resolved.kind === 'symbol' ? resolved.file : resolved.path
+    let file = resolved.kind === 'symbol' ? resolved.file : resolved.path
+    if (cls.intent === 'tests' && resolved.kind === 'symbol' && !cls.subject.includes('::')) {
+      // A bare name defined in several files has no first one to pick: the files outside tests are the candidates, one means that file and several means asking which.
+      const files = [...new Set(collectSymbolDefs(resolved.name, rootDir).map((d) => d.filePath))].filter((f) => !isTestOnlyDefPath(rootDir, f))
+      if (files.length === 1 && files[0] !== undefined) file = files[0]
+      if (files.length > 1) return refuseAmbiguousTestsFor(cls.subject, files, rootDir)
+    }
     const display = toDisplayPath(rootDir, file)
     if (cls.intent === 'tests') {
       emit(`via: token-goat test-for ${viaArg(displaySafeText(display))}`)

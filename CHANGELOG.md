@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `answer "tests for <name>"` on a name defined in several files outside tests now refuses and lists one command per file instead of silently using the first, while a name defined once in source and again in a test file still answers for the source file.
 - `search` for a one-word query lists a symbol spelled exactly that word first, one outside a test file before one inside, and `semantic --exclude-tests` now fetches as many candidates as `--grep` does, so a small `--limit` no longer ends in "nothing matched" when test files took the top rows.
 
 - `token-goat hook <event>` called directly now hands the local hook the real stdin, with the bytes it had already read put back in front, when it did not see the end of stdin (a sender that keeps its end open, or a starved process), so the hook acts on the whole payload; a payload that ends normally is still answered by a running server, and a payload over 64 MB is still refused by the local hook. A failure after stdin was read now runs the hook on the whole payload rather than an empty one. `TG_DIRECT_STDIN_IDLE_MS` (a positive integer, default 5000) sets how long that read waits for silence.
