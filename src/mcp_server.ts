@@ -547,6 +547,34 @@ function withConfinedRead(pins: ReadonlyMap<string, string>, fn: () => CallToolR
   }
 }
 
+/** Splits one text into its JSON document and the notes around it, or null when the text holds no JSON document that parses on its own. */
+function splitJsonFromNotes(text: string): { json: string; notes: string } | null {
+  const start = text.search(/(^|\n)[{[]/)
+  if (start < 0) return null
+  const from = text[start] === '\n' ? start + 1 : start
+  for (let end = text.length; end > from; end = Math.max(text.lastIndexOf('}', end - 2), text.lastIndexOf(']', end - 2)) + 1) {
+    if (end <= from) break
+    const candidate = text.slice(from, end)
+    try {
+      JSON.parse(candidate)
+      return { json: candidate, notes: (text.slice(0, from) + text.slice(end)).trim() }
+    } catch {
+      // try a shorter span
+    }
+  }
+  return null
+}
+
+// With `json: true` the first text block is the JSON document alone and every note around it (a stderr notice ahead of it, an omitted-projectRoot note after it) rides in a second block. Done once here, for every tool, so a tool added later gets it by construction. A failure and a text answer keep their present form.
+function keepJsonAlone(args: unknown, result: CallToolResult): CallToolResult {
+  if (result.isError === true || typeof args !== 'object' || args === null || (args as { json?: unknown }).json !== true) return result
+  const first = result.content?.[0]
+  if (!first || first.type !== 'text' || result.content.length !== 1) return result
+  const split = splitJsonFromNotes(first.text)
+  if (split === null || split.notes === '') return result
+  return { ...result, content: [{ type: 'text', text: split.json }, { type: 'text', text: split.notes }] }
+}
+
 function noteOmittedProjectRoot(result: CallToolResult, root: string, projectRootWasOmitted: boolean): CallToolResult {
   if (!projectRootWasOmitted) return result
   if (!isIndexEmptyForProject(globalDbPath(), root)) return result
@@ -581,7 +609,8 @@ export async function createMcpServer(): Promise<McpServer> {
   server.registerTool = ((name: string, definition: never, handler: never) => {
     if (!allowlist.has(name)) return
     matched.add(name)
-    registerAll(name, definition, handler)
+    const run = handler as (...a: unknown[]) => unknown
+    registerAll(name, definition, (async (...a: unknown[]) => keepJsonAlone(a[0], (await run(...a)) as CallToolResult)) as never)
   }) as typeof server.registerTool
   // Deferred one tick so it runs after every registration below, and reported at startup rather than at exit: a stdio server lives as long as its client, so a typo surfaced on shutdown is one the operator debugs for the whole session first. `unref` so this never holds the process open on its own.
   setTimeout(() => {
