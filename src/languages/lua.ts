@@ -215,7 +215,7 @@ export function extractLua(
       }
     }
 
-    // Non-function block openers (`if ... then`, `for ... do`, `while ... do`, bare `do`) also close with `end` -- push a placeholder frame so that `end` pops the block instead of prematurely popping the enclosing function's frame (which would corrupt parent attribution for any function declared after the block, or any function genuinely nested inside it).
+    // An `if` or loop head with no `then` or `do` yet is wrapped over several lines: remember it and let the wrapped-head check above push the block's placeholder frame at the line holding the closer, so the block's `end` pops it and not the enclosing function's frame. A head that has its `then` or `do` here is counted by the opener and closer tally below.
     if (WRAPPED_IF_RE.test(stripped) && !/\bthen\b/.test(stripped)) {
       wrappedHead = { closer: /\bthen\s*$/, left: WRAPPED_HEAD_LINES }
       continue

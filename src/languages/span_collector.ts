@@ -1,5 +1,6 @@
 /** Shared bookkeeping for the statement-scanning adapters (ABAP, SAS, PL/I, RPG, JCL, OpenEdge ABL): a symbol is opened when its header statement is read, closed when its terminator is reached, and every body is sliced from the raw lines at the end. */
 
+import { SYMBOL_BODY_CHAR_CAP } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import type { AdapterImport } from './common.js'
 
@@ -11,6 +12,8 @@ export interface StatementAdapterResult {
 
 const MAX_SYMBOLS = 10_000
 const MAX_NAME_LENGTH = 120
+// The most body text one file may store across all its spans, in characters: nested spans each repeat their inner text, so the sum grows with the square of the depth.
+export const SPAN_BODY_TOTAL_CHARS = 8 * 1024 * 1024
 
 export class SpanCollector {
   private readonly items: SymbolEntry[] = []
@@ -34,9 +37,21 @@ export class SpanCollector {
     return index === undefined ? '' : this.items[index]!.name
   }
 
-  /** The collected symbols, each with its body sliced from `rawLines`. */
+  /** The collected symbols, each with its body sliced from `rawLines`. A span past the per-symbol cap, or past what is left of the file's total budget, gets an empty body without the text being built: the index stores such a body empty anyway and a read re-derives it from the source. */
   finish(rawLines: readonly string[]): SymbolEntry[] {
-    return this.items.map((s) => ({ ...s, body: rawLines.slice(s.lineStart - 1, s.lineEnd).join('\n') }))
+    // starts[k] is the character offset of line k in the whole text, each line followed by one newline.
+    const starts = new Array<number>(rawLines.length + 1)
+    starts[0] = 0
+    for (let k = 0; k < rawLines.length; k++) starts[k + 1] = starts[k]! + rawLines[k]!.length + 1
+    let budget = SPAN_BODY_TOTAL_CHARS
+    return this.items.map((s) => {
+      const first = Math.min(s.lineStart - 1, rawLines.length)
+      const last = Math.min(s.lineEnd, rawLines.length)
+      const chars = Math.max(0, starts[last]! - starts[first]! - 1)
+      if (chars > SYMBOL_BODY_CHAR_CAP || chars > budget) return { ...s, body: '' }
+      budget -= chars
+      return { ...s, body: rawLines.slice(first, last).join('\n') }
+    })
   }
 }
 

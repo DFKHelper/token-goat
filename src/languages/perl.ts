@@ -88,7 +88,7 @@ function stripComment(line: string): string {
   return line
 }
 
-/** `code` with the contents of its single- and double-quoted strings and of its quote-like bodies (`q{...}`, `s/a/b/`) blanked.A scan for an opening marker must not match text that is only quoted data: `my $msg = "pass <<EOF to the shell";` otherwise opens a heredoc that no later line terminates, and every sub after it disappears from the file. Length is preserved, so a match offset still lines up with `code`. */
+/** `code` with the contents of its single- and double-quoted strings and of its quote-like bodies (`q{...}`, `s/a/b/`) blanked. A scan for an opening marker must not match text that is only quoted data: `my $msg = "pass <<EOF to the shell";` otherwise opens a heredoc that no later line terminates, and every sub after it disappears from the file. Length is preserved, so a match offset still lines up with `code`. */
 function maskStrings(code: string): string {
   const out = code.split('')
   let quote = ''

@@ -190,11 +190,22 @@ export function extractNix(content: string, filePath: string): SymbolEntry[] {
   const seen = new Set<string>()
   let letDepth = 0
   const frames: NixFrame[] = []
+  // How many `let` and bracket frames are open, so a closer with no opener is answered in one step and not by walking every open frame.
+  const openCount = { let: 0, bracket: 0 }
+  const pushFrame = (f: NixFrame): void => {
+    frames.push(f)
+    if (f.kind === 'let' || f.kind === 'bracket') openCount[f.kind]++
+  }
+  const popFrame = (): NixFrame => {
+    const f = frames.pop()!
+    if (f.kind === 'let' || f.kind === 'bracket') openCount[f.kind]--
+    return f
+  }
   const ends = new Map<number, number>()
   // Drops every frame from `at` up; a binding among them ends on `line`, or keeps its one line when `line` is -1 (a bracket or `in` closed it with no semicolon).
   const closeFrames = (at: number, line: number): void => {
     while (frames.length > at) {
-      const f = frames.pop()!
+      const f = popFrame()
       if (f.kind === 'binding' && line >= 0) ends.set(f.symbol, line)
     }
   }
@@ -215,24 +226,26 @@ export function extractNix(content: string, filePath: string): SymbolEntry[] {
     // A binding ends at the `;` that closes it at its own nesting level: one inside brackets, a `let ... in`, or after a `with`/`assert` head belongs to something else. Frames are pushed as the scan reaches the binding's `=`.
     for (const t of maskedLine.matchAll(NIX_TOKEN_RE)) {
       if (pendingAt >= 0 && t.index >= pendingAt) {
-        frames.push({ kind: 'binding', symbol: symbols.length - 1 })
+        pushFrame({ kind: 'binding', symbol: symbols.length - 1 })
         pendingAt = -1
       }
       const w = t[0]
       if (w === ';') {
         const top = frames[frames.length - 1]
-        if (top?.kind === 'with') frames.pop()
+        if (top?.kind === 'with') popFrame()
         else if (top?.kind === 'binding') closeFrames(frames.length - 1, idx)
-      } else if (w === '{' || w === '[' || w === '(') frames.push({ kind: 'bracket' })
-      else if (w === 'let' || w === 'with' || w === 'assert') frames.push({ kind: w === 'let' ? 'let' : 'with' })
+      } else if (w === '{' || w === '[' || w === '(') pushFrame({ kind: 'bracket' })
+      else if (w === 'let' || w === 'with' || w === 'assert') pushFrame({ kind: w === 'let' ? 'let' : 'with' })
       else {
         const opener = w === 'in' ? 'let' : 'bracket'
-        let at = frames.length - 1
-        while (at >= 0 && frames[at]!.kind !== opener) at--
-        if (at >= 0) closeFrames(at, -1)
+        if (openCount[opener] > 0) {
+          let at = frames.length - 1
+          while (frames[at]!.kind !== opener) at--
+          closeFrames(at, -1)
+        }
       }
     }
-    if (pendingAt >= 0) frames.push({ kind: 'binding', symbol: symbols.length - 1 })
+    if (pendingAt >= 0) pushFrame({ kind: 'binding', symbol: symbols.length - 1 })
   }
   for (let k = 0; k < symbols.length; k++) {
     const s = symbols[k]!
