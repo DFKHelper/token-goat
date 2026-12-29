@@ -429,6 +429,41 @@ describe('a credential line the file on disk already holds', () => {
   })
 })
 
+describe('a mock declaration line the file on disk already holds, git giving no answer', () => {
+  const roots: string[] = []
+  const MOCK = 'const mockServer = createServer()'
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  // HAND-DERIVED: a plain temp folder that is no git repository, so the committed-lines lookup answers null.
+  function diskFile(text: string): string {
+    const root = mkdtempSync(path.join(tmpdir(), 'tg-held-mock-'))
+    roots.push(root)
+    const file = path.join(root, 'server.ts')
+    writeFileSync(file, text)
+    return file
+  }
+
+  const check = (file: string, content: string): ReturnType<typeof findWriteSafetyViolation> =>
+    findWriteSafetyViolation(file, content, () => (existsSync(file) ? readFileSync(file, 'utf8') : ''))
+
+  it('passes content that keeps the line and changes another one', () => {
+    const file = diskFile(`${MOCK}\nconst port = 1\n`)
+
+    expect(check(file, `${MOCK}\nconst port = 2\n`)).toBeNull()
+  })
+
+  it('refuses an added line, a second copy and a file that cannot be read', () => {
+    const file = diskFile(`${MOCK}\nconst port = 1\n`)
+
+    expect(check(file, `${MOCK}\n${MOCK}\n`)).toMatchObject({ rule: 'mock-data-leak', line: 2 })
+    expect(check(file, `${MOCK}\nconst mockClient = createClient()\n`)).toMatchObject({ rule: 'mock-data-leak', line: 2, token: 'mockClient' })
+    expect(check(path.join(path.dirname(file), 'missing.ts'), `${MOCK}\n`)).toMatchObject({ rule: 'mock-data-leak', line: 1 })
+  })
+})
+
 describe('test and fixture path names', () => {
   const CREDENTIAL = 'export const API_KEY = "mock-placeholder"\n'
 

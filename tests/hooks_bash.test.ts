@@ -3408,10 +3408,9 @@ describe('preBashHandler/postBashHandler — scoped git recall while git is kill
 
   const cmd = 'git status --porcelain -- a.txt'
   const output = (' M a.txt\n').repeat(80)
-  const GENERIC_RECALL = 'Output from a prior `git status --porcelain -- a.txt` run is cached. Use `token-goat bash-output '
 
-  // The pre hook fingerprints the repository twice for one call: once in the scoped-git recall branch, once more in the generic recall branch that follows it. A git killed at its bound for only the first of the two leaves the scoped branch with an unknown state (stale) and the generic branch with a healthy one, which serves the generic hint -- the text a full-suite run once received where this file expected "is cached and unchanged". The output is cached either way; only the claim that the repository is unchanged is withheld.
-  it.each(['status', 'rev-parse'])('serves the generic recall hint, not "unchanged", when only the first recall-time git %s is killed', async (killed) => {
+  // The pre hook now asks git once per call: the scoped-git branch and the generic branch share one answer through withRequestGitState, so a git killed at its bound for the first question is the answer to both and no recall is served. Before, the two questions went to git separately and a kill of only the first served the generic hint. The output stays cached; the claim that the repository is unchanged is never made.
+  it.each(['status', 'rev-parse'])('serves no recall, since one killed answer covers the whole call, when only the first recall-time git %s is killed', async (killed) => {
     const dir = gitRepoWithCommit()
     try {
       await postBashHandler(makePostBashEvent(cmd, output, dir))
@@ -3424,11 +3423,7 @@ describe('preBashHandler/postBashHandler — scoped git recall while git is kill
       gitSeam.killed = killed
       gitSeam.kills = 1
       const result = preBashHandler(makeBashEvent(cmd, dir))
-      expect(result.hookType).toBe('context')
-      if (result.hookType === 'context') {
-        expect(result.context).toContain(GENERIC_RECALL)
-        expect(result.context).not.toContain('unchanged')
-      }
+      expect(result.hookType).toBe('pass')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

@@ -423,6 +423,7 @@
     ["src/sharepoint_resolve.ts","Specialized Subsystems"],
     ["src/shell.ts","Specialized Subsystems"],
     ["src/shrink_temp_copies.ts","Specialized Subsystems"],
+    ["src/shell_guards.ts","Specialized Subsystems"],
     ["src/sibling_copy.ts","Specialized Subsystems"],
     ["src/skill_version_drift.ts","Specialized Subsystems"],
     ["src/skip_scope.ts","Specialized Subsystems"],
