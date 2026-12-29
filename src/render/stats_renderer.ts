@@ -15,6 +15,7 @@ import { displaySafeText } from '../paths.js'
 import { toLocalDateKey } from '../stats.js'
 import { currentUpgradeDecision, getCachedUpdateStatus, updateAdvice } from '../cli_upgrade.js'
 import { countNoun, safeSlice } from '../util.js'
+import { commandForEntry } from '../install_entry.js'
 
 // Statistics messages for insights section
 interface StatsMessages {
@@ -964,7 +965,7 @@ function _renderInsightsSection(stats: StatsData): string[] {
       if (compliancePct < 25) {
         lines.push(
           `${_M}${fg(...C.YELLOW)}▸${RESET} ${dim('Low surgical compliance: ')}${fg(...C.TEXT_PRIMARY)}${compliancePct}%${RESET}` +
-            `${dim(` (${countNoun(commandEvents, 'command')} vs ${hintEvents} ignored hints).${stats.gate_missing === true ? ' Run `token-goat doctor --fix` to inject the instruction gate.' : ''}`)}`,
+            `${dim(` (${countNoun(commandEvents, 'command')} vs ${hintEvents} ignored hints).${stats.gate_missing === true ? ` Run \`${commandForEntry('token-goat doctor --fix')}\` to inject the instruction gate.` : ''}`)}`,
         )
       }
     }

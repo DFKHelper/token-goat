@@ -12,6 +12,7 @@ import { copilotCliInstructionsPath, isCopilotCliInstalled } from './bridges/cop
 import { SIBLING_GATE_MARKERS, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from './bridges/visualstudio_install.js'
 import { KIMI_GUIDANCE_BEGIN, KIMI_GUIDANCE_END } from './bridges/kimi_install.js'
 import { AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END } from './bridges/aider_install.js'
+import { commandForEntry } from './install_entry.js'
 
 export const INSTRUCTION_GATE_BEGIN = '<!-- token-goat-begin -->'
 export const INSTRUCTION_GATE_END = '<!-- token-goat-end -->'
@@ -165,14 +166,14 @@ export function checkInstructionGates(rootDir: string = process.cwd()): DoctorRe
     return {
       name: 'Instruction gate',
       status: 'warn',
-      message: `missing in ${unGated} and in the user-level instruction files \`token-goat install\` writes (agents will bypass token-goat and read whole files). Run \`token-goat doctor --fix\` to inject automatically.`,
+      message: `missing in ${unGated} and in the user-level instruction files \`${commandForEntry('token-goat install')}\` writes (agents will bypass token-goat and read whole files). Run \`${commandForEntry('token-goat doctor --fix')}\` to inject automatically.`,
     }
   }
 
   return {
     name: 'Instruction gate',
     status: 'warn',
-    message: "missing: no user-level instruction file carries it and no project instruction file was found (CLAUDE.md, AGENTS.md, or .github/copilot-instructions.md). Run `token-goat install`, or `token-goat doctor --fix` to create CLAUDE.md with the routing gate.",
+    message: `missing: no user-level instruction file carries it and no project instruction file was found (CLAUDE.md, AGENTS.md, or .github/copilot-instructions.md). Run \`${commandForEntry('token-goat install')}\`, or \`${commandForEntry('token-goat doctor --fix')}\` to create CLAUDE.md with the routing gate.`,
   }
 }
 
@@ -285,7 +286,7 @@ export function checkHarnessCacheEfficiency(rootDir: string = process.cwd()): Do
     return {
       name: 'Harness efficiency',
       status: 'warn',
-      message: `${ideDetected.join(', ')} workspace detected without CLI harness config. IDE hooks cannot fold/trim built-in reads. If you also use a CLI agent, run \`token-goat install\` for Claude Code, or \`token-goat install --codex\` or '--copilot' for those.`,
+      message: `${ideDetected.join(', ')} workspace detected without CLI harness config. IDE hooks cannot fold/trim built-in reads. If you also use a CLI agent, run \`${commandForEntry('token-goat install')}\` for Claude Code, or \`${commandForEntry('token-goat install --codex')}\` or '--copilot' for those.`,
     }
   }
 

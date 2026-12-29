@@ -42,6 +42,11 @@ export function commandForEntry(command: string, entryPath: string | undefined =
   return command.startsWith('token-goat install') && !command.includes(' --dev') ? command + ' --dev' : command
 }
 
+/** `text` with each `token-goat install ...` and `token-goat doctor --fix|--repair` it names rewritten by `commandForEntry`, for a fixed sentence that holds commands and is printed later. */
+export function commandsForEntry(text: string, entryPath: string | undefined = installEntryPath()): string {
+  return text.replace(/token-goat (?:install|doctor --fix|doctor --repair)(?: -{1,2}[a-z][\w-]*)*/g, (command) => commandForEntry(command, entryPath))
+}
+
 /** Refuses a git checkout bundle as the hook entry unless dev is set; the error names the global entry. */
 export function assertHookEntryAllowed(entryPath: string | undefined, opts: { dev: boolean; globalEntry?: () => string | null }): void {
   if (opts.dev || !isDevCheckoutEntry(entryPath)) return

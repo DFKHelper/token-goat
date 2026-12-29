@@ -38,6 +38,7 @@ import { repairInstructionGates } from './cli_doctor_guidance.js'
 import { getDb } from './db.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
 import { pruneStalePatternCoveredUnmappedTools } from './stats.js'
+import { commandForEntry } from './install_entry.js'
 
 export interface DoctorRepairResult {
   readonly repairs: string[]
@@ -418,7 +419,7 @@ export async function runDoctorRepair(opts?: {
         if (outcome.ok === false && (outcome.noNpm === true || outcome.refused === true)) upgradeRan = false
         if (outcome.ok) {
           repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
-          if (outcome.repairUnfinished === true) errors.push(`The upgrade to v${update.latest} installed, but its repair did not finish. Run \`token-goat doctor --repair\` to finish.`)
+          if (outcome.repairUnfinished === true) errors.push(`The upgrade to v${update.latest} installed, but its repair did not finish. Run \`${commandForEntry('token-goat doctor --repair')}\` to finish.`)
         } else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
       }
     } catch (e) {

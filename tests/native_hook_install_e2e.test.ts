@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 
 import { describe, expect, it } from 'vitest'
 
+import { commandForEntry } from '../src/install_entry.js'
 import { registerSandboxLifecycle } from './helpers/native_hook_e2e_rows.js'
 import { CLI_TIMEOUT_MS, CONFIG_FILE, NATIVE, WIN, makeSandbox, type Env, type Sandbox } from './helpers/native_hook_e2e_support.js'
 
@@ -34,7 +35,7 @@ describe('install refuses a hook path the harness rewrites before running it', (
       expect(res.status, `${native}: ${res.stdout}${res.stderr}`).not.toBe(0)
       // A span holding $ is set in single quotes so a shell reading the message leaves it as written; any other span in double quotes.
       expect(res.stderr).toContain(`Move the path that contains ${span.includes('$') ? `'${span}'` : `"${span}"`}`)
-      expect(res.stderr).toContain('then run `token-goat install ' + flag + '` again')
+      expect(res.stderr).toContain('then run `' + commandForEntry('token-goat install ' + flag, sb.entry) + '` again')
       // The command it refused is the form that install would have written.
       expect(res.stderr.includes(WIN ? 'tg-hook.exe' : 'tg-hook')).toBe(native === '1' && NATIVE)
       expect(fs.existsSync(file(sb)), 'a hook config was written').toBe(false)

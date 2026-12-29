@@ -9,6 +9,7 @@ import { hasCreatedConfig, recordCreatedBy, recordCreatedConfig, removeCreatedBa
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
+import { commandsForEntry } from '../install_entry.js'
 import { sameDirectory } from '../path_containment.js'
 import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
 import { fencedCommand } from '../hint_suggestion_guard.js'
@@ -114,7 +115,7 @@ export function buildVisualStudioGuidanceBlock(sharesFileWithGate: boolean): str
   const lead = sharesFileWithGate
     ? ['## token-goat in Visual Studio', '', `The token-goat gate elsewhere in this file applies in Visual Studio too; there, ${FALLBACK_TOOL_CLAUSE} are the fallback it names.`]
     : [buildGuidanceBody(FALLBACK_TOOL_CLAUSE, { gdrive: loadConfig().gdrive.enabled })]
-  return [VISUALSTUDIO_GUIDANCE_BEGIN, ...lead, '', RETRIEVE_NOTE, '', SUPPORT_NOTE, VISUALSTUDIO_GUIDANCE_END].join('\n')
+  return [VISUALSTUDIO_GUIDANCE_BEGIN, ...lead, '', RETRIEVE_NOTE, '', commandsForEntry(SUPPORT_NOTE), VISUALSTUDIO_GUIDANCE_END].join('\n')
 }
 
 function hasBlock(text: string, begin: string, end: string): boolean {

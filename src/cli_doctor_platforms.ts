@@ -81,15 +81,15 @@ export function checkGlobalMcpConfig(configPath = globalMcpConfigPath()): Doctor
 
 /** What `install --vscode` prints when it walked an existing user-scope install back to project scope. */
 export const VSCODE_USER_SCOPE_MIGRATED_NOTE =
-  'Moved the VS Code integration from user scope to this project. It used to live in ~/.copilot/hooks, where VS Code resolves its working directory to the FIRST folder of a multi-root workspace and nothing else, so read hints, image shrinking and edit interception were silently doing nothing for every other folder. The shared ~/.copilot/hooks files stay in place if `token-goat install --copilot` still needs them.'
+  `Moved the VS Code integration from user scope to this project. It used to live in ~/.copilot/hooks, where VS Code resolves its working directory to the FIRST folder of a multi-root workspace and nothing else, so read hints, image shrinking and edit interception were silently doing nothing for every other folder. The shared ~/.copilot/hooks files stay in place if \`token-goat install --copilot\` still needs them.`
 
 /** What `install --vscode` prints after a project-scope install, since it no longer covers every project. */
 export const VSCODE_PROJECT_SCOPE_COVERAGE_NOTE =
-  'This covers this project only. Run `token-goat install --vscode` once in each project you want it in, or `token-goat install --vscode --user` for one install covering every project (single-root workspaces only — see below).'
+  `This covers this project only. Run \`token-goat install --vscode\` once in each project you want it in, or \`token-goat install --vscode --user\` for one install covering every project (single-root workspaces only — see below).`
 
 /** What `install --vscode --user` prints, so the opt-out states the limitation it is opting into. */
 export const VSCODE_USER_SCOPE_MULTIROOT_NOTE =
-  'NOTE: a user-scope install works in every project, but VS Code runs it with the first folder of a multi-root workspace as its working directory, so it does nothing for the other folders. Use `token-goat install --vscode` (project scope, the default) in each folder that needs it.'
+  `NOTE: a user-scope install works in every project, but VS Code runs it with the first folder of a multi-root workspace as its working directory, so it does nothing for the other folders. Use \`token-goat install --vscode\` (project scope, the default) in each folder that needs it.`
 
 /** Report a VS Code hooks install still sitting in user scope, where it cannot see past folders[0]. */
 export function checkVscodeUserScopeHooks(userScope: boolean, projectScope: boolean): DoctorResult | null {
@@ -99,7 +99,7 @@ export function checkVscodeUserScopeHooks(userScope: boolean, projectScope: bool
     status: 'warn',
     message: projectScope
       ? 'token-goat VS Code hooks are installed in BOTH ~/.copilot/hooks and this project\'s .github/hooks, and VS Code runs every hooks file it finds, so each hook fires twice. The user-scope copy is also pinned to the first folder of a multi-root workspace. Run `token-goat uninstall --vscode --user` to keep only the project install.'
-      : 'token-goat VS Code hooks are installed in user scope (~/.copilot/hooks). VS Code runs them with the FIRST folder of a multi-root workspace as their working directory, so read hints, image shrinking and edit interception do nothing for any other folder. Run `token-goat install --vscode` in each project to move it to project scope.',
+      : `token-goat VS Code hooks are installed in user scope (~/.copilot/hooks). VS Code runs them with the FIRST folder of a multi-root workspace as their working directory, so read hints, image shrinking and edit interception do nothing for any other folder. Run \`${commandForEntry('token-goat install --vscode')}\` in each project to move it to project scope.`,
   }
 }
 
@@ -132,8 +132,8 @@ export function checkVscodeClaudeHooks(useClaudeHooks: boolean, claudeHooksInsta
     name: 'VS Code hooks',
     status: 'warn',
     message: vscodeHooksInstalled
-      ? 'VS Code has chat.useClaudeHooks on and token-goat hooks are in both ~/.claude/settings.json and the Copilot hooks file, so each hook fires twice in VS Code. Turn chat.useClaudeHooks off in VS Code settings, or run `token-goat doctor --repair` to do it.'
-      : 'VS Code has chat.useClaudeHooks on, so it runs the token-goat hooks from ~/.claude/settings.json in Claude Code wire format, which VS Code reads only in part. Run `token-goat install --vscode` and turn chat.useClaudeHooks off in VS Code settings.',
+      ? `VS Code has chat.useClaudeHooks on and token-goat hooks are in both ~/.claude/settings.json and the Copilot hooks file, so each hook fires twice in VS Code. Turn chat.useClaudeHooks off in VS Code settings, or run \`${commandForEntry('token-goat doctor --repair')}\` to do it.`
+      : `VS Code has chat.useClaudeHooks on, so it runs the token-goat hooks from ~/.claude/settings.json in Claude Code wire format, which VS Code reads only in part. Run \`${commandForEntry('token-goat install --vscode')}\` and turn chat.useClaudeHooks off in VS Code settings.`,
   }
 }
 
@@ -184,7 +184,7 @@ export function checkVisualStudio(mcpPaths: readonly string[], alsoReadPaths: re
     return {
       name: 'Visual Studio',
       status: 'warn',
-      message: `the token-goat MCP entry in ${displaySafeText(stale.mcpPath)} points at ${displaySafeText(stale.command)} ${displaySafeText(stale.bundlePath)}, which no longer exists; run ${fencedCommand('token-goat uninstall --visualstudio')} and then ${fencedCommand('token-goat install --visualstudio')} again (add -p for the project entry).`,
+      message: `the token-goat MCP entry in ${displaySafeText(stale.mcpPath)} points at ${displaySafeText(stale.command)} ${displaySafeText(stale.bundlePath)}, which no longer exists; run ${fencedCommand('token-goat uninstall --visualstudio')} and then ${fencedCommand(commandForEntry('token-goat install --visualstudio'))} again (add -p for the project entry).`,
     }
   }
   const registered = dedupeByResolvedPath([...found.map((e) => e.mcpPath), ...alsoReadPaths.filter((p) => visualStudioManagedEntry(p) !== null)])
@@ -209,7 +209,7 @@ export function checkHermesIntegration(readStatus: () => HermesStatus = hermesSt
     status = readStatus()
   } catch (err) {
     if (!(err instanceof HermesConfigParseError)) throw err
-    return { name: 'Hermes Agent', status: 'warn', message: `${err.message} Fix that file, then run ${fencedCommand('token-goat install --hermes')}.` }
+    return { name: 'Hermes Agent', status: 'warn', message: `${err.message} Fix that file, then run ${fencedCommand(commandForEntry('token-goat install --hermes'))}.` }
   }
   if (!status.shimPresent && status.hookCommands.length === 0 && !status.pluginPresent && !status.pluginEnabled) return null
   const problems: string[] = []
@@ -219,7 +219,7 @@ export function checkHermesIntegration(readStatus: () => HermesStatus = hermesSt
   if (!status.pluginEnabled) problems.push('plugins.enabled does not list token-goat')
   if (status.shimPresent && status.pluginPresent && !status.filesCurrent) problems.push('the shim or plugin files differ from this build')
   if (problems.length > 0) {
-    return { name: 'Hermes Agent', status: 'warn', message: `${problems.join('; ')}; run ${fencedCommand('token-goat install --hermes')}, then restart Hermes.` }
+    return { name: 'Hermes Agent', status: 'warn', message: `${problems.join('; ')}; run ${fencedCommand(commandForEntry('token-goat install --hermes'))}, then restart Hermes.` }
   }
   return {
     name: 'Hermes Agent',
@@ -236,7 +236,7 @@ export function checkZed(settingsPath: string): DoctorResult | null {
     return {
       name: 'Zed',
       status: 'warn',
-      message: `the token-goat MCP entry in ${displaySafeText(settingsPath)} points at ${displaySafeText(shimPath)}, which no longer exists; run \`token-goat uninstall --zed\` and then \`token-goat install --zed\` again.`,
+      message: `the token-goat MCP entry in ${displaySafeText(settingsPath)} points at ${displaySafeText(shimPath)}, which no longer exists; run \`token-goat uninstall --zed\` and then \`${commandForEntry('token-goat install --zed')}\` again.`,
     }
   }
   const script = fs.readFileSync(shimPath, 'utf8')
@@ -248,7 +248,7 @@ export function checkZed(settingsPath: string): DoctorResult | null {
     return {
       name: 'Zed',
       status: 'warn',
-      message: `the token-goat shim at ${displaySafeText(shimPath)} points at ${displaySafeText(stalePath)}, which no longer exists; run \`token-goat uninstall --zed\` and then \`token-goat install --zed\` again.`,
+      message: `the token-goat shim at ${displaySafeText(shimPath)} points at ${displaySafeText(stalePath)}, which no longer exists; run \`token-goat uninstall --zed\` and then \`${commandForEntry('token-goat install --zed')}\` again.`,
     }
   }
   return {
@@ -283,7 +283,7 @@ export function checkJetbrains(mcpPaths: readonly string[]): DoctorResult | null
     const gone = missingRunPath(entry)
     // `install --jetbrains` rewrites the user file; a project file is rewritten only with -p/--project (the install command's option).
     const isUserFile = dedupeByResolvedPath([mcpPath, jetbrainsUserMcpPath()]).length === 1
-    if (gone !== undefined) return mcpPathGoneRow('JetBrains', mcpPath, gone, isUserFile ? 'token-goat install --jetbrains' : 'token-goat install --jetbrains --project')
+    if (gone !== undefined) return mcpPathGoneRow('JetBrains', mcpPath, gone, isUserFile ? commandForEntry('token-goat install --jetbrains') : commandForEntry('token-goat install --jetbrains --project'))
   }
   return { name: 'JetBrains', status: 'ok', message: `MCP server registered in ${found.map((e) => displaySafeText(e.mcpPath)).join(', ')}.` }
 }
@@ -294,13 +294,13 @@ export function checkCursor(mcpPath: string, claudeHooksInstalled: boolean): Doc
   const gone = missingRunPath(entry)
   // `install --cursor` rewrites ~/.cursor/mcp.json; a project file is rewritten only with -p/--project (the install command's option).
   const isUserFile = dedupeByResolvedPath([mcpPath, cursorMcpPath()]).length === 1
-  if (gone !== undefined) return mcpPathGoneRow('Cursor', mcpPath, gone, isUserFile ? 'token-goat install --cursor' : 'token-goat install --cursor --project')
+  if (gone !== undefined) return mcpPathGoneRow('Cursor', mcpPath, gone, isUserFile ? commandForEntry('token-goat install --cursor') : commandForEntry('token-goat install --cursor --project'))
   return {
     name: 'Cursor',
     status: 'ok',
     message: claudeHooksInstalled
       ? `MCP server registered in ${displaySafeText(mcpPath)}. Cursor also imports the token-goat hooks already installed in ~/.claude/settings.json by default, so hooks work in Cursor too with no separate hooks.json entry.`
-      : `MCP server registered in ${displaySafeText(mcpPath)}. Cursor writes and runs no token-goat hooks here: it imports Claude Code hooks from ~/.claude/settings.json by default, but none are installed there yet -- run \`token-goat install\` to get hooks in Cursor too.`,
+      : `MCP server registered in ${displaySafeText(mcpPath)}. Cursor writes and runs no token-goat hooks here: it imports Claude Code hooks from ~/.claude/settings.json by default, but none are installed there yet -- run \`${commandForEntry('token-goat install')}\` to get hooks in Cursor too.`,
   }
 }
 
@@ -326,7 +326,7 @@ export function checkVscodeProjectMcp(projectRoot: string = process.cwd()): Doct
   const managed = managedServerEntry(mcpPath, 'VS Code')
   if (managed !== null) {
     const gone = missingRunPath({ command: typeof managed['command'] === 'string' ? managed['command'] : '', bundlePath: (managed['args'] as string[])[0] ?? '' })
-    return gone === undefined ? null : mcpPathGoneRow('VS Code project MCP', mcpPath, gone, 'token-goat install --vscode -p')
+    return gone === undefined ? null : mcpPathGoneRow('VS Code project MCP', mcpPath, gone, commandForEntry('token-goat install --vscode -p'))
   }
   try {
     const content = fs.readFileSync(mcpPath, 'utf8')
@@ -356,6 +356,6 @@ export function checkClaudeHooksGone(wired: boolean, activity: { count: number; 
   return {
     name: 'Claude Code hooks',
     status: 'warn',
-    message: `Claude Code ran ${countNoun(activity.count, 'token-goat hook')} in the last 7 days, the last at ${last} UTC, but no token-goat hook is wired in ~/.claude/settings.json or this project's .claude/settings.json now, and no uninstall was recorded. The file was probably overwritten or deleted. Run: token-goat install (or token-goat install --project), then restart any running session.`,
+    message: `Claude Code ran ${countNoun(activity.count, 'token-goat hook')} in the last 7 days, the last at ${last} UTC, but no token-goat hook is wired in ~/.claude/settings.json or this project's .claude/settings.json now, and no uninstall was recorded. The file was probably overwritten or deleted. Run: ${commandForEntry('token-goat install')} (or ${commandForEntry('token-goat install --project')}), then restart any running session.`,
   }
 }

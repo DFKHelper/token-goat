@@ -15,6 +15,7 @@ import { writeSettingsKeepingComments } from './commented_settings.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
 import { syncVisualStudioProjectGuidance } from './visualstudio_install.js'
+import { commandForEntry } from '../install_entry.js'
 
 /** Markers of the VS Code guidance block; exported so the Visual Studio block can tell when it shares a file with this one. */
 export const VSCODE_GUIDANCE_BEGIN = '<!-- token-goat-vscode-begin -->'
@@ -233,9 +234,9 @@ function writeGuidance(filePath: string, userScope: boolean): boolean {
     BEGIN,
     buildGuidanceBody('VS Code’s supported MCP integration and its built-in file-read tools', { gdrive: loadConfig().gdrive?.enabled ?? false }),
     '',
-    '**Compressed payloads:** a message containing a token-goat payload block (recognizable by a `recovery: token-goat retrieve <id>` line) is compressed text, not an answer. Call the MCP tool `retrieve_text` with that id to recover the original text, then answer the question the message asks using the recovered text. Never present the raw payload to the user as the response; if the `retrieve_text` tool is unavailable (the MCP server is not running, or the chat is not in Agent mode), say so plainly and ask the user to switch to Agent mode or run `token-goat install --vscode`.',
+    `**Compressed payloads:** a message containing a token-goat payload block (recognizable by a \`recovery: token-goat retrieve <id>\` line) is compressed text, not an answer. Call the MCP tool \`retrieve_text\` with that id to recover the original text, then answer the question the message asks using the recovered text. Never present the raw payload to the user as the response; if the \`retrieve_text\` tool is unavailable (the MCP server is not running, or the chat is not in Agent mode), say so plainly and ask the user to switch to Agent mode or run \`${commandForEntry('token-goat install --vscode')}\`.`,
     '',
-    'VS Code support: token-goat install --vscode configures a stdio MCP server under the servers root key in your user-profile mcp.json by default (add --project for the workspace .vscode/mcp.json instead), and agent hooks that see VS Code’s built-in tool calls. The hooks can deny a repeated read, add a hint, and shrink an image before view_image loads it; they cannot fold or trim what a built-in read returns, and they leave terminal commands unchanged.',
+    `VS Code support: ${commandForEntry('token-goat install --vscode')} configures a stdio MCP server under the servers root key in your user-profile mcp.json by default (add --project for the workspace .vscode/mcp.json instead), and agent hooks that see VS Code’s built-in tool calls. The hooks can deny a repeated read, add a hint, and shrink an image before view_image loads it; they cannot fold or trim what a built-in read returns, and they leave terminal commands unchanged.`,
     END,
   ].join('\n')
   return upsertDelimitedBlock(filePath, BEGIN, END, body) || created

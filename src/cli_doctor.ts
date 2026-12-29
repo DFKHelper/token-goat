@@ -94,7 +94,7 @@ export function checkOldPackageFolders(parent: string | null = runningPackagePar
   const { ours, partial } = findPackageLeftovers(parent)
   const name = 'Installation old copy'
   return [
-    ...ours.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} is an old copy of token-goat that an upgrade could not delete while a session used it. Close open agent sessions, then run \`token-goat doctor --fix\` to remove it.` })),
+    ...ours.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} is an old copy of token-goat that an upgrade could not delete while a session used it. Close open agent sessions, then run \`${commandForEntry('token-goat doctor --fix')}\` to remove it.` })),
     ...partial.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} looks like a leftover of an old token-goat copy but holds no package.json. \`doctor --fix\` leaves it; delete it yourself once no session uses it.` })),
   ]
 }
@@ -215,7 +215,7 @@ export function checkEmbeddings(config: Config): DoctorResult {
     return {
       name,
       status: 'warn',
-      message: `unavailable, so semantic falls back to keyword search: the ${bundled} is not downloaded yet; the last download, at ${new Date(runtimeFailure.at).toISOString()}, failed with ${runtimeFailure.message}. ${runtimeDownloadAdvice()} (${fencedCommand('token-goat doctor --repair')} retries it too.)`,
+      message: `unavailable, so semantic falls back to keyword search: the ${bundled} is not downloaded yet; the last download, at ${new Date(runtimeFailure.at).toISOString()}, failed with ${runtimeFailure.message}. ${runtimeDownloadAdvice()} (${fencedCommand(commandForEntry('token-goat doctor --repair'))} retries it too.)`,
     }
   }
   const binary = binaryPresent ? 'runtime binary downloaded' : 'runtime binary not downloaded yet, fetched once on first use'
@@ -246,7 +246,7 @@ export function checkEmbeddingModel(config: Config, rootDir?: string): DoctorRes
         name,
         status: 'warn',
         message:
-          'model files are missing and network is disabled (network.offline = true) — run `token-goat doctor --repair` to restore network and download model',
+          `model files are missing and network is disabled (network.offline = true) — run \`${commandForEntry('token-goat doctor --repair')}\` to restore network and download model`,
       }
     }
     // A recorded failure is the one thing here a user can act on, so it leads: without it this read "run --repair" to someone whose network had just refused the same download.
@@ -255,14 +255,14 @@ export function checkEmbeddingModel(config: Config, rootDir?: string): DoctorRes
       return {
         name,
         status: 'warn',
-        message: `model files are missing: the last download, at ${new Date(failure.at).toISOString()}, failed with ${failure.message}. ${downloadAdvice()} (${fencedCommand('token-goat doctor --repair')} retries it too.)`,
+        message: `model files are missing: the last download, at ${new Date(failure.at).toISOString()}, failed with ${failure.message}. ${downloadAdvice()} (${fencedCommand(commandForEntry('token-goat doctor --repair'))} retries it too.)`,
       }
     }
     return {
       name,
       status: 'warn',
       message:
-        'model files are missing — they download by themselves (about 35 MB) the first time a file is embedded; run `token-goat doctor --repair` to download them now',
+        `model files are missing — they download by themselves (about 35 MB) the first time a file is embedded; run \`${commandForEntry('token-goat doctor --repair')}\` to download them now`,
     }
   }
   return { name, status: 'ok', message: 'model files verified and ready' }
@@ -659,9 +659,9 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
 function copilotHooksRecovery(hooksDir: string, scope: 'user' | 'project'): { install: string; harness: string } {
   const owners = readCopilotHooksOwners(hooksDir)
   if (!owners.has('copilot') && owners.has('vscode')) {
-    return { install: scope === 'project' ? 'token-goat install --vscode' : 'token-goat install --vscode --user', harness: 'VS Code' }
+    return { install: scope === 'project' ? commandForEntry('token-goat install --vscode') : commandForEntry('token-goat install --vscode --user'), harness: 'VS Code' }
   }
-  return { install: scope === 'project' ? 'token-goat install --copilot --local' : 'token-goat install --copilot', harness: 'Copilot CLI' }
+  return { install: scope === 'project' ? commandForEntry('token-goat install --copilot --local') : commandForEntry('token-goat install --copilot'), harness: 'Copilot CLI' }
 }
 
 /** Which hook shim files the given hook commands (or whole config text) run: the current `.cjs`, the pre-rename `.js`, or both. */
@@ -1112,7 +1112,7 @@ function collectDoctorRows(
   if (copilotProjectHooksResult) results.push(copilotProjectHooksResult)
   // With the shim gone isInstalled reads false for both scopes, so the scope to reinstall is the one that still wires a hook.
   const claudeProjectOnly = hookEventGaps('user') === null && hookEventGaps('project') !== null
-  const claudeShimResult = checkHookShim('Claude Code', claudeHookScriptPath(), CLAUDECODE_HOOK_SCRIPT, claudeProjectOnly || (!isInstalled('user') && isInstalled('project')) ? 'token-goat install --project' : 'token-goat install', [...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')].flat())
+  const claudeShimResult = checkHookShim('Claude Code', claudeHookScriptPath(), CLAUDECODE_HOOK_SCRIPT, claudeProjectOnly || (!isInstalled('user') && isInstalled('project')) ? commandForEntry('token-goat install --project') : commandForEntry('token-goat install'), [...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')].flat())
   if (claudeShimResult) results.push(claudeShimResult)
   const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')], undefined, [...wiredClaudeHookWords('user').map(() => settingsPath('user')), ...wiredClaudeHookWords('project').map(() => settingsPath('project'))])
   if (hookEntryBuildResult) results.push(hookEntryBuildResult)
@@ -1123,7 +1123,7 @@ function collectDoctorRows(
   const claudeGoneResult = checkClaudeHooksGone(claudeGaps.user !== null || claudeGaps.project !== null, claudeHookActivity())
   if (claudeGoneResult) results.push(claudeGoneResult)
   for (const result of checkNativeHooks(path.join(actualDataDir, 'global.db'))) results.push(result)
-  const codexShimResult = checkHookShim('Codex', codexHookScriptPath(), CODEX_HOOK_SCRIPT, 'token-goat install --codex', wiredCodexHookWords().flatMap((e) => e.words))
+  const codexShimResult = checkHookShim('Codex', codexHookScriptPath(), CODEX_HOOK_SCRIPT, commandForEntry('token-goat install --codex'), wiredCodexHookWords().flatMap((e) => e.words))
   if (codexShimResult) results.push(codexShimResult)
   const harnessRewriteResult = checkHarnessRewriteDue()
   if (harnessRewriteResult) results.push(harnessRewriteResult)

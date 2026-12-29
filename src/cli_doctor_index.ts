@@ -27,6 +27,7 @@ import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { indexSizeBytes } from './index_reclaim.js'
 import { openReadonlySqlite, quoteIdent } from './sqlite_query.js'
+import { commandForEntry, commandsForEntry } from './install_entry.js'
 
 /** Size at which the index DB stops being merely large and starts being a functional problem: write transactions scale with it, and once one outlasts db.ts's 15s `busy_timeout` the failure reaches the user as "database is locked" rather than as anything mentioning size. A healthy index for a large multi-project tree is tens of MB, so exceeding max_db_size_mb (default 1500 MB) is well clear of normal use and still catches the pathology early. */
 export const DB_SIZE_WARN_BYTES = 1500 * 1024 * 1024
@@ -52,7 +53,7 @@ const STORAGE_GROUPS: ReadonlyArray<{ name: string; owns: RegExp; command: strin
   {
     name: 'embeddings',
     owns: /^(chunks|chunk_vectors\w*)$/,
-    command: "these back 'semantic'; to drop them, set indexing.embeddings_enabled = false and indexing.auto_reclaim_embeddings = true, then run `token-goat doctor --repair`",
+    command: `these back 'semantic'; to drop them, set indexing.embeddings_enabled = false and indexing.auto_reclaim_embeddings = true, then run \`token-goat doctor --repair\``,
   },
   { name: 'usage stats', owns: /^(stats\w*|hint_\w+|unmapped_tools|unmapped_input_keys)$/, command: 'ages out on its own (180-day retention)' },
   { name: 'recall cache', owns: /^cache_recall\w*$/, command: 'ages out on its own' },
@@ -72,7 +73,7 @@ export function dbCategoryBreakdown(dbPath: string): CategoryByteShare[] {
   const shares = STORAGE_GROUPS.map((group) => ({
     name: group.name,
     bytes: rows.filter((r) => group.owns.test(r.owner)).reduce((sum, r) => sum + r.bytes, 0),
-    command: group.command,
+    command: commandsForEntry(group.command),
   }))
   return shares.filter((share) => share.bytes > 0).sort((a, b) => b.bytes - a.bytes)
 }
@@ -165,7 +166,7 @@ export function oversizeDbMessage(
   if (freeBytes >= sizeBytes / 10) advice.push(`\`token-goat reclaim-index\` returns the ${mb(freeBytes)} MB of it that is free pages`)
   if (tempRows > 0) advice.push(`\`token-goat project prune\` removes ${countNoun(tempRows, 'scratch file')} indexed under the OS temp dir`)
   if (autoReclaimEmbeddings) {
-    advice.push(`\`token-goat doctor --repair\` will automatically reclaim embedding vectors and compact global.db`)
+    advice.push(`\`${commandForEntry('token-goat doctor --repair')}\` will automatically reclaim embedding vectors and compact global.db`)
   }
   const head = `global.db is ${mb(sizeBytes)} MB at ${displaySafeText(dbPath)} (larger than threshold of ${thresholdMb} MB). `
   const listed = categories.slice(0, 3)
@@ -252,7 +253,7 @@ export function checkDbExists(
     return {
       name: 'Database',
       status: 'fail',
-      message: `global.db at ${dbPath} is not a valid SQLite file (${totalBytes} bytes) — likely truncated or corrupt; run token-goat doctor --repair to move it aside and rebuild the index`,
+      message: `global.db at ${dbPath} is not a valid SQLite file (${totalBytes} bytes) — likely truncated or corrupt; run ${commandForEntry('token-goat doctor --repair')} to move it aside and rebuild the index`,
     }
   }
   // A valid header says nothing about the pages behind it: quick_check is what turns a malformed index into a failed row instead of a healthy one whose every other check warns.
@@ -276,7 +277,7 @@ export function checkDbExists(
     return {
       name: 'Database',
       status: 'fail',
-      message: `global.db at ${dbPath} is malformed (${check.detail}); run token-goat doctor --repair to move it aside and rebuild the index`,
+      message: `global.db at ${dbPath} is malformed (${check.detail}); run ${commandForEntry('token-goat doctor --repair')} to move it aside and rebuild the index`,
     }
   }
   // An index that has grown into the gigabytes is not merely a disk-space matter: every reindex transaction scales with it, and once a write outlasts db.ts's 15s busy_timeout the failure presents to the user as an unexplained "database is locked" plus long stalls during `token-goat index`. Surface the size directly, because the symptom points nowhere near the cause. A healthy index is tens of MB; exceeding max_db_size_mb (default 1500 MB) means something is storing far more per symbol than it should.
@@ -401,7 +402,7 @@ export function checkSearchTables(dbPath: string): DoctorResult {
     return {
       name: 'Search tables',
       status: 'warn',
-      message: `${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} missing: this database was made by a build without full-text search and opening it never adds them, so search runs on the slower fallback. Run \`token-goat doctor --repair\` to rebuild them`,
+      message: `${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} missing: this database was made by a build without full-text search and opening it never adds them, so search runs on the slower fallback. Run \`${commandForEntry('token-goat doctor --repair')}\` to rebuild them`,
     }
   } catch (err) {
     return { name: 'Search tables', status: 'warn', message: `could not check the search tables: ${extractErrorMessage(err)}` }

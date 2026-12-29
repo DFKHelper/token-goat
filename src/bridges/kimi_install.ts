@@ -29,6 +29,7 @@ import { installEntryPath } from '../process_util.js'
 import { loadConfig } from '../config.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 import { firstLineDisplaySafe } from '../paths.js'
+import { commandForEntry } from '../install_entry.js'
 
 /** Kimi Code event names token-goat wires, mapped to the internal event arg. Every name here is a member of `HOOK_EVENT_TYPES` in `packages/agent-core-v2/src/agent/externalHooks/types.ts`. `PostToolUseFailure` ("Triggered after a tool fails or is blocked", https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/customization/hooks.md) reaches `src/hooks_tool_failure.ts`. The remaining real Kimi events (`Notification`, `Stop`, `StopFailure`, `Interrupt`, `PermissionRequest`, `PermissionResult`, `UserPromptQueued`, `TurnStarted`, `TaskStarted`, `SubagentStart`, `SessionEnd`, `SessionHeartbeat`, `PostCompact`) are left unwired: none of them has a token-goat server-side handler to dispatch to, so wiring them would spawn a process per event to do nothing. */
 const KIMI_EVENT_ARG: Readonly<Record<string, string>> = {
@@ -201,7 +202,7 @@ function kimiRewriteRefusal(span: string, command: string): HookCommandRewriteEr
       `variable of that name whenever one is set, before it reads any quotes, so the hook command token-goat ` +
       `would write (${command}) would not run token-goat. Nothing was written. Move the path that contains ` +
       `${echoedValue(span)} (the Kimi Code home, token-goat's install directory, or Node's) to one without a ` +
-      `%...% pair, then run \`token-goat install --kimi\` again.`,
+      `%...% pair, then run \`${commandForEntry('token-goat install --kimi')}\` again.`,
   )
 }
 

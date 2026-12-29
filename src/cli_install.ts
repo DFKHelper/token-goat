@@ -6,7 +6,7 @@ import { getSessionId } from './session.js'
 import { displaySafePath, displaySafeText, displaySafeJson } from './paths.js'
 import { installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill, hasFiringHook } from './install.js'
 import type { HookScope } from './install.js'
-import { assertHookEntryAllowed } from './install_entry.js'
+import { assertHookEntryAllowed, commandForEntry, commandsForEntry } from './install_entry.js'
 import { installCodex, isCodexInstalled, uninstallCodex } from './bridges/codex_install.js'
 import { installGemini, isGeminiInstalled, uninstallGemini } from './bridges/gemini_install.js'
 import { installQwen, isQwenInstalled, uninstallQwen } from './bridges/qwen_install.js'
@@ -245,7 +245,7 @@ export async function cmdInstall(opts: {
       }
     }
     if (ecosystems.detectedFlags.length > 0) {
-      out('\nRun `token-goat install --auto` to automatically install token-goat across all detected environments.')
+      out(`\nRun \`${commandForEntry('token-goat install --auto')}\` to automatically install token-goat across all detected environments.`)
     }
     if (opts.auto !== true) return
   }
@@ -520,7 +520,7 @@ export async function cmdInstall(opts: {
   if (opts.vscode === true) {
     hostStep('vscode', continueAcrossHosts, failures, () => {
       const vscodeResult = installVscode(vscodeScopeFromFlags(opts))
-      if (vscodeResult.migratedFromUserScope) out(VSCODE_USER_SCOPE_MIGRATED_NOTE)
+      if (vscodeResult.migratedFromUserScope) out(commandsForEntry(VSCODE_USER_SCOPE_MIGRATED_NOTE))
       out(
         vscodeResult.alreadyInstalled
           ? `VS Code MCP integration (${vscodeResult.scope} scope) already installed → ${displaySafePath(vscodeResult.mcpPath)}`
@@ -528,9 +528,9 @@ export async function cmdInstall(opts: {
       )
       if (vscodeResult.scope === 'project') {
         out(projectHooksCommitNote([vscodeResult.mcpPath, vscodeResult.hooksConfigPath], vscodeResult.hooksConfigPath))
-        out(VSCODE_PROJECT_SCOPE_COVERAGE_NOTE)
+        out(commandsForEntry(VSCODE_PROJECT_SCOPE_COVERAGE_NOTE))
       } else {
-        out(VSCODE_USER_SCOPE_MULTIROOT_NOTE)
+        out(commandsForEntry(VSCODE_USER_SCOPE_MULTIROOT_NOTE))
       }
       if (vscodeResult.restoredClaudeHooks) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
       if (vscodeResult.disabledClaudeHooks) {
@@ -573,7 +573,7 @@ export async function cmdInstall(opts: {
       out(
         cursorResult.alreadyInstalled
           ? `Cursor MCP integration (${cursorResult.scope} scope) already installed → ${displaySafePath(cursorResult.mcpPath)}`
-          : `Installed token-goat Cursor MCP integration (${cursorResult.scope} scope) → ${displaySafePath(cursorResult.mcpPath)}. Cursor runs no token-goat hooks written by this installer: if you have also run ${fencedCommand('token-goat install')} for Claude Code, Cursor already imports those hooks automatically from ~/.claude/settings.json.`,
+          : `Installed token-goat Cursor MCP integration (${cursorResult.scope} scope) → ${displaySafePath(cursorResult.mcpPath)}. Cursor runs no token-goat hooks written by this installer: if you have also run ${fencedCommand(commandForEntry('token-goat install'))} for Claude Code, Cursor already imports those hooks automatically from ~/.claude/settings.json.`,
       )
       if (cursorResult.scope === 'project') out(projectHooksCommitNote([cursorResult.mcpPath]))
     })

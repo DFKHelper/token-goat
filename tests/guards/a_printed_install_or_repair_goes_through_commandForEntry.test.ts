@@ -40,9 +40,8 @@ function sources(dir: string, out: string[] = []): string[] {
 
 const ROUTED_AT_USE = 'the command is data that commandForEntry rewrites where it is printed (nativeWirings, pinned in tests/checkout_printed_commands.test.ts)'
 const THE_ROUTER = 'the text states what commandForEntry or the refusal check does: it names the dev form itself'
-const DEV_ADVICE = 'the advice for a checkout, which already ends in the dev form'
-const NOT_ROUTED = 'leftover: printed with the plain command and not yet routed'
-const BRIDGE = 'leftover: bridge host text or a script baked into a generated file, not yet routed'
+const COMMENT_IN_SHIM = 'a comment inside the generated script that says which command wrote it; it is not advice and nothing runs it'
+const SHIM_NO_ENTRY = 'the script text is a module constant the generator writes without ever learning which build runs it, so it cannot pick a form'
 
 /** The unrouted literals each file may hold: the count and why. */
 const ALLOWED: Record<string, { count: number; reason: string }> = {
@@ -50,26 +49,18 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   'src/install_entry.ts': { count: 3, reason: THE_ROUTER },
   'src/cli_doctor_native.ts': { count: 8, reason: ROUTED_AT_USE },
   'src/cli_cmd_integrations.ts': { count: 1, reason: 'help text describing what install writes' },
-  'src/bridges/codex.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/copilot_cli.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/grok.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/grok_install.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/hermes.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/kimi.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/kimi_install.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/pi.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/visualstudio_install.ts': { count: 1, reason: BRIDGE },
-  'src/bridges/vscode_install.ts': { count: 2, reason: BRIDGE },
-  'src/cli_doctor.ts': { count: 12, reason: NOT_ROUTED },
-  'src/cli_doctor_build.ts': { count: 1, reason: NOT_ROUTED },
-  'src/cli_doctor_guidance.ts': { count: 3, reason: NOT_ROUTED },
-  'src/cli_doctor_index.ts': { count: 5, reason: NOT_ROUTED },
-  'src/cli_doctor_platforms.ts': { count: 18, reason: NOT_ROUTED },
-  'src/cli_doctor_repair.ts': { count: 1, reason: NOT_ROUTED },
-  'src/cli_install.ts': { count: 2, reason: NOT_ROUTED },
-  'src/cli_upgrade.ts': { count: 13, reason: `${DEV_ADVICE} or ${NOT_ROUTED}` },
-  'src/command_error.ts': { count: 1, reason: NOT_ROUTED },
-  'src/render/stats_renderer.ts': { count: 1, reason: NOT_ROUTED },
+  'src/bridges/codex.ts': { count: 1, reason: COMMENT_IN_SHIM },
+  'src/bridges/copilot_cli.ts': { count: 1, reason: COMMENT_IN_SHIM },
+  'src/bridges/grok.ts': { count: 1, reason: COMMENT_IN_SHIM },
+  'src/bridges/kimi.ts': { count: 1, reason: COMMENT_IN_SHIM },
+  'src/bridges/pi.ts': { count: 1, reason: 'a comment in the generated plugin that names a moved token-goat install; not a command to run' },
+  'src/bridges/hermes.ts': { count: 1, reason: SHIM_NO_ENTRY },
+  'src/bridges/visualstudio_install.ts': { count: 1, reason: 'the note is routed where buildVisualStudioGuidanceBlock writes it (commandsForEntry), pinned in tests/printed_commands_remaining_texts.test.ts' },
+  'src/cli_doctor_build.ts': { count: 1, reason: 'the plain fix is the text for the PATH build, which commandForEntry rewrites with that build as its entry where it is printed' },
+  'src/cli_doctor_index.ts': { count: 1, reason: 'the storage group command is data that doctor index routes through commandsForEntry where it is printed' },
+  'src/cli_doctor_platforms.ts': { count: 3, reason: 'the VS Code notes are exported constants that cli_install prints through commandsForEntry (tests/printed_commands_remaining_texts.test.ts)' },
+  'src/cli_upgrade.ts': { count: 13, reason: 'install_entry imports this file, so routing here would make an import cycle that the architecture check refuses; the texts stay plain until commandForEntry moves out of the cycle' },
+  'src/command_error.ts': { count: 1, reason: 'every hook loads this file, and importing install_entry pulls cli_upgrade in and takes the hook eager set past MAX_HOOK_EAGER_BYTES' },
 }
 
 describe('a printed install or repair command goes through commandForEntry', () => {
