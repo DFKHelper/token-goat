@@ -73,6 +73,12 @@ function isLegacyZedServer(value: unknown): boolean {
   return keys.length === 3 && keys[0] === 'args' && Array.isArray(args) && args.length === ZED_SHIM_ARGS.length && args.every((a, i) => a === ZED_SHIM_ARGS[i])
 }
 
+/** True for an entry whose `command` is our shim, whatever its other keys: uninstall deletes that shim, so an entry that would start it is taken out with it. */
+function runsZedShim(value: unknown): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  return (value as Record<string, unknown>)['command'] === zedShimPath()
+}
+
 /** True for an entry token-goat wrote: `command` pointing at our own generated shim path, `timeout` a number. */
 export function isZedManagedServer(value: unknown): boolean {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -173,7 +179,7 @@ export function uninstallZed(): boolean {
   try {
     if (fs.existsSync(settingsPath)) {
       const config = readServersJson(settingsPath, 'Zed')
-      if (isZedManagedServer(serversOf(config, settingsPath, 'Zed', CONTEXT_SERVERS_KEY)[TOKEN_GOAT_ENTRY_KEY])) {
+      if (runsZedShim(serversOf(config, settingsPath, 'Zed', CONTEXT_SERVERS_KEY)[TOKEN_GOAT_ENTRY_KEY])) {
         const next = dropEmptyServers(setTokenGoatServer(config.text, undefined, CONTEXT_SERVERS_KEY), settingsPath, CONTEXT_SERVERS_KEY)
         if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(settingsPath)) {
           // A refused delete is named and recorded by removeFileInScope; the created record stays until the file is gone, so a retry still deletes it.
