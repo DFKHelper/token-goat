@@ -42,7 +42,7 @@ import {
   takeHookConfig,
   tracedFileWrites,
 } from './bridges/created_configs.js'
-import { isReferenced, removeHookTargetFile } from './purge.js'
+import { isReferenced, referencedBy, removeHookTargetFile, scanReferences } from './purge.js'
 import { assertWriteInScope, withInstallScope } from './bridges/project_scope_guard.js'
 import { atomicWriteText, backupFile, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
 import { commandHookFields, isOwnHookEntry, userConfigText } from './util_config.js'
@@ -589,6 +589,16 @@ function installHooksScoped(scope: HookScope): InstallResult {
 /** Remove token-goat hooks from the `scope` settings file. Strips every hook entry whose command targets `token-goat hook ...`, prunes now-empty matcher groups and event keys, and drops the `hooks` section if it becomes empty. Returns true when at least one entry was removed; false when none were present (no write occurs in that case). */
 export function uninstallHooks(scope: HookScope = 'user'): boolean {
   return withInstallScope(hookScopeRoot(scope), () => uninstallHooksScoped(scope))
+}
+
+/** The Claude Code settings files besides the `scope` settings.json that still name the hook shim, read by the scan that guards the shim's removal (the other scope's settings.json and either scope's settings.local.json, where hooks moved by hand still run). Read only: the files are named, never edited. */
+export function claudeSettingsStillWiringHooks(scope: HookScope): string[] {
+  const shims = [claudeHookScriptPath(), claudeLegacyHookScriptPath()]
+  const scan = scanReferences({ skipConfigs: [settingsPath(scope)] })
+  return scan.configs
+    .filter((config) => /^settings(\.local)?\.json$/i.test(path.basename(config.path)))
+    .filter((config) => shims.some((shim) => referencedBy(shim, { configs: [config], ambiguous: [] }) !== undefined))
+    .map((config) => config.path)
 }
 
 function uninstallHooksScoped(scope: HookScope): boolean {

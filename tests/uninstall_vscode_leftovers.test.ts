@@ -11,8 +11,8 @@ vi.mock('../src/hook_client.js', async (importOriginal) => {
   return { ...actual, queryServers: () => Promise.resolve([]) }
 })
 
-import { createdLedgerPath, recordTurnedOffSetting } from '../src/bridges/created_configs.js'
-import { installVscode, restoreVscodeClaudeHooks, vscodeHooksDir, vscodeUserSettingsPath } from '../src/bridges/vscode_install.js'
+import { createdLedgerPath, recordTurnedOffSetting, turnedOffSettingEntry } from '../src/bridges/created_configs.js'
+import { installVscode, restoreVscodeClaudeHooks, vscodeClaudeHooksRestoreBlocked, vscodeHooksDir, vscodeUserSettingsPath } from '../src/bridges/vscode_install.js'
 import { copilotHooksFilePaths } from '../src/bridges/copilot_cli_install.js'
 import { cmdUninstall, leftoverIntegrations, runPurge } from '../src/cli_install.js'
 import { _resetDataDirCacheForTesting, dataDir } from '../src/constants.js'
@@ -105,6 +105,45 @@ describe('uninstall and purge when VS Code still uses token-goat', () => {
     expect(output).toContain('Kept')
     expect(restoreVscodeClaudeHooks()).toBe(true)
     expect(fs.readFileSync(settings, 'utf8')).toContain('"chat.useClaudeHooks": true')
+  })
+
+  it('a settings file that cannot be parsed keeps the record, says so, and a second uninstall after the repair restores the setting', async () => {
+    const settings = vscodeUserSettingsPath()
+    fs.mkdirSync(path.dirname(settings), { recursive: true })
+    fs.writeFileSync(settings, '{\n  "chat.useClaudeHooks": false,,,\n  "editor.fontSize": \n')
+    recordTurnedOffSetting(settings, 'chat.useClaudeHooks')
+    await cmdUninstall({ vscode: true })
+    expect(output).toContain(`NOTE: ${settings} could not be read, so chat.useClaudeHooks was left as it is.`)
+    expect(output).toContain('token-goat uninstall --vscode')
+    expect(process.exitCode).toBe(1)
+    expect(turnedOffSettingEntry(settings, 'chat.useClaudeHooks')).toBeDefined()
+    expect(fs.readFileSync(settings, 'utf8')).toContain(',,,')
+    process.exitCode = undefined
+    fs.writeFileSync(settings, '{\n  "chat.useClaudeHooks": false\n}\n')
+    output = ''
+    await cmdUninstall({ vscode: true })
+    expect(output).toContain('Turned chat.useClaudeHooks back on')
+    expect(output).not.toContain('could not be read')
+    expect(fs.readFileSync(settings, 'utf8')).toContain('"chat.useClaudeHooks": true')
+    expect(turnedOffSettingEntry(settings, 'chat.useClaudeHooks')).toBeUndefined()
+    expect(process.exitCode).not.toBe(1)
+  })
+
+  it('a settings file the user deleted drops the record without a note', () => {
+    const settings = vscodeUserSettingsPath()
+    recordTurnedOffSetting(settings, 'chat.useClaudeHooks')
+    expect(restoreVscodeClaudeHooks()).toBe(false)
+    expect(turnedOffSettingEntry(settings, 'chat.useClaudeHooks')).toBeUndefined()
+    expect(vscodeClaudeHooksRestoreBlocked()).toBeUndefined()
+  })
+
+  it('a value the user changed drops the record', () => {
+    const settings = vscodeUserSettingsPath()
+    fs.mkdirSync(path.dirname(settings), { recursive: true })
+    fs.writeFileSync(settings, '{\n  "chat.useClaudeHooks": true\n}\n')
+    recordTurnedOffSetting(settings, 'chat.useClaudeHooks')
+    expect(restoreVscodeClaudeHooks()).toBe(false)
+    expect(turnedOffSettingEntry(settings, 'chat.useClaudeHooks')).toBeUndefined()
   })
 
   it('--purge removes the record once the user has changed the setting back', async () => {

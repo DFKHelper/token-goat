@@ -4,7 +4,7 @@ import * as path from 'path'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { getSessionId } from './session.js'
 import { displaySafePath, displaySafeText, displaySafeJson } from './paths.js'
-import { installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill, hasFiringHook } from './install.js'
+import { claudeSettingsStillWiringHooks, installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill, hasFiringHook } from './install.js'
 import type { HookScope } from './install.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { commandForEntry, commandsForEntry } from './entry_command.js'
@@ -19,7 +19,7 @@ import { installOpenclaw, isOpenclawInstalled, openclawConfigPath, openclawPlugi
 import { COPILOT_INSTRUCTIONS_BEGIN, copilotCliHooksDir, copilotCliInstructionsPath, copilotHooksFilePaths, HOOKS_SCRIPT_FILE, installCopilotCli, isCopilotCliInstalled, uninstallCopilotCli } from './bridges/copilot_cli_install.js'
 import { grokHookScriptPath, installGrok, isGrokInstalled, uninstallGrok } from './bridges/grok_install.js'
 import { installAntigravity, isAntigravityInstalled, uninstallAntigravity } from './bridges/antigravity_install.js'
-import { installVscode, otherScopeHasManagedServer, restoreVscodeClaudeHooks, uninstallVscode, vscodeDecoderConfigured, vscodeClaudeHooksRestorePending, vscodeHooksDir, vscodeHooksInstalled, vscodeInstalledInScope, vscodeRunsTokenGoatClaudeHooks, vscodeScopeFromFlags } from './bridges/vscode_install.js'
+import { installVscode, otherScopeHasManagedServer, restoreVscodeClaudeHooks, uninstallVscode, vscodeDecoderConfigured, vscodeClaudeHooksRestoreBlocked, vscodeClaudeHooksRestorePending, vscodeHooksDir, vscodeHooksInstalled, vscodeInstalledInScope, vscodeRunsTokenGoatClaudeHooks, vscodeScopeFromFlags } from './bridges/vscode_install.js'
 import { installCursor, isCursorInstalled, uninstallCursor } from './bridges/cursor_install.js'
 import { installZed, isZedInstalled, uninstallZed } from './bridges/zed_install.js'
 import { installVisualStudio, isVisualStudioInstalled, uninstallVisualStudio, visualStudioDuplicateNote, visualStudioMcpStatus, visualStudioOtherScopeHasManagedServer } from './bridges/visualstudio_install.js'
@@ -741,6 +741,10 @@ export async function cmdUninstall(opts: {
     out(removed ? `Removed token-goat hooks (${scope}).` : `No token-goat hooks to remove (${scope}).`)
     // Tells doctor's Claude Code hooks check this removal was asked for, so it does not report the hooks as lost.
     if (removed) recordStat(CLAUDE_HOOKS_UNINSTALLED_KIND)
+    // Hooks moved to another settings file keep running the shim, so each file is named and left alone.
+    for (const file of claudeSettingsStillWiringHooks(scope)) {
+      out(`NOTE: ${displaySafeText(file)} still holds a token-goat hook, so it was left as it is. Delete that hook by hand if you no longer want it.`)
+    }
 
     // A project-scope uninstall removes the project's own CLAUDE.md block and skill (what a project-scope install wrote) and never reaches the user's.
     const claudeMdRemoved = uninstallClaudeMd(scope)
@@ -814,7 +818,17 @@ export async function cmdUninstall(opts: {
   }
   if (removalFailed) process.exitCode = 1
   // Only a user-scope install turns chat.useClaudeHooks off, so it comes back once no user-scope VS Code hooks are left to duplicate; a project-scope uninstall with the user-scope hooks still in place keeps it off.
-  if (opts.vscode === true && !vscodeHooksInstalled() && restoreVscodeClaudeHooks()) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
+  if (opts.vscode === true && !vscodeHooksInstalled()) {
+    if (restoreVscodeClaudeHooks()) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
+    else {
+      // A file that cannot be read keeps the record, so the uninstall says what is left and fails until it is run again.
+      const blockedSettings = vscodeClaudeHooksRestoreBlocked()
+      if (blockedSettings !== undefined) {
+        out(`NOTE: ${displaySafeText(blockedSettings)} could not be read, so chat.useClaudeHooks was left as it is. Fix that file and run ${fencedCommand('token-goat uninstall --vscode')} again to turn it back on.`)
+        process.exitCode = 1
+      }
+    }
+  }
   if (skippedUserOnly.length > 0) {
     out(`NOTE: ${skippedUserOnly.map((key) => `--${key}`).join(', ')} are user-scope only and were not touched by this project-scope uninstall. Run ${fencedCommand('token-goat uninstall')} with those flags (without --project) to remove them.`)
   }

@@ -134,17 +134,31 @@ export function vscodeClaudeHooksRestorePending(settingsPath = vscodeUserSetting
   return readSettingsObject(settingsPath)?.[CLAUDE_HOOKS_SETTING] === false ? entry : undefined
 }
 
-/** The settings file as an object, or null when it is missing, unreadable, malformed, or not an object. */
-function readSettingsObject(settingsPath: string): Record<string, unknown> | null {
+/** What reading the settings file found: absent, present but not usable (locked, malformed, not an object), or its object. */
+type SettingsRead = { kind: 'missing' } | { kind: 'unreadable' } | { kind: 'object'; value: Record<string, unknown> }
+
+function readSettingsState(settingsPath: string): SettingsRead {
+  let bytes: Buffer
+  try {
+    bytes = fs.readFileSync(settingsPath)
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable' }
+  }
   try {
     // Decoded in the file's own encoding, so a Windows-1252 value is written back as the same byte.
-    const text = userConfigText(fs.readFileSync(settingsPath))
-    if (text === undefined) return null
+    const text = userConfigText(bytes)
+    if (text === undefined) return { kind: 'unreadable' }
     const prev = parseJsonOrJsonc(stripBom(text), { allowTrailingComma: true })
-    return prev === null || typeof prev !== 'object' || Array.isArray(prev) ? null : (prev as Record<string, unknown>)
+    return prev === null || typeof prev !== 'object' || Array.isArray(prev) ? { kind: 'unreadable' } : { kind: 'object', value: prev as Record<string, unknown> }
   } catch {
-    return null
+    return { kind: 'unreadable' }
   }
+}
+
+/** The settings file as an object, or null when it is missing, unreadable, malformed, or not an object. */
+function readSettingsObject(settingsPath: string): Record<string, unknown> | null {
+  const state = readSettingsState(settingsPath)
+  return state.kind === 'object' ? state.value : null
 }
 
 /** Turns off `chat.useClaudeHooks` in VS Code's user settings if enabled, preserving all comments and other settings, and records in the created-configs ledger that token-goat did it so `uninstall --vscode` can turn it back on. Returns true if the setting was present and set to true and was updated to false; false when there was nothing to turn off. A settings file that cannot be written throws, so the caller reports a setting still on rather than one left alone. */
@@ -158,11 +172,19 @@ export function disableVscodeClaudeHooks(settingsPath = vscodeUserSettingsPath()
   return true
 }
 
-/** Turns `chat.useClaudeHooks` back on when token-goat turned it off and it still reads false, so the user has not changed it since; the marker goes either way. Returns true when the setting was written back to true. */
+/** The settings path when token-goat turned `chat.useClaudeHooks` off and the file cannot be read now, so an uninstall could not tell whether the setting is still ours; undefined otherwise. */
+export function vscodeClaudeHooksRestoreBlocked(settingsPath = vscodeUserSettingsPath()): string | undefined {
+  if (turnedOffSettingEntry(settingsPath, CLAUDE_HOOKS_SETTING) === undefined) return undefined
+  return readSettingsState(settingsPath).kind === 'unreadable' ? settingsPath : undefined
+}
+
+/** Turns `chat.useClaudeHooks` back on when token-goat turned it off and it still reads false, so the user has not changed it since. The marker goes once the setting was written back or found no longer ours (changed, or the file is gone); a file that cannot be read keeps it, so a later uninstall can still restore. Returns true when the setting was written back to true. */
 export function restoreVscodeClaudeHooks(settingsPath = vscodeUserSettingsPath()): boolean {
+  const state = readSettingsState(settingsPath)
+  if (state.kind === 'unreadable') return false
   if (!takeTurnedOffSetting(settingsPath, CLAUDE_HOOKS_SETTING)) return false
-  const current = readSettingsObject(settingsPath)
-  if (current === null || current[CLAUDE_HOOKS_SETTING] !== false) return false
+  if (state.kind !== 'object' || state.value[CLAUDE_HOOKS_SETTING] !== false) return false
+  const current = state.value
   try {
     withInstallScope(undefined, () => {
       writeSettingsKeepingComments(settingsPath, { ...current, [CLAUDE_HOOKS_SETTING]: true }, { allowTrailingComma: true })
