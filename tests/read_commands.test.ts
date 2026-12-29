@@ -1784,6 +1784,7 @@ describe('read_commands', () => {
         mockQuerySymbols.mockReturnValue([
           {
             name: 'oldSymbol',
+            kind: 'function',
             filePath: f,
             lineStart: 1,
             lineEnd: 3,
@@ -1801,7 +1802,7 @@ describe('read_commands', () => {
         const f = path.join(tempDir, 'stale-sha-read.ts')
         fs.writeFileSync(f, content)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
         ])
         mockGetFileEntry.mockReturnValueOnce({
           filePath: f, sha: 'not-the-real-sha256-of-this-file', mtime: 0, language: 'ts', indexedAt: 0, embedSha: '',
@@ -1818,7 +1819,7 @@ describe('read_commands', () => {
         const f = path.join(tempDir, 'fresh-sha-read.ts')
         fs.writeFileSync(f, content)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
         ])
         mockGetFileEntry.mockReturnValueOnce({
           filePath: f, sha: fingerprintContent(content), mtime: 0, language: 'ts', indexedAt: 0, embedSha: '',
@@ -1835,6 +1836,7 @@ describe('read_commands', () => {
         mockQuerySymbols.mockReturnValue([
           {
             name: 'newSymbol',
+            kind: 'function',
             filePath: f,
             lineStart: 1,
             lineEnd: 3,
@@ -1856,7 +1858,7 @@ describe('read_commands', () => {
           filePath: f, sha: fingerprintContent(content), mtime: 0, language: 'ts', indexedAt: 0, embedSha: '', parserSha: parserFingerprintForLanguage('ts'),
         } as never)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
         ])
         runRead({ spec: `${f}::foo` })
         expect(mockAppendDirtyPath).not.toHaveBeenCalled()
@@ -1869,7 +1871,7 @@ describe('read_commands', () => {
         // getFileEntry null (default mock) == not indexed; the file exists on disk, so the read path parses it once on demand rather than returning "symbol not found" and forcing a full-file Read. That reparse enqueues the file for the worker to (re-)embed.
         mockGetFileEntry.mockReturnValue(null)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
         ])
         runRead({ spec: `${f}::foo` })
         expect(mockIndexFileSync).toHaveBeenCalled()
@@ -1937,7 +1939,7 @@ describe('read_commands', () => {
         // A genuine symbol match must win; the numeric fallback is a last resort. (No all-digit identifier is valid anyway, but prove a matched symbol is served, not a line range.)
         const f = rangeFile()
         mockQuerySymbols.mockReturnValue([
-          { name: 'realSym', filePath: f, lineStart: 1, lineEnd: 2, body: 'real symbol body' } as never,
+          { name: 'realSym', kind: 'function', filePath: f, lineStart: 1, lineEnd: 2, body: 'real symbol body' } as never,
         ])
         const { text: stdout, code } = runRead({ spec: `${f}::realSym` })
         expect(code).toBe(0)
