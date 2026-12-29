@@ -204,8 +204,24 @@ export function isUnderSystemTemp(filePath: string): boolean {
   const foldedTemp = normalizeDarwinSystemAlias(foldPath(sysTemp));
   const foldedTarget = normalizeDarwinSystemAlias(foldPath(target));
   // canonicalize() always normalizes to forward slashes (both win32 and posix) -- comparing against path.sep (backslash on Windows) here would silently never match a real prefix.
-  return foldedTarget === foldedTemp || foldedTarget.startsWith(`${foldedTemp}/`);
+  if (foldedTarget === foldedTemp || foldedTarget.startsWith(`${foldedTemp}/`)) return true;
+  // Not under the temp folder as spelled: it may be under it by real path, when the temp folder itself is reached through a link. A path that matched above never gets here, so it costs no file access.
+  if (_realTemp?.spelled !== sysTemp) {
+    let folded: string | null;
+    try {
+      folded = normalizeDarwinSystemAlias(foldPath(canonicalize(fs.realpathSync.native(sysTemp))));
+    } catch {
+      folded = null;
+    }
+    _realTemp = { spelled: sysTemp, folded };
+  }
+  const foldedReal = _realTemp.folded;
+  if (foldedReal === null || foldedReal === foldedTemp) return false;
+  return foldedTarget === foldedReal || foldedTarget.startsWith(`${foldedReal}/`);
 }
+
+// The folded real path of the temp folder, read once per temp spelling for the life of the process; null when it cannot be read, which leaves the spelled comparison as the answer (a project wrongly judged temporary is never indexed). Keyed by the spelling, so a changed temp variable reads again and nothing else does.
+let _realTemp: { spelled: string; folded: string | null } | null = null;
 
 // Bases already reported, so a caller that resolves the same directory many times in one run says it once. Cleared per request for the same reason _displayRootCache is.
 const _reportedGitRootTimeouts = new Set<string>();
