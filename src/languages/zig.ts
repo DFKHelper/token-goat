@@ -1,5 +1,6 @@
 /** Zig symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: `fn`/`pub fn` (functions), named container types bound to a `const` (`struct`/`enum`/`union`/`opaque`), `const`/`var` declarations, and named `test` declarations. */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import {
   stripLineComment,
@@ -173,5 +174,5 @@ export function extractZig(
     }
   }
 
-  return { symbols, imports }
+  return { symbols: symbols.slice(0, MAX_SYMBOLS_PER_FILE), imports }
 }

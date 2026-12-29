@@ -38,7 +38,7 @@ function dedupe<T>(values: T[], key: (value: T) => string): T[] {
 function finalize(symbols: SymbolEntry[], refs: RefEntry[]): SfcResult {
   return {
     symbols: dedupe(symbols, (s) => `${s.name}\0${s.kind}\0${s.lineStart}`).slice(0, MAX_SYMBOLS),
-    refs: dedupe(refs, (r) => `${r.filePath}\0${r.name}\0${r.line}\0${r.col}`),
+    refs: dedupe(refs, (r) => `${r.filePath}\0${r.name}\0${r.line}\0${r.col}`).slice(0, MAX_SYMBOLS),
   }
 }
 

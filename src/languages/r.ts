@@ -1,5 +1,6 @@
 /** R symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: function definitions assigned to variables (`foo <- function(...)`, `bar = function(...)`, `qux <<- function(...)`, and R 4.1's `baz <- \(...)` lambda shorthand), S4 and Reference classes via `setClass`/`setRefClass`, R6 classes bound by assignment, and S4 generics and methods via `setGeneric`/`setMethod`. R's symbol surface is thin compared to other languages — most "definitions" are just variable assignments, so we focus on the most salient patterns: function assignments and S4 classes. */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import {
   buildLineIndex,
@@ -301,5 +302,5 @@ export function extractR(
     }
   }
 
-  return { symbols, imports }
+  return { symbols: symbols.slice(0, MAX_SYMBOLS_PER_FILE), imports }
 }

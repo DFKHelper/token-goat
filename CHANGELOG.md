@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A very large Zig, R, Lightning Web Component, Aura, Vue, Svelte or Astro file no longer returns more than 10,000 symbol or reference rows from one file; Swift, Scala and the template dialects already stopped there.
 - A long function in a Vue, Svelte or Astro script, an Apex method, or a SQL function or procedure now folds on a first read, as a function in other languages already did; an Apex constructor, a class and a type stay unfolded.
 - A Solidity contract now lists its state variables (a mapping, a constant, an immutable, one with an initial value, one wrapped over two lines), and no local variable of a function, struct member, event parameter or modifier-line of a wrapped function header; a state variable of a user-defined type that is wrapped so its first line has no `;` or `=` is still not listed.
 - A Vue, Svelte or Astro script now lists its `interface`, `enum` and `type` declarations, each with its whole range (a union wrapped over lines included); a line of a template literal or string, a declaration nested in a function, `type = 5` and a bare `type Value` line are still not listed. A run of unclosed `type A = [` or `type A =` lines no longer makes the scan of a component script quadratic.
