@@ -1,0 +1,661 @@
+{
+ "tags_compared": 92,
+ "keys": {
+  "agent_report.fence_collapse_keep_lines": {
+   "first": "v2.6.23",
+   "last": "v2.9.9"
+  },
+  "agent_report.fence_collapse_min_lines": {
+   "first": "v2.6.23",
+   "last": "v2.9.9"
+  },
+  "agent_report.min_bytes": {
+   "first": "v2.6.23",
+   "last": "v2.9.9"
+  },
+  "bash_compress.cache_max_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.cache_max_bytes_per_output": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.cache_max_file_count": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.cache_min_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.disabled_filters": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.elide_served_shell_output": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "bash_compress.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.max_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.max_lines": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_compress.min_net_savings_bytes": {
+   "first": "v2.6.23",
+   "last": "v2.9.9"
+  },
+  "bash_compress.timeout_seconds": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_diff.hunk_density_cap": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "bash_diff.max_hunks_per_file": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_severity_log.context_lines": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "bash_severity_log.score_threshold": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.auto_trigger_multiplier": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.compact_skip_ttl_secs": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.edited_dir_group_threshold": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.harness": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.lazy_skill_injection": {
+   "first": "v2.2.0",
+   "last": "v2.5.0"
+  },
+  "compact_assist.max_manifest_chars": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.max_manifest_tokens": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.max_section_lines": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.min_events": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.noise_floor_tokens": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.orchestrator_commit_threshold": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.summary_budget_chars": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "compact_assist.triggers": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compact_assist.wide_session_threshold": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "compression.profile": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "context.model_window_tokens": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "curator.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "curator.min_samples": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "curator.threshold_pct": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "gdrive.enabled": {
+   "first": "v2.6.31",
+   "last": "v2.9.9"
+  },
+  "hint_budget.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hint_budget.max_index_only_per_session": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hint_budget.max_per_session": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hint_budget.max_structured_per_session": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hint_stats.defiance_threshold_pct": {
+   "first": "v2.9.19",
+   "last": "v2.9.39"
+  },
+  "hint_stats.min_sample_size": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "hint_stats.suppress_threshold_pct": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "hints.agent_receipt": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hints.agent_scoped_spawn_deny": {
+   "first": "v2.9.30",
+   "last": "v2.9.39"
+  },
+  "hints.backoff_thresholds": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.baseline_budget_tokens": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hints.bash_dedup_min_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.context_threshold_advisory": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.cross_session_read_dedup": {
+   "first": "v2.6.0",
+   "last": "v2.9.9"
+  },
+  "hints.cross_session_read_dedup_ttl_secs": {
+   "first": "v2.6.0",
+   "last": "v2.9.9"
+  },
+  "hints.deny_bash_double_backslash": {
+   "first": "v2.9.30",
+   "last": "v2.9.39"
+  },
+  "hints.diff_hint_min_tokens_saved": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.edit_callers": {
+   "first": "v2.9.37",
+   "last": "v2.9.39"
+  },
+  "hints.elide_served_lines": {
+   "first": "v2.9.1",
+   "last": "v2.9.9"
+  },
+  "hints.first_read_symbol_bytes": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hints.first_read_symbol_policy": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hints.fold_code_bodies": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "hints.fold_comment_blocks": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "hints.fold_prose_paragraphs": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "hints.git_hint_max_ms": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.glob_dedup_min_matches": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "hints.grep_dedup_min_matches": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.inline_symbol_body": {
+   "first": "v2.9.33",
+   "last": "v2.9.39"
+  },
+  "hints.json_sidecar": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.large_read_redirect_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.log_large_file_hint_outcomes": {
+   "first": "v2.6.0",
+   "last": "v2.9.9"
+  },
+  "hints.mcp_dedup_ttl_secs": {
+   "first": "v2.6.0",
+   "last": "v2.9.9"
+  },
+  "hints.min_file_lines_for_hint": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.min_session_hint_savings_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.outline_large_documents": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "hints.pre_skill_advisory": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.prompt_triggers": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.protect_recent_reads": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.quiet_hours": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.reread_deny": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.reread_deny_min_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.serve_diff_on_reread": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.session_start_reminder": {
+   "first": "v2.6.21",
+   "last": "v2.9.9"
+  },
+  "hints.skeleton_large_sources": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "hints.stable_doc_compacts": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.stop_verification_advisory": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hints.subagent_markdown_first_read_deny": {
+   "first": "v2.9.1",
+   "last": "v2.9.9"
+  },
+  "hints.suppress_after_ignored": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hints.truncated_read_min_lines": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.verbose_until_seen_count": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  },
+  "hints.warn_unbalanced_shell_quoting": {
+   "first": "v2.6.0",
+   "last": "v2.9.9"
+  },
+  "hints.web_dedup_min_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "hints.write_blind_drop": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hints.write_rewrite_min_lines": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "hints.write_rewrite_unchanged_pct": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "hints.write_sibling_copy": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hints.write_sibling_copy_allow": {
+   "first": "v2.9.31",
+   "last": "v2.9.39"
+  },
+  "hooks.latency_budget_ms": {
+   "first": "v2.9.19",
+   "last": "v2.9.39"
+  },
+  "hooks.native": {
+   "first": "v2.9.30",
+   "last": "v2.9.39"
+  },
+  "hooks.server": {
+   "first": "v2.9.29",
+   "last": "v2.9.39"
+  },
+  "hooks.watchdog_ms": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "image_shrink.avif_quality": {
+   "first": "v2.2.0",
+   "last": "v2.6.1"
+  },
+  "image_shrink.enabled": {
+   "first": "v2.6.13",
+   "last": "v2.9.9"
+  },
+  "image_shrink.jpeg_quality": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "image_shrink.max_image_pixels": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "image_shrink.ocr_enabled": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "image_shrink.ocr_lang": {
+   "first": "v2.9.13",
+   "last": "v2.9.39"
+  },
+  "image_shrink.ocr_min_confidence": {
+   "first": "v2.6.16",
+   "last": "v2.9.9"
+  },
+  "image_shrink.orphan_age_secs": {
+   "first": "v2.2.0",
+   "last": "v2.6.1"
+  },
+  "image_shrink.orphan_sweep_enabled": {
+   "first": "v2.2.0",
+   "last": "v2.6.1"
+  },
+  "image_shrink.prefer_avif": {
+   "first": "v2.2.0",
+   "last": "v2.6.1"
+  },
+  "image_shrink.screenshot_redirect": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "image_shrink.vision_tier": {
+   "first": "v2.8.4",
+   "last": "v2.9.9"
+  },
+  "indexing.auto_reclaim_embeddings": {
+   "first": "v2.9.20",
+   "last": "v2.9.39"
+  },
+  "indexing.cross_project_symbols": {
+   "first": "v2.6.31",
+   "last": "v2.9.9"
+  },
+  "indexing.embeddings_enabled": {
+   "first": "v2.6.10",
+   "last": "v2.9.9"
+  },
+  "indexing.large_file_skip_kb": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "indexing.large_file_symbol_only_kb": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "indexing.max_chunks_per_file": {
+   "first": "v2.9.19",
+   "last": "v2.9.39"
+  },
+  "indexing.max_db_size_mb": {
+   "first": "v2.9.20",
+   "last": "v2.9.39"
+  },
+  "indexing.skip_dirs": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "indexing.skip_files": {
+   "first": "v2.6.22",
+   "last": "v2.9.9"
+  },
+  "indexing.skip_minified": {
+   "first": "v2.9.30",
+   "last": "v2.9.39"
+  },
+  "injection.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "mcp.allowed_roots": {
+   "first": "v2.6.29",
+   "last": "v2.9.9"
+  },
+  "mcp.confine_reads_to_project_root": {
+   "first": "v2.6.28",
+   "last": "v2.9.9"
+  },
+  "network.offline": {
+   "first": "v2.6.31",
+   "last": "v2.9.9"
+  },
+  "overflow_guard.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "overflow_guard.max_tokens": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "post_read_code_compress.min_lines": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "reads.honor_host_deny": {
+   "first": "v2.9.36",
+   "last": "v2.9.39"
+  },
+  "redaction.custom_patterns": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "redaction.strict": {
+   "first": "v2.9.10",
+   "last": "v2.9.9"
+  },
+  "repomap.compact_file_threshold": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "repomap.exclude_tests": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "screenshot.block_private_targets": {
+   "first": "v2.6.28",
+   "last": "v2.9.9"
+  },
+  "screenshot.chrome_path": {
+   "first": "v2.6.10",
+   "last": "v2.9.9"
+  },
+  "semantic.archive_weight": {
+   "first": "v2.6.25",
+   "last": "v2.9.9"
+  },
+  "semantic.docs_weight": {
+   "first": "v2.6.25",
+   "last": "v2.9.9"
+  },
+  "semantic.max_distance": {
+   "first": "v2.9.20",
+   "last": "v2.9.39"
+  },
+  "semantic.weak_distance": {
+   "first": "v2.9.30",
+   "last": "v2.9.39"
+  },
+  "session_brief.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.compress_bodies": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.compress_min_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.first_load_compact": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.inline_snippets": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.max_cache_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.orphan_age_secs": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.orphan_sweep_enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.post_compact_full_loads": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.pre_skill_enabled": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "skill_preservation.truncation_budget_tokens": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "stats.record_zero_savings": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "webfetch.allow": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "webfetch.compress_bodies": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "webfetch.compress_min_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "webfetch.deny": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "webfetch.max_bytes": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "webfetch.max_file_count": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "worker.blocked_roots": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "worker.embed_threads": {
+   "first": "v2.8.6",
+   "last": "v2.9.9"
+  },
+  "worker.max_pool_workers": {
+   "first": "v2.2.0",
+   "last": "v2.9.9"
+  },
+  "worker.priority": {
+   "first": "v2.8.6",
+   "last": "v2.9.9"
+  },
+  "worker.watchdog_enabled": {
+   "first": "v2.2.0",
+   "last": "v2.6.9"
+  }
+ }
+}
