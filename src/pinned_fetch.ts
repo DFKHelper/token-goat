@@ -160,10 +160,10 @@ function isFsError(e: unknown): e is NodeJS.ErrnoException {
 }
 
 /** Move the finished download into place, trying again when Windows answers EPERM or EBUSY for a moment because a scanner or indexer holds the file. */
-async function renameWithRetry(from: string, to: string): Promise<void> {
+export async function renameWithRetry(from: string, to: string, rename: (from: string, to: string) => void = fs.renameSync): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      fs.renameSync(from, to)
+      rename(from, to)
       return
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code
