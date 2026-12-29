@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A workbook cell holding a whole number too big for a JavaScript number (such as `1234567890123456789`) now shows the digits the file wrote in `xlsx-head`, `xlsx-query` and the other workbook readers, so two ids that differ in the last digit stay two ids and an `=` or `>` filter on them answers exactly; a date, a decimal and an exponent such as `1E+20` read as before.
+- `csv-query --where` with `>`, `<`, `>=` or `<=` now compares two whole numbers as whole numbers, so ids around `9007199254740993` no longer round onto each other; a decimal, a currency amount or a text value is compared as before. Upgrading reindexes, because the embedding fingerprint changed.
 - `config-get` now prints an integer too big for a JavaScript number (such as `1234567890123456789`) as the digits the file wrote, whether it is a scalar, or inside a table or list, in JSON, JSONC, YAML, Markdown frontmatter and TOML; it used to print a rounded number. A YAML table or list now prints numbers as `yaml-query` does, so `2.0` stays `2.0`.
 - `config-get` on a TOML file now prints a date, time or date-time as the file wrote it (`2024-01-15`, `07:32:00`), not as a local-time JavaScript date that was often the day before; a date inside a printed table loses the `.000` the parser added.
 - `config-get` on a TOML file with an integer over 2^53 now reads the file instead of answering "not found" for every table; a file the TOML parser really refuses now says it is not valid TOML and gives the line the parser stopped at, where it used to say the key was not found, while a plain key the line scan can see is still answered and a missing key in a valid file keeps the old message.

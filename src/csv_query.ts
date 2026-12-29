@@ -1,6 +1,8 @@
 /** Narrow CSV projection/filter for `token-goat csv-query`, so a multi-thousand row CSV never needs a full `Read` just to answer "what's in column X where Y = Z". Deliberately no query language beyond column projection + one equality filter -- matches the project's "no premature abstraction" bar. */
 
 import { displaySafeText } from './paths.js'
+// A whole number written in plain digits: a minus at most, no point, no exponent, no leading zero.
+export const PLAIN_INTEGER = /^-?(0|[1-9]\d*)$/
 import { compileGuardedRegexCached } from './regex_guard.js'
 
 import { parse } from 'csv-parse/sync'
@@ -196,6 +198,14 @@ function matchesWhere(row: Record<string, string>, where: CsvWhere): boolean {
     case '<=': {
       // `Number('')` is 0, not NaN, so a blank cell would otherwise be silently coerced to the literal value 0 and wrongly match filters like `col<10` or `col>-1`. Treat a blank cell as "no value" -- it never satisfies a numeric comparison -- unless the cell is genuinely the string "0" (which is non-blank and compares normally below).
       if (cell.trim() === '') return false
+      // Two plain integers compare as integers: as numbers, ids past 2^53 round onto each other and the order is wrong.
+      const cellText = cell.trim()
+      const valText = where.value.trim()
+      if (PLAIN_INTEGER.test(cellText) && PLAIN_INTEGER.test(valText)) {
+        const a = BigInt(cellText)
+        const b = BigInt(valText)
+        return where.op === '>' ? a > b : where.op === '<' ? a < b : where.op === '>=' ? a >= b : a <= b
+      }
       const cellNum = cellNumber(cell) ?? Number.NaN
       const valNum = cellNumber(where.value) ?? Number.NaN
       const useNum = !Number.isNaN(cellNum) && !Number.isNaN(valNum)

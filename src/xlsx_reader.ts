@@ -1,5 +1,6 @@
 /** Minimal in-house SpreadsheetML (.xlsx) reader. .xlsx is an OOXML zip-of-XML container exactly like .docx and .pptx, both of which this repo already reads with `fflate` plus the in-house XML parser through `ooxml_extract.ts`. Reading .xlsx the same way removes the only reason `exceljs` was ever installed: 55 packages, and the sole source of every deprecated package in the tree (`inflight`, `lodash.isequal`, `bluebird`, `unzipper`, old `glob`, `tmp`, `fs-extra`, plus eleven `lodash.*` micro-packages). The shapes produced here deliberately match what ExcelJS produced, because `cellText` and `cellFormula` in `xlsx_extract.ts` branch on them and are unchanged: a native `Date` for a date-formatted cell, `{ formula, result }` for a formula cell (whose `result` may itself be a `Date` or `{ error }`), `{ error }` for a directly-entered error cell, and a plain primitive otherwise with `text` carrying the display string. */
 
+import { PLAIN_INTEGER } from './csv_query.js'
 import { assertOoxmlWithinDeadline, decodeZipEntry, NotAnOfficeDocumentError, ooxmlPartBudget, ooxmlWorkDeadline, parseOoxmlPart, readOoxmlZip } from './ooxml_extract.js'
 
 export interface ExcelCell {
@@ -121,8 +122,10 @@ export function serialToDate(serial: number, date1904: boolean): Date {
   return new Date(Date.UTC(1899, 11, 31) + Math.round(adjusted * 86400000))
 }
 
-function numberToText(n: number): string {
-  return String(n)
+// A plain integer past 2^53 has no exact number, so the cell keeps the digits the file wrote; a date, a decimal or an exponent reads as before.
+function numberToText(n: number, written: string): string {
+  const own = written.trim()
+  return PLAIN_INTEGER.test(own) && !Number.isSafeInteger(n) ? own : String(n)
 }
 
 interface StyleInfo {
@@ -249,15 +252,15 @@ function buildCell(
       const d = serialToDate(n, date1904)
       // A number past what a Date holds (a phone number under a date format) has no date to show, so it stays the plain number.
       if (Number.isNaN(d.getTime())) {
-        raw = n
-        text = numberToText(n)
+        text = numberToText(n, vText)
+        raw = text === String(n) ? n : text
       } else {
         raw = d
         text = d.toISOString()
       }
     } else {
-      raw = n
-      text = numberToText(n)
+      text = numberToText(n, vText)
+      raw = text === String(n) ? n : text
     }
   }
 
