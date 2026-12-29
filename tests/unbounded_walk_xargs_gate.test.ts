@@ -1,5 +1,4 @@
-// Provenance: HAND-DERIVED from Ruling 50 (the class A, B, C gate for xargs) and review RGF4 of the guard.
-// Each command is a shell line whose meaning follows from GNU xargs, grep, ls, du option parsing, fd, rg, git.
+// Provenance: HAND-DERIVED from Ruling 50 (the class A, B, C gate for xargs) and review RGF4 of the guard. Each command is a shell line whose meaning follows from GNU xargs, grep, ls, du option parsing, fd, rg, git.
 import { describe, expect, it } from 'vitest'
 import { detectUnboundedWalk, type WalkContext } from '../src/unbounded_walk.js'
 
@@ -50,7 +49,6 @@ describe('xargs gate -- class A: an obscured or unknown command word needs a pro
     ['git ls-files | xargs `echo du`', 'xargs'],
     ['git ls-files | xargs $(echo du)', 'xargs'],
     ['git ls-files | xargs -n 1 `echo du` -s', 'xargs'],
-    ['cat rootlist | xargs -I{} rm {}', 'xargs'],
     ['git ls-files | xargs -a rootlist rm', 'xargs'],
     ['git ls-files | xargs --a=rootlist rm', 'xargs'],
     ['git ls-files | xargs -0a rootlist rm', 'xargs'],

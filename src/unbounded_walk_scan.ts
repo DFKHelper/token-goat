@@ -142,27 +142,66 @@ function readHeredocMarker(
   return { delim, stripTabs, end: j, literal }
 }
 
+/** Where the last line equal to each text starts, with and without its leading tabs, so a missing terminator is found in one step. */
+interface LineIndex {
+  readonly plain: Map<string, number>
+  readonly stripped: Map<string, number>
+}
+
+function lineIndex(command: string): LineIndex {
+  const plain = new Map<string, number>()
+  const stripped = new Map<string, number>()
+  let pos = 0
+  while (pos <= command.length) {
+    let eol = command.indexOf('\n', pos)
+    if (eol === -1) eol = command.length
+    let line = command.slice(pos, eol)
+    if (line.endsWith('\r')) line = line.slice(0, -1)
+    plain.set(line, pos)
+    stripped.set(line.replace(/^\t+/, ''), pos)
+    pos = eol + 1
+  }
+  return { plain, stripped }
+}
+
 /** The index of the line after the last heredoc terminator, reading each body from `from`. */
 function skipHeredocBodies(
   command: string,
   from: number,
   heredocs: readonly Heredoc[],
+  index: () => LineIndex,
   bodies: string[] = [],
 ): number {
   let pos = from
+  const found: string[] = []
   for (const { delim, stripTabs } of heredocs) {
     const start = pos
-    while (pos < command.length) {
+    const last = (stripTabs ? index().stripped : index().plain).get(delim)
+    if (last === undefined || last < pos) return from
+    let closed = false
+    while (pos < command.length && !closed) {
       let eol = command.indexOf('\n', pos)
       if (eol === -1) eol = command.length
       let line = command.slice(pos, eol)
       if (line.endsWith('\r')) line = line.slice(0, -1)
       pos = Math.min(eol + 1, command.length)
-      if ((stripTabs ? line.replace(/^\t+/, '') : line) === delim) break
+      closed = (stripTabs ? line.replace(/^\t+/, '') : line) === delim
     }
-    bodies.push(command.slice(start, pos))
+    // With no terminator line the text is not a body: it is read as commands, so a walk in it is still seen.
+    if (!closed) return from
+    found.push(command.slice(start, pos))
   }
+  bodies.push(...found)
   return pos
+}
+
+/** The index of the double quote that closes a run starting at `from`, or -1. */
+function closingDoubleQuote(text: string, from: number): number {
+  for (let k = from; k < text.length; k++) {
+    if (text[k] === '\\') k++
+    else if (text[k] === '"') return k
+  }
+  return -1
 }
 
 /** The scripts of the command substitutions (`$(...)` and backticks) in text a shell expands. */
@@ -177,7 +216,14 @@ function substitutions(text: string): string[] {
     } else if (text[i] === '$' && text[i + 1] === '(') {
       let open = 1
       let j = i + 2
-      for (; j < text.length && open > 0; j++) open += text[j] === '(' ? 1 : text[j] === ')' ? -1 : 0
+      for (; j < text.length && open > 0; j++) {
+        const c = text[j]!
+        if (c === "'" || c === '"') {
+          // A quoted run inside the substitution keeps its brackets; an unclosed one runs to the end, so it is read as commands.
+          const close = c === "'" ? text.indexOf(c, j + 1) : closingDoubleQuote(text, j + 1)
+          j = close < 0 ? text.length : close
+        } else open += c === '(' ? 1 : c === ')' ? -1 : 0
+      }
       out.push(text.slice(i + 2, open === 0 ? j - 1 : j))
       i = j - 1
     }
@@ -188,6 +234,8 @@ function substitutions(text: string): string[] {
 /** Split into statements of words; `posix` decodes backslash escapes, else literal (Windows paths); `escapedQuote` keeps `\"` inside double quotes escaped in the literal reading too (any shell but PowerShell). */
 export function scan(command: string, posix: boolean, psEscape: boolean, escapedQuote = false): { segments: Segment[]; open: boolean } {
   const segments: Segment[] = []
+  let lines: LineIndex | null = null
+  const index = (): LineIndex => (lines ??= lineIndex(command))
   const owners: Segment[] = []
   let subs: string[] = []
   let raw = ''
@@ -198,7 +246,9 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
   let quoted = false
   let redirectWord = false
   let quote: string | null = null
-  let subshells = 0
+  // Open runs inside a double quote: s command substitution, p bracket in one, a arithmetic, d double and q single quote.
+  const inner: string[] = []
+  const arithGroups: number[] = []
   let piped = false
   const groups = [0]
   let groupCount = 0
@@ -280,7 +330,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         i++
         continue
       }
-      if (posix && ch === '\\' && i + 1 < command.length
+      if (posix && ch === '\\' && i + 1 < command.length && inner[inner.length - 1] !== 'q'
         && (ansi || (quote === '"' && '$`"\\'.includes(command[i + 1]!)))) {
         // `$'...'` escapes are not decoded: the word is unknown, which a `$` in a command word reports.
         text += ansi ? '$' : command[i + 1]!
@@ -290,17 +340,48 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       }
       if (quote === '"') {
         // A heredoc inside `"$(cat <<'EOF' ... )"` carries its own quotes as data, so its body is skipped rather than read as quote delimiters.
-        if (ch === '$' && command[i + 1] === '(') subshells++
-        else if (ch === ')' && subshells > 0) subshells--
-        else if (subshells > 0 && ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
+        const top = inner[inner.length - 1]
+        const inCommand = top === 's' || top === 'p'
+        if (top === 'q') {
+          if (ch === "'") inner.pop()
+          text += ch
+          raw += ch
+          continue
+        }
+        if (ch === '$' && command[i + 1] === '(') {
+          const arith = command[i + 2] === '('
+          inner.push(arith ? 'a' : 's')
+          text += arith ? '$((' : '$('
+          raw += arith ? '$((' : '$('
+          i += arith ? 2 : 1
+          continue
+        }
+        if (top === 'd' && ch === '"') {
+          inner.pop()
+          text += ch
+          raw += ch
+          continue
+        }
+        if (inCommand && (ch === '"' || ch === "'")) {
+          inner.push(ch === '"' ? 'd' : 'q')
+          text += ch
+          raw += ch
+          continue
+        }
+        if (ch === '(' && (inCommand || top === 'a')) inner.push(top === 'a' ? 'a' : 'p')
+        else if (ch === ')' && (inCommand || top === 'a')) inner.pop()
+        else if (inCommand && ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
           const marker = readHeredocMarker(command, i + 2)
           if (marker.delim !== '') {
             quotedHeredocs.push({ delim: marker.delim, stripTabs: marker.stripTabs, literal: marker.literal })
           }
           i = marker.end - 1
           continue
-        } else if (subshells > 0 && ch === '\n' && quotedHeredocs.length > 0) {
-          i = skipHeredocBodies(command, i + 1, quotedHeredocs) - 1
+        } else if (inCommand && ch === '\n' && quotedHeredocs.length > 0) {
+          // The line break stays, so the command after the body is not an argument of the one that opened it.
+          text += ch
+          raw += ch
+          i = skipHeredocBodies(command, i + 1, quotedHeredocs, index) - 1
           quotedHeredocs.length = 0
           continue
         }
@@ -309,7 +390,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         if (quote === '"') subs.push(...substitutions(raw))
         quote = null
         ansi = false
-        subshells = 0
+        inner.length = 0
         quotedHeredocs.length = 0
       } else {
         text += ch
@@ -348,7 +429,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       endWord()
       continue
     }
-    if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<') {
+    if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<' && command[i - 1] !== '<' && arithGroups.length === 0) {
       const marker = readHeredocMarker(command, i + 2)
       if (marker.delim !== '') {
         heredocs.push({ delim: marker.delim, stripTabs: marker.stripTabs, literal: marker.literal })
@@ -365,10 +446,11 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       // A heredoc body is data for the command that opened it, so a `find /` written inside one is text, not a command.
       if (heredocs.length > 0) {
         const bodies: string[] = []
-        i = skipHeredocBodies(command, i + 1, heredocs, bodies) - 1
+        i = skipHeredocBodies(command, i + 1, heredocs, index, bodies) - 1
         heredocs.forEach((h, k) => {
-          owners[k]?.stdin.push({ text: bodies[k]!, literal: h.literal })
-          if (!h.literal) owners[k]?.subs.push(...substitutions(bodies[k]!))
+          const body = bodies[k] ?? ''
+          owners[k]?.stdin.push({ text: body, literal: h.literal })
+          if (!h.literal) owners[k]?.subs.push(...substitutions(body))
         })
         heredocs.length = 0
         owners.length = 0
@@ -404,6 +486,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         groups.push(++groupCount)
         continue
       }
+      if (ch === ')' && arithGroups[arithGroups.length - 1] === groups.length) arithGroups.pop()
       if (ch === ')' && around.length > 0 && around[around.length - 1]!.depth === groups.length) {
         endSegment(false)
         groups.pop()
@@ -411,8 +494,11 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
         continue
       }
       endSegment(false)
-      if (ch === '(') groups.push(++groupCount)
-      else if (groups.length > 1) groups.pop()
+      if (ch === '(') {
+        groups.push(++groupCount)
+        // `((` and the second bracket of `$((` open arithmetic, where `<<` shifts and never starts a heredoc.
+        if (command[i - 1] === '(') arithGroups.push(groups.length)
+      } else if (groups.length > 1) groups.pop()
       continue
     }
     if (ch === '|') {

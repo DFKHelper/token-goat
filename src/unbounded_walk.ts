@@ -139,8 +139,13 @@ function inspectXargs(
   // A replace string (`-I{}`) is understood only for grep behind a proven lister; otherwise it is unparsed.
   const first = parsed === null ? undefined : parsed.words[0]
   const firstName = commandName(first?.text ?? '')
-  // token-goat takes the replaced name as an argument (symbol, outline, refs), never as a start path; any other command keeps the old refusal, since the name can stand for a path to rm, du or a walker.
-  const plainOwn = first !== undefined && !first.quoted && firstName.name === 'token-goat' && PLAIN_COMMAND_DIR.test(firstName.dir)
+  // A plain command outside the walker family, past any timeout or nice, is judged as without a replace string.
+  const stepped = parsed === null ? undefined : parsed.words[commandIndex(parsed.words)]
+  const steppedName = commandName(stepped?.text ?? '')
+  const plainWord = (w: Word | undefined, n: { name: string; dir: string }, stepName: boolean): boolean =>
+    w !== undefined && !w.quoted && PLAIN_COMMAND.test(n.name) && PLAIN_COMMAND_DIR.test(n.dir)
+    && (!WALKER_FAMILY.has(n.name) || (stepName && (n.name === 'timeout' || n.name === 'nice')))
+  const plainOwn = plainWord(first, firstName, true) && plainWord(stepped, steppedName, false)
   const replaceOk = parsed?.replace == null
     || (proven && ['grep', 'egrep', 'fgrep'].includes(firstName.name))
     || plainOwn
@@ -152,7 +157,7 @@ function inspectXargs(
   }
   const head = command[0]!
   const { name, dir } = commandName(head.text)
-  if (WALKER_FAMILY.has(name)) {
+  if (WALKER_FAMILY.has(name) && !(plainOwn && parsed?.replace != null)) {
     const spec = head.text === name && !head.quoted ? XARGS_WALKERS.get(name) : undefined
     if (spec === undefined) return refuse('xargs')
     const allowed = proven
