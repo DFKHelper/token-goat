@@ -73,7 +73,7 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const { serverStatusSweep } = await import('./hook_client.js')
   const { serverKeyPath } = await import('./hook_ipc.js')
   const { readAllProcesses } = await import('./cli_doctor_process.js')
-  const { isResidentCommand, isResidentOfInstall, ownsInstallId, queryProcessCommandLine } = await import('./resident_process.js')
+  const { isResidentCommand, isResidentOfInstall, ownsInstallId, queryProcessCommandLine, residentLauncherOf } = await import('./resident_process.js')
   const id = sweepInstallId(dir)
   const live = new Map<number, string>()
   const workerPid = readPidFile(dir)
@@ -96,6 +96,26 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const unreadableAtStart = Array.isArray(tableAtStart) ? undefined : tableAtStart.reason
   const sweep = await serverStatusSweep(dir)
   for (const server of sweep.statuses) live.set(server.pid, 'hook server')
+  if (Array.isArray(tableAtStart)) {
+    const entry = daemonEntryScript()
+    for (const proc of tableAtStart) {
+      // A second install in this data folder shares its install id and asks other endpoints than ours: its server is no stray while its launcher file exists.
+      if (live.has(proc.processId) || id.installId === null || !ownsInstallId(proc.commandLine, id.installId)) continue
+      if (!isResidentCommand(proc.commandLine, ['hook-server']) || isResidentOfInstall(proc.commandLine, entry, ['hook-server'])) continue
+      const launcher = residentLauncherOf(proc.commandLine)?.launcher
+      if (launcher !== undefined && fs.existsSync(launcher)) live.set(proc.processId, `hook server of another install (launcher ${launcher} still exists)`)
+    }
+    // Ending a resident's tree ends its children too: a stray that is a parent of the live worker would take the worker with it.
+    const parentOf = new Map(tableAtStart.map((proc) => [proc.processId, proc.parentProcessId]))
+    for (const [pid, label] of [...live]) {
+      if (!label.startsWith('worker named by the pid file')) continue
+      const seen = new Set<number>([pid])
+      for (let up = parentOf.get(pid); up !== undefined && !seen.has(up); up = parentOf.get(up)) {
+        seen.add(up)
+        if (!live.has(up)) live.set(up, `parent of the live worker pid ${pid}, kept because ending its tree would end the worker`)
+      }
+    }
+  }
   // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
   const kinds = sweep.conclusive && keyAtStart ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
   const report = await retireStrayResidents({ kinds, skip: [...live.keys()], installId: id.installId, pidFileWorker: () => readPidFile(dir), candidates })

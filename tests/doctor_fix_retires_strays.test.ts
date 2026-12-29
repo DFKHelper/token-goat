@@ -178,6 +178,59 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.errors).toEqual([])
   })
 
+  // Provenance: HAND-DERIVED. Two installs sharing one data folder share its install id file, so a second install's hook server carries our id and our data dir behind its own launcher; no capture of such a pair exists on this host.
+  describe('two installs sharing a data folder', () => {
+    const [SECOND_INSTALL_HOOK, SECOND_INSTALL_GONE, PARENT_OF_WORKER, CHILD_WORKER] = [4_200_040, 4_200_041, 4_200_042, 4_200_043]
+
+    it('keeps a live hook server of a second install whose launcher still exists, and names it as kept', async () => {
+      const launcher = path.join(dataHome, 'second-install', 'token-goat.mjs')
+      fs.mkdirSync(path.dirname(launcher))
+      fs.writeFileSync(launcher, '')
+      fs.writeFileSync(serverKeyPath(dataHome), 'key')
+      const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
+      const second = `node ${launcher} hook-server run --slot 0 --install-id ${installId} --data-dir ${dataHome}`
+      spies.table.mockReturnValue([row(STRAY, stray), row(SECOND_INSTALL_HOOK, second)])
+      lines.set(STRAY, stray).set(SECOND_INSTALL_HOOK, second)
+      spies.servers.mockResolvedValue([])
+
+      const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+      expect(killed(), 'the stray of this install is still ended').toContain(STRAY)
+      expect(killed()).not.toContain(SECOND_INSTALL_HOOK)
+      expect(result.notices.some((n) => n.startsWith('Kept live: hook server of another install') && n.includes(`pid ${SECOND_INSTALL_HOOK}`))).toBe(true)
+    })
+
+    it('still ends a hook server of that shape when its launcher file is gone', async () => {
+      const launcher = path.join(dataHome, 'removed-install', 'token-goat.mjs')
+      fs.writeFileSync(serverKeyPath(dataHome), 'key')
+      const gone = `node ${launcher} hook-server run --slot 0 --install-id ${installId} --data-dir ${dataHome}`
+      spies.table.mockReturnValue([row(SECOND_INSTALL_GONE, gone)])
+      lines.set(SECOND_INSTALL_GONE, gone)
+      spies.servers.mockResolvedValue([])
+      expect(fs.existsSync(launcher)).toBe(false)
+
+      await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+      expect(killed()).toContain(SECOND_INSTALL_GONE)
+    })
+
+    it('never ends the tree of a stray that is the parent of the live worker, and says why', async () => {
+      fs.writeFileSync(serverKeyPath(dataHome), 'key')
+      const parent = `${hookLine} --slot 0 --install-id ${installId} --data-dir ${dataHome}`
+      const child = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
+      spies.table.mockReturnValue([row(PARENT_OF_WORKER, parent), { ...row(CHILD_WORKER, child), parentProcessId: PARENT_OF_WORKER }])
+      lines.set(PARENT_OF_WORKER, parent).set(CHILD_WORKER, child)
+      fs.writeFileSync(workerPidPath(dataHome), String(CHILD_WORKER))
+      spies.servers.mockResolvedValue([])
+
+      const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+      expect(killed()).not.toContain(PARENT_OF_WORKER)
+      expect(killed()).not.toContain(CHILD_WORKER)
+      expect(result.notices.some((n) => n.includes(`pid ${PARENT_OF_WORKER}`) && n.includes('parent of the live worker'))).toBe(true)
+    })
+  })
+
   it.each([
     ['another install\'s id', () => otherId],
     ['our id short by one hex digit', () => installId.slice(0, -1)],
