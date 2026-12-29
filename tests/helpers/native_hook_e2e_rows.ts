@@ -209,7 +209,8 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
         }
         const file = CONFIG_FILE[harness](sb)
         const label = { claudecode: 'Claude Code (user)', codex: 'Codex', grok: 'Grok CLI', kimi: 'Kimi Code', copilot_cli: 'Copilot CLI (user)' }[harness]
-        const run = `token-goat install${INSTALL_FLAG[harness].length > 0 ? ` ${INSTALL_FLAG[harness].join(' ')}` : ''}`
+        // The entry under test is a checkout, whose install is refused without --dev.
+        const run = `token-goat install${INSTALL_FLAG[harness].length > 0 ? ` ${INSTALL_FLAG[harness].join(' ')}` : ''} --dev`
         const rowIn = (list: DoctorRow[]): { status: string; message: string } => {
           const r = list.find((x) => x.name === `Native hooks (${label})`)
           expect(r, `no Native hooks (${label}) row`).toBeDefined()
