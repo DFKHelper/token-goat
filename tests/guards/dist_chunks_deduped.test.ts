@@ -224,4 +224,18 @@ describe('dist chunks are shared, not duplicated', () => {
     expect(modulesIn(everywhere).has('src/hooks_tool_failure.ts'), 'no chunk the hook reaches holds the handler').toBe(true)
     expect(modulesIn(eager).has('src/hooks_tool_failure.ts'), 'the failed-call handler is compiled eagerly').toBe(false)
   })
+
+  // FORMAT-DERIVED: the same `// src/<module>.ts` markers. Each module below is read only by the call that needs it: the MCP packs by a large MCP result, the image code by an image Read or a browser screenshot, and the shim script text by the installer alone.
+  it.each([
+    ['src/mcp_compress_packs.ts', true],
+    ['src/image_shrink.ts', true],
+    ['src/image_engine.ts', true],
+    ['src/bridges/shim_common.ts', false],
+    ['src/bridges/shim_try_server.ts', false],
+  ] as const)('keeps %s out of the hook eager set', (marker, reachableByImport) => {
+    const eager = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'static')].map((c) => path.join(DIST, c))]
+    const everywhere = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'any')].map((c) => path.join(DIST, c))]
+    if (reachableByImport) expect(modulesIn(everywhere).has(marker), `no chunk the hook reaches holds ${marker}`).toBe(true)
+    expect(modulesIn(eager).has(marker), `${marker} is compiled eagerly`).toBe(false)
+  })
 })

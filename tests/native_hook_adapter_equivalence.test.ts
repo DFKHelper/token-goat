@@ -193,8 +193,20 @@ function substitute(text: string, sid: string): string {
   return text.replaceAll('{{PROJ}}', () => esc(sb.proj)).replaceAll('{{SID}}', () => esc(sid))
 }
 
+/** Calls made so far, so each one carries its own host timestamp. */
+let stampSeq = 0
+
+/** The payload's timestamp moved by `n` milliseconds, in its own shape. A real host stamps every event with its own time, and src/vscode_duplicate.ts answers one event once per session, event, timestamp and call, so two runs that replay one stamp make the later run stand down with a bare allow. HAND-DERIVED: the standing-down rule in that module. */
+function withOwnStamp(payload: unknown, n: number): unknown {
+  if (typeof payload !== 'object' || payload === null || !('timestamp' in payload)) return payload
+  const stamp = (payload as { timestamp: unknown }).timestamp
+  if (typeof stamp === 'number') return { ...payload, timestamp: stamp + n }
+  if (typeof stamp === 'string' && Number.isFinite(Date.parse(stamp))) return { ...payload, timestamp: new Date(Date.parse(stamp) + n).toISOString() }
+  return payload
+}
+
 function caseInput(c: HookPayloadCase, sid: string): string {
-  return substitute(c.raw ?? JSON.stringify(c.payload), sid)
+  return substitute(c.raw ?? JSON.stringify(withOwnStamp(c.payload, ++stampSeq)), sid)
 }
 
 function caseEnv(c: HookPayloadCase, sid: string): Env {

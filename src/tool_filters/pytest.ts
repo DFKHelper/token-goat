@@ -46,6 +46,10 @@ const COV_ROW_RE = /^\S.*\s+\d+\s+\d+\s+\d+%?\s*$/
 const DEFAULT_SLOW_KEPT = 5
 const MAX_SLOW_KEPT = 25
 
+function leadingSpaces(line: string): number {
+  return line.length - line.trimStart().length
+}
+
 // The row count the command asked for (`--durations=N` or `--durations N`), at most MAX_SLOW_KEPT; 0 means all rows; no number keeps DEFAULT_SLOW_KEPT.
 function slowRowCap(argv: string[]): number {
   for (let i = 0; i < argv.length; i++) {
@@ -73,6 +77,7 @@ export class PytestFilter extends ToolFilter {
     let inErrors = false
     let inErrorDetails = false
     let externalFramesHidden = 0
+    let hiddenFrameIndent = -1
     let inSlowSection = false
     let inWarningsSection = false
     let slowKept = 0
@@ -117,8 +122,14 @@ export class PytestFilter extends ToolFilter {
         continue
       }
 
+      // The source row and the caret row under a hidden library frame are deeper than its `File` row; left alone they read as part of the user's frame above.
+      if (hiddenFrameIndent >= 0) {
+        if (leadingSpaces(line) > hiddenFrameIndent && line.trim()) continue
+        hiddenFrameIndent = -1
+      }
       if ((inFailures || inErrorDetails) && isExternalStackTraceFrame(line)) {
         externalFramesHidden += 1
+        hiddenFrameIndent = leadingSpaces(line)
         continue
       }
 

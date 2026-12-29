@@ -948,14 +948,14 @@ const PREFILTER_WORD = `(?<![A-Za-z0-9_-])(?:${PREFILTER_NAMES})(?![A-Za-z0-9_-]
 export const WALK_PREFILTER = new RegExp(`${PREFILTER_CHARS}|${PREFILTER_WORD}`, 'i')
 
 // A walker with no start is judged by its cwd; a missing or empty cwd is unknown, so false.
-function cwdIsRootOrHome(cwd: string | undefined, isRoot: (text: string) => boolean): boolean {
+function cwdIsRootOrHome(cwd: string | undefined, isRoot: (text: string) => boolean, homeFolder: string): boolean {
   if (cwd === undefined) return false
   if (isRoot(cwd)) return true
   const norm = (p: string): string => {
     const t = p.replace(/\\/g, '/').replace(/\/+$/, '')
     return process.platform === 'win32' ? t.toLowerCase() : t
   }
-  const home = norm(homedir())
+  const home = norm(homeFolder)
   return home !== '' && norm(cwd) === home
 }
 
@@ -977,11 +977,12 @@ export async function walkRefusal(event: HookEvent): Promise<HookOutput | null> 
   }
   try {
     const { isRoot } = await import('./unbounded_walk_words.js')
+    const home = homedir()
     const walk = detectUnboundedWalk(
       rawCmd,
-      { windows: process.platform === 'win32', powershell: isPwshHarness(event) },
+      { windows: process.platform === 'win32', powershell: isPwshHarness(event), home },
       0,
-      cwdIsRootOrHome(getCwd(event), isRoot),
+      cwdIsRootOrHome(getCwd(event), isRoot, home),
     )
     if (walk === null) return null
     recordStat('session_hint', 0, 0)

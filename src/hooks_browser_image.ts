@@ -4,8 +4,7 @@ import { registerHook, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { emitRewrite, getToolName, passOutput } from './hooks_common.js'
 import { loadConfig } from './config.js'
-import { shrinkImageBlock, type ContentBlock } from './browser_screenshot_shrink.js'
-import { BROWSER_TOOL_RE } from './mcp_compress_packs.js'
+import { BROWSER_TOOL_RE, shrinkImageBlock, type ContentBlock } from './browser_screenshot_shrink.js'
 import { recordStat } from './stats.js'
 
 /** Pulls the MCP content block array out of a raw post_tool_use payload, or null if the shape doesn't match. Two shapes reach here: the wrapped `tool_response.content`, and `tool_response` as the bare block array with no wrapper, which is what several MCP servers send (see `tests/fixtures/mcp_bare_array_payloads.ts`). Reading only the wrapped one skipped image handling entirely for the bare form, since a bare array passes the `typeof` check and then finds no `content`. */

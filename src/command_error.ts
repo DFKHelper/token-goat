@@ -44,8 +44,37 @@ export function commandFailureJson(e: unknown): string | null {
 /** The stderr rendering of a command failure: one `token-goat:` line, then any further lines a CliError was built from. */
 export function formatCommandError(e: unknown): string {
   const prefix = e instanceof CliError ? e.prefix : 'token-goat: '
-  if (e instanceof CliError && e.lines !== undefined) return prefix + e.lines.map(displaySafeText).join('\n')
-  return prefix + displaySafeText(extractErrorMessage(e))
+  const text =
+    e instanceof CliError && e.lines !== undefined ? e.lines.map(displaySafeText).join('\n') : displaySafeText(extractErrorMessage(e))
+  return prefix + text + corruptionAdvice(e, text)
+}
+
+const SQLITE_CORRUPTION_DETAIL =
+  /(?:database disk image is malformed|malformed database schema|file is not a database|file is encrypted or is not a database|invalid rootpage|btreeInitPage)/i
+
+export function isSqliteCorruptionDetail(detail: string): boolean {
+  return SQLITE_CORRUPTION_DETAIL.test(detail)
+}
+
+export function isSqliteCorruptionError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toUpperCase()
+      : ''
+  return (
+    code === 'SQLITE_CORRUPT' ||
+    code.startsWith('SQLITE_CORRUPT_') ||
+    code === 'SQLITE_NOTADB' ||
+    code.startsWith('SQLITE_NOTADB_') ||
+    (code === 'ERR_SQLITE_ERROR' && isSqliteCorruptionDetail(extractErrorMessage(error)))
+  )
+}
+
+/** The way out printed under a damaged-database error, unless the message already names it. */
+function corruptionAdvice(e: unknown, text: string): string {
+  if (text.includes('doctor --repair')) return ''
+  if (!isSqliteCorruptionError(e) && !isSqliteCorruptionDetail(text)) return ''
+  return '\nrun: token-goat doctor --repair'
 }
 
 /** The one-line stderr error for a symbol-index search that failed on a database error, so a command prints a line and exits non-zero rather than a stack trace. */

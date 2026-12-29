@@ -250,13 +250,20 @@ export function planCommentFolds(
         }
       }
       if (inBlock) {
-        if (syntax.close !== undefined && trimmed.includes(syntax.close)) inBlock = false
+        if (syntax.close !== undefined && trimmed.includes(syntax.close)) {
+          inBlock = false
+          // Code after the closing mark makes the row code: it ends the run and stays visible.
+          if (trimmed.slice(trimmed.indexOf(syntax.close) + syntax.close.length).trim() !== '') break
+        }
         i++
         continue
       }
       if (syntax.open !== undefined && trimmed.startsWith(syntax.open)) {
         // A single-row `/* ... */` opens and closes on the same row and must not set `inBlock`.
-        if (syntax.close === undefined || !trimmed.slice(syntax.open.length).includes(syntax.close)) inBlock = true
+        const afterOpen = trimmed.slice(syntax.open.length)
+        if (syntax.close === undefined || !afterOpen.includes(syntax.close)) inBlock = true
+        // Text after that closing mark is code, so the row is not a comment row.
+        else if (afterOpen.slice(afterOpen.indexOf(syntax.close) + syntax.close.length).trim() !== '') break
         i++
         continue
       }

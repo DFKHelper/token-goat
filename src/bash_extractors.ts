@@ -1713,7 +1713,7 @@ export function buildRecallHint(cmd: string, outputId: string): string {
     return (
       'Dev server output cached (`' + cmdPreview + '`). ' +
       'Use `token-goat bash-output ' + outputId + ' --tail 20` to see the latest output, ' +
-      'or `--grep "error\\|warn"` to filter issues.'
+      'or `--grep "error|warn"` to filter issues.'
     )
   }
   return (

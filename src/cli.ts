@@ -19,7 +19,7 @@ import { collectWalkIndexFiles, MAX_FILES_SCANNED_FORCED } from './walk_index.js
 import { dataDir, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
 import { assetEmbedSha, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { withDeclaredSkipScopeRoot } from './skip_scope.js'
-import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
+import { chunkingOwnedByAnotherBuild, deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { foregroundDownloadDeferred, offlineEmbedNotice, WARM_COMMAND } from './embed_preflight.js'
 import { rerunWithEnvProxy } from './env_proxy.js'
@@ -364,6 +364,8 @@ export async function cmdIndex(
   let indexed = 0
   let embedsDeferred = 0
   let embedsDeferredNoWorker = 0
+  // Files left unembedded because another build owns this index's chunking: this build would cut them differently and its vectors would be refused, so it neither embeds nor hands them to the worker.
+  let embedsOwnedElsewhere = 0
   // Embedding runs at roughly ten chunks a second on the bundled WebAssembly runtime, so embedding a repository of a few thousand files inline kept this command running for hours. Once the inline embeds have used their time budget, the rest are put on the worker's dirty queue, the path `install` already uses. The first embed is not counted because it includes loading, and on a first run downloading, the model. --embed waits for every file here instead.
   const embedBudgetMs = opts.embed === true ? Number.POSITIVE_INFINITY : (opts.embedBudgetMs ?? INDEX_INLINE_EMBED_BUDGET_MS)
   let embedsInline = 0
@@ -509,7 +511,9 @@ export async function cmdIndex(
     // The worker's dirty queue and its backlog sweep both pass over a path under the OS temp dir (see isUnderSystemTemp), so a file there that this run leaves unembedded stays out of `semantic` for good. Such a file is embedded here whatever the budget, and when only the worker could download the model it is reported without promising that the worker will embed it.
     const workerWillEmbed = !embedFresh && depsAvailable && !isUnderSystemTemp(key)
     // A model that is not on this machine and cannot be fetched now (offline, the last download failed recently, or this process would go around the machine's proxy to get it) makes every embed below fail the same way, one file at a time. Skipping leaves embed_sha unset, so the worker, or the next run, embeds the file once the download succeeds. Only a file that would really download is deferred: with embeddings off, or the embedding packages absent, the call below writes the terminal marker that keeps the file from being retried, and that needs no download.
-    if (!embedFresh && depsAvailable && foregroundDownloadDeferred()) {
+    if (!embedFresh && depsAvailable && chunkingOwnedByAnotherBuild(getDb(dbPath))) {
+      embedsOwnedElsewhere += 1
+    } else if (!embedFresh && depsAvailable && foregroundDownloadDeferred()) {
       if (workerWillEmbed) {
         embedsDeferred += 1
         leftForWorker.push(key)
@@ -570,6 +574,9 @@ export async function cmdIndex(
   if (embedsDeferredNoWorker > 0) {
     const files = countNoun(embedsDeferredNoWorker, 'file')
     err(offlineEmbedNotice(files, root) ?? `token-goat: index: ${files} not embedded: the embedding model is not downloaded, and the background worker does not embed files under the system temp directory. To embed them, run \`${WARM_COMMAND}\` and then \`token-goat index\` again.`)
+  }
+  if (embedsOwnedElsewhere > 0) {
+    err(`token-goat: index: ${countNoun(embedsOwnedElsewhere, 'file')} not embedded: a newer build of token-goat owns the embeddings in this index, and this build writes none into it. Update this install to embed them.`)
   }
   if (embedsBackground > 0) ensureWorkerAlive()
   if (leftForWorker.length > 0 && handedToWorker === 0) {

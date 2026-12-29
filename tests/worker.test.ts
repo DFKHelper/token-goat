@@ -2579,3 +2579,86 @@ describe('worker RSS retirement in the shipped bundle', () => {
     expect(fs.existsSync(root)).toBe(false)
   }, 15_000)
 })
+
+// PROVENANCE: HAND-DERIVED. The embed is held open by a promise the test resolves, so each row waits on an event and never on a clock. indexFileEmbeddings is the model-run seam the neighbouring rows spy on.
+describe('embedFileSerialized runs one model pass per waiting file and sha', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  }
+
+  function holdEmbeds(): { calls: string[]; resolvers: Array<() => void>; rejecters: Array<(e: Error) => void> } {
+    clearModuleCaches()
+    const calls: string[] = []
+    const resolvers: Array<() => void> = []
+    const rejecters: Array<(e: Error) => void> = []
+    vi.spyOn(parserModule, 'indexFileEmbeddings').mockImplementation((filePath, _db, sha) => {
+      calls.push(`${filePath}@${sha}`)
+      return new Promise<void>((resolve, reject) => {
+        resolvers.push(resolve)
+        rejecters.push(reject)
+      })
+    })
+    return { calls, resolvers, rejecters }
+  }
+
+  function fixture(name: string, body: string): string {
+    const p = path.join(DIR, name)
+    fs.writeFileSync(p, body)
+    return normalizePath(p)
+  }
+
+  it('a second drain of the same bytes while the first embed waits starts no second model run', async () => {
+    const held = holdEmbeds()
+    const file = fixture('once-a.ts', 'export function onceA(): number {\n  return 1\n}\n')
+    writeQueue(DIR, [file])
+    expect(drainOnce(DIR)).toBe(1)
+    writeQueue(DIR, [file])
+    expect(drainOnce(DIR)).toBe(1)
+    await settle()
+    held.resolvers[0]!()
+    await settle()
+    expect(held.calls.length, 'the same content was embedded twice').toBe(1)
+    held.resolvers[1]?.()
+    await pendingEmbeddings()
+  })
+
+  it('an edit of the file while the first embed waits still runs, after the first one', async () => {
+    const held = holdEmbeds()
+    const file = fixture('once-b.ts', 'export function onceB(): number {\n  return 1\n}\n')
+    writeQueue(DIR, [file])
+    drainOnce(DIR)
+    fs.writeFileSync(file, 'export function onceB(): number {\n  return 2\n}\n')
+    writeQueue(DIR, [file])
+    drainOnce(DIR)
+    await settle()
+    expect(held.calls.length, 'the edit started before the first embed finished').toBe(1)
+    held.resolvers[0]!()
+    await settle()
+    expect(held.calls.length, 'the edit was never embedded').toBe(2)
+    expect(held.calls[0]!.split('@')[1]).not.toBe(held.calls[1]!.split('@')[1])
+    held.resolvers[1]!()
+    await pendingEmbeddings()
+  })
+
+  it('a failed embed is forgotten, so the same bytes can be tried again and nothing stays tracked', async () => {
+    const held = holdEmbeds()
+    const file = fixture('once-c.ts', 'export function onceC(): number {\n  return 1\n}\n')
+    writeQueue(DIR, [file])
+    drainOnce(DIR)
+    held.rejecters[0]!(new Error('model refused'))
+    await pendingEmbeddings()
+    await settle()
+    writeQueue(DIR, [file])
+    drainOnce(DIR)
+    await settle()
+    expect(held.calls.length, 'a failed file was not retried').toBe(2)
+    held.resolvers[1]!()
+    await pendingEmbeddings()
+    await settle()
+    expect(await pendingEmbeddings()).toEqual([])
+  })
+})

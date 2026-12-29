@@ -686,8 +686,8 @@
   },
   "read_spec.ts": {
     "reads": 0,
-    "accessors": 6,
-    "reason": "guarded at read_spec.ts:resolveSymbolSpecOrEmitError: denied dropped, lead filtered, then assertReadAllowed"
+    "accessors": 7,
+    "reason": "guarded at read_spec.ts:resolveSymbolSpecOrEmitError: denied dropped, lead filtered, then assertReadAllowed; isCDeclarationRow only classifies a stored body by its trailing characters and emits none of it"
   },
   "read_structured_data.ts": {
     "reads": 1,

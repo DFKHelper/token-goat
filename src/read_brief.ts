@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { displaySafeText, toDisplayPath } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
@@ -22,7 +23,7 @@ import { formatSymbolLocation } from './indexed_source.js'
 import type { SymbolEntry } from './parser_types.js'
 import { fileIsGone, findSpecSeparator, guardText, healStaleResultFiles, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes, warnIfFilesStale } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
-import { fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, specScopeRoot } from './read_spec.js'
+import { fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, soleDefinitionSpec, specScopeRoot } from './read_spec.js'
 import { formatBareNameSpecError, formatCrossFileLead, trimBlankLines } from './read_suggest.js'
 import { formatCommandError, formatFailedResultText } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -76,7 +77,22 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
   }
   if (resolution.kind === 'none') {
     // A bare name (no `::` at all) is a spec-format mistake, not evidence the symbol is missing -- see formatBareNameSpecError. A proper `file::symbol` spec that genuinely resolves to nothing keeps the original wording below, untouched.
-    if (findSpecSeparator(opts.spec) === -1) {
+    const bare = findSpecSeparator(opts.spec) === -1
+    // `sizeHint` or `Widget::sizeHint` with no file: the one C or C++ definition beside the header's declarations is the answer.
+    const named = bare ? parseReadSpec(opts.spec).file : parseReadSpec(opts.spec).symbol
+    const classFile = bare ? undefined : parseReadSpec(opts.spec).file
+    if (named !== undefined && !/[.@]/.test(named) && (bare || !existsSync(resolveSpecPath(classFile ?? '', opts.projectRoot ?? process.cwd())))) {
+      const hit = soleDefinitionSpec(named, classFile?.split(/::|\./).pop(), resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() }))
+      const served = hit === null ? null : runBriefCore({ ...opts, spec: hit.spec })
+      if (hit !== null && served !== null && served.code === 0) {
+        if (opts.json === true) {
+          emitErr(hit.note)
+          return served
+        }
+        return { text: `# ${hit.note}\n${served.text}`, code: 0 }
+      }
+    }
+    if (bare) {
       return { text: formatBareNameSpecError('brief', opts.spec, opts.projectRoot), code: 1 }
     }
     // Only paid after the query already came back empty, and only in text mode -- this branch's text is emitted verbatim via emitErr regardless of --json (no separate opts.json check exists in runBrief's caller for this path), so there's no JSON envelope to protect either way.

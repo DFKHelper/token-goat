@@ -24,13 +24,12 @@ import {
   compressedTokensSaved,
   capTokens,
   deliverCompressed,
-  dispatchArgv,
   elidedLinesPointer,
   filterByName,
-  selectFilter,
   shlexSplit,
   TOOL_FILTERS,
 } from './tool_filters/index.js'
+import { matchedWords, selectFilterMatch } from './tool_filters/dispatch.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { fullRecallSizeNote } from './overflow_guard.js'
 
@@ -174,16 +173,22 @@ export function resolveFilter(
     split = null
   }
   // Same fallback wrapAndCompress used when the command is unsplittable: hand the filter the raw command as a single token.
-  const argv = split === null ? [command] : dispatchArgv(split, effectiveCwd).argv
+  if (split === null) {
+    const argv = [command]
+    if (!filterName) return { filter: null, argv }
+    const named = filterByName(filterName)
+    return named !== null ? { filter: named, argv } : { filter: null, argv, unknownFilter: filterName }
+  }
+  // The filter reads its subcommand and flags from the words it is handed, so it gets the words it was chosen on (assignments and launchers stripped), not the raw ones: `AWS_PROFILE=dev terraform plan` was handed `AWS_PROFILE=dev terraform plan` and read `terraform` as the subcommand.
+  const match = selectFilterMatch(split, effectiveCwd)
+  const argv = match?.argv ?? matchedWords(split, effectiveCwd).words
   if (filterName) {
     const named = filterByName(filterName)
     if (named !== null) return { filter: named, argv }
     // Unknown name — fall through to auto-detect rather than failing, and report the name so run() can say so: a silent fall-through made `--filter az` look like a filter that compresses nothing.
-    const filter = split === null ? null : selectFilter(split, effectiveCwd)
-    return { filter, argv, unknownFilter: filterName }
+    return { filter: match?.filter ?? null, argv, unknownFilter: filterName }
   }
-  if (split === null) return { filter: null, argv }
-  return { filter: selectFilter(split, effectiveCwd), argv }
+  return { filter: match?.filter ?? null, argv }
 }
 
 // Resolve what spawnSync should actually invoke, plus any extra env needed to carry the command text intact. On Windows there is no real argv array at the OS level: CreateProcess always takes one command-line string, and Git-Bash's MSYS runtime reconstructs its own argv from that string with its own backslash-unescaping rules -- which fire the same way whether Node built the string via spawnSync's `shell` option or via a literal `['-c', command]` argv element, silently dropping a level of backslashes (`\\` becomes `\`) either way. Environment variables cross the process boundary as raw bytes with no command-line parsing at all, so carrying the command through `TG_CMD` and running `eval "$TG_CMD"` sidesteps the mangling entirely. Exported for tests, which spawn the PowerShell wrapper directly to compare its stdout and exit code with a direct `pwsh -Command` run.

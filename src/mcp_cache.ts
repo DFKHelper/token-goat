@@ -67,14 +67,17 @@ export function storeMcpOutput(
   toolName: string,
   toolInput: Record<string, unknown>,
   resultText: string,
+  offered = false,
 ): string | null {
   if (!sessionId || !resultText) return null
   const rawSizeBytes = Buffer.byteLength(resultText, 'utf-8')
   if (rawSizeBytes > MCP_MAX_CACHE_BYTES) return null
-  const id = mcpOutputId(sessionId, mcpHash(toolName, toolInput))
-  const rawLabel = `mcp:${toolName} ${mcpInputPreview(toolInput)}`.trim()
   // Redact once and reuse everywhere -- storeBlob() applies its own defense-in-depth redaction pass to the JSON it writes to disk, but the recall index write below bypassed that pass entirely (indexed raw resultText), leaking secrets into `token-goat recall`/FTS search. Redacting here keeps disk, in-memory, and the recall index all consistent with the same sanitized text.
   const redactedOutput = redactSecrets(resultText).text
+  // An id the caller hands to the model must keep naming this text: with `offered` the stored text is part of the id, so a later answer to the same call gets its own id instead of overwriting this one.
+  const callKey = mcpOutputId(sessionId, mcpHash(toolName, toolInput))
+  const id = offered ? mcpOutputId(sessionId, mcpHash(toolName, { input: toolInput, output: shortFingerprint(redactedOutput) })) : callKey
+  const rawLabel = `mcp:${toolName} ${mcpInputPreview(toolInput)}`.trim()
   // The label itself is built from toolInput (mcpInputPreview), which can carry a secret an agent passed as a call argument (an API key, a token) just as readily as the result text can -- redact it too, mirroring the output redaction above, so entry.command (in-memory and the recall index's label/content) never surfaces one either.
   const label = redactSecrets(rawLabel).text
   const entry: BashOutputEntry = {
@@ -87,6 +90,8 @@ export function storeMcpOutput(
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
   }
   if (!storeBlob(BASH_OUTPUT_SUBDIR, id, entry)) return null
+  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash.
+  if (id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, callKey, { latestId: id })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('mcp', id, label, `${label}\n${redactedOutput}`, entry.storedAt)
   return id
@@ -113,7 +118,8 @@ export function getMcpOutput(
   // A later call to the same server that was not read-only may have changed what this result described, so the stored copy is no longer an answer.
   const wroteAt = getBashOutput(mcpOutputId(markerSessionId, `write:${toolName.split('__')[1] ?? ''}`))?.storedAt
   if (wroteAt !== undefined && wroteAt >= entry.storedAt) return null
-  return id
+  // The entry's own id: behind a pointer it names the newest answer, which is the text a recall of it prints.
+  return entry.id
 }
 
 /** Note that a call to this tool's server was not read-only, so every result stored for that server before now stops being served. The marker is a small blob keyed by session and server, because the hook that stores a result and the hook that serves it run in different processes. */

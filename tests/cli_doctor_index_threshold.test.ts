@@ -172,8 +172,11 @@ describe('doctor index size threshold and auto-reclaim', () => {
     invalidateConfigCache()
     const projectRoot = path.join(tmpHome, 'project')
     fs.mkdirSync(projectRoot)
+    // A repair without --fast checks every page at any size (the task changed this from the bounded check); --fast keeps the bounded one.
     const repair = await runDoctorRepair({ dataDir: tmpHome, rootDir: projectRoot, maxFullScanBytes: totalBytes - 1 })
-    expect(repair.checkedIntegrity).toEqual({ ok: true, mode: 'smoke' })
+    expect(repair.checkedIntegrity).toEqual({ ok: true, mode: 'full' })
+    const fastRepair = await runDoctorRepair({ dataDir: tmpHome, rootDir: projectRoot, maxFullScanBytes: totalBytes - 1, fast: true })
+    expect(fastRepair.checkedIntegrity).toEqual({ ok: true, mode: 'smoke' })
   })
 
   // HAND-DERIVED: an empty index well under the default cap; the repair reads its mode off the integrity result, not off the file size.

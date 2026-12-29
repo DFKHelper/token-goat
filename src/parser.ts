@@ -48,10 +48,12 @@ const COMPILER_ARTIFACT_REF_NAMES: ReadonlySet<string> = new Set(['__name'])
 // --- Tree-sitter grammar loading (optional, cached) -------------------------
 
 // Minimal structural typings for the node-tree-sitter API surface we touch. The packages ship no first-class .d.ts under this resolution, so we model only the members used here rather than pulling `any` through the module.
-import type { Grammar, TsParser, TsParserCtor } from './parser_ts_types.js'
+import type { Grammar, TsNode, TsParser, TsParserCtor } from './parser_ts_types.js'
 export type { Grammar, TsNode, TsParser, TsParserCtor, TsPoint, TsTree } from './parser_ts_types.js'
 
 import {
+  type BlankedCpp,
+  blankCppMacros,
   extractCppSymbols,
   extractGoSymbols,
   extractJavaSymbols,
@@ -155,6 +157,112 @@ export function setTreeSitterCoreForTesting(mod: TsParserCtor | null | undefined
 // `.h` is inherently ambiguous between C and C++ (unlike `.hpp`, which is unambiguous cpp) -- the same extension is used for both languages. None of `class`, `namespace`, `template<`, `::`, or an access-specifier label (`public:`/`private:`/`protected:`) are valid C syntax, so any match is a strong, low-false-positive signal that a `.h` file is genuinely a C++ header. Used to route such files to the cpp grammar instead of the c grammar -- parsing C++-only syntax with tree-sitter-c still "succeeds" (error recovery doesn't throw) but produces ERROR nodes around it, silently dropping or mis-scoping symbols/refs, exactly the same failure mode `useTsx` below guards against.
 const CPP_HEADER_SNIFF_RE = /\bclass\s+\w|\bnamespace\s+\w|\btemplate\s*<|::\s*\w|\b(?:public|private|protected)\s*:/
 
+// `text` with every comment and string literal replaced by one space, in one linear pass; a block comment that never closes blanks the rest, and a string ends at its closing quote or its line end. A word such as "class" in a comment ("type/class unification") must not send a C header to the cpp grammar, which cannot read `API(type) name(args);` and then loses every function in the file.
+function blankCommentsAndStrings(text: string): string {
+  const n = text.length
+  const out: string[] = []
+  let keep = 0
+  let i = 0
+  while (i < n) {
+    const c = text.charCodeAt(i)
+    let end = i
+    if (c === 47) {
+      const d = text.charCodeAt(i + 1)
+      if (d === 47) {
+        const eol = text.indexOf('\n', i)
+        end = eol < 0 ? n : eol
+      } else if (d === 42) {
+        const close = text.indexOf('*/', i + 2)
+        end = close < 0 ? n : close + 2
+      }
+    } else if (c === 34 || c === 39) {
+      let j = i + 1
+      while (j < n) {
+        const e = text.charCodeAt(j)
+        if (e === 92) j += 2
+        else if (e === c) { j++; break }
+        else if (e === 10) break
+        else j++
+      }
+      end = Math.min(j, n)
+    }
+    if (end > i) {
+      out.push(text.slice(keep, i), ' ')
+      keep = end
+      i = end
+    } else {
+      i++
+    }
+  }
+  out.push(text.slice(keep))
+  return out.join('')
+}
+
+/** True for a `.h` file whose code (comments and strings aside) uses C++-only syntax. */
+function isCppHeader(lang: Language, filePath: string | undefined, content: string | undefined): boolean {
+  return (
+    lang === 'c' &&
+    filePath !== undefined &&
+    path.extname(filePath).toLowerCase() === '.h' &&
+    content !== undefined &&
+    CPP_HEADER_SNIFF_RE.test(blankCommentsAndStrings(content))
+  )
+}
+
+// Error sites in a tree, found iteratively so a deep tree cannot overflow the stack: an ERROR node, or a node with an error inside it and no named child that holds it (a MISSING token sits there). A tree whose only fault is a MISSING token still counts one.
+function errorSites(root: TsNode): TsNode[] {
+  const sites: TsNode[] = []
+  const stack: TsNode[] = [root]
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (!(node.hasError ?? node.type === 'ERROR')) continue
+    let inner = false
+    for (const child of node.namedChildren) {
+      if (child.hasError ?? child.type === 'ERROR') {
+        inner = true
+        stack.push(child)
+      }
+    }
+    if (node.type === 'ERROR' || !inner) sites.push(node)
+  }
+  return sites
+}
+
+function countErrorNodes(root: TsNode): number {
+  return errorSites(root).length
+}
+
+// Symbols the C/C++ tree lost inside a blanked else branch: those the first tree read without error, kept when the kept tree has no symbol of the same name and line.
+function elseBranchSymbols(firstRoot: TsNode, kept: SymbolEntry[], blanked: BlankedCpp, filePath: string, content: string): SymbolEntry[] {
+  if (blanked.elseLines.length === 0) return []
+  const bad = errorSites(firstRoot).map((n) => [n.startPosition.row + 1, n.endPosition.row + 1] as const)
+  const have = new Set(kept.map((x) => x.name + '@' + x.lineStart))
+  const out: SymbolEntry[] = []
+  for (const sym of extractCppSymbols(firstRoot, filePath, content.split(/\r?\n/), content)) {
+    if (have.has(sym.name + '@' + sym.lineStart)) continue
+    if (!blanked.elseLines.some(([lo, hi]) => sym.lineStart >= lo && sym.lineStart <= hi)) continue
+    if (bad.some(([lo, hi]) => sym.lineStart <= hi && sym.lineEnd >= lo)) continue
+    out.push(sym)
+  }
+  return out
+}
+
+// References the C/C++ tree lost inside a blanked else branch: those the first tree read outside every error site, kept once each when the kept tree has none of the same name, line and context.
+function elseBranchRefs(firstRoot: TsNode, kept: RefEntry[], blanked: BlankedCpp, filePath: string, language: Language): RefEntry[] {
+  if (blanked.elseLines.length === 0) return []
+  const bad = errorSites(firstRoot).map((n) => [n.startPosition.row + 1, n.endPosition.row + 1] as const)
+  const have = new Set(kept.map((x) => `${x.name}\0${x.line}\0${x.context}`))
+  const out: RefEntry[] = []
+  for (const ref of extractRefs(firstRoot, filePath, language)) {
+    const key = `${ref.name}\0${ref.line}\0${ref.context}`
+    if (have.has(key)) continue
+    if (!blanked.elseLines.some(([lo, hi]) => ref.line >= lo && ref.line <= hi)) continue
+    if (bad.some(([lo, hi]) => ref.line >= lo && ref.line <= hi)) continue
+    have.add(key)
+    out.push(ref)
+  }
+  return out
+}
+
 /** Hard ceiling on the source text stored in `symbols.body`, in characters. `symbols.body` is written once per symbol and mirrored again into the `symbols_fts` full-text index, so an extractor that emits an oversized body costs roughly double on disk and is tokenized by FTS on every reindex. Any extractor bug that makes body size scale with *file* size rather than with *symbol* size therefore inflates the index quadratically, which is what {@link extractJsonSymbols} used to do for minified JSON (see the comment there). A DB bloated that way makes a reindex of the affected file long enough to hold SQLite's single writer lock past db.ts's 15s `busy_timeout`, which surfaces to a concurrent writer (worker daemon vs. CLI/hook) as "database is locked", and stalls `token-goat index` while FTS re-tokenizes gigabytes of duplicated text. This cap is enforced at the single write path ({@link writeParseResult}) rather than in each extractor, so it bounds every current and future language extractor, not just the one that regressed. 128 KB is far above any realistic single function/class body (~32k tokens) while still bounding the pathological case. */
 export const MAX_SYMBOL_BODY_CHARS = SYMBOL_BODY_CHAR_CAP
 
@@ -246,14 +354,8 @@ export function boundRefContext(context: string, col: number): string {
 // precedingDocComment / DocCommentStyle live in doc_comment.ts (shared with languages/common.ts, which parser.ts itself imports from -- defining them here would create an import cycle). See that module's doc comment. Re-exported here so existing importers of `parser.js` keep working.
 export { precedingDocComment, type DocCommentStyle } from './doc_comment.js'
 
-function loadGrammar(lang: Language, filePath?: string, content?: string): Grammar | null {
+function loadGrammar(lang: Language, filePath?: string, useCppHeader = false): Grammar | null {
   const useTsx = lang === 'typescript' && filePath !== undefined && path.extname(filePath).toLowerCase() === '.tsx'
-  const useCppHeader =
-    lang === 'c' &&
-    filePath !== undefined &&
-    path.extname(filePath).toLowerCase() === '.h' &&
-    content !== undefined &&
-    CPP_HEADER_SNIFF_RE.test(content)
   const cacheKey = useTsx ? 'typescript:tsx' : useCppHeader ? 'c:cpp-header' : lang
   const cached = _grammarCache.get(cacheKey)
   if (cached !== undefined) return cached
@@ -400,16 +502,46 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
   try {
     const Ctor = loadParserCtor()
     if (Ctor === null) return null
-    grammar = loadGrammar(language, filePath, content)
+    const cppHeader = isCppHeader(language, filePath, content)
+    grammar = loadGrammar(language, filePath, cppHeader)
     if (grammar === null) return null
-    parser = _parserByGrammar.get(grammar)
-    if (parser === undefined) {
-      parser = new Ctor()
-      parser.setLanguage(grammar)
-      _parserByGrammar.set(grammar, parser)
+    const parserFor = (g: Grammar): TsParser => {
+      let p = _parserByGrammar.get(g)
+      if (p === undefined) {
+        p = new Ctor()
+        p.setLanguage(g)
+        _parserByGrammar.set(g, p)
+      }
+      return p
     }
-    const tree = parser.parse(content)
-    const root = tree.rootNode
+    parser = parserFor(grammar)
+    let root = parser.parse(content).rootNode
+    let usedGrammar: Grammar = grammar
+    // A header that passed the C++ test may still be C that the cpp grammar cannot read: parse it with the C grammar as well, only after an error so a clean file is parsed once, and keep the tree with fewer errors (C++ on a tie).
+    if (cppHeader) {
+      const cppErrors = countErrorNodes(root)
+      if (cppErrors > 0) {
+        const cGrammar = loadGrammar('c', filePath)
+        if (cGrammar !== null) {
+          const cRoot = parserFor(cGrammar).parse(content).rootNode
+          if (countErrorNodes(cRoot) < cppErrors) {
+            root = cRoot
+            usedGrammar = cGrammar
+          }
+        }
+      }
+    }
+    // C and C++ text with an error left is parsed once more with macros and conditional lines blanked (same length, same line breaks); the tree with fewer errors wins, the first on a tie. Names, lines and bodies still come from the original text. A header is parsed at most three times in all, any other C or C++ file at most twice.
+    let blanked: BlankedCpp | null = null
+    const firstRoot = root
+    if ((language === 'c' || language === 'cpp') && (root.hasError ?? countErrorNodes(root) > 0)) {
+      blanked = blankCppMacros(content)
+      if (blanked !== null) {
+        const second = parserFor(usedGrammar).parse(blanked.text).rootNode
+        if (countErrorNodes(second) < countErrorNodes(root)) root = second
+        else blanked = null
+      }
+    }
     let symbols: SymbolEntry[]
     if (language === 'python') {
       symbols = extractPythonSymbols(root, filePath)
@@ -422,11 +554,19 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
     } else if (language === 'java') {
       symbols = extractJavaSymbols(root, filePath, content.split(/\r?\n/))
     } else if (language === 'cpp' || language === 'c') {
-      symbols = extractCppSymbols(root, filePath, content.split(/\r?\n/))
+      symbols = extractCppSymbols(root, filePath, content.split(/\r?\n/), content)
+      if (blanked !== null && root !== firstRoot) {
+        const extra = elseBranchSymbols(firstRoot, symbols, blanked, filePath, content)
+        if (extra.length > 0) symbols = [...symbols, ...extra].sort((x, y) => x.lineStart - y.lineStart)
+      }
     } else {
       symbols = extractTsJsSymbols(root, filePath, content.split(/\r?\n/))
     }
-    const refs = REF_LANGUAGES.has(language) ? extractRefs(root, filePath, language) : []
+    let refs = REF_LANGUAGES.has(language) ? extractRefs(root, filePath, language) : []
+    if (blanked !== null && root !== firstRoot && REF_LANGUAGES.has(language)) {
+      const extraRefs = elseBranchRefs(firstRoot, refs, blanked, filePath, language)
+      if (extraRefs.length > 0) refs = [...refs, ...extraRefs].sort((x, y) => x.line - y.line || x.col - y.col)
+    }
     const parsed = { symbols, refs }
     return language === 'javascript' && isLwcFile(filePath, '.js')
       ? mergeParseResults(parsed, salesforceFrontend().extractLwcJavaScript(content, filePath))
@@ -945,6 +1085,7 @@ export async function indexFileEmbeddings(
   dbPath: string = globalDbPath(),
   sha?: string,
   onError?: (err: unknown) => void,
+  pause?: Embeddings.EmbedPause,
 ): Promise<void> {
   // Same canonicalization as indexFileSync, for the same reason: chunk rows must be keyed by the spelling the parse side wrote, not by whatever the caller happened to pass.
   const filePath = canonicalizeIndexPath(rawPath)
@@ -979,6 +1120,8 @@ export async function indexFileEmbeddings(
     stampEmbedSha(db, filePath, sha, secretEmbedSha)
     return
   }
+  // After the terminal verdicts above, which write no vector and are the same under any build: a file that would reach the model is left alone when another build owns the chunking in this index, before a document is extracted or a text cut. It stays unstamped, as a stale embed does.
+  if ((await loadEmbeddings()).chunkingOwnedByAnotherBuild(getDb(dbPath))) return
   if (isEmbeddableDocument(filePath)) {
     // Binary document formats (PDF/DOCX/PPTX/XLSX) need format-specific extraction, not a raw utf8 read of the file's bytes -- must run before the generic read below, which would otherwise reinterpret binary content as garbage text. detectLanguage() returns 'unknown' for these extensions (no Language union member, no code symbols), so none of the ipynb/large-file/salesforce branches above or below apply to them.
     let extracted: string | null
@@ -1023,7 +1166,7 @@ export async function indexFileEmbeddings(
     try {
       const db = getDb(dbPath)
       // No symbol table exists for these formats, so boundaries is empty -- the whole extracted text goes through chunkFile's generic windowed chunking instead of symbol-aligned chunks.
-      const outcome = await (await loadEmbeddings()).indexFile(db, filePath, extracted, [], sha)
+      const outcome = await (await loadEmbeddings()).indexFile(db, filePath, extracted, [], sha, pause)
       // The file was reindexed while it embedded; the newer run owns the vectors and the stamp
       if (outcome === 'stale') return
       // Documents reach this point without having passed the chunk-count gate below, which sits in the generic-content branch this one returns before. A PDF or spreadsheet whose extracted text is under the byte threshold was therefore embedded with no ceiling at all, on the same windowed cut that the ceiling exists to bound. Enforcing it here rather than adding a second pre-count keeps one rule for both branches.
@@ -1082,7 +1225,7 @@ export async function indexFileEmbeddings(
   }
   try {
     const db = getDb(dbPath)
-    const outcome = await (await loadEmbeddings()).indexFile(db, filePath, content, boundaries, sha)
+    const outcome = await (await loadEmbeddings()).indexFile(db, filePath, content, boundaries, sha, pause)
     // The file was reindexed while it embedded; the newer run owns the vectors and the stamp
     if (outcome === 'stale') return
     if (outcome !== 'unavailable' && enforceStoredChunkCap(db, filePath, sha, ixCfg.max_chunks_per_file)) return

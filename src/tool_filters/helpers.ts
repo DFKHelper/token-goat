@@ -4,7 +4,7 @@
 //
 // Ported faithfully from the Python `bash_compress.py` foundation so the per-tool filters that depend on these primitives compress identically.
 
-import { countNoun } from '../util.js'
+import { countNoun, escapeRegExp } from '../util.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -585,24 +585,70 @@ export function headTailCompress(lines: string[], head: number, tail: number, no
   )
 }
 
+/** {@link headTailCompress} that also keeps the first `maxErrors` lines of the cut middle that ERROR_SIGNAL_RE matches, in their order, between the head and the tail. A log is read to find its error line, and the middle is where it sits as often as at either end. The marker counts what was left out and says how many error lines came back; with no error line in the middle the output is the same as headTailCompress. */
+export function headTailKeepErrors(lines: string[], head: number, tail: number, noun = 'item', maxErrors = 20, plural = `${noun}s`): string {
+  const total = lines.length
+  if (total <= head + tail) return lines.join('\n')
+  const middle = lines.slice(head, total - tail)
+  const errors = middle.filter((l) => ERROR_SIGNAL_RE.test(l))
+  const keptErrors = errors.slice(0, maxErrors)
+  const elided = middle.length - keptErrors.length
+  const errorNote = keptErrors.length ? `; ${keptErrors.length} of ${countNoun(errors.length, 'error line')} from that part kept below` : ''
+  const marker = elided > 0 ? [`... [${countNoun(elided, `more ${noun}`, `more ${plural}`)} elided by token-goat${errorNote}]`] : []
+  return [...lines.slice(0, head), ...marker, ...keptErrors, ...lines.slice(total - tail)].join('\n')
+}
+
 /** Truncate a `--output table`/`kubectl get`-shaped result (header + N rows) to its first `maxRows` non-empty lines, appending an elision marker whose `hint` names the tool-specific flag(s) that actually narrow the row count. Shared by cloud_providers.ts's AWS table truncation and containers.ts's kubectl table truncation, which each used to carry their own copy of this exact loop -- one of those copies once carried a hint borrowed verbatim from the other tool (kubectl's `--selector`/`-l` shown to AWS CLI users, who have no such flag), with nothing structural preventing a hint from drifting onto the wrong tool's copy again. One shared implementation with a required, per-call-site `hint` argument makes that mismatch impossible to reintroduce silently. */
 export function truncateTableRows(text: string, maxRows: number, hint: string): string {
+  // A listing of several resource kinds (`kubectl get pods,deployments`) is several tables split by blank lines, each with its own header; cutting them as one table would count the second header as a row and miss its READY column.
+  const blocks: string[][] = []
+  let current: string[] = []
+  for (const line of text.split('\n')) {
+    if (line.trim()) current.push(line)
+    else if (current.length) { blocks.push(current); current = [] }
+  }
+  if (current.length) blocks.push(current)
+  if (blocks.length <= 1) return cutTableBlock(text, maxRows, hint)
+  const cut = blocks.map((b) => cutTableBlock(b.join('\n'), maxRows, hint))
+  return cut.some((c, i) => c !== blocks[i]!.join('\n')) ? cut.join('\n\n') : text
+}
+
+/** Never fewer than this many unhealthy rows are shown, whatever the row budget, so a broken rollout is listed whole. */
+const MIN_UNHEALTHY_ROWS_SHOWN = 30
+
+/** True when the row's READY cell reads `a/b` with a < b and the row does not say Completed. Only the column the header names READY is read, so a `0/1` under COMPLETIONS or any other header stays a plain row. */
+function notReadyByReadyColumn(row: string, readyIdx: number): boolean {
+  if (readyIdx < 0) return false
+  const m = /^(\d+)\/(\d+)$/.exec(row.trim().split(/\s+/)[readyIdx] ?? '')
+  if (!m || Number(m[1]) >= Number(m[2])) return false
+  return !/\bCompleted\b/.test(row)
+}
+
+function cutTableBlock(text: string, maxRows: number, hint: string): string {
   const lines = text.split('\n')
   const nonEmpty = lines.filter((l) => l.trim())
   if (nonEmpty.length <= maxRows + 1) return text
   const header = nonEmpty[0] as string
   const rows = nonEmpty.slice(1)
+  const readyIdx = header.trim().split(/\s+/).indexOf('READY')
+  const isAnomaly = (row: string): boolean => TABLE_ROW_ANOMALY_RE.test(row) || notReadyByReadyColumn(row, readyIdx)
+  const totalAnomalies = rows.filter(isAnomaly).length
+  const anomalyCap = Math.max(maxRows, MIN_UNHEALTHY_ROWS_SHOWN)
   // Position is not what makes a row worth keeping. Nobody runs `kubectl get pods` or `aws ... --output table` to read the first ten rows: they run it to find the one that is not healthy, and which line that is depends on the order the API happened to return, not on anything the reader chose. Keeping the head alone therefore dropped the answer whenever the unhealthy resource sorted past the budget. Rows carrying a not-healthy signal are taken first, the remainder is filled from the top, and the survivors are re-emitted in their original order so the table still reads as a table.
   const wanted = new Set<number>()
-  for (let i = 0; i < rows.length && wanted.size < maxRows; i++) {
-    if (TABLE_ROW_ANOMALY_RE.test(rows[i] as string)) wanted.add(i)
+  for (let i = 0; i < rows.length && wanted.size < anomalyCap; i++) {
+    if (isAnomaly(rows[i] as string)) wanted.add(i)
   }
   const anomalies = wanted.size
   for (let i = 0; i < rows.length && wanted.size < maxRows; i++) wanted.add(i)
   const kept = [...wanted].sort((a, b) => a - b)
   const elided = rows.length - kept.length
+  if (elided === 0) return text
+  const unhealthyNote = totalAnomalies > anomalies
+    ? `${countNoun(totalAnomalies, 'row')} not ready, ${anomalies} of them kept for a not-ready status`
+    : `${countNoun(anomalies, 'row')} kept for a not-ready status`
   const note = anomalies
-    ? `[token-goat: ${countNoun(elided, 'more row')}; ${countNoun(anomalies, 'row')} kept for a not-ready status, the rest from the top; ${hint}]`
+    ? `[token-goat: ${countNoun(elided, 'more row')}; ${unhealthyNote}, the rest from the top; ${hint}]`
     : `[token-goat: ${countNoun(elided, 'more row')}; ${hint}]`
   return `${[header, ...kept.map((i) => rows[i] as string)].join('\n')}\n${note}`
 }
@@ -1021,7 +1067,7 @@ const _GREP_BAIL_LONG = new Set([
 // Short flags that consume the following token as their value, so it is not the pattern.
 const _GREP_VALUE_SHORT = new Set(['A', 'B', 'C', 'm', 'd', 'D'])
 // rg-only value-taking short flags. Kept off the shared set because `-r` is plain recursion for grep but `--replace` for rg.
-const _GREP_RG_VALUE_SHORT = new Set(['g', 't', 'T', 'M', 'j', 'r'])
+const _GREP_RG_VALUE_SHORT = new Set(['g', 't', 'T', 'M', 'j', 'r', 'E'])
 const _GREP_VALUE_LONG = new Set([
   '--max-count', '--context', '--after-context', '--before-context', '--include', '--exclude',
   '--exclude-dir', '--glob', '--iglob', '--type', '--type-not', '--binary-files', '--devices',
@@ -1081,6 +1127,136 @@ export function grepLiteralPattern(argv: string[]): string | null {
   return pattern
 }
 
+/** A grep-family argv (binary and git subcommand already removed) split into the words that are not flags. `operands` holds those before a `--`, `paths` those after it (null without one), and `patternByFlag` is set when `-e`/`--regexp`/`-f`/`--file` supplied the pattern, so no operand is it. The value of a flag that takes one is stepped over, using the same sets {@link grepLiteralPattern} reads. */
+export function splitGrepArgs(rest: string[], isRg: boolean): { operands: string[]; paths: string[] | null; patternByFlag: boolean } {
+  const operands: string[] = []
+  let paths: string[] | null = null
+  let patternByFlag = false
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!
+    if (paths !== null) {
+      paths.push(tok)
+      continue
+    }
+    if (tok === '--') {
+      paths = []
+      continue
+    }
+    if (tok.startsWith('--')) {
+      const eq = tok.indexOf('=')
+      const name = eq >= 0 ? tok.slice(0, eq) : tok
+      if (name === '--regexp' || name === '--file') {
+        patternByFlag = true
+        if (eq < 0) i++
+      } else if (eq < 0 && _GREP_VALUE_LONG.has(name)) i++
+      continue
+    }
+    if (tok.length > 1 && tok.startsWith('-')) {
+      const letters = tok.slice(1)
+      for (let k = 0; k < letters.length; k++) {
+        const ch = letters[k]!
+        const byFlag = ch === 'e' || ch === 'f'
+        if (byFlag || _GREP_VALUE_SHORT.has(ch) || (isRg && _GREP_RG_VALUE_SHORT.has(ch))) {
+          if (byFlag) patternByFlag = true
+          // A trailing value flag (`-C 3`) eats the next token; an attached value (`-C3`) eats the rest of the cluster.
+          if (k === letters.length - 1) i++
+          break
+        }
+      }
+      continue
+    }
+    operands.push(tok)
+  }
+  return { operands, paths, patternByFlag }
+}
+
+const _GREP_HIT_BAIL_SHORT = new Set(['f', 'v', 'z', 'U'])
+const _GREP_HIT_BAIL_LONG = new Set(['--file', '--invert-match', '--null-data', '--multiline'])
+const _GREP_EXTENDED_STEMS = new Set(['rg', 'ag', 'ack', 'ug', 'egrep'])
+
+/** Build a matcher for the places a search can hit, for the argv shapes {@link grepLiteralPattern} gives up on: several alternatives (`a|b` in extended mode, `a\|b` in basic mode, repeated `-e`), and a case-folded search (`-i`, `-y`, or `-S` with an all-lowercase pattern). Each alternative must itself be a plain string of 3 or more chars; any regex syntax inside one, or a flag that changes what a hit is (`-f`, `-v`, `-z`, `-U`), gives null, so a caller leaves the line alone rather than centre a cut on a guess. */
+export function grepHitMatcher(argv: string[]): RegExp | null {
+  if (!argv.length) return null
+  const stem = pathStem(argv[0] ?? '').toLowerCase()
+  let rest = argv.slice(1)
+  let isRg = stem === 'rg'
+  let extended = _GREP_EXTENDED_STEMS.has(stem)
+  if (stem === 'git') {
+    const gi = rest.indexOf('grep')
+    if (gi < 0) return null
+    rest = rest.slice(gi + 1)
+    isRg = false
+  }
+  let fixed = false
+  let ignoreCase = false
+  let smartCase = false
+  let endOfFlags = false
+  const patterns: string[] = []
+  let operand: string | null = null
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!
+    if (!endOfFlags && tok === '--') {
+      endOfFlags = true
+      continue
+    }
+    if (!endOfFlags && tok.startsWith('--')) {
+      const eq = tok.indexOf('=')
+      const name = eq >= 0 ? tok.slice(0, eq) : tok
+      if (_GREP_HIT_BAIL_LONG.has(name)) return null
+      if (name === '--regexp') {
+        const v = eq >= 0 ? tok.slice(eq + 1) : rest[++i]
+        if (v === undefined) return null
+        patterns.push(v)
+      } else if (name === '--fixed-strings') fixed = true
+      else if (name === '--ignore-case') ignoreCase = true
+      else if (name === '--smart-case') smartCase = true
+      else if (name === '--extended-regexp' || name === '--perl-regexp') extended = true
+      else if (eq < 0 && _GREP_VALUE_LONG.has(name)) i++
+      continue
+    }
+    if (!endOfFlags && tok.length > 1 && tok.startsWith('-')) {
+      const letters = tok.slice(1)
+      for (let k = 0; k < letters.length; k++) {
+        const ch = letters[k]!
+        if (_GREP_HIT_BAIL_SHORT.has(ch)) return null
+        if (ch === 'e') {
+          const v = k < letters.length - 1 ? letters.slice(k + 1) : rest[++i]
+          if (v === undefined) return null
+          patterns.push(v)
+          break
+        }
+        if (ch === 'F') fixed = true
+        else if (ch === 'i' || ch === 'y') ignoreCase = true
+        else if (ch === 'S') smartCase = true
+        else if ((ch === 'E' && !isRg) || ch === 'P') extended = true
+        if (_GREP_VALUE_SHORT.has(ch) || (isRg && _GREP_RG_VALUE_SHORT.has(ch))) {
+          if (k === letters.length - 1) i++
+          break
+        }
+      }
+      continue
+    }
+    operand = tok
+    break
+  }
+  if (!patterns.length) {
+    if (operand === null) return null
+    patterns.push(operand)
+  }
+  const words: string[] = []
+  for (const p of patterns) {
+    if (p.includes('\n')) return null
+    const parts = fixed ? [p] : p.split(extended ? '|' : '\\|')
+    for (const part of parts) {
+      if (part.length < 3) return null
+      if (!fixed && _GREP_REGEX_META_RE.test(part)) return null
+      words.push(part)
+    }
+  }
+  const fold = ignoreCase || (smartCase && !words.some((w) => w !== w.toLowerCase()))
+  return new RegExp(words.map(escapeRegExp).join('|'), fold ? 'gi' : 'g')
+}
+
 // Back off one UTF-16 code unit when `idx` would split a surrogate pair, so a cut never leaves a lone surrogate that serialises as U+FFFD.
 function _safeCut(line: string, idx: number): number {
   if (idx <= 0 || idx >= line.length) return idx
@@ -1097,23 +1273,31 @@ export function clipPlainLine(line: string, maxChars = GREP_MAX_LINE_CHARS): str
 }
 
 /** Clip one over-long grep result line to a window centred on `pattern`, keeping the `path:lineno:` prefix and marking every elided run with its char count. Returns the line untouched when the match cannot be located, when the window would be too small to be useful, or when the markers would cost more than they remove. */
-export function clipLongMatchLine(line: string, pattern: string, maxChars = GREP_MAX_LINE_CHARS): string {
+export function clipLongMatchLine(line: string, pattern: string | RegExp, maxChars = GREP_MAX_LINE_CHARS): string {
   if (line.length <= maxChars) return line
   const pm = _GREP_LINE_PREFIX_RE.exec(line)
   const prefixEnd = pm && pm[0].length <= _GREP_PREFIX_BUDGET ? pm[0].length : 0
-  let idx = line.indexOf(pattern, prefixEnd)
-  if (idx < 0) idx = line.indexOf(pattern)
+  const find = (from: number): { idx: number; len: number } => {
+    if (typeof pattern === 'string') return { idx: line.indexOf(pattern, from), len: pattern.length }
+    pattern.lastIndex = from
+    const m = pattern.exec(line)
+    return m ? { idx: m.index, len: m[0].length } : { idx: -1, len: 0 }
+  }
+  let hit = find(prefixEnd)
+  if (hit.idx < 0) hit = find(0)
+  const idx = hit.idx
+  const hitLen = hit.len
   // Match not locatable on this line: leave it whole rather than trim blind. A clip that drops the answer spends the bytes and destroys the result.
   if (idx < 0) return line
-  const matchEnd = idx + pattern.length
+  const matchEnd = idx + hitLen
   let clipped: string
   if (matchEnd <= maxChars) {
     const cut = _safeCut(line, maxChars)
     clipped = `${line.slice(0, cut)}  … [${line.length - cut} chars elided]`
   } else {
     const budget = maxChars - prefixEnd
-    if (budget < pattern.length + 40) return line
-    let start = Math.max(prefixEnd, idx - Math.floor((budget - pattern.length) / 2))
+    if (budget < hitLen + 40) return line
+    let start = Math.max(prefixEnd, idx - Math.floor((budget - hitLen) / 2))
     let stop = start + budget
     if (stop > line.length) {
       stop = line.length
@@ -1138,7 +1322,7 @@ export function clipLongMatchLine(line: string, pattern: string, maxChars = GREP
 /** Apply {@link clipLongMatchLine} to every line of grep/rg output, using the literal pattern recovered from `argv`. Returns `text` by identity when nothing was clipped. */
 export function clipGrepLines(text: string, argv: string[], maxChars = GREP_MAX_LINE_CHARS): string {
   if (text.length <= maxChars) return text
-  const pattern = grepLiteralPattern(argv)
+  const pattern = grepLiteralPattern(argv) ?? grepHitMatcher(argv)
   if (pattern === null) return text
   let changed = false
   const out = text.split('\n').map((line) => {

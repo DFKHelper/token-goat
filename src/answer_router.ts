@@ -6,7 +6,7 @@ import { isIgnoredIndexPath } from './baseline.js'
 import { indexedFilesNamed } from './indexed_file_names.js'
 import { displaySafeText, toDisplayPath } from './paths.js'
 import { resolveSpecPath } from './spec_path.js'
-import { ambiguityPicks, resolveSymbolSpec } from './read_spec.js'
+import { ambiguityPicks, isCDeclarationRow, resolveSymbolSpec } from './read_spec.js'
 import type { SymbolEntry } from './parser_types.js'
 import { resolveProjectRoot } from './project.js'
 import { runCallers, runImpact } from './graph_commands.js'
@@ -154,6 +154,15 @@ export function normalizeSubject(raw: string): string {
 export interface DefinitionPick {
   file: string
   qualifier: string
+  /** Set on a C or C++ row that only declares the function: its line. */
+  declarationLine?: number
+  /** Set by {@link soleNonTestDef} on the one definition chosen beside declarations: the note that names them. */
+  declaredAt?: string
+}
+
+/** A pick for one candidate row, marking a body-less C or C++ declaration. */
+function toPick(p: { candidate: SymbolEntry; qualifier: string }): DefinitionPick {
+  return { file: p.candidate.filePath, qualifier: p.qualifier, ...(isCDeclarationRow(p.candidate) ? { declarationLine: p.candidate.lineStart } : {}) }
 }
 
 export type ResolvedSubject =
@@ -224,7 +233,7 @@ export function resolveSubject(subject: string, mode: SubjectMode = 'symbol-firs
     if (!symbolPart.includes('.') && !/@\d+$/.test(symbolPart)) return null
     const resolution = resolveSymbolSpec(subject, undefined, rootDir)
     if (resolution?.kind === 'ok' && !isIgnoredIndexPath(resolution.entry.filePath, rootDir)) return { kind: 'symbol', name: resolution.entry.name, file: resolution.entry.filePath, qualifier: symbolPart }
-    if (resolution?.kind === 'ambiguous') return { kind: 'ambiguous-defs', subject, picks: ambiguityPicks(resolution.symbol, resolution.candidates).map((p) => ({ file: p.candidate.filePath, qualifier: p.qualifier })) }
+    if (resolution?.kind === 'ambiguous') return { kind: 'ambiguous-defs', subject, picks: ambiguityPicks(resolution.symbol, resolution.candidates).map(toPick) }
     return null
   }
 
@@ -277,12 +286,23 @@ function refuseAmbiguousTestsFor(subject: string, files: string[], rootDir: stri
 
 /** The bare name's definitions as pickable specs. */
 function picksFor(subject: string, defs: SymbolEntry[]): DefinitionPick[] {
-  return ambiguityPicks(subject, defs).map((p) => ({ file: p.candidate.filePath, qualifier: p.qualifier }))
+  return ambiguityPicks(subject, defs).map(toPick)
 }
 
 /** The one definition a bare name keeps once its definitions in test files are set aside, or null when none or several remain. A name defined once in source and again in a test (a helper, a fixture, a stub of the same name) is not ambiguous to the person asking: the test copy exists to exercise the real one. */
 function soleNonTestDef(picks: DefinitionPick[], rootDir: string): DefinitionPick | null {
   const kept = picks.filter((p) => !isTestOnlyDefPath(rootDir, p.file))
+  if (kept.length > 1) {
+    // One definition beside body-less C or C++ declarations is the definition, and the declarations are named in a note.
+    const defining = kept.filter((p) => p.declarationLine === undefined)
+    const declared = kept.filter((p) => p.declarationLine !== undefined)
+    const only = defining[0]
+    const first = declared[0]
+    if (defining.length === 1 && only !== undefined && first !== undefined) {
+      const more = declared.length > 1 ? ` (+${declared.length - 1} more)` : ''
+      return { ...only, declaredAt: displaySafeText(`declared at ${toDisplayPath(rootDir, first.file)}:${first.declarationLine ?? 0}${more}`) }
+    }
+  }
   return kept.length === 1 ? (kept[0] ?? null) : null
 }
 
@@ -318,6 +338,7 @@ function viaArg(value: string): string {
 /** Routes a callers or impact question to the one definition the subject names: a `file::symbol` subject or a name with exactly one definition in this project. Several definitions refuse, and the delegate always receives the resolved `file::symbol` spec, since a bare name makes the graph command pick whichever definition it likes while the `via:` line claims the one resolved here. */
 function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { name: string; file: string; qualifier?: string }, rootDir: string): number {
   let target = resolved
+  let declaredAt: string | undefined
   if (!subject.includes('::')) {
     const defs = collectSymbolDefs(resolved.name, rootDir)
     if (defs.length > 1) {
@@ -325,21 +346,25 @@ function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { 
       const sole = soleNonTestDef(picks, rootDir)
       if (sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, intent)
       target = { name: resolved.name, file: sole.file, qualifier: sole.qualifier }
+      declaredAt = sole.declaredAt
     }
   }
   const spec = `${toDisplayPath(rootDir, target.file)}::${target.qualifier ?? target.name}`
   const shown = displaySafeText(spec)
   if (intent === 'callers') {
     emit(`via: token-goat callers ${viaArg(shown)} --limit ${ANSWER_DELEGATE_LIMIT}`)
+    if (declaredAt !== undefined) emit(declaredAt)
     return routed('callers', runCallers({ symbol: spec, limit: ANSWER_DELEGATE_LIMIT }))
   }
   emit(`via: token-goat impact ${viaArg(shown)} --top ${ANSWER_DELEGATE_LIMIT}`)
+  if (declaredAt !== undefined) emit(declaredAt)
   return routed('impact', runImpact({ symbol: spec, top: ANSWER_DELEGATE_LIMIT }))
 }
 
 /** Briefs one definition, noting it when only test files define it; ambiguous names refuse. */
 function answerExplain(question: string, subject: string, rootDir: string): number | UnresolvedIdentifier {
   let target: { name: string; file: string; qualifier?: string } | null = null
+  let declaredAt: string | undefined
   if (subject.includes('::')) {
     const r = resolveSubject(subject)
     if (r?.kind === 'symbol') target = { name: r.name, file: r.file, ...(r.qualifier !== undefined ? { qualifier: r.qualifier } : {}) }
@@ -350,6 +375,7 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
     const sole = soleNonTestDef(picks, rootDir)
     if (defs.length > 1 && sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, 'brief')
     const lone = defs.length === 1 ? defs[0] : undefined
+    declaredAt = sole?.declaredAt
     target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined ? { name: lone.name, file: lone.filePath } : null
     if (target === null) {
       const file = resolveSubject(subject, 'file-only')
@@ -363,6 +389,7 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
   if (target === null) return unresolvedIdentifier(question, subject, 'an indexed symbol')
   const spec = `${toDisplayPath(rootDir, target.file)}::${target.qualifier ?? target.name}`
   emit(`via: token-goat brief ${viaArg(displaySafeText(spec))} --limit ${ANSWER_DELEGATE_LIMIT}`)
+  if (declaredAt !== undefined) emit(declaredAt)
   const testNote = testOnlyDefsNote(target.name, rootDir)
   if (testNote !== null) emit(testNote)
   return routed('brief', runBrief({ spec, limit: ANSWER_DELEGATE_LIMIT, projectRoot: rootDir }))

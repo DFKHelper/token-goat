@@ -433,7 +433,8 @@ function scanImports(text: string, ext: string): { found: string[]; generic: boo
   const lines = text.split(/\r?\n/)
 
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '.astro'].includes(e)) {
-    const fromRe = /(?:import|export)\b[^'"]*?\bfrom\s*['"]([^'"]+)['"]/g
+    // A clause ends at a quote, a semicolon, an equals sign, a round bracket, a backtick or the next import or export word, so each start reads to the next statement and the whole scan costs the size of the file; `export const q = sql`... from "t"`` is no import. A comment inside the clause is stepped over whole, up to 64 of them and 2,000 characters each, because its own quotes and brackets end nothing.
+    const fromRe = /(?:import|export)\b(?:(?!\b(?:import|export)\b|\/[/*])[^'"=;(`])*?(?:(?:\/\/[^\n]{0,2000}(?=\n|$)|\/\*(?:(?!\*\/)[\s\S]){0,2000}\*\/)(?:(?!\b(?:import|export)\b|\/[/*])[^'"=;(`])*?){0,64}?\bfrom\s*['"]([^'"]+)['"]/g
     const bareRe = /^\s*import\s*['"]([^'"]+)['"]/gm
     const reqRe = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g
     const dynRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g

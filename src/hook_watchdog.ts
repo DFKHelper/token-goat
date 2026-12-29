@@ -1,12 +1,21 @@
 /** A watchdog that ends a hook process stalled in a synchronous call. A deadline checked between steps cannot interrupt a sync fs call or a database call that blocks the main thread. A worker thread keeps its own clock; at the deadline it writes the pass-through `{}` to stdout and ends the process, so the harness gets an answer instead of waiting out its own timeout. The harness sees exit 1 (Windows) or a signal death (POSIX); that is the accepted cost over a hang. Armed only where nothing else bounds the hook: the native client's fallback (native/tg-hook/src/fallback.rs) supervises its own Node command and sets TOKEN_GOAT_NATIVE_FALLBACK. */
 import { Worker } from 'node:worker_threads'
-import { HOST_HOOK_TIMEOUT_MS, SHIM_FALLBACK_TIMEOUT_MS, SHIM_WATCHDOG_PARK_MS } from './bridges/shim_common.js'
 import { ENV_KEYS } from './constants.js'
 import { recordStat } from './stats.js'
 import { extractErrorMessage } from './util.js'
 
 /** The environment variable native/tg-hook sets on the Node command it falls back to, naming why the server did not answer (tg-hook's fallback.rs `REASON_ENV`). relay.ts re-exports it. */
 export const NATIVE_FALLBACK_ENV = 'TOKEN_GOAT_NATIVE_FALLBACK'
+
+/** Wait for the watchdog's kill; its worker retries `{}` at most 60 times. 1.5 s covers a starved host. */
+export const SHIM_WATCHDOG_PARK_MS = 1_500
+// Grok's 5 s host timeout bounds it; writing nothing is deliberate, as the worker may have written `{}`.
+
+// FORMAT-DERIVED per harness from the hook timeout its docs or install writer names: Claude Code 30 s for UserPromptSubmit and 600 s elsewhere (https://code.claude.com/docs/en/hooks, the timeout field; token-goat writes no timeout on its entries), Codex 600 s (codex_install.ts), Copilot 60 s (HOOK_TIMEOUT_SEC in copilot_cli_install.ts), Grok 5 s default (its hooks doc, cited in grok.ts), Kimi 30 s default (docs/en/customization/hooks.md, cited in kimi.ts), Hermes 15 s, under the 20 s hook timeout install writes (set by C:/tgwt/hermes_probe/probe_report.md, not from a Hermes config or doc read this run), OpenClaw 15 s for before_tool_call (DEFAULT_MODIFYING_HOOK_TIMEOUT_MS_BY_HOOK in src/plugins/hooks.ts of github.com/openclaw/openclaw, main), and none for pi (the extension runner in packages/coding-agent/src/core/extensions/runner.ts of github.com/badlogic/pi-mono awaits a handler with no timer) or opencode (Plugin.trigger in packages/opencode/src/plugin/index.ts of github.com/anomalyco/opencode awaits it the same way), so those two hosts are bounded only by this cap and a hung hook would freeze the agent until it expires. `relay` is the block shared by opencode and OpenClaw, so it takes the smaller of the two. Each cap is the fallback's whole budget, so it sits under the smallest timeout the harness applies to any event token-goat registers, and well over the cold start of a loaded machine. hermes is 15 s, not 20 s, so the shim fails open before Hermes's own 20 s hook timeout kills it.
+export const SHIM_FALLBACK_TIMEOUT_MS = { claudecode: 20_000, codex: 45_000, copilot: 45_000, grok: 3_000, hermes: 15_000, kimi: 20_000, pi: 20_000, relay: 10_000 } as const
+
+/** The timeout the install writes into a host's own hook config, for a host whose hook is not run through a shim that carries {@link SHIM_FALLBACK_TIMEOUT_MS}; the watchdog (hook_watchdog.ts) fires under it. Hosts with no entry here (qwen, vscode) have no timeout recorded in this repo. */
+export const HOST_HOOK_TIMEOUT_MS = { antigravity: 30_000 } as const
 
 /** How far under the harness cap the watchdog fires, so its `{}` lands before the shim's own fallback or the harness gives up. */
 export const WATCHDOG_MARGIN_MS = 1_000

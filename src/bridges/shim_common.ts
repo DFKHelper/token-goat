@@ -1,4 +1,5 @@
 /** Text fragments shared by the generated harness hook shims. Four bridges ship a Node shim that does the same three things before any harness-specific translation: require the same modules, reject an event name outside the closed `HOOK_EVENTS` set, and reach `token-goat hook <event>` through the same three-step ladder (in-process hook lib, then the baked entry via `process.execPath`, then a PATH-based `shell: true` call). Those parts were byte-identical copies in {@link ../claudecode.ts}, {@link ../codex.ts}, {@link ../grok.ts} and {@link ../kimi.ts}, so a fix to the spawn ladder or the event allowlist had to be applied four times or silently diverge. They live here once and are interpolated into each shim template. What is deliberately NOT here: everything downstream of `stdout`. Each harness has its own response contract and its own fail-open shape (`{}` for Claude Code and Codex, `{"decision":"allow"}` for Grok on `pre_tool_use`, empty stdout for Kimi), and forcing those through one template would be worse than the duplication it removed. Grok also keeps its own `VALID_HOOK_EVENTS`: it genuinely has no `session_start` event. These are fragments of generated JavaScript, not TypeScript. They must stay free of backticks and `${` so they interpolate verbatim. */
+import { HOST_HOOK_TIMEOUT_MS, SHIM_FALLBACK_TIMEOUT_MS, SHIM_WATCHDOG_PARK_MS } from '../hook_watchdog.js'
 
 /** File name the Claude Code, Codex, Grok and Kimi shims are installed under. `.cjs` rather than `.js` because Node picks a `.js` file's module system from the nearest package.json above it: a `{"type":"module"}` anywhere over the harness config, a home directory set up for ES modules being enough, made the shim an ES module where the `require` it opens with is undefined, and every hook failed before it could print `{}`. */
 export const SHIM_FILE = 'token-goat-shim.cjs'
@@ -42,10 +43,8 @@ const VALID_HOOK_EVENTS = new Set([
 ])`
 
 export { SHIM_TRY_SERVER } from './shim_try_server.js'
-
-/** Wait for the watchdog's kill; its worker retries `{}` at most 60 times. 1.5 s covers a starved host. */
-export const SHIM_WATCHDOG_PARK_MS = 1_500
-// Grok's 5 s host timeout bounds it; writing nothing is deliberate, as the worker may have written `{}`.
+// The three timing constants live in hook_watchdog.ts so the hook entry does not load this installer module; they are re-exported for the shims' installers and the tests.
+export { HOST_HOOK_TIMEOUT_MS, SHIM_FALLBACK_TIMEOUT_MS, SHIM_WATCHDOG_PARK_MS }
 
 /** The shim side of the hook watchdog (hook_watchdog.ts): arm after the hook library import unless the shim's own timer already abandoned the call, and claim the one answer before the shim writes anything. Needs `shimAbandoned` from {@link shimFallbackTimeoutConst}; shared by every shim that calls the hook library in process. */
 export const SHIM_WATCHDOG = `let shimWatchdog
@@ -124,12 +123,6 @@ export const SHIM_SPAWN_LADDER = `    const res = entryPath
           killSignal: 'SIGKILL',
           maxBuffer: SHIM_MAX_BUFFER_BYTES,
         })`
-
-// FORMAT-DERIVED per harness from the hook timeout its docs or install writer names: Claude Code 30 s for UserPromptSubmit and 600 s elsewhere (https://code.claude.com/docs/en/hooks, the timeout field; token-goat writes no timeout on its entries), Codex 600 s (codex_install.ts), Copilot 60 s (HOOK_TIMEOUT_SEC in copilot_cli_install.ts), Grok 5 s default (its hooks doc, cited in grok.ts), Kimi 30 s default (docs/en/customization/hooks.md, cited in kimi.ts), Hermes 15 s, under the 20 s hook timeout install writes (set by C:/tgwt/hermes_probe/probe_report.md, not from a Hermes config or doc read this run), OpenClaw 15 s for before_tool_call (DEFAULT_MODIFYING_HOOK_TIMEOUT_MS_BY_HOOK in src/plugins/hooks.ts of github.com/openclaw/openclaw, main), and none for pi (the extension runner in packages/coding-agent/src/core/extensions/runner.ts of github.com/badlogic/pi-mono awaits a handler with no timer) or opencode (Plugin.trigger in packages/opencode/src/plugin/index.ts of github.com/anomalyco/opencode awaits it the same way), so those two hosts are bounded only by this cap and a hung hook would freeze the agent until it expires. `relay` is the block shared by opencode and OpenClaw, so it takes the smaller of the two. Each cap is the fallback's whole budget, so it sits under the smallest timeout the harness applies to any event token-goat registers, and well over the cold start of a loaded machine. hermes is 15 s, not 20 s, so the shim fails open before Hermes's own 20 s hook timeout kills it.
-export const SHIM_FALLBACK_TIMEOUT_MS = { claudecode: 20_000, codex: 45_000, copilot: 45_000, grok: 3_000, hermes: 15_000, kimi: 20_000, pi: 20_000, relay: 10_000 } as const
-
-/** The timeout the install writes into a host's own hook config, for a host whose hook is not run through a shim that carries {@link SHIM_FALLBACK_TIMEOUT_MS}; the watchdog (hook_watchdog.ts) fires under it. Hosts with no entry here (qwen, vscode) have no timeout recorded in this repo. */
-export const HOST_HOOK_TIMEOUT_MS = { antigravity: 30_000 } as const
 
 /** End-to-end deadline for SessionStart in the shared Copilot/VS Code shim; ours, not the host's (the generated hook config gives Copilot 60 s), and equal to DEFAULT_BUDGET_MS in native/tg-hook/src/startup_entry.rs. */
 export const SHIM_SESSION_START_TIMEOUT_MS = 10_000

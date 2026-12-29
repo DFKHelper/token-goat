@@ -170,10 +170,22 @@ function getExtractor(modelName: string): Promise<FeatureExtractor> {
   return extractorPromise
 }
 
+/** Asked before each model call; resolves false when the caller is stopping or refused for good, which ends the embed with {@link EmbedPausedError}. */
+export type EmbedPause = () => Promise<boolean>
+
+/** Thrown by {@link embedTexts} when its pause refuses. Nothing was written, so the file stays owed. */
+export class EmbedPausedError extends Error {
+  constructor() {
+    super('embedding paused before it finished')
+    this.name = 'EmbedPausedError'
+  }
+}
+
 /** Embed a batch of texts to fixed-dimension semantic vectors. Uses the pinned bge-small-en-v1.5 checkpoint on ONNX Runtime (384-dimensional output); which build runs it is embed_runtime.ts's decision. @param texts - Strings to embed. Empty array returns empty array. @param modelName - HuggingFace model identifier (default: bge-small-en-v1.5). @returns List of embedding vectors, one per input string. @throws Error if transformer is not available or dimension mismatch occurs. */
 export async function embedTexts(
   texts: string[],
   modelName: string = DEFAULT_MODEL,
+  pause?: EmbedPause,
 ): Promise<number[][]> {
   if (!isAvailable()) {
     throw new Error(
@@ -192,6 +204,11 @@ export async function embedTexts(
 
   try {
     for (const text of texts) {
+      // Only the worker passes a pause: one turn for the event loop, so edits are picked up and the heartbeat is written, then the processor budget. No database transaction is open here (upsertChunks writes after the last vector), so resting costs no lock.
+      if (pause !== undefined) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (!(await pause())) throw new EmbedPausedError()
+      }
       const embedding = await extractor(text, {
         pooling: 'mean',
         normalize: true,
@@ -522,13 +539,14 @@ export function insertChunkVector(
 }
 
 /** Outcome of an embedding attempt, so callers can distinguish a real embed (or a legitimately empty file) from a skip forced by absent optional deps (the inference runtime or the sqlite-vec `chunk_vectors` table). The caller (parser.ts::indexFileEmbeddings) stamps a bare `embed_sha` for `'embedded'` but an `unavailable:`-prefixed marker for `'unavailable'`, so a file skipped only because deps were missing is re-embedded once the deps are installed instead of masquerading as permanently fresh. See {@link embeddingsDepsAvailable}. */
-// 'stale' means the file was reindexed to a different sha while this embed ran, so nothing was written and the caller must not stamp
+// 'stale' means nothing was written and the caller must not stamp: the file was reindexed to a different sha while this embed ran, or another build owns the stamps and cut the database's chunks differently
 export type EmbedOutcome = 'embedded' | 'unavailable' | 'stale'
 
 export async function upsertChunks(
   db: SqliteDatabase,
   chunks: Chunk[],
   expectedSha?: string,
+  pause?: EmbedPause,
 ): Promise<EmbedOutcome> {
   if (chunks.length === 0) {
     return 'embedded'
@@ -550,9 +568,19 @@ export async function upsertChunks(
     return 'unavailable'
   }
 
+  // Asked before the model runs, not only under the lock below: a build that cannot write these vectors would otherwise run the model on every owed file, again and again, only to throw the result away. The lock still decides, since another build can write its stamp in between.
+  if (chunkingOwnedByAnotherBuild(db)) return 'stale'
+
   // Embed all chunk texts.
   const texts = chunks.map((c) => c.text)
-  const embeddings = await embedTexts(texts)
+  let embeddings: number[][]
+  try {
+    embeddings = await embedTexts(texts, undefined, pause)
+  } catch (err) {
+    // A refused pause wrote nothing and the prior rows are untouched: report it as not done, so the caller leaves the file unstamped and owed, without logging a failure.
+    if (err instanceof EmbedPausedError) return 'stale'
+    throw err
+  }
 
   // Insert chunks into the database.
   const chunkInsertStmt = db.prepare(`
@@ -572,8 +600,8 @@ export async function upsertChunks(
       const current = db.prepare(`SELECT sha FROM files WHERE ${pathEqClause('path')}`).pluck().get(foldPath(filePath)) as string | null | undefined
       if (current !== expectedSha) return 'stale'
     }
-    // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index.
-    reconcileEmbeddingProvenance(db)
+    // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index. A build that does not own the stamps writes nothing when only the chunking differs, so embed_sha stays empty for the build that does; 'stale' is the outcome that leaves the file unstamped.
+    if (reconcileEmbeddingProvenance(db).chunkingIsAnotherBuilds) return 'stale'
     // Delete the file's prior chunks/vectors inside the same transaction as the inserts below, so a failed insert rolls back the delete too instead of leaving the file's embeddings deleted-but-not-replaced.
     deleteFileEmbeddings(db, filePath)
 
@@ -607,7 +635,10 @@ export async function indexFile(
   content: string,
   boundaries: ChunkBoundary[] = [],
   expectedSha?: string,
+  pause?: EmbedPause,
 ): Promise<EmbedOutcome> {
+  // Before any text is cut, for the reason upsertChunks asks it before the model runs.
+  if (chunkingOwnedByAnotherBuild(db)) return 'stale'
   let chunks = chunkFile(filePath, content, undefined, undefined, boundaries)
   // Replace, do not append: drop the file's prior chunks (and their vectors) before inserting, so a reindex - or an edit that empties the file - leaves no stale rows behind.
   if (chunks.length > 0) {
@@ -617,7 +648,7 @@ export async function indexFile(
       if (countTokens !== undefined) chunks = chunkFile(filePath, content, undefined, undefined, boundaries, countTokens)
     }
     // upsertChunks deletes the file's prior chunks/vectors as part of the same transaction as the new insert, so a failed insert can't leave them deleted-but-not-replaced. It returns 'unavailable' when the optional embedding deps are absent so the caller can avoid falsely stamping the file as embedded.
-    return upsertChunks(db, chunks, expectedSha)
+    return upsertChunks(db, chunks, expectedSha, pause)
   }
   // An empty file has nothing to embed regardless of whether the optional deps are present, so it is a genuinely terminal 'embedded' state (a bare embed_sha), never 'unavailable'.
   deleteFileEmbeddings(db, filePath)
@@ -717,17 +748,29 @@ export function ensureEmbeddingProvenance(db: SqliteDatabase, modelName: string 
   _provenanceChecked.add(db)
 }
 
+/** Whether the stamp in `db` records another build's chunking over this stack's own vector space while this build does not own the stamps, so any embed from here would be thrown away as `stale` and the files stay owed. Read-only apart from the authority ask every freshness gate already makes, so a caller asks it before cutting a text or loading the model; upsertChunks asks the same question again under its write lock. A stamp that cannot be read answers false, leaving that decision to the write path. */
+export function chunkingOwnedByAnotherBuild(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): boolean {
+  try {
+    const stored = db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get() as string | undefined
+    if (stored === undefined) return false
+    const current = embeddingProvenance(modelName)
+    return stored !== current && vectorSpaceOf(stored) === vectorSpaceOf(current) && !holdsStampAuthority(db)
+  } catch {
+    return false
+  }
+}
+
 /** The read-and-reset behind {@link ensureEmbeddingProvenance}, without its per-connection memo, so an upsert can re-read the stamp under its own write lock. */
-function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): void {
+function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): { chunkingIsAnotherBuilds: boolean } {
   const current = embeddingProvenance(modelName)
   const stored = db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get() as
     | string
     | undefined
-  if (stored === current) return
+  if (stored === current) return { chunkingIsAnotherBuilds: false }
 
   const keepVectors = stored !== undefined && vectorSpaceOf(stored) === vectorSpaceOf(current)
-  // A chunking-only difference recorded by a newer build is that build's to keep: re-marking its files stale from here made two builds on one database take turns re-embedding everything. See stamp_authority.ts.
-  if (keepVectors && !holdsStampAuthority(db)) return
+  // A chunking-only difference recorded by a newer build is that build's to keep: re-marking its files stale from here made two builds on one database take turns re-embedding everything. See stamp_authority.ts. The caller of an embed must then write no vectors either: they would be cut at this build's boundaries and stamped as current by the build that cleared them.
+  if (keepVectors && !holdsStampAuthority(db)) return { chunkingIsAnotherBuilds: true }
   // The reset and the stamp commit together or not at all: a failure between them (SQLITE_BUSY past busy_timeout is the ordinary one, with the worker, the hooks and the CLI all writing this database) would otherwise discard vectors under a stamp that still names the old stack. The helpers' own transactions nest inside this one as savepoints.
   const cleared = db
     .transaction(() => {
@@ -745,4 +788,5 @@ function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DE
         'Run `token-goat index` to rebuild them.',
     )
   }
+  return { chunkingIsAnotherBuilds: false }
 }

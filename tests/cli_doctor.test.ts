@@ -962,6 +962,7 @@ describe('cli_doctor', () => {
       it('counts a table together with its indexes, page for page', () => {
         const { groupBytes, fileBytes, command } = growth('refs', (db) => {
           const insert = db.prepare('INSERT INTO refs (file_path, name, line, col, context) VALUES (?, ?, ?, ?, ?)')
+          // growth() runs this in one transaction.
           for (let i = 0; i < 5000; i++) insert.run(`src/file${i % 50}.ts`, `name${i}`, i, 1, 'x')
         })
         expect(fileBytes, 'the inserts added no pages, so equality would prove nothing').toBeGreaterThan(40_000)
@@ -973,6 +974,7 @@ describe('cli_doctor', () => {
       it('counts the symbol search index with the symbols it indexes', () => {
         const { groupBytes, fileBytes } = growth('symbols and their search index', (db) => {
           const insert = db.prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          // growth() runs this in one transaction.
           for (let i = 0; i < 3000; i++) insert.run(`src/file${i % 50}.ts`, `symbolName${i}`, 'function', i, i + 1, `function symbolName${i}() {}`, '')
         })
         expect(fileBytes, 'the inserts added no pages, so equality would prove nothing').toBeGreaterThan(40_000)

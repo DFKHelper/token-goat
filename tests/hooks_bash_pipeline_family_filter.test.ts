@@ -61,7 +61,8 @@ describe('post-hook filter selection for a piped command', () => {
   })
 
   it('uses the first stage’s family filter when every downstream stage only passes bytes through', async () => {
-    const body = await runAndGetBody('grep -rn "export function" src | head -200')
+    // A byte-bounded head, since a quoted grep ending in a line-bounded head passes whole (bash_head_bounded_output.test.ts).
+    const body = await runAndGetBody('grep -rn "export function" src | head -c 100000')
     expect(compressFilters(), 'a pass-through pipeline must not fall back to generic').toContain('grep')
     expect(compressFilters()).not.toContain('generic')
     // The grep filter summarises matches rather than listing them, which is its shipped behaviour for a bare grep too. So the anchor is not a matched line but the caller's route back to one: the file that matched and how many times. A body that lost those would be a count of nothing.
@@ -137,7 +138,7 @@ describe('post-hook filter selection for a piped command', () => {
   })
 
   it('compresses a pass-through pipeline strictly harder than the generic path it replaces', async () => {
-    const family = await runAndGetBody('grep -rn "export function" src | head -200')
+    const family = await runAndGetBody('grep -rn "export function" src | head -c 100000')
     ;(recordStat as unknown as { mockClear: () => void }).mockClear()
     const generic = await runAndGetBody('grep -rn "export function" src | sort')
     // A ratio floor on its own is not a guard -- over-collapsing improves it -- so the survival anchor is asserted on the smaller body, which is the one with something to prove.

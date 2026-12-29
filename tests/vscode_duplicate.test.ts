@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
 
 import { installCopilotHooksFile, releaseCopilotHooksFile } from '../src/bridges/copilot_cli_install.js'
+import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
 import { _resetDataDirCacheForTesting, dataDir } from '../src/constants.js'
 import { normalizePayload } from '../src/hooks_cli.js'
 import { buildEvent, relayInProcess } from '../src/relay.js'
@@ -62,6 +63,7 @@ const ENV_KEYS = [
   'USERPROFILE',
   'TOKEN_GOAT_HARNESS_OVERRIDE',
   'CLAUDE_CODE_SESSION_ID',
+  'COPILOT_HOME',
   VSCODE_HOOKS_DIR_ENV,
   COPILOT_HOOKS_DIR_ENV,
 ]
@@ -113,6 +115,7 @@ beforeEach(() => {
   _resetDataDirCacheForTesting()
   delete process.env[VSCODE_HOOKS_DIR_ENV]
   delete process.env[COPILOT_HOOKS_DIR_ENV]
+  delete process.env['COPILOT_HOME']
 })
 
 afterEach(() => {
@@ -434,6 +437,79 @@ describe('a two-separator workspace root is declined before anything stats it', 
     installCopilotHooksFile(path.join(twoSeparatorSpelling(root), '.github', 'hooks'), 'vscode')
     process.env[VSCODE_HOOKS_DIR_ENV] = userHooksDir()
     expect(shouldSuppressDuplicateVscodeHook(readEvent(root, path.join(root, 'README.md')), 'vscode')).toBe(true)
+  })
+})
+
+/** Copilot CLI's own payload carries `timestamp` as a number of milliseconds. CAPTURE: tests/fixtures/copilot_cli_1_0_88/C4a-006-userPromptSubmitted.json (PROVENANCE.tsv), the fields the adapter forwards. */
+function copilotPromptEvent(cwd: string, timestamp?: number) {
+  const captured = copilotCapture('C4a-006-userPromptSubmitted', { proj: cwd })
+  const payload: Record<string, unknown> = { session_id: captured['sessionId'], cwd, prompt: captured['prompt'] }
+  if (timestamp !== undefined) payload['timestamp'] = timestamp
+  else payload['timestamp'] = captured['timestamp']
+  return buildEvent('user_prompt_submit', payload)
+}
+
+describe('one answer per Copilot CLI event', () => {
+  it('stands the user copy under COPILOT_HOME down for a project install', () => {
+    const ws = makeCopilotWorkspace('copilotHomeRoot')
+    const copilotHome = path.join(tmp, 'elsewhere')
+    process.env['COPILOT_HOME'] = copilotHome
+    fs.mkdirSync(path.join(copilotHome, 'hooks'), { recursive: true })
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(copilotHome, 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(pathlessEvent(ws), 'copilot_cli')).toBe(true)
+  })
+
+  it('keeps the user copy answering when it is the only install', () => {
+    const ws = makeWorkspace('noProjectCopy', false)
+    process.env['COPILOT_HOME'] = path.join(tmp, 'elsewhere')
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(tmp, 'elsewhere', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(pathlessEvent(ws), 'copilot_cli')).toBe(false)
+  })
+
+  it('elects one copy of a captured event whose timestamp is a number', () => {
+    const rootA = makeCopilotWorkspace('numA')
+    const rootB = makeCopilotWorkspace('numB')
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootA, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(copilotPromptEvent(rootA), 'copilot_cli')).toBe(false)
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootB, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(copilotPromptEvent(rootB), 'copilot_cli')).toBe(true)
+  })
+
+  it('answers two calls with different numeric timestamps', () => {
+    const rootA = makeCopilotWorkspace('numC')
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootA, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(copilotPromptEvent(rootA, 1790610897954), 'copilot_cli')).toBe(false)
+    expect(shouldSuppressDuplicateVscodeHook(copilotPromptEvent(rootA, 1790610897955), 'copilot_cli')).toBe(false)
+  })
+
+  it('never judges a payload without a timestamp a duplicate', () => {
+    const rootA = makeCopilotWorkspace('numD')
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootA, '.github', 'hooks')
+    const payload = { session_id: 'no-ts', cwd: rootA, prompt: 'x' }
+    expect(shouldSuppressDuplicateVscodeHook(buildEvent('user_prompt_submit', payload), 'copilot_cli')).toBe(false)
+    expect(shouldSuppressDuplicateVscodeHook(buildEvent('user_prompt_submit', payload), 'copilot_cli')).toBe(false)
+  })
+
+  it('answers two different tool calls that share a millisecond, and stands the second copy of one down', () => {
+    // CAPTURE shape: C6-006-postToolUse-powershell carries no tool_use_id, only toolName and toolArgs.
+    const rootA = makeCopilotWorkspace('numF')
+    const rootB = makeCopilotWorkspace('numG')
+    const call = (cwd: string, command: string) =>
+      buildEvent('post_tool_use', { session_id: 'same-ms', cwd, timestamp: 1790610897954, tool_name: 'Bash', tool_input: { command } })
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootA, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(call(rootA, 'make setup'), 'copilot_cli')).toBe(false)
+    expect(shouldSuppressDuplicateVscodeHook(call(rootA, 'make lint'), 'copilot_cli')).toBe(false)
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootB, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(call(rootB, 'make lint'), 'copilot_cli')).toBe(true)
+  })
+
+  it('keeps a numeric timestamp apart from the same digits as a different event', () => {
+    const rootA = makeCopilotWorkspace('numE')
+    process.env[COPILOT_HOOKS_DIR_ENV] = path.join(rootA, '.github', 'hooks')
+    const stamp = 1790610897954
+    expect(shouldSuppressDuplicateVscodeHook(copilotPromptEvent(rootA, stamp), 'copilot_cli')).toBe(false)
+    const other = buildEvent('session_start', { session_id: copilotPromptEvent(rootA).sessionId, cwd: rootA, timestamp: stamp })
+    expect(shouldSuppressDuplicateVscodeHook(other, 'copilot_cli')).toBe(false)
   })
 })
 

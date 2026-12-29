@@ -22,7 +22,7 @@ import { sweepCacheRoots } from './disk_cache.js'
 import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
-import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
+import { chunkingOwnedByAnotherBuild, deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
 import { pruneDeletedFiles, removeFileFromIndex, sweepKnownRoots } from './index_prune.js'
 import { getFileEntry } from './index_reader.js'
 import { reclaimIndex, walCheckpointBusyNoWait } from './index_reclaim.js'
@@ -33,7 +33,7 @@ import { applyIndexingPriority } from './process_priority.js'
 import { findProject, isUnderSystemTemp } from './project.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { indexVerdict } from './read_deny.js'
-import { type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
+import { EMBED_BACKLOG_BATCH, type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { servePendingProjectMapRequests } from './project_map_refresh.js'
 import { registerReset } from './reset.js'
@@ -370,6 +370,9 @@ function isIndexLockFailure(result: unknown): result is IndexLockFailure {
 /** Chains concurrent {@link indexFileEmbeddings} calls for the same file so they resolve in submission order rather than completion order. makeIndexer's default callback fires embedding off without awaiting it (see its doc comment -- the drain loop must return instantly), so two drains of a rapidly re-edited file can spawn two concurrent `indexFileEmbeddings` promises for the same path. Without serialization, if the OLDER call (started first, with now-stale content) happens to finish AFTER the newer one, its stale chunks/vectors silently overwrite the fresher ones -- a last-writer-wins bug that nothing self-corrects until the next edit touches the file again. Keyed by the case-folded path (matching {@link foldPath}'s convention used everywhere else in this file for path identity) so same-file concurrency is serialized while different files still embed in parallel. Cleared once a chain settles and nothing newer has been chained onto it, so this map does not grow unbounded over a long-lived daemon's lifetime. */
 const inFlightEmbeddings = new Map<string, Promise<unknown>>()
 
+/** The newest request on each {@link inFlightEmbeddings} chain, with the content sha and database it was made for, so a request that repeats it returns its promise instead of chaining a second model run of the same bytes. Removed with the chain's tail, on success and on failure alike. */
+const inFlightEmbedTails = new Map<string, { sha: string; dbPath: string; promise: Promise<unknown> }>()
+
 /** Resolve once every embedding call currently tracked in {@link inFlightEmbeddings} has settled -- including one still waiting on the global concurrency slot (see {@link embedFileSerialized}), since a slot's entry is added to the map at dispatch time regardless of whether it started immediately or was queued behind the cap. makeIndexer fires embedding fire-and-forget by design (the drain loop must return instantly -- see its doc comment), so a caller that needs embeddings to have actually completed before proceeding (e.g. a test asserting on embed_sha, or one that closes the index DB right after draining and would otherwise race a queued embed call that hasn't even opened its DB connection yet) can await this instead of guessing at timing. */
 export function pendingEmbeddings(): Promise<unknown> {
   return Promise.allSettled([...inFlightEmbeddings.values()])
@@ -420,15 +423,46 @@ registerReset(() => {
   embedSlotWaiters.length = 0
   // inFlightEmbeddings has to go with them. A call that arrived while the cap was full returns a promise whose only way to settle is the closure sitting in embedSlotWaiters, so dropping that array orphans the promise for good: its `.finally` never runs, its map entry never clears, and pendingEmbeddings() -- which waits on exactly those values -- never resolves. Clearing the map is what makes the "clean slate" above true rather than only true for the counter.
   inFlightEmbeddings.clear()
+  inFlightEmbedTails.clear()
+  runningEmbedLabels.clear()
   lastLoggedDownloadFailure.clear()
 })
 
 /** The recorded model-download failure each data dir last logged, by its timestamp. Every embed queued before the hold took effect fails with the same recorded failure, and logging each one buried the single line that says why under dozens of copies. */
 const lastLoggedDownloadFailure = new Map<string, number>()
 
+/** The embeds that hold a slot and have started, keyed by folded path, each with the log-safe label a retirement names. Queued embeds are not in it: a retirement throws away only what was running. */
+const runningEmbedLabels = new Map<string, string>()
+
+/** The most files a retirement log line names; the count is always given in full. */
+const RETIRE_LOG_EMBED_NAMES = 4
+
+/** A path for a log line: relative to its project when it lies inside it, with control characters and line breaks made visible and the length capped, so a hostile file name cannot forge a second log line. */
+export function embedLogLabel(absPath: string, configRoot: string): string {
+  const rel = path.relative(configRoot, absPath)
+  const shown = rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? path.basename(absPath) : rel
+  const flat = Array.from(shown.split(path.sep).join('/'), (ch) => {
+    const code = ch.codePointAt(0) ?? 0
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ? '?' : ch
+  }).join('')
+  return flat.length > 120 ? `${flat.slice(0, 117)}...` : flat
+}
+
+/** What a retirement for processor load throws away: how many embeds were running and the files of the first few. */
+export function describeRunningEmbeds(): string {
+  const labels = [...runningEmbedLabels.values()]
+  if (labels.length === 0) return '0 embeds in progress'
+  const named = labels.slice(0, RETIRE_LOG_EMBED_NAMES).join(', ')
+  const more = labels.length > RETIRE_LOG_EMBED_NAMES ? `, and ${labels.length - RETIRE_LOG_EMBED_NAMES} more` : ''
+  return `${labels.length} ${labels.length === 1 ? 'embed' : 'embeds'} in progress: ${named}${more}`
+}
+
 /** Run {@link indexFileEmbeddings} for `absPath`, serialized against any other in-flight embed call for the same path (see {@link inFlightEmbeddings}) AND capped globally across all files by {@link acquireEmbedSlot}/{@link makeReleaseEmbedSlot}. Errors are swallowed (mirrors the `.catch(() => undefined)` the direct call used before this wrapper existed) so one failed embed never breaks the chain for the next caller. `configRoot` is the file's own project ({@link embedPolicyResolver}), applied at dispatch rather than here because a queued call dispatches after this function has returned. */
 function embedFileSerialized(absPath: string, dbPath: string, sha: string, configRoot: string): Promise<unknown> {
   const key = foldPath(absPath)
+  // The same bytes of the same file are already waiting or running: one model run serves both requests. A different sha is an edit and still chains behind it, so it is never lost.
+  const waiting = inFlightEmbedTails.get(key)
+  if (waiting !== undefined && waiting.sha === sha && waiting.dbPath === dbPath) return waiting.promise
   const prior = inFlightEmbeddings.get(key)
   const dir = path.dirname(dbPath)
   // Unlike a parse failure (logged via logIndexFailure/INDEX_FAILED above), indexFileEmbeddings swallows its own errors internally with no log path at all -- and the background daemon runs with stdio: 'ignore' (see startDetachedWorker), so a thrown embedding error previously produced zero observable trace anywhere. Route it through the same worker-errors.log appendWorkerErrorLog uses for indexing failures so it is at least discoverable after the fact, instead of vanishing silently.
@@ -461,8 +495,13 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
       })
     }
     // indexFileEmbeddings reads `indexing.embeddings_enabled` with no root to pass, as its first synchronous statement, so the file's project has to be the one loadConfig() resolves for that stretch.
-    const result = withConfigProjectRoot(configRoot, () => indexFileEmbeddings(absPath, dbPath, sha, onEmbedError))
-    const release = makeReleaseEmbedSlot()
+    runningEmbedLabels.set(key, embedLogLabel(absPath, configRoot))
+    const result = withConfigProjectRoot(configRoot, () => indexFileEmbeddings(absPath, dbPath, sha, onEmbedError, waitForEmbedBudget))
+    const releaseSlot = makeReleaseEmbedSlot()
+    const release = (): void => {
+      runningEmbedLabels.delete(key)
+      releaseSlot()
+    }
     result.then(release, release)
     return result
   }
@@ -487,9 +526,11 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
     return undefined
   })
   inFlightEmbeddings.set(key, chained)
+  inFlightEmbedTails.set(key, { sha, dbPath, promise: chained })
   void chained.finally(() => {
     // Only clear the slot if nothing newer has been chained onto it since -- otherwise this `finally` (from an OLDER call resolving after a NEWER one already replaced the map entry) would delete the newer call's still-in-flight tracking.
     if (inFlightEmbeddings.get(key) === chained) inFlightEmbeddings.delete(key)
+    if (inFlightEmbedTails.get(key)?.promise === chained) inFlightEmbedTails.delete(key)
   })
   return chained
 }
@@ -1178,9 +1219,6 @@ export function logIdleReclaimPoll(dir: string, dbPath: string, run: IdleReclaim
   run.polls = 0
 }
 
-// How many files owed an embed the worker puts back on its queue at a time. The next batch waits until every embed in flight has settled, so a backlog of any size is worked through at the pace the embedding slots allow and never ahead of an edit that arrives meanwhile.
-const EMBED_BACKLOG_BATCH = 50
-
 // How many `files` rows one idle cycle reads looking for that batch. Reading a row is an index walk with no file I/O, so a large index with little owed is crossed in a few hundred cheap cycles.
 const EMBED_BACKLOG_SCAN = 1000
 
@@ -1193,6 +1231,8 @@ export function requeueStaleEmbeddings(dir: string, cursor: string): string | nu
   const rows = db.prepare('SELECT path, sha, embed_sha FROM files WHERE path > ? ORDER BY path LIMIT ?').all(cursor, EMBED_BACKLOG_SCAN) as Array<{ path: string; sha: string; embed_sha: string | null }>
   const shmDropped = new Set(staleShmPathsToRemove(rows.map((row) => row.path), dir))
   const owed: string[] = []
+  // A file owed only an embedding stays owed while another build owns the chunking, and queuing it would run the model on it each cycle for a result upsertChunks throws away. The /dev/shm clean-up above still runs.
+  const embedsRefused = chunkingOwnedByAnotherBuild(db)
   // One per cycle, so a project with every file stamped `disabled:` costs one config read per cycle rather than one per row.
   const embedPolicy = embedPolicyResolver()
   let resumeAfter: string | null = null
@@ -1213,6 +1253,7 @@ export function requeueStaleEmbeddings(dir: string, cursor: string): string | nu
     if (!embedPolicy(row.path).embeddingsEnabled) continue
     // The drain prunes a queued path that is not on disk, and a file on a drive that is only unmounted is not on disk either; deciding that a root is gone is sweepKnownRoots' job, behind its grace period.
     if (fileIsAbsent(row.path)) continue
+    if (embedsRefused) continue
     owed.push(row.path)
     if (owed.length === EMBED_BACKLOG_BATCH) break
   }
@@ -1481,7 +1522,7 @@ export async function runWorkerLoop(
   }
   const retireWithCooldown = (reason: 'lock-storm' | 'cpu-saturation', backoffMs: number): void => {
     if (!retirementLogged) {
-      appendWorkerErrorLog(dir, `${new Date().toISOString()} worker retiring after ${reason}; cooldown ${backoffMs}ms\n`)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} worker retiring after ${reason}; cooldown ${backoffMs}ms; ${describeRunningEmbeds()}\n`)
       retirementLogged = true
     }
     try {

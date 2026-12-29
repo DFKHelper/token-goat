@@ -455,6 +455,9 @@ async function copilotRun(req: AdapterRequest, io: AdapterIo): Promise<string> {
   if (typeof tracestate === 'string' && tracestate !== '') canonical['tracestate'] = tracestate
   const prompt = get(payload, 'prompt')
   if (typeof prompt === 'string' && prompt !== '') canonical['prompt'] = prompt
+  // Copilot CLI's number of milliseconds: the key vscode_duplicate.ts tells one event from the next by.
+  const stamp = get(payload, 'timestamp')
+  if ((typeof stamp === 'number' && Number.isFinite(stamp)) || (typeof stamp === 'string' && stamp !== '')) canonical['timestamp'] = stamp
   const response = get(payload, 'response')
   if (typeof response === 'string' && response !== '') canonical['last_assistant_message'] = response
   let originalToolArgs: object = {}

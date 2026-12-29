@@ -1,5 +1,6 @@
 /** Schema-aware compression packs for two specific MCP servers, layered on top of {@link mcp_compress.ts}'s generic structural pass. The generic pass in `mcp_compress.ts` is deliberately blind: it table-ifies any homogeneous JSON array without knowing anything about what produced it. That is the right default for an unbounded set of MCP servers, but real GitHub API JSON and real browser-automation payloads both carry large, well-known sets of boilerplate fields (`_links`, `node_id`, `avatar_url`, `requestHeaders`, `stackTrace`, ...) that are almost never useful to a model driving an MCP tool, and stripping them first exposes far more constant-across-rows columns for the generic pass's header-hoisting to catch. These packs strip that known boilerplate, then hand the smaller, schema-cleaned JSON back to {@link compressMcpResult} for the actual table-ification -- reusing its logic rather than re-implementing it. Fails closed per pack: a tool name that does not match a pack's server prefix, or a body that is not JSON / does not match the pack's expected shape, returns `null` immediately so {@link hooks_mcp.ts}'s `postMcpHandler` falls through to the plain generic pass exactly as it does today for every other MCP server. */
 
+import { BROWSER_TOOL_RE } from './browser_screenshot_shrink.js'
 import { compressMcpResult, parseRoundTrippingJson } from './mcp_compress.js'
 import { replaceTags } from './languages/common.js'
 
@@ -451,7 +452,7 @@ export function compressAtlassianMcpResult(toolName: string, resultText: string)
 // --- Browser automation pack -------------------------------------------------
 
 /** Matches the browser-automation MCP server naming conventions actually referenced elsewhere in this codebase (`src/hooks_screenshot.ts`, `src/mcp_cache.ts`, and this repo's own test fixtures): Anthropic's `claude-in-chrome` extension (`mcp__claude-in-chrome__*`), Google's `chrome-devtools-mcp` (`mcp__chrome-devtools-mcp_chrome-devtools__*` / `mcp__plugin_chrome-devtools-mcp_chrome-devtools__*`), and Microsoft's `@playwright/mcp` (`mcp__plugin_playwright_playwright__*`). Exported so `hooks_browser_image.ts` reuses this exact pattern instead of a second copy. */
-export const BROWSER_TOOL_RE = /^mcp__.*(?:chrome-devtools|claude-in-chrome|playwright).*__/i
+export { BROWSER_TOOL_RE }
 
 /** Matches the method segment for both servers' console-message list tools: `read_console_messages` (claude-in-chrome) and `list_console_messages` (chrome-devtools-mcp). */
 const BROWSER_CONSOLE_METHOD_RE = /(?:^|_)(?:read|list)_console_messages$/i

@@ -145,6 +145,19 @@ describe.each([
     expect((await deliver('echo "rows" | head -n 110', TEN_KB)) ?? '').toContain('elided by token-goat')
   })
 
+  it('passes a quoted grep or rg search bounded by head whole, and still caps its bytes and redacts', async () => {
+    expect(await deliver('grep -rn "row" src | head -n 110', TEN_KB)).toBeUndefined()
+    expect(await deliver("rg 'a|b' src | head -n 110", TEN_KB)).toBeUndefined()
+    // Positive control: the same body from a producer that is not grep or rg is still elided.
+    expect((await deliver('echo "row" | head -n 110', TEN_KB)) ?? '').toContain('elided by token-goat')
+    const capped = (await deliver('grep "row" src | head -n 110', EIGHTY_KB)) ?? ''
+    expect(capped).toContain('token-goat')
+    expect(Buffer.byteLength(capped, 'utf8')).toBeLessThan(64 * 1024 + 2048)
+    const text = (await deliver('grep "row" src | head -n 110', rows(110, 80, 50))) ?? ''
+    expect(text).toContain('row 0050')
+    expect(text).not.toContain('AKIAIOSFODNN7EXAMPLE')
+  })
+
   it('strips terminal escapes from a head-bounded body that also holds a secret', async () => {
     const text = (await deliver('some-cmd | head -n 110', `\x1b[31mred\x1b[0m\n${rows(109, 80, 50)}`)) ?? ''
     expect(text).toContain('red')
@@ -185,6 +198,32 @@ describe('headBoundedPipelineLines', () => {
     expect(headBoundedPipelineLines('echo "a" | head -n 5')).toBeNull()
     expect(headBoundedPipelineLines("echo 'a' | head -n 5")).toBeNull()
     expect(headBoundedPipelineLines('echo $(date) | head -n 5')).toBeNull()
+  })
+
+  // HAND-DERIVED: shell quoting rules (a pipe inside a closed quote is part of the pattern); no captured payload.
+  it('reads a closed quote around a grep or rg pattern as part of one producer, a pipe inside it included', () => {
+    expect(headBoundedPipelineLines('grep "foo" src | head -n 100')).toBe(100)
+    expect(headBoundedPipelineLines("rg 'foo' src | head -n 100")).toBe(100)
+    expect(headBoundedPipelineLines("grep -rn 'a|b' src 2>&1 | head -20")).toBe(20)
+    expect(headBoundedPipelineLines('rg "a;b" | head --lines=50')).toBe(50)
+    expect(headBoundedPipelineLines('grep -e "x" -e \'y\' src | head -n 1000')).toBe(1000)
+    expect(headBoundedPipelineLines('grep "x" src | head -n 2000')).toBeNull()
+  })
+
+  it('still refuses a quoted producer that holds a substitution, an open quote or another tool', () => {
+    expect(headBoundedPipelineLines('grep "$(date)" src | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "$HOME" src | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "`date`" src | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "a\\b" src | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "open src | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines("grep 'open src | head -n 5")).toBeNull()
+    expect(headBoundedPipelineLines('echo "a" | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('ack "a" src | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "a" src $(pwd) | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "a" src; cat big | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "a" src | sort | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('grep "a" src | head -n "5"')).toBeNull()
+    expect(headBoundedPipelineLines('grep "a" src | head -n 5 | sort')).toBeNull()
   })
 
   it('needs head as the last stage, with a line count of at least 1', () => {

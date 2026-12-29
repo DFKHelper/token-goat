@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
-import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection, LINE_SPLIT_LIST_KEYS, HOME_ROOT_RE, FOLDER_LIST_KEYS, nonAbsoluteFolderEntries } from './config.js'
+import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, readConfigText, configKeyForm, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection, LINE_SPLIT_LIST_KEYS, HOME_ROOT_RE, FOLDER_LIST_KEYS, nonAbsoluteFolderEntries } from './config.js'
 import { envStrList } from './env.js'
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
@@ -22,30 +22,51 @@ import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun, decodeSource, safeSlice } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { configPath } from './constants.js'
+import { PROJECT_LOCKED_SECTIONS, PROJECT_LOCKED_KEYS } from './config_project.js'
 import { RETIRED_CONFIG_KEYS } from './config_defaults.js'
 import { performHttpFetch } from './webfetch.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { emit, emitErr } from './emit.js'
 import { CliError } from './command_error.js'
 import { levenshteinDistance } from './util_suggest.js'
-import { echoedValue } from './hint_suggestion_guard.js'
+import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { assertReadAllowed } from './read_deny.js'
 
 type PersistedConfig = Parameters<typeof saveConfig>[0]
 
-/** Whether a blocked root is gone for good. A root missing while its drive is present was deleted. A root whose drive is missing too may sit on an unplugged or unmounted drive, and pruning it would drop its privacy exclusion for good, so it is kept. `exists` is injectable so the drive case runs without a real unplugged drive. */
+const WINDOWS_PATH = /^(?:[A-Za-z]:|[\\/]{2}[^\\/])/
+
+/** Where a disk is mounted on Linux, WSL and macOS: a folder under one is missing when its disk is away, whatever its parent says. */
+const MOUNT_PLACES = ['/mnt', '/media', '/run/media', '/volumes']
+
+/** Whether a blocked root is gone for good. A Windows root missing while its drive is present was deleted; a root whose drive is missing too may sit on an unplugged drive. Elsewhere the filesystem root is always there, so a root counts as gone only when its parent folder exists and it lies under no mount place (/mnt, /media, /run/media, /Volumes), where an unmounted disk looks the same. Pruning an exclusion that still matters would let its private files in after the next mount, so every doubt keeps it. `exists` is injectable so these cases run without a real unplugged drive. */
 export function isStaleBlockedRoot(root: string, exists: (p: string) => boolean = (p) => fs.existsSync(p)): boolean {
   try {
     if (exists(root)) return false
-    return exists(path.parse(root).root)
+    if (WINDOWS_PATH.test(root)) return exists(path.win32.parse(root).root)
+    const folded = root.replace(/\/+/g, '/').toLowerCase()
+    if (MOUNT_PLACES.some((m) => folded.startsWith(`${m}/`))) return false
+    const parent = path.posix.dirname(root)
+    return parent !== root && exists(parent)
   } catch {
     return false
   }
 }
 
-function splitBlockedRoots(roots: readonly string[]): { before: string[]; remaining: string[]; stale: string[] } {
+function splitBlockedRoots(roots: readonly string[]): { before: string[]; remaining: string[]; stale: string[]; kept: string[] } {
   const stale = roots.filter((r) => isStaleBlockedRoot(r))
-  return { before: [...roots], remaining: roots.filter((r) => !stale.includes(r)), stale }
+  const remaining = roots.filter((r) => !stale.includes(r))
+  const kept = remaining.filter((r) => { try { return !fs.existsSync(r) } catch { return false } })
+  return { before: [...roots], remaining, stale, kept }
+}
+
+/** Names each exclusion `project prune` kept although its folder is missing, why, and the command that drops it by hand. */
+function emitKeptRoots(kept: readonly string[], remaining: readonly string[]): void {
+  for (const r of kept) {
+    const others = remaining.filter((x) => x !== r)
+    emit(`  kept: ${displaySafeText(r)} (not found, but its disk may be away, so its exclusion stays)`)
+    emit(`    to drop it, run: token-goat config set worker.blocked_roots ${quotedArg(displaySafeJson(others, 0))}`)
+  }
 }
 
 /** Copies an unparsed config.toml to the first `.bak`, `.bak.1`, ... suffix no earlier backup holds, so a second corrupt file never overwrites the first backup. Returns the suffix, or null when no copy could be made. */
@@ -76,6 +97,11 @@ export function mutatePersistedConfig<T>(
     // loadPersistedConfig() falls back to defaults on a parse failure exactly like it does for a missing file, so a save here would replace a corrupt-but-possibly-hand-edited config.toml with defaults plus this one change. Copy the original aside first, and refuse outright when the command asked for that.
     const parseErr = getLastConfigParseError()
     if (parseErr !== null) {
+      // A file that could not be read is unknown, not corrupt: nothing is copied aside or rewritten from defaults.
+      const readError = readConfigText(configPath()).readError
+      if (readError !== null) {
+        throw new CliError(`${displaySafeText(opts.label)}: config.toml (${displaySafeText(configPath())}) could not be read (${displaySafeText(readError)}), so the original could not be copied aside and was not rewritten. Nothing was changed. Close whatever holds it, then run this again.`)
+      }
       const suffix = backupUnparsedConfig()
       const where = suffix === null ? 'the original could not be copied aside' : `the original is backed up next to it as config.toml${suffix}`
       // With no copy to fall back on, a save would destroy the only record of the user's settings.
@@ -106,7 +132,9 @@ export function mutatePersistedConfig<T>(
 function saveConfigSafe(cfg: Parameters<typeof saveConfig>[0], explicitKeys: readonly string[] = []): void {
   ensureDirSync(path.dirname(configPath()))
   warnIfSaveDropsComments()
-  saveConfig(cfg, explicitKeys)
+  for (const key of saveConfig(cfg, explicitKeys)) {
+    emitErr(`config.toml: warning: ${displaySafeText(key)} in config.toml is not ${displaySafeText(configKeyForm(key))}, so the loader ignores it; it was kept as written`)
+  }
 }
 
 /** Approximate: a `#` after whitespace also matches inside a quoted value, so this can warn on a file that has no comment. */
@@ -423,6 +451,11 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
       // The loader decides what a key holds: a value it would not keep as set (a fraction for a whole-number key, a value its table-array parser drops) is refused here, not saved and changed at load.
       const loaded = walkGet(buildPersistedConfig(cfg) as unknown as Record<string, unknown>, parts)
       if (!loaded.found || !isDeepStrictEqual(loaded.value, coercedValue)) {
+        // Text the loader only respells (`fra,spa` read as `fra+spa`) is saved in the loader's spelling; the enum check above already refused text it would replace by the default.
+        if (typeof coercedValue === 'string' && loaded.found && typeof loaded.value === 'string') {
+          ref.parent[ref.leaf] = loaded.value
+          return { changed: true, result: loaded.value }
+        }
         const loadsAs = loaded.found ? displaySafeJson(loaded.value, 0) : 'nothing'
         throw new Error(`config set: ${key} = ${displaySafeJson(coercedValue, 0)} is not kept as set (the loader reads it as ${loadsAs}); rejected`)
       }
@@ -434,11 +467,14 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
     const effectiveCfg = loadConfig() as unknown as Record<string, unknown>
     const setEffective = walkGet(effectiveCfg, parts)
     const setState = resolveConfigKeyLayer(key, setEffective.found ? setEffective.value : undefined, effectiveCfg, getProjectConfigInfo())
+    const lockedKey = PROJECT_LOCKED_SECTIONS.includes(parts[0] ?? '') || PROJECT_LOCKED_KEYS.includes(key)
     const shadowed = setEffective.found && setEffective.value !== coerced
     if (shadowed && setState.layer === 'env') {
       emitErr(`config set: warning: ${key} was saved to config.toml, but ${setState.envVar} is currently set and overrides it at runtime — unset ${setState.envVar} for this change to take effect`)
     } else if (shadowed && setState.layer === 'env-invalid') {
       emitErr(`config set: warning: ${key} was saved to config.toml, but ${setState.envVar} is currently set to ${displaySafeJson(setState.rawValue, 0)}${setState.reason !== null ? ` (${displaySafeText(setState.reason)})` : ''} and still overrides it at runtime, taking effect as ${displaySafeJson(setState.effectiveValue, 0)} — unset ${setState.envVar} for this change to take effect`)
+    } else if (lockedKey) {
+      // loadConfig drops a locked key from a project file before merging, so the file overrides nothing and a warning that it does would be false.
     } else if (setState.layer === 'project') {
       emitErr(`config set: warning: ${key} was saved to config.toml, but ${displaySafeText(setState.path)} also sets it and overrides it in this project — remove it there for this change to take effect here`)
     } else if (setState.layer === 'project-invalid') {
@@ -627,7 +663,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
           if (split.stale.length > 0) cfg.worker.blocked_roots = split.remaining
           return { changed: split.stale.length > 0, result: split }
         })
-    const { before, remaining: after, stale } = pruned
+    const { before, remaining: after, stale, kept } = pruned
     const removed = stale.length
     // System-temp-dir indexed files (scratch checkouts, ad hoc debugging copies -- see isUnderSystemTemp's docstring) are a second, independent kind of staleness from the blocked_roots existence check above: pruned by content of the `files` table itself, not by whether a config-listed root still exists on disk.
     const staleTempFiles = findSystemTempFiles()
@@ -638,7 +674,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
 
     if (opts.dryRun === true) {
       if (opts.json === true) {
-        emit(displaySafeJson({ dryRun: true, wouldPrune: removed, stale, wouldPruneTempFiles: staleTempFiles.length, staleTempFiles, wouldPruneOrphanChunkFiles: orphanChunkPaths.length, orphanChunkPaths, wouldPruneDeadRetryPaths: deadRetryPaths.length, deadRetryPaths, wouldPruneDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots, blocked_roots: before }))
+        emit(displaySafeJson({ dryRun: true, wouldPrune: removed, stale, kept, wouldPruneTempFiles: staleTempFiles.length, staleTempFiles, wouldPruneOrphanChunkFiles: orphanChunkPaths.length, orphanChunkPaths, wouldPruneDeadRetryPaths: deadRetryPaths.length, deadRetryPaths, wouldPruneDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots, blocked_roots: before }))
         return
       }
       if (removed === 0) {
@@ -647,6 +683,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
         emit(`Would prune ${countNoun(removed, 'stale root')}:`)
         for (const r of stale) emit(`  ${r}`)
       }
+      emitKeptRoots(kept, after)
       if (staleTempFiles.length === 0) {
         emit('Would prune 0 stale indexed temp-dir files. Nothing to do.')
       } else {
@@ -680,11 +717,12 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
     const prunedOrphanChunks = sweep.prunedOrphanChunkPaths
     const prunedOrphanVectors = sweep.prunedOrphanVectors
     if (opts.json === true) {
-      emit(displaySafeJson({ pruned: removed, blocked_roots: after, prunedTempFiles: prunedTempFiles.length, prunedOrphanChunkFiles: prunedOrphanChunks.length, prunedOrphanVectors, prunedDeadRetryPaths: sweep.prunedDeadRetryPaths.length, prunedDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots }))
+      emit(displaySafeJson({ pruned: removed, kept, blocked_roots: after, prunedTempFiles: prunedTempFiles.length, prunedOrphanChunkFiles: prunedOrphanChunks.length, prunedOrphanVectors, prunedDeadRetryPaths: sweep.prunedDeadRetryPaths.length, prunedDeadFileRows: sweep.prunedRows, deadRowRoots: sweep.prunedRoots, flaggedRoots: sweep.flaggedRoots }))
       return
     }
     emit(`Pruned ${countNoun(removed, 'stale root')}. Remaining: ${after.length}`)
     for (const r of stale) emit(`  removed: ${r}`)
+    emitKeptRoots(kept, after)
     emit(`Pruned ${countNoun(prunedTempFiles.length, 'stale indexed temp-dir file')}.`)
     emit(`Pruned orphaned embedding chunks for ${countNoun(prunedOrphanChunks.length, 'file')}.`)
     emit(`Pruned ${countNoun(prunedOrphanVectors, 'orphaned embedding vector')}.`)

@@ -386,6 +386,12 @@ describe.skipIf(process.platform === 'win32')('isAntigravityRewriteDue reads the
   // The POSIX quoting the installer writes (backslash, dollar, backtick and quote escaped), whatever host runs the test.
   const posixQuoted = (value: string): string => `"${value.replace(/[\\$`"]/g, '\\$&')}"`
 
+  // The pinned entry is a path under the scratch home that nothing creates, and the check also reads the bundle a command runs, so a command naming a bundle that is not on disk is due whatever its node path is.
+  beforeEach(() => {
+    fs.mkdirSync(path.dirname(process.argv[1] as string), { recursive: true })
+    fs.writeFileSync(process.argv[1] as string, '')
+  })
+
   /** Installs, then rewrites every wired command with `rewrite`, so the file keeps the shape the installer wrote. */
   function rewireCommands(rewrite: (command: string) => string): void {
     installAntigravity()
@@ -400,6 +406,12 @@ describe.skipIf(process.platform === 'win32')('isAntigravityRewriteDue reads the
 
   it('is due when a leading node path is not on disk', () => {
     rewireCommands((command) => command.replace(/^"(?:[^"\\]|\\.)*"/, posixQuoted(absent)))
+    expect(isAntigravityRewriteDue()).toBe(true)
+  })
+
+  it('is due when the bundle a command runs is not on disk', () => {
+    rewireCommands((command) => command)
+    fs.rmSync(process.argv[1] as string)
     expect(isAntigravityRewriteDue()).toBe(true)
   })
 

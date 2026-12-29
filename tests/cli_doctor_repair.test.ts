@@ -175,7 +175,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
       vi.spyOn(configModule, 'isConfigUnread').mockReturnValue(true)
-      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const result = await runDoctorRepair({ rootDir: projectRoot })
@@ -192,7 +192,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
 
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const result = await runDoctorRepair({ rootDir: projectRoot })
@@ -278,7 +278,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
 
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(false)
       const ensureSpy = vi.spyOn(embedModel, 'ensureModelFiles').mockResolvedValue('mock-dir')
 
@@ -309,7 +309,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
 
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(false)
       const ensureSpy = vi.spyOn(embedModel, 'ensureModelFiles').mockResolvedValue('mock-dir')
 
@@ -327,7 +327,7 @@ describe('doctor auto-repair and embedding model checks', () => {
     it('downloads the model as an explicit request, which goes through a hold an earlier failure left', async () => {
       const mockConfig = { mcp: { confine_reads_to_project_root: false }, indexing: { cross_project_symbols: true, embeddings_enabled: true }, network: { offline: false } } as unknown as Config
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(false)
       let explicit: boolean | null = null
       vi.spyOn(embedModel, 'ensureModelFiles').mockImplementation(async () => {
@@ -342,7 +342,7 @@ describe('doctor auto-repair and embedding model checks', () => {
     it('adds what to try when the download fails', async () => {
       const mockConfig = { mcp: { confine_reads_to_project_root: false }, indexing: { cross_project_symbols: true, embeddings_enabled: true }, network: { offline: false } } as unknown as Config
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(false)
       vi.spyOn(embedModel, 'ensureModelFiles').mockRejectedValue(new Error('GET https://huggingface.co/x failed: fetch failed (connect ECONNREFUSED 127.0.0.1:9)'))
 
@@ -358,7 +358,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
 
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
       const ensureSpy = vi.spyOn(embedModel, 'ensureModelFiles').mockResolvedValue('mock-dir')
 
@@ -377,7 +377,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
 
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       // Seed a project-scoped Copilot CLI hooks directory with a stale shim and valid config
@@ -402,7 +402,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       beforeEach(() => {
         const mockConfig = { mcp: { confine_reads_to_project_root: false }, indexing: { cross_project_symbols: true, embeddings_enabled: true }, network: { offline: false } } as unknown as Config
         vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
         vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
         // The user-scope repair must not look at the checkout the suite runs from, which carries its own .github/copilot-instructions.md.
         vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
@@ -590,7 +590,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       beforeEach(() => {
         const mockConfig = { mcp: { confine_reads_to_project_root: false }, indexing: { cross_project_symbols: true, embeddings_enabled: true }, network: { offline: false }, gdrive: { enabled: false } } as unknown as Config
         vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
         vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
         vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
       })
@@ -642,7 +642,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       } as unknown as Config
 
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const { installVscode, vscodeUserSettingsPath } = await import('../src/bridges/vscode_install.js')
@@ -671,7 +671,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         network: { offline: false },
         gdrive: { enabled: false },
       } as unknown as Config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const { installVscode, vscodeUserSettingsPath } = await import('../src/bridges/vscode_install.js')
@@ -733,7 +733,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         fs.writeFileSync(mcpPath, '{"servers": {}}\n')
         recordCreatedConfig(mcpPath)
         vi.spyOn(configModule, 'loadConfig').mockReturnValue(healthyConfig())
-        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
         vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
         const result = await runDoctorRepair({ rootDir: project })
@@ -748,7 +748,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         // Emptiness is not ownership: the same bytes a user left behind are never deleted.
         fs.writeFileSync(mcpPath, '{"servers": {}}\n')
         vi.spyOn(configModule, 'loadConfig').mockReturnValue(healthyConfig())
-        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
         vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
         const result = await runDoctorRepair({ rootDir: project })
@@ -762,7 +762,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         fs.writeFileSync(mcpPath, '{"servers": {"other": {"type": "stdio"}}}\n')
         recordCreatedConfig(mcpPath)
         vi.spyOn(configModule, 'loadConfig').mockReturnValue(healthyConfig())
-        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+        vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
         vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
         const result = await runDoctorRepair({ rootDir: project })
@@ -781,7 +781,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         indexing: { cross_project_symbols: true, embeddings_enabled: true },
         network: { offline: false },
       } as unknown as Config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const result = await runDoctorRepair({ rootDir: projectRoot })
@@ -803,7 +803,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         indexing: { cross_project_symbols: true, embeddings_enabled: true },
         network: { offline: false },
       } as unknown as Config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const result = await runDoctorRepair({ rootDir: projectRoot })
@@ -821,7 +821,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         indexing: { cross_project_symbols: true, embeddings_enabled: true },
         network: { offline: false },
       } as unknown as Config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const result = await runDoctorRepair({ rootDir: projectRoot })
@@ -837,7 +837,7 @@ describe('doctor auto-repair and embedding model checks', () => {
         indexing: { cross_project_symbols: true, embeddings_enabled: true },
         network: { offline: true },
       } as unknown as Config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
 
       const result = await runDoctorRepair({ rootDir: projectRoot })
@@ -998,7 +998,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       const config = configModule.defaultConfig()
       config.network.offline = false
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
       const lines: string[] = []
       vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')) })
@@ -1045,7 +1045,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       const config = configModule.defaultConfig()
       config.network.offline = false
       vi.spyOn(configModule, 'loadConfig').mockReturnValue(config)
-      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
       vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
       vi.spyOn(doctorNative, 'checkNativeHooks').mockReturnValue(nativeRows)
       const lines: string[] = []

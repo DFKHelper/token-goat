@@ -178,7 +178,7 @@ describe('data directory', () => {
 
   // HAND-DERIVED: each `want` is worked out from the rule (trim, resolve, drop a trailing separator) and the host's default-folder formula; a row without one (relative, drive-less) depends on the working directory and is compared across the two languages only.
   const EXPLICIT_HOME = WIN ? 'C:\\Users\\fake home' : '/home/fake'
-  const EXPLICIT_DEFAULT = WIN ? 'C:\\Users\\fake home\\AppData\\Local\\dfk-helper\\token-goat' : '/home/fake/.local/share/token-goat'
+  const EXPLICIT_DEFAULT = WIN ? 'C:\\Users\\fake home\\AppData\\Local\\dfk-helper\\token-goat' : process.platform === 'darwin' ? '/home/fake/Library/Application Support/token-goat' : '/home/fake/.local/share/token-goat'
   const EXPLICIT_ROWS: Array<{ value: string | undefined; want?: string }> = WIN
     ? [
         { value: undefined, want: EXPLICIT_DEFAULT },

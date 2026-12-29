@@ -18,6 +18,7 @@ import { computeAdaptiveBudget, getContextPressure, isNoisePath, loadSessionCach
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers, UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { projectNotesFor } from './project_memory.js'
+import { closeCutFence } from './untrusted_fence.js'
 import { getHarnessName } from './bridges/registry.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
@@ -260,18 +261,8 @@ function fitManifest(sections: readonly FitSection[], sessionId?: string, cwd?: 
   return { text: closeCutFence(fit.text) + notice, shown: fit.shown }
 }
 
-/** The project notes arrive fenced as data, and the cap can land inside the fence. Left open, the truncation notice and everything after the manifest would read as part of the fenced notes, so a cut fence is closed here; a close tag the cut split in half is dropped first so the fence ends on one whole tag. */
-export function closeCutFence(kept: string): string {
-  const open = `<${UNTRUSTED_FILE_TAG}>`
-  const close = `\n</${UNTRUSTED_FILE_TAG}>`
-  const lastOpen = kept.lastIndexOf(open)
-  if (lastOpen === -1 || kept.includes(close, lastOpen)) return kept
-  let body = kept
-  for (let n = close.length - 1; n > 0; n--) {
-    if (body.endsWith(close.slice(0, n))) { body = body.slice(0, -n); break }
-  }
-  return body + close
-}
+/** The project notes arrive fenced as data, and the cap can land inside the fence; the shared closer in untrusted_fence.ts ends it, so the truncation notice never reads as part of the notes. */
+export { closeCutFence }
 
 /** The project notes block as a fitter section: the lines up to and including the open fence tag are the header, the close tag and anything after it the footer, and each note is one row, so the fence is only ever emitted whole. A line that does not open a note belongs to the one before it. A block with no fence is header-only. */
 function notesSection(notes: string, priority: number): FitSection {

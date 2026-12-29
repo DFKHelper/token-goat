@@ -7,7 +7,10 @@ import {
 
 /** A path operand that starts a walk at a root or home, or none (or `.`) after a `cd` to a root. */
 const rootIn = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
-  anyRoot(pos, glob, winOptions) || (fromRoot && pos.some((w) => expandWord(w).some(isRelativeStart)))
+  anyRoot(pos, glob, winOptions) ||
+  (fromRoot && pos.some((w) => expandWord(w).some(isRelativeStart) || globsFirstSegment(w)))
+// An unquoted glob in the first segment (`*`, `[a-z]*/x`) expands to the folders of the folder the command runs in; `src/*` and a quoted `"*"` do not.
+const globsFirstSegment = (w: Word): boolean => !w.quoted && !/^[/~$]/.test(w.text) && /[*?[{]/.test(w.text.split(/[/\\]/)[0]!)
 const rootOperand = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
   rootIn(pos, fromRoot, glob, winOptions) || (fromRoot && pos.length === 0)
 
@@ -43,14 +46,17 @@ export function inspectFd(args: readonly Word[], fromRoot: boolean): WalkRefusal
   return rootOperand(rest, fromRoot) || anyRoot(searchPaths) ? refuse('fd') : null
 }
 
-export function inspectRg(args: readonly Word[], fromRoot: boolean): WalkRefusal | null {
+export function inspectRg(args: readonly Word[], fromRoot: boolean, readsInput = false): WalkRefusal | null {
   // Policy: `--pre` and `--pre-glob` run a command on every file that this check cannot read; refused.
   if (args.some((w) => /^--pre(-glob)?(=|$)/.test(w.text))) return refuse('rg-pre')
   if (depthBounded(args, RG_DEPTH)) return null
   const t = texts(args)
   const patternGiven = t.some((x) => x === '--files' || x === '-e' || x === '--regexp' || x === '-f' || x === '--file' || /^--(regexp|file)=/.test(x))
   const pos = positionals(args, RG_FREE)
-  return rootOperand(patternGiven ? pos : pos.slice(1), fromRoot) ? refuse('rg') : null
+  const paths = patternGiven ? pos : pos.slice(1)
+  // With no path and no `--files`, rg searches the piped or redirected input, not the folder it runs in.
+  if (readsInput && paths.length === 0 && !t.includes('--files')) return null
+  return rootOperand(paths, fromRoot) ? refuse('rg') : null
 }
 
 /** GNU getopt takes any unique prefix of a long option; a word of `min` or more characters that is one. */

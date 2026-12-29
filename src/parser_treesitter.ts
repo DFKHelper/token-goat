@@ -148,6 +148,7 @@ function makeSymbol(
   node: TsNode,
   lines?: readonly string[],
   style?: DocCommentStyle,
+  original?: string,
 ): SymbolEntry {
   const ranged = widenToDeclaration(node)
   const lineStart = ranged.startPosition.row + 1
@@ -157,7 +158,8 @@ function makeSymbol(
     kind,
     lineStart,
     lineEnd: ranged.endPosition.row + 1,
-    body: ranged.text,
+    // A tree read from a blanked copy of the file cuts its body from the original text at the same offsets.
+    body: original !== undefined && ranged.startIndex !== undefined && ranged.endIndex !== undefined ? original.slice(ranged.startIndex, ranged.endIndex) : ranged.text,
     docstring:
       lines !== undefined && style !== undefined ? precedingDocComment(lines, lineStart, style) : '',
       parent: '',
@@ -696,12 +698,13 @@ export function extractTsJsSymbols(root: TsNode, filePath: string, lines: readon
     const isAnonymousFn = node.type === 'function_expression' || node.type === 'arrow_function'
     const isTransparentWrapper = !insideFunction && isAnonymousFn && (isIifeCallee(node) || isModuleWrapperCallback(node))
     const childInside = insideFunction || (TSJS_FN_SCOPE_TYPES.has(node.type) && !isTransparentWrapper)
-    for (const child of node.namedChildren) {
-      visit(child, childInside)
-    }
+    const children = node.namedChildren
+    for (let i = children.length - 1; i >= 0; i--) pending.push({ node: children[i]!, insideFunction: childInside })
   }
 
-  visit(root, false)
+  // An explicit list of nodes, not recursion: a deep expression (thousands of joined strings) would overflow the call stack. Children go on in reverse so they come off in source order, the same pre-order the recursive walk had.
+  const pending: Array<{ node: TsNode; insideFunction: boolean }> = [{ node: root, insideFunction: false }]
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) visit(item.node, item.insideFunction)
   return out
 }
 
@@ -986,6 +989,7 @@ function extractSimpleSymbols(
   style: DocCommentStyle,
   nameFor: (node: TsNode) => string | readonly string[] | null = nodeName,
   parentFor?: (node: TsNode) => string,
+  original?: string,
 ): SymbolEntry[] {
   const out: SymbolEntry[] = []
 
@@ -998,7 +1002,7 @@ function extractSimpleSymbols(
       const elideBodies = names.length > 1 && fanOutElidesBodies(names.length, widenToDeclaration(node).text.length)
       for (const name of names) {
         if (name !== null && name !== '') {
-          const made = makeSymbol(filePath, name, kind, node, lines, style)
+          const made = makeSymbol(filePath, name, kind, node, lines, style, original)
           const sym = elideBodies ? { ...made, body: '' } : made
           const parent = parentFor === undefined ? '' : parentFor(node)
           out.push(parent !== '' ? { ...sym, parent } : sym)
@@ -1050,9 +1054,11 @@ const CPP_KIND_BY_TYPE: ReadonlyMap<string, string> = new Map([
   ['namespace_definition', 'namespace'],
   // A bodiless function prototype (`int add(int a, int b);`) parses as a plain `declaration`, NOT `function_definition` (which requires a `{ ... }` body) -- the dominant content of any C/C++ header file, which is almost entirely prototypes forward-declaring functions defined elsewhere. Pre-fix, every one of these was silently dropped: `symbol`/`read`/`outline` on a header returned nothing for its declared API surface. `declaration` is also the node type for every plain variable/extern declaration (`int x;`, `extern int y;`) and for a function-pointer *variable* (`int (*fp)(int);`, whose declarator, confusingly, ALSO nests a `function_declarator` around a `parenthesized_declarator`), so this can't be a blanket kind-map entry the way struct/enum/union are -- `cFunctionPrototypeName` below does the real filtering by inspecting the declarator shape, and returns null (silently skipped, matching how an unnamed struct/enum tag is skipped) for anything that isn't a genuine function prototype.
   ['declaration', 'function'],
+  // A method a class body only declares (`QSize sizeHint() const override;`, `virtual void Fire() = 0;`) parses as `field_declaration`, as does every data member; cFunctionPrototypeName keeps the function-shaped ones and drops fields and function-pointer fields.
+  ['field_declaration', 'function'],
 ])
 
-export function extractCppSymbols(root: TsNode, filePath: string, lines: readonly string[]): SymbolEntry[] {
+export function extractCppSymbols(root: TsNode, filePath: string, lines: readonly string[], original?: string): SymbolEntry[] {
   // C/C++ function and typedef-alias names live in a nested `declarator` chain, not a `name` field, so descend it; other specifiers (class/struct/enum/union) do expose a `name` field.
   return extractSimpleSymbols(
     root,
@@ -1065,13 +1071,236 @@ export function extractCppSymbols(root: TsNode, filePath: string, lines: readonl
         ? cFunctionName(node)
         : node.type === 'type_definition'
           ? cTypedefAliasNames(node)
-          : node.type === 'declaration'
+          : node.type === 'declaration' || node.type === 'field_declaration'
             ? cFunctionPrototypeName(node)
             : C_TAG_SPECIFIER_TYPES.has(node.type) && node.childForFieldName('body') === null
               ? null
               : nodeName(node),
     cMethodParent,
+    original,
   )
+}
+
+/** A copy of a C or C++ file's text with macro noise blanked, plus the 1-based inclusive line ranges blanked as `#else` branches. */
+export interface BlankedCpp {
+  readonly text: string
+  readonly elseLines: readonly (readonly [number, number])[]
+}
+
+const CPP_CALLING_WORDS: ReadonlySet<string> = new Set(['WINAPI', 'WINBASEAPI', 'CALLBACK', 'APIENTRY'])
+const CPP_EXPORT_SUFFIXES: readonly string[] = ['_EXTERN', '_EXPORT', '_API']
+// Double-underscore words the C and C++ grammars read themselves; any other lowercase one between two words (`static int __init foo(void)`) is a kernel macro.
+const DUNDER_KEPT: ReadonlySet<string> = new Set([
+  '__attribute__', '__declspec', '__asm', '__asm__', '__inline', '__inline__', '__forceinline', '__restrict', '__restrict__', '__extension__',
+  '__volatile', '__volatile__', '__const', '__const__', '__signed__', '__typeof', '__typeof__', '__cdecl', '__stdcall', '__fastcall', '__thiscall',
+  '__vectorcall', '__clrcall', '__int64', '__int128', '__alignof', '__alignof__', '__thread', '__w64', '__ptr32', '__ptr64', '__unaligned', '__based',
+  '__noreturn', '__func__', '__try', '__except', '__finally', '__leave',
+])
+
+const isWordStart = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+const isWordChar = (c: number): boolean => isWordStart(c) || (c >= 48 && c <= 57)
+const isUpperWord = (w: string): boolean => /^[A-Z][A-Z0-9_]*$/.test(w)
+
+/** Blank, in one linear pass, the lines and words that a C or C++ grammar cannot read, keeping every offset and line break: conditional directive lines and the branches after an `#else` or `#elif`; export and calling-convention words; a capital-letter word between `class`, `struct` or `enum` and the name; a line inside a struct, class or union body that is one capital-letter word or a call of one; and a kernel-style `__word` between two words. `null` when nothing was blanked. Linear: the index only moves forward, and every look-ahead stops at the next token. */
+export function blankCppMacros(text: string): BlankedCpp | null {
+  const n = text.length
+  const ranges: [number, number][] = []
+  const elseRanges: [number, number][] = []
+  const conds: boolean[] = []
+  const braces: boolean[] = []
+  let elseCount = 0
+  let elseStart = 0
+  let atLineStart = true
+  let pendingAgg = false
+  let prevWord = ''
+  let lastSig = 0 // char code of the last significant character; 97 stands for the end of a word
+  let i = 0
+  const eolFrom = (from: number): number => {
+    const e = text.indexOf('\n', from)
+    return e < 0 ? n : e
+  }
+  const endsWithBackslash = (eol: number): boolean => {
+    const p = eol > 0 && text.charCodeAt(eol - 1) === 13 ? eol - 2 : eol - 1
+    return p >= 0 && text.charCodeAt(p) === 92
+  }
+  const skipBlank = (from: number): number => {
+    let k = from
+    while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9 || text.charCodeAt(k) === 10 || text.charCodeAt(k) === 13)) k++
+    return k
+  }
+  const wordEnd = (from: number): number => {
+    let k = from
+    while (k < n && isWordChar(text.charCodeAt(k))) k++
+    return k
+  }
+  while (i < n) {
+    const c = text.charCodeAt(i)
+    if (c === 10) {
+      atLineStart = true
+      i++
+      continue
+    }
+    if (c === 32 || c === 9 || c === 13 || c === 12 || c === 11) {
+      i++
+      continue
+    }
+    const wasLineStart = atLineStart
+    atLineStart = false
+    if (c === 35 && wasLineStart) {
+      // A directive, with its backslash-continued lines.
+      let e = eolFrom(i)
+      while (e < n && endsWithBackslash(e)) e = eolFrom(e + 1)
+      const w0 = skipBlank(i + 1)
+      const word = text.slice(w0, wordEnd(w0))
+      if (word === 'if' || word === 'ifdef' || word === 'ifndef') {
+        conds.push(false)
+        if (elseCount === 0) ranges.push([i, e])
+      } else if (word === 'else' || word === 'elif' || word === 'elifdef' || word === 'elifndef') {
+        if (conds.length > 0 && conds[conds.length - 1] === false) {
+          conds[conds.length - 1] = true
+          if (elseCount++ === 0) elseStart = i
+        } else if (elseCount === 0) ranges.push([i, e])
+      } else if (word === 'endif') {
+        const wasElse = conds.pop()
+        if (wasElse === true) {
+          if (--elseCount === 0) elseRanges.push([elseStart, e])
+        } else if (elseCount === 0) ranges.push([i, e])
+      }
+      i = e
+      continue
+    }
+    if (elseCount > 0) {
+      // Inside a branch that is blanked: only the directives that close it matter.
+      i = eolFrom(i)
+      continue
+    }
+    if (c === 47) {
+      const d = text.charCodeAt(i + 1)
+      if (d === 47) {
+        i = eolFrom(i)
+        continue
+      }
+      if (d === 42) {
+        const close = text.indexOf('*/', i + 2)
+        i = close < 0 ? n : close + 2
+        continue
+      }
+      lastSig = c
+      i++
+      continue
+    }
+    if (c === 34 || c === 39) {
+      let j = i + 1
+      while (j < n) {
+        const e = text.charCodeAt(j)
+        if (e === 92) j += 2
+        else if (e === c) {
+          j++
+          break
+        } else if (e === 10) break
+        else j++
+      }
+      i = Math.min(j, n)
+      lastSig = c
+      continue
+    }
+    if (isWordStart(c)) {
+      const j = wordEnd(i)
+      const word = text.slice(i, j)
+      const next = skipBlank(j)
+      const nextCode = next < n ? text.charCodeAt(next) : 0
+      if (word === 'class' || word === 'struct' || word === 'union' || word === 'enum') {
+        // `enum class Color {` is an enum body, not a class body.
+        if (word !== 'enum' && prevWord !== 'enum') pendingAgg = true
+        // `class V8_EXPORT BigInt : public Numeric {`: the capital-letter word before the name.
+        if (isWordStart(nextCode)) {
+          const k2 = wordEnd(next)
+          const w1 = text.slice(next, k2)
+          const after = skipBlank(k2)
+          if (isUpperWord(w1) && isWordStart(after < n ? text.charCodeAt(after) : 0)) {
+            const k3 = wordEnd(after)
+            const tail = skipBlank(k3)
+            const t = tail < n ? text.charCodeAt(tail) : 0
+            if (text.slice(after, k3) !== 'final' && (t === 123 || t === 58 || text.startsWith('final', tail))) {
+              ranges.push([next, k2])
+              i = k2
+              prevWord = word
+              lastSig = 97
+              continue
+            }
+          }
+        }
+      } else if ((CPP_CALLING_WORDS.has(word) || (isUpperWord(word) && CPP_EXPORT_SUFFIXES.some((s) => word.endsWith(s)))) && nextCode !== 40) {
+        ranges.push([i, j])
+      } else if (braces.length > 0 && braces[braces.length - 1] === true && wasLineStart && word.length > 1 && isUpperWord(word)) {
+        // A line inside a struct or class body that is one capital-letter word, or a call of one: `UV_REQ_FIELDS`, `Q_PROPERTY(int a READ a)`.
+        let k = j
+        while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++
+        let end = -1
+        if (k >= n || text.charCodeAt(k) === 10 || text.charCodeAt(k) === 13) end = j
+        else if (text.charCodeAt(k) === 40) {
+          let depth = 0
+          let m = k
+          for (; m < n; m++) {
+            const e = text.charCodeAt(m)
+            if (e === 10) break
+            if (e === 40) depth++
+            else if (e === 41 && --depth === 0) break
+          }
+          if (m < n && text.charCodeAt(m) === 41) {
+            let t = m + 1
+            while (t < n && (text.charCodeAt(t) === 32 || text.charCodeAt(t) === 9)) t++
+            if (t >= n || text.charCodeAt(t) === 10 || text.charCodeAt(t) === 13) end = m + 1
+          }
+        }
+        if (end >= 0) {
+          ranges.push([i, end])
+          i = end
+          continue
+        }
+      } else if (word.charCodeAt(0) === 95 && word.charCodeAt(1) === 95 && /^__[a-z][a-z0-9_]*$/.test(word) && !DUNDER_KEPT.has(word) && !word.startsWith('__builtin') && !word.startsWith('__has_') && (lastSig === 97 || lastSig === 42) && isWordStart(nextCode)) {
+        ranges.push([i, j])
+      }
+      prevWord = word
+      lastSig = 97
+      i = j
+      continue
+    }
+    if (c === 123) {
+      braces.push(pendingAgg)
+      pendingAgg = false
+    } else if (c === 125) braces.pop()
+    else if (c === 59 || c === 40 || c === 41 || c === 61) pendingAgg = false
+    lastSig = c
+    i++
+  }
+  if (elseCount > 0) elseRanges.push([elseStart, n])
+  const all = [...ranges, ...elseRanges].sort((a, b) => a[0] - b[0])
+  if (all.length === 0) return null
+  const out: string[] = []
+  let keep = 0
+  for (const [s, e] of all) {
+    if (s < keep) continue
+    out.push(text.slice(keep, s), text.slice(s, e).replace(/[^\r\n]/g, ' '))
+    keep = e
+  }
+  out.push(text.slice(keep))
+  // The else ranges as line numbers, found in one forward walk over the line breaks.
+  const elseLines: [number, number][] = []
+  let line = 1
+  let at = 0
+  const lineOf = (offset: number): number => {
+    for (let p = text.indexOf('\n', at); p >= 0 && p < offset; p = text.indexOf('\n', at)) {
+      line++
+      at = p + 1
+    }
+    return line
+  }
+  for (const [s, e] of elseRanges) {
+    const first = lineOf(s)
+    elseLines.push([first, lineOf(Math.max(s, e - 1))])
+  }
+  return { text: out.join(''), elseLines }
 }
 
 // A struct/class/union/enum specifier names a definition only when it carries a body. Without one it is a forward declaration (`class Engine;`) or a use of the type (`struct list *next;`, a parameter, a cast), and indexing those buried the one real definition under a symbol per mention.
@@ -1079,8 +1308,10 @@ const C_TAG_SPECIFIER_TYPES: ReadonlySet<string> = new Set(['struct_specifier', 
 
 // The class a C++ member function belongs to: the class whose body holds it, else the scope written before the name of an out-of-class definition (`Widget::~Widget`, `ns::Widget::run`). `''` for a free function or anything that is not a function.
 function cMethodParent(node: TsNode): string {
-  if (node.type !== 'function_definition' && node.type !== 'declaration') return ''
-  const body = node.parent
+  if (node.type !== 'function_definition' && node.type !== 'declaration' && node.type !== 'field_declaration') return ''
+  // A member declared under `template <...>` sits in a template_declaration; look through it to the class body.
+  let body = node.parent
+  if (body !== null && body.type === 'template_declaration') body = body.parent
   const owner = body?.parent ?? null
   if (body !== null && body.type === 'field_declaration_list' && owner !== null && (owner.type === 'class_specifier' || owner.type === 'struct_specifier' || owner.type === 'union_specifier')) {
     return owner.childForFieldName('name')?.text ?? ''
@@ -1104,16 +1335,33 @@ function cMethodParent(node: TsNode): string {
   return ''
 }
 
+// True for the body of a lambda or of a function_definition whose declarator holds a function_declarator. A C header's `namespace guarded {` read by the C grammar is a definition with a bare-identifier declarator: its "body" holds the file's real prototypes, which must stay.
+function isFunctionBody(body: TsNode): boolean {
+  const owner = body.parent
+  if (owner === null) return false
+  if (owner.type === 'lambda_expression') return true
+  if (owner.type !== 'function_definition') return false
+  let cur: TsNode | null = owner.childForFieldName('declarator')
+  for (let i = 0; cur !== null && i < 16; i++) {
+    if (cur.type === 'function_declarator') return true
+    cur = innerDeclarator(cur)
+  }
+  return false
+}
+
 /** Resolve a bodiless C/C++ `declaration` node to a function name IFF its declarator chain is shaped like a genuine function prototype, not a plain variable or a function-pointer variable. Descends through any wrapping `pointer_declarator`/`reference_declarator` (covers a pointer/reference *return type*, e.g. `int *foo(int x);`) to the first `function_declarator`. That node's own `declarator` field is the discriminator: a real prototype's is a bare identifier (the function's name); a function-pointer *variable*'s is a `parenthesized_declarator` wrapping the pointer (`int (*fp)(int);` -- the parens group "pointer to function", not a call). Anything else (no `function_declarator` reached at all, e.g. `int x;`) isn't a function and returns null so the declaration is skipped, same as an anonymous struct/enum/union tag. */
 function cFunctionPrototypeName(node: TsNode): string | null {
-  let cur: TsNode | null = node.childForFieldName('declarator')
+  // A declaration inside a function or lambda body is a local variable (`std::lock_guard<std::mutex> lock(m);` parses like a prototype), never a function.
+  if (node.type !== 'field_declaration') for (let up: TsNode | null = node.parent; up !== null; up = up.parent) if (up.type === 'compound_statement' && isFunctionBody(up)) return null
+  let cur: TsNode | null = node.childForFieldName('declarator') ?? operatorCastChild(node)
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
+    if (cur.type === 'operator_cast') return cOperatorCastName(cur)
     if (cur.type === 'function_declarator') {
       const inner = cur.childForFieldName('declarator')
       if (inner === null) return null
       if (inner.type === 'identifier' || inner.type === 'field_identifier' || inner.type === 'destructor_name' || inner.type === 'operator_name') return inner.text
-      if (inner.type === 'qualified_identifier') return lastSegment(inner.text)
+      if (inner.type === 'qualified_identifier') return cNameFromText(inner.text)
       return null // e.g. parenthesized_declarator -- a function-pointer *variable*, not a prototype
     }
     if (cur.type === 'pointer_declarator' || cur.type === 'reference_declarator') {
@@ -1148,13 +1396,44 @@ function cDeclaratorAliasName(start: TsNode): string | null {
   return null
 }
 
-/** Last `::`- or `.`-separated segment of a path expression text. */
-function lastSegment(text: string): string {
-  const parts = text.split(/::|\./)
-  return parts[parts.length - 1] ?? text
+
+// The name a C/C++ qualified_identifier stands for, from its text in one forward pass: the last top-level `::` or `.` piece, template arguments dropped, and the last word of it, because a macro between the return type and the name parses into the same node ("PASCAL_CALL WinMain"). An operator keeps its full spelling ("operator bool", "operator<").
+export function cNameFromText(text: string): string {
+  let depth = 0
+  let segStart = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    if (depth === 0 && ch === 111 && text.startsWith('operator', i) && (i === 0 || !isWordChar(text.charCodeAt(i - 1))) && !isWordChar(text.charCodeAt(i + 8))) return text.slice(i).trim()
+    if (ch === 60) depth++
+    else if (ch === 62) {
+      if (depth > 0) depth--
+    } else if (depth === 0 && ch === 58 && text.charCodeAt(i + 1) === 58) {
+      segStart = i + 2
+      i++
+    } else if (depth === 0 && ch === 46) segStart = i + 1
+  }
+  let seg = text.slice(segStart)
+  const lt = seg.indexOf('<')
+  if (lt >= 0) seg = seg.slice(0, lt)
+  const words = seg.trim().split(/\s+/)
+  return words[words.length - 1] || text
 }
 
-/** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
+// A conversion operator (`operator bool() const`) is an `operator_cast` child of its declaration, with no declarator field.
+function operatorCastChild(node: TsNode): TsNode | null {
+  return node.namedChildren.find((c) => c.type === 'operator_cast') ?? null
+}
+
+// The name of a conversion operator, spelled the way a call site and cNameFromText spell it: `operator bool`, with the text up to its parameter list and single spaces.
+function cOperatorCastName(node: TsNode): string {
+  // The parameter list is the `declarator` field; a first `(` would cut a target type that holds one (`std::function<void(int)>`).
+  const declarator = node.childForFieldName('declarator')
+  const from = node.startIndex
+  const to = declarator?.startIndex
+  const cut = from !== undefined && to !== undefined ? to - from : node.text.indexOf('(')
+  return (cut < 0 ? node.text : node.text.slice(0, cut)).replace(/\s+/g, ' ').trim()
+}
+
 // The declarator nested inside this one. A pointer_declarator names it `declarator`, but a C++ reference_declarator (`Widget& f()`, `int&& g()`) has no such field and holds it as its first named child, so a lookup by field alone lost every function that returns a reference.
 function innerDeclarator(node: TsNode): TsNode | null {
   const named = node.childForFieldName('declarator')
@@ -1162,14 +1441,16 @@ function innerDeclarator(node: TsNode): TsNode | null {
   return node.type === 'reference_declarator' ? (node.namedChildren[0] ?? null) : null
 }
 
-function cFunctionName(node: TsNode): string | null {
-  let cur: TsNode | null = node.childForFieldName('declarator')
+/** Descend a C/C++ function_definition's `declarator` chain to its identifier. */
+export function cFunctionName(node: TsNode): string | null {
+  let cur: TsNode | null = node.childForFieldName('declarator') ?? operatorCastChild(node)
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
+    if (cur.type === 'operator_cast') return cOperatorCastName(cur)
     if (cur.type === 'identifier' || cur.type === 'field_identifier') return cur.text
     // `~Widget` and `operator==` are their own node types, spelled the way the ref extractor spells a call to them.
     if (cur.type === 'destructor_name' || cur.type === 'operator_name') return cur.text
-    if (cur.type === 'qualified_identifier') return lastSegment(cur.text)
+    if (cur.type === 'qualified_identifier') return cNameFromText(cur.text)
     cur = innerDeclarator(cur)
   }
   return null

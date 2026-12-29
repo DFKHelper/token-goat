@@ -103,6 +103,40 @@ export function ensureModelFiles(modelName: string = DEFAULT_MODEL): Promise<str
   return _inFlightModelDownload
 }
 
+/** Is the process behind a temp file's pid gone? Only ESRCH says so: EPERM or any other answer means it may be running, so its file stays. */
+function writerIsGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+/** Remove the `<name>.<pid>.partial` and `<name>.<pid>.shared` files a killed download left beside `target`, when the process that wrote each is gone. Best-effort: a file that cannot be removed stays. */
+function removeDeadTempFiles(target: string): void {
+  const base = path.basename(target)
+  const dir = path.dirname(target)
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const entry of names) {
+    if (!entry.startsWith(`${base}.`)) continue
+    const m = /^(\d+)\.(?:partial|shared)$/.exec(entry.slice(base.length + 1))
+    if (!m) continue
+    const pid = Number(m[1])
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || !writerIsGone(pid)) continue
+    try {
+      fs.rmSync(path.join(dir, entry), { force: true })
+    } catch {
+      // a file held open elsewhere stays until the next download.
+    }
+  }
+}
+
 async function _ensureModelFilesInner(_modelName: string): Promise<string> {
   ensureDataDirPrivate()
   const dir = modelDir()
@@ -129,6 +163,7 @@ async function _ensureModelFilesInner(_modelName: string): Promise<string> {
       )
     }
     ensureDirSync(path.dirname(target))
+    removeDeadTempFiles(target)
     console.warn(
       `Downloading the embedding model, once (${file.name}, ${Math.round(file.bytes / 1024 / 1024)} MB) into ${dir}`,
     )
