@@ -15,6 +15,7 @@ import type { DoctorResult } from './doctor_result.js'
 import { displaySafeText, normalizePath } from './paths.js'
 import { stripBom } from './jsonc_text.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
+import { commandForEntry } from './install_entry.js'
 import { countNoun } from './util.js'
 
 export function globalMcpConfigPath(): string {
@@ -141,8 +142,8 @@ export function checkClaudeHookEvents(gaps: { readonly user: HookEventGaps | nul
   const name = 'Claude Code hook events'
   if (gaps.user === null && gaps.project === null) return null
   const scopes = [
-    { scope: 'user', events: gaps.user, run: 'token-goat install' },
-    { scope: 'project', events: gaps.project, run: 'token-goat install --project' },
+    { scope: 'user', events: gaps.user, run: commandForEntry('token-goat install') },
+    { scope: 'project', events: gaps.project, run: commandForEntry('token-goat install --project') },
   ] as const
   const missing: string[] = []
   const outdated: string[] = []

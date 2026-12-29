@@ -22,6 +22,7 @@ import type { SqliteDatabase } from './sqlite_driver.js'
 import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn, toLocalDateKey } from './stats.js'
 import { extractErrorMessage } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
+import { commandForEntry } from './install_entry.js'
 
 /** One harness scope's wiring, as its installer reads it back. */
 export interface NativeWiring {
@@ -98,7 +99,7 @@ export function nativeWirings(): NativeWiring[] {
     { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], ...wiredHermesHookWords(), wiringFile: hermesConfigPath() },
     { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords(), wiringFile: copilotCliConfigPath() },
     { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }), wiringFile: copilotCliConfigPath({ local: true }) },
-  ]
+  ].map((w) => ({ ...w, install: commandForEntry(w.install) }))
 }
 
 function samePath(a: string, b: string): boolean {

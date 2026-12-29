@@ -122,7 +122,7 @@ export function currentUpgradeDecision(status: VersionCheckResult): UpgradeDecis
   return upgradeDecision(status, loadConfig().network.offline, isDevCheckout(runningPackageRoot()))
 }
 
-export const DEV_CHECKOUT_ADVICE = 'git pull && npm run build && token-goat install'
+export const DEV_CHECKOUT_ADVICE = 'git pull && npm run build && token-goat install --dev'
 
 /** What to tell the user to do about an update, or null when there is nothing to do. Every surface that announces an update (doctor, stats, the session-start reminder) words it through here, so none tells a development checkout to run `upgrade`, which refuses there, and none announces an update while offline, when `upgrade` would make no check. */
 export function updateAdvice(decision: UpgradeDecision): string | null {

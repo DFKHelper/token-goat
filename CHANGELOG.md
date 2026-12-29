@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Run from a development checkout, the printed repair commands now end with `--dev` (`token-goat install --dev`, `token-goat doctor --repair --dev`), so the hook-entry refusal accepts them: the dev-checkout upgrade advice, the `doctor` hook-entry recovery, the missing-hook-event rows and the native wiring install rows; a plain `token-goat install` or `doctor --fix` from a checkout is still refused, and the doctor shim reinstall hints, the `Hook fallback` row and the session-cache "hooks not installed" line still print the plain command.
 - A running build made after the source build of the same version is no longer called stale, at session start or in `doctor`: both now name it only when the source build was made later, and still do when either build time is missing or unreadable.
 - The cached session-start text is now keyed on the exact build stamp and the bundle folder as well as the version, so two builds of one version, such as two worktrees, no longer share an entry.
 - `token-goat upgrade` run from an older copy no longer rewrites the hooks, shim, instructions block and pointer back to its own version when the hook pointer names a newer version (stable or prerelease); it now acts only when the pointer names an older one, and a missing or unreadable pointer behaves as before.

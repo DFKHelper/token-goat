@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 import { reinstallCommand } from './cli_upgrade.js'
-import { realEntryPath } from './install_entry.js'
+import { commandForEntry, realEntryPath } from './install_entry.js'
 import { resolveOnPath } from './process_util.js'
 import { extractErrorMessage } from './util.js'
 
@@ -66,7 +66,8 @@ export function checkHookEntryBuild(wired: readonly (readonly string[])[], pathC
 
 /** Compares one hook bundle with the PATH CLI build. */
 function checkOneEntry(entry: string, cli: string | null): DoctorResult {
-  const recovery = `Recovery: run ${fencedCommand('token-goat doctor --fix')} from the installed build, then restart any running session.`
+  const fix = 'token-goat doctor --fix'
+  const recovery = `Recovery: run ${fencedCommand(cli === null ? fix : commandForEntry(fix, cli))} from the installed build, then restart any running session.`
   if (!fs.existsSync(entry)) return { name: NAME, status: 'warn', message: `hooks run ${entry}, which does not exist. ${recovery}` }
   if (cli === null) {
     return { name: NAME, status: 'warn', message: `hook entry build unknown: cannot find the PATH CLI build to compare with hook entry ${entry}; run ${reinstallCommand()}.` }
