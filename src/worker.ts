@@ -1427,6 +1427,7 @@ export async function runWorkerLoop(
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
   let embedBacklogCursor: string | null = ''
+  let sweepOwesEmbedWalk = false
   let memoryRetirement: { hasRemainingWork: boolean } | undefined
   memoryRetirementLatched = false
   newerSchemaSeen = false
@@ -1681,7 +1682,9 @@ export async function runWorkerLoop(
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
     try {
       const sweepOutcome = { busy: 0, queued: 0, held: 0 }
-      await drainReconcileRequestsAsync(dir, sweepOutcome)
+      const swept = await drainReconcileRequestsAsync(dir, sweepOutcome)
+      // A sweep that ran stands in for paths a full queue dropped: the files it left without vectors are owed an embed, so the next idle pass over them starts from the top.
+      if (swept > 0) sweepOwesEmbedWalk = true
       processed += sweepOutcome.busy
       // A request waiting out its retry spacing keeps the worker up, at the poll interval and not in a burst.
       if (sweepOutcome.held > 0) lastBusyMs = Date.now()
@@ -1713,6 +1716,11 @@ export async function runWorkerLoop(
         // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile.
         if (ready && (!embeddingsWereReady || stamps !== disabledStampsSeen)) embedBacklogCursor = ''
         embeddingsWereReady = ready
+        // Once per sweep: the flag is spent here, so a finished walk over an unchanged project does not start again on every idle cycle.
+        if (ready && sweepOwesEmbedWalk) {
+          embedBacklogCursor = ''
+          sweepOwesEmbedWalk = false
+        }
         if (ready) disabledStampsSeen = stamps
         if (ready && embedBacklogCursor !== null) {
           // A walk that is resting between batches still counts as work, so the idle exit does not fire in the middle of it.
