@@ -161,6 +161,14 @@ describe('call chain and impact and a default import under another name', () => 
     expect(r.out).toContain('render')
   })
 
+  it('leaves out a denied file that imports it as md', () => {
+    const def = seed('remark.ts', BODY)
+    seed('vault/secret.ts', "import md from '../remark'\nexport function hidden(): number {\n  return md(2)\n}\n")
+    const r = run(() => runImpact({ symbol: `${def}::remark`, json: true }))
+    expect(r.out).not.toContain('hidden')
+    expect(r.out).not.toContain('secret')
+  })
+
   it('finds no caller for a function with no user', () => {
     const def = seed('remark.ts', BODY)
     seed('app.ts', 'export function render(): number {\n  return 1\n}\n')

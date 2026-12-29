@@ -44,12 +44,12 @@ export interface RefsOptions {
   projectRoot?: string
 }
 
-// The ONE place every `refs` output path -- text rows, --top summaries, --json payloads, and the --grep filter -- turns a stored absolute path into the path a caller sees. It takes no root argument on purpose: the previous shape passed a root per call site, so runRefsSingle rendered root-relative while the multi-symbol and cross-file paths passed `undefined` and rendered absolute (the same path spelled two ways depending only on how many symbols you asked for), and a filter handed a different root than its renderer silently tested a string the caller could not see (the `--grep "^src/"` matches-nothing bug). Sourcing the root here makes both divergences unrepresentable rather than merely fixed.
 /** The coverage line for an answer made of index rows: only when files of the project are not indexed, since a complete index needs no note. */
 function partialCoverageLine(queryRoot: string | undefined, opts: RefsOptions): string | undefined {
   return indexCoverageLine(globalDbPath(), queryRoot ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), true)
 }
 
+// The ONE place every `refs` output path -- text rows, --top summaries, --json payloads, and the --grep filter -- turns a stored absolute path into the path a caller sees. It takes no root argument on purpose: the previous shape passed a root per call site, so runRefsSingle rendered root-relative while the multi-symbol and cross-file paths passed `undefined` and rendered absolute (the same path spelled two ways depending only on how many symbols you asked for), and a filter handed a different root than its renderer silently tested a string the caller could not see (the `--grep "^src/"` matches-nothing bug). Sourcing the root here makes both divergences unrepresentable rather than merely fixed.
 function refsDisplayPath(p: string): string {
   return toDisplayPath(getDisplayRoot(), p)
 }
@@ -577,7 +577,7 @@ function runRefsSingle(opts: RefsOptions): number {
     }
     // Same omit-when-zero `hiddenByGrep` as the filtered-to-empty branch above, so a partially filtered page carries the count too rather than only the fully emptied one. Spread onto the emitted object rather than into `payload` so both `--top` and per-reference envelopes get it without either shape's interface growing an optional field the other never sets.
     const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
-    const text = redactReadJson({ ...payload,...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...setAsideJson(nameOnlyDetail), ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}) })
+    const text = redactReadJson({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...setAsideJson(nameOnlyDetail), ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}) })
     emit(text)
     recordReadStat('symbol_read', fullSourceBytes, text, symName)
     return 0

@@ -514,7 +514,7 @@ export function runImpact(opts: ImpactOptions): number {
       }
       if (depth >= DEPTH_CAP) { depthCapped += 1; continue }
       const defFile = def?.filePath ?? fileHint
-      const refs = defFile === undefined ? refsOf(name) : mergeDefaultImportRefs(refsOf(name), defaultImports.refsFor(name, defFile))
+      const refs = defFile === undefined ? refsOf(name) : mergeDefaultImportRefs(refsOf(name), dropDeniedRows(defaultImports.refsFor(name, defFile), (r) => r.filePath, deniedNoted))
       const scope: ScopeRequest | undefined = def === undefined
         ? (fileHint !== undefined ? { refs, name, filePath: fileHint, def: rootDef } : undefined)
         : (isSharedName(name) ? { refs, name, filePath: def.filePath, def } : undefined)
