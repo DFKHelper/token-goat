@@ -9,8 +9,9 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, toDisplayPath } fro
 import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard.js'
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
+import { decodeSource } from './encoding.js'
 import { loadConfig } from './config.js'
-import { clearFileTruncated, clearWholeReadFolded, markWholeReadFolded, confirmFileReadDelivered, toolUseIdOf, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
+import { clearFileTruncated, clearWholeReadFolded, markWholeReadFolded, confirmFileReadDelivered, toolUseIdOf, unrecordFailedRead, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
 import { writeSessionManifest } from './compact.js'
 import { store as snapshotStore } from './snapshots.js'
@@ -41,6 +42,73 @@ import { foldDetail } from './code_fold.js'
 import { ALIGNED_LAYOUT_NOTE, type FoldLayout, foldDelivery, foldedSectionsCommand, foldingEnabled, pushWithheld } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton, type StructuralFold } from './fold_structure.js'
 import { HERMES_HASH_MAX_BYTES, hermesRereadKey, hermesRereadPathKey, isDiffableSource, isHermesWholeFileRead, isSessionArtifactFile, isSourceExtension, quietContextOutput, recordActualSlice, relPathWithinRoot, rereadDenyText } from './hooks_read.js'
+
+// The bytes this event's file had when the post hook first read them, so the delivered-text check and the snapshot share one read.
+const diskBytesByEvent = new WeakMap<HookEvent, Buffer>()
+
+function diskBytesOnce(event: HookEvent, onDisk: string): Buffer {
+  let bytes = diskBytesByEvent.get(event)
+  if (bytes === undefined) {
+    bytes = fs.readFileSync(onDisk)
+    diskBytesByEvent.set(event, bytes)
+  }
+  return bytes
+}
+
+/** The `file` object of Claude Code's Read result when it carries the delivered text (`file.content`, plain text without line numbers), else undefined: other hosts send no such text, and their reads are judged as before. */
+function deliveredFile(event: HookEvent): { content: string; startLine: number | undefined; totalLines: number | undefined; capped: boolean } | undefined {
+  const resp = event.raw['tool_response']
+  if (resp === null || typeof resp !== 'object') return undefined
+  const file = (resp as Record<string, unknown>)['file']
+  if (file === null || typeof file !== 'object') return undefined
+  const f = file as Record<string, unknown>
+  if (typeof f['content'] !== 'string') return undefined
+  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined)
+  return { content: f['content'], startLine: num(f['startLine']), totalLines: num(f['totalLines']), capped: f['truncatedByTokenCap'] === true }
+}
+
+/** The lines of a delivery whose every line carries its own number and a tab, in step from `first`, without those prefixes; the lines unchanged otherwise. */
+function withoutLineNumbers(lines: string[], first: number): string[] {
+  const stripped: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^ *(\d+)\t/.exec(lines[i] ?? '')
+    if (m === null || Number(m[1]) !== first + i) return lines
+    stripped.push((lines[i] ?? '').slice(m[0].length))
+  }
+  // The empty row a numbered rendering adds after a final line break is no line of the file.
+  if (stripped.length > 1 && stripped[stripped.length - 1] === '') stripped.pop()
+  return stripped
+}
+
+/** The lines of a text with one line ending, no byte order mark and no final line break, so the host's text and the file compare line by line. */
+function comparableLines(text: string): string[] {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
+}
+
+/** True when the Read result carries the delivered text and the file on disk no longer holds those lines (it grew, or changed inside them, between the host's read and this hook). A delivery that reaches the end of the file must also leave nothing after it. False when there is no text to compare, the file is unreadable or past the scan cap (nothing is stored for it), or the lines agree. */
+function deliveredDiffersFromDisk(event: HookEvent, target: string): boolean {
+  const delivered = deliveredFile(event)
+  if (delivered === undefined) return false
+  const onDisk = hostPathOfIndexKey(normalizePath(target))
+  const size = statSize(onDisk)
+  if (size === null || size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
+  let diskLines: string[]
+  try {
+    diskLines = comparableLines(decodeSource(diskBytesOnce(event, onDisk)))
+  } catch {
+    return false
+  }
+  const window = readRequestedSliceWindow(event)
+  const first = Math.max(1, delivered.startLine ?? window.offset ?? 1)
+  const got = withoutLineNumbers(comparableLines(delivered.content), first)
+  // A window filled to its limit says nothing about the end of the file. Otherwise the delivery ends the file unless the host's own total names more than the one empty line its count may add after a final line break (a cut-short whole read names many more).
+  const windowFilled = window.limit !== undefined && window.limit > 0 && got.length >= window.limit
+  const reachesEnd = !delivered.capped && !windowFilled && (delivered.totalLines === undefined || delivered.totalLines - (first - 1 + got.length) <= 1)
+  const expected = reachesEnd ? diskLines.slice(first - 1) : diskLines.slice(first - 1, first - 1 + got.length)
+  // A delivery cut at the host's token cap may end inside its last line.
+  const cutLine = delivered.capped ? got.length - 1 : -1
+  return expected.length !== got.length || expected.some((line, i) => (i === cutLine ? !line.startsWith(got[i] ?? '') : line !== got[i]))
+}
 
 /** Extract tool response text from a post_tool_use Read event. */
 function extractReadOutput(raw: Record<string, unknown>): string {
@@ -97,7 +165,7 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   }
   let preimage: Buffer | undefined
   const readPreimage = (): Buffer => {
-    if (preimage === undefined) preimage = fs.readFileSync(diskPath())
+    if (preimage === undefined) preimage = diskBytesOnce(event, diskPath())
     return preimage
   }
 
@@ -430,6 +498,11 @@ function foldCodeBodies(event: HookEvent, respText: string): { output: HookOutpu
 /** Public wrapper: the same hint tracking as hooks_read.ts's preReadHandler, plus the served-line elision. The order of these three lines is the whole correctness argument. The elision runs FIRST, before {@link recordReadAsServedOutput} puts this very read into the store it compares against -- otherwise every line matches itself and the entire result is withheld as "already served". It is the same self-contamination shape as a structural guard that scans its own source. It also runs before {@link postReadHandlerInner}, whose structural-navigation hint would otherwise be composed, booked as shown by {@link applyHintTracking}, and then thrown away in favour of the rewrite -- a hint charged to the efficacy ledger that no model ever saw. The flag is a required parameter rather than a defaulted one so no call site can silently take the un-suppressed path the shipping one does not. The rewrite wins over the hint where both apply, because it acts on the bytes instead of asking: a hint is followed a small fraction of the time, and a withheld run is withheld. */
 export function postReadHandler(event: HookEvent): HookOutput {
   const deliveredPath = isReadEvent(event) ? getReadTarget(event) : undefined
+  // A file that moved after the host read it is not what the model holds: take the read back, store nothing, and let the next Read run.
+  if (deliveredPath !== undefined && !hookReadDenied(deliveredPath, getCwd(event)) && deliveredDiffersFromDisk(event, deliveredPath)) {
+    unrecordFailedRead(deliveredPath, toolUseIdOf(event))
+    return passOutput()
+  }
   if (deliveredPath !== undefined) confirmFileReadDelivered(deliveredPath, toolUseIdOf(event))
   const respText = extractReadOutput(event.raw)
   const elided = elideAlreadyServedLines(event, respText)

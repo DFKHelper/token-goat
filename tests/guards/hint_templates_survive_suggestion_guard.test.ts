@@ -106,7 +106,7 @@ describe('the paging note through the relay, for a file under a directory holdin
       const wire = await relayInProcess('pre_tool_use', { ...base, hook_event_name: 'PreToolUse', tool_input })
       const parsed = JSON.parse(wire || '{}') as { reason?: string; hookSpecificOutput?: { permissionDecisionReason?: string; additionalContext?: string } }
       contexts.push(parsed.reason ?? parsed.hookSpecificOutput?.permissionDecisionReason ?? parsed.hookSpecificOutput?.additionalContext ?? '')
-      await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: 'x', numLines: 100, startLine: offset, totalLines: 400 } } })
+      await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: Array.from({ length: 100 }, (_, i) => 'export const v' + (offset - 1 + i) + ' = ' + (offset - 1 + i)).join('\n'), numLines: 100, startLine: offset, totalLines: 400 } } })
     }
     const [thirdRead, fourthRead] = contexts.slice(2)
     expect(thirdRead).toContain('Sequential line-range paging detected')

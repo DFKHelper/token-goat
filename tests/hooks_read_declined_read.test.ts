@@ -51,7 +51,9 @@ async function asHook<T>(sid: string, handle: () => T | Promise<T>): Promise<T> 
 type Host = 'claude' | 'copilot_cli'
 
 function readEvent(host: Host, eventName: 'pre_tool_use' | 'post_tool_use', sid: string, filePath: string, window?: [number, number]): HookEvent {
-  const response = { tool_response: { type: 'text', file: { content: DOC } } }
+  // FORMAT-DERIVED: tests/fixtures/claude_code_2_1_348/read_post_tool_use.json; file.content holds the delivered lines themselves, so a window carries its own lines of the file.
+  const delivered = window === undefined ? DOC : fs.readFileSync(filePath, 'utf8').split('\n').slice(window[0] - 1, window[1]).join('\n')
+  const response = { tool_response: { type: 'text', file: { content: delivered } } }
   const raw: Record<string, unknown> = host === 'claude'
     ? { tool_name: 'Read', tool_input: window === undefined ? { file_path: filePath } : { file_path: filePath, offset: window[0], limit: window[1] - window[0] + 1 }, session_id: sid }
     : { tool_name: 'view', tool_input: window === undefined ? { path: filePath } : { path: filePath, view_range: window }, session_id: sid }

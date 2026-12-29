@@ -121,7 +121,7 @@ async function pagingReason(d: string): Promise<string> {
   for (const offset of [1, 101, 201, 301]) {
     const tool_input = { file_path: file, offset, limit: 100 }
     last = reasonOf(await relayInProcess('pre_tool_use', { ...base, hook_event_name: 'PreToolUse', tool_input }))
-    await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: 'x', numLines: 100, startLine: offset, totalLines: 400 } } })
+    await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: Array.from({ length: 100 }, (_, i) => 'export const v' + (offset - 1 + i) + ' = ' + (offset - 1 + i)).join('\n'), numLines: 100, startLine: offset, totalLines: 400 } } })
   }
   return last
 }
