@@ -33,7 +33,7 @@ import { indexServedBody, planServedElisions, servedRunNotice, type NumberedRow,
 import { compressOutput, detectFromCommand, elidedLinesPointer, filterByName, isRewriteWorthwhile, resolveMinNetSavingsBytes, splitOwnTrailingNotices } from './tool_filters/index.js'
 import { stripAnsiEscapes } from './render/ansi.js'
 import { looksLikeHtml, extractCleanText } from './web_extract.js'
-import { statSync, existsSync, readFileSync } from 'node:fs'
+import { statSync, readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import { IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun } from './util.js'
 import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
@@ -914,8 +914,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === 0 || (exitCode === null && harness !== 'codex'))) {
       // Recorded at its host path, which is the key except for a drive-letter key on WSL, so the recall names a file the shell there can open.
       const outputOnDisk = hostPathOfTypedPath(curlDl.outputPath, runDir ?? process.cwd())
-      if (existsSync(outputOnDisk)) {
-        recordCurlDownload(curlDl.url, outputOnDisk)
+      // Stamped with the file's size and modified time, so a later write to it (another address, an editor) makes the record stale.
+      let saved: { size: number; mtimeMs: number } | null = null
+      try { saved = statSync(outputOnDisk) } catch { /* not on disk: no record */ }
+      if (saved !== null) {
+        recordCurlDownload(curlDl.url, outputOnDisk, { size: saved.size, mtimeMs: saved.mtimeMs })
       }
     }
 

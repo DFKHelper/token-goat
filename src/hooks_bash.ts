@@ -6,7 +6,7 @@ import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, q
 import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd, isBackgroundCall } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
-import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
+import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, getCurlDownloadStamp, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
 import { resolveIndexPath, displaySafePath, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
@@ -23,7 +23,7 @@ import { agentTypeOf, loadCodexRules, loadingHiddenRuleCheck, permissionNeutralR
 import { rangeSubstituteFor } from './bash_range_savings.js'
 import { hasHalvedRun, msysDamagesCommand, REPAIR_DECLINE_TEXT, repairByScriptFile } from './bash_backslash_repair.js'
 import { hintTarget, sliceCommand, sliceForPath, type HintSlice, type HintTarget } from './hint_target.js'
-import { statSync, existsSync, readFileSync } from 'node:fs'
+import { statSync, readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import { homedir } from 'node:os'
 import {
@@ -785,13 +785,21 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const prevOnDisk = prevPath !== null && commandPathIsTouchable(prevPath, event)
       ? hostPathOfTypedPath(prevPath, preHookCwd ?? process.cwd())
       : null
-    if (prevPath !== null && prevOnDisk !== null && !existsSync(prevOnDisk)) {
+    let prevStat: { size: number; mtimeMs: number } | null = null
+    if (prevOnDisk !== null) {
+      try { prevStat = statSync(prevOnDisk) } catch { /* gone: handled below */ }
+    }
+    const prevStamp = prevStat === null ? null : getCurlDownloadStamp(curlDl.url)
+    if (prevPath !== null && prevOnDisk !== null && prevStat === null) {
       // The previously downloaded file is gone (deleted/moved since). Forget the stale session record and let the re-download proceed instead of denying.
       clearCurlDownload(curlDl.url)
-    } else if (prevPath !== null && prevOnDisk !== null && Date.now() - statSync(prevOnDisk).mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
+    } else if (prevStat !== null && (prevStamp === null || prevStamp.size !== prevStat.size || prevStamp.mtimeMs !== prevStat.mtimeMs)) {
+      // The file is not what this download wrote: another address or an editor wrote it since, or the record predates the stamp. Refusing would point at other data, so drop the record and let the call run.
+      clearCurlDownload(curlDl.url)
+    } else if (prevStat !== null && Date.now() - prevStat.mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
       // A download recorded long ago no longer says what the URL serves now; let the retry run and drop the record.
       clearCurlDownload(curlDl.url)
-    } else if (prevPath !== null && prevOnDisk !== null && statSync(prevOnDisk).size >= loadConfig().hints.bash_dedup_min_bytes) {
+    } else if (prevPath !== null && prevStat !== null && prevOnDisk !== null && prevStat.size >= loadConfig().hints.bash_dedup_min_bytes) {
       recordStat('session_hint', 0, 0)
       const shownPrev = displaySafePath(prevPath)
       const read = sliceCommand(shownPrev, targetFor(prevPath))

@@ -993,13 +993,40 @@ function curlDownloadKey(url: string): string {
   return shortFingerprint(url)
 }
 
-export function recordCurlDownload(url: string, savedPath: string): void {
-  _curlDownloads.set(curlDownloadKey(url), savedPath)
+/** Separator between the saved path and its size and modified time in a stored curl-download value: no file path holds a NUL, and a value written before the stamp existed holds none, which reads as "no stamp". */
+const CURL_STAMP_SEP = '\u0000'
+
+/** The file's size and modified time as the download left it. */
+export interface CurlDownloadStamp {
+  size: number
+  mtimeMs: number
+}
+
+/** Record that `url` was saved to `savedPath`, with the file's size and modified time when known. A record of another address for the same path is dropped: the file now holds this download, so the old record would name data that is gone. */
+export function recordCurlDownload(url: string, savedPath: string, stamp?: CurlDownloadStamp): void {
+  const key = curlDownloadKey(url)
+  for (const [otherKey, value] of _curlDownloads) {
+    if (otherKey !== key && value.split(CURL_STAMP_SEP, 1)[0] === savedPath) {
+      _curlDownloads.delete(otherKey)
+      _curlDownloadsCleared.add(otherKey)
+    }
+  }
+  _curlDownloads.set(key, stamp === undefined ? savedPath : savedPath + CURL_STAMP_SEP + stamp.size + ':' + stamp.mtimeMs)
 }
 
 /** Return the file path where `url` was saved this session via curl -o, or null. */
 export function getCurlDownloadPath(url: string): string | null {
-  return _curlDownloads.get(curlDownloadKey(url)) ?? null
+  const value = _curlDownloads.get(curlDownloadKey(url))
+  return value === undefined ? null : value.split(CURL_STAMP_SEP, 1)[0] ?? null
+}
+
+/** The size and modified time the saved file had when `url` was recorded, or null for a record that holds none (written before the stamp existed). */
+export function getCurlDownloadStamp(url: string): CurlDownloadStamp | null {
+  const value = _curlDownloads.get(curlDownloadKey(url))
+  const at = value === undefined ? -1 : value.indexOf(CURL_STAMP_SEP)
+  if (value === undefined || at < 0) return null
+  const m = /^(\d+):(\d+(?:\.\d+)?)$/.exec(value.slice(at + 1))
+  return m === null ? null : { size: Number(m[1]), mtimeMs: Number(m[2]) }
 }
 
 /** Forget a recorded curl -o download for `url` (e.g. its saved file is gone). */
