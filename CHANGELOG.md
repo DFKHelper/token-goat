@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A model download that fails on this machine after the host answered (a full disk, a folder that is missing, a refused rename) now pauses further automatic downloads the same way a host failure does, instead of fetching the 34 MB file again for every few files, and a rename that Windows refuses with EPERM or EBUSY is tried again; a file that arrives whole with the wrong length or digest is still not held.
 - The background sweep no longer queues files `token-goat index` skips (a lock file such as `yarn.lock` or `go.sum`, an `.svg`, a `.snap`, a `.csv`, plain `.txt`), since `index` and the sweep now share one rule; a file that already has an index row stays tracked, and a document type whose text is embedded (PDF, DOCX, PPTX, XLSX) is still added.
 - `answer "tests for <name>"` on a name defined in several files now prints one command per file in the same `try: ...; or: ...` form as every other refusal, and a search ranks a definition under a top-level `test/` or `tests/` folder, or a root `test_` file, after the non-test ones.
 
