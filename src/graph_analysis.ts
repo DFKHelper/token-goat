@@ -35,6 +35,8 @@ import {
 } from './graph_traversal.js'
 import { emit, emitErr } from './emit.js'
 import { detectLanguage } from './parser_types.js'
+import { languagesInteroperate } from './language_specs.js'
+import { readDenial } from './read_deny.js'
 import { isRefIndexedFile, languageLabel } from './ref_blindness.js'
 import { formatCommandError, formatGitFailure, formatIndexSearchFailure } from './command_error.js'
 
@@ -187,6 +189,40 @@ function importsFile(fromFile: string, target: string): boolean {
   return false
 }
 
+const CFG_TEST_ATTRIBUTE = /^\s*#\[cfg\(test\)\]\s*$/
+
+/** The line spans of the items a Rust file marks `#[cfg(test)]` (the unit-test module, or a test-only function), read once per file; an empty list for any other language or an unreadable file. */
+function cfgTestSpans(filePath: string, cache: Map<string, Array<[number, number]>>): Array<[number, number]> {
+  const key = foldPath(filePath)
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+  const spans: Array<[number, number]> = []
+  cache.set(key, spans)
+  if (detectLanguage(filePath) !== 'rust' || readDenial(filePath) !== null) return spans
+  let lines: string[]
+  try {
+    lines = fs.readFileSync(filePath, 'utf8').split(/\r\n|\r|\n/)
+  } catch {
+    return spans
+  }
+  const attributeLines: number[] = []
+  lines.forEach((line, i) => {
+    if (CFG_TEST_ATTRIBUTE.test(line)) attributeLines.push(i + 1)
+  })
+  if (attributeLines.length === 0) return spans
+  const symbols = querySymbols({ filePath, limit: ALL_SYMBOLS_IN_FILE_LIMIT }).sort((a, b) => a.lineStart - b.lineStart)
+  for (const attributeLine of attributeLines) {
+    const item = symbols.find((s) => s.lineStart >= attributeLine)
+    if (item !== undefined) spans.push([item.lineStart, item.lineEnd])
+  }
+  return spans
+}
+
+/** True when the reference sits inside an item its own Rust file marks `#[cfg(test)]`. */
+function inCfgTest(ref: { filePath: string; line: number }, cache: Map<string, Array<[number, number]>>): boolean {
+  return cfgTestSpans(ref.filePath, cache).some(([start, end]) => ref.line >= start && ref.line <= end)
+}
+
 export function runTestFor(opts: TestForOptions): number {
   const filePath = resolveSpecPath(opts.file)
   const symbols = querySymbols({ filePath, limit: ALL_SYMBOLS_IN_FILE_LIMIT })
@@ -201,6 +237,8 @@ export function runTestFor(opts: TestForOptions): number {
   const getSyms = buildFileSymCache()
   const targetKey = foldPath(filePath)
   const importVerdicts = new Map<string, boolean>()
+  const cfgSpans = new Map<string, Array<[number, number]>>()
+  const ownTestFns = new Set<string>()
 
   // A reference is recorded by name alone, so it only points at this file when nothing else in the project defines that name. zip_bounds.ts declares interface members called `name`, `start` and `push`, and a constructor; every test file in the repository uses one of those, so all 605 of them were listed where five import the module. A name some other non-test file also defines is therefore evidence only in a test file that imports this one.
   for (const name of new Set(symbols.map((s) => s.name))) {
@@ -209,19 +247,24 @@ export function runTestFor(opts: TestForOptions): number {
     )
     const refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
     for (const ref of refs) {
-      if (!isTestFile(toDisplayPath(rootDir, ref.filePath))) continue
-      if (definedElsewhere) {
+      const isTestPath = isTestFile(toDisplayPath(rootDir, ref.filePath))
+      // A reference inside a Rust `#[cfg(test)]` item of the target's own file is a test of it, whatever else defines the name.
+      const ownTest = !isTestPath && foldPath(ref.filePath) === targetKey && inCfgTest(ref, cfgSpans)
+      if (!isTestPath && !ownTest) continue
+      if (!ownTest) {
         let imports = importVerdicts.get(ref.filePath)
         if (imports === undefined) {
           imports = importsFile(ref.filePath, filePath)
           importVerdicts.set(ref.filePath, imports)
         }
-        if (!imports) continue
+        // A test that imports the target is listed; one that only shares the name is not when it defines the name itself, is written in a language that cannot call the target, or the name is defined elsewhere.
+        if (!imports && (definedElsewhere || getSyms(ref.filePath).some((s) => s.name === name && !/^\s*declare\b/.test(s.body)) || !languagesInteroperate(detectLanguage(ref.filePath), detectLanguage(filePath)))) continue
       }
       if (!testFileMap.has(ref.filePath)) testFileMap.set(ref.filePath, new Set())
       const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
       if (enc !== null) {
         testFileMap.get(ref.filePath)!.add(enc.name)
+        if (ownTest) ownTestFns.add(enc.name)
       }
     }
   }
@@ -231,7 +274,7 @@ export function runTestFor(opts: TestForOptions): number {
   for (const [tf, referencingFns] of testFileMap) {
     const testSyms = querySymbols({ filePath: tf, limit: ALL_SYMBOLS_IN_FILE_LIMIT })
     const testFns = testSyms
-      .filter((s) => /^(test|Test|spec|describe|it)(?:[A-Z_0-9]|$)/.test(s.name) && referencingFns.has(s.name))
+      .filter((s) => (/^(test|Test|spec|describe|it)(?:[A-Z_0-9]|$)/.test(s.name) || (foldPath(tf) === targetKey && ownTestFns.has(s.name))) && referencingFns.has(s.name))
       .map((s) => s.name)
     results.push({ testFile: tf, testFunctions: testFns })
   }
@@ -278,6 +321,7 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
   const gaps: Array<{ name: string; kind: string; file: string; line: number }> = []
   // A language whose indexer records no references (outside REF_LANGUAGES) cannot show a test calling anything, so its functions are left out rather than all reported as untested.
   const leftOut = new Set<string>()
+  const cfgSpans = new Map<string, Array<[number, number]>>()
 
   for (const sym of candidates) {
     if (!opts.includePrivate && sym.name.startsWith('_')) continue
@@ -287,7 +331,7 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
       continue
     }
     const refs = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
-    const hasTestRef = refs.some((r) => isTestFile(toDisplayPath(rootDir, r.filePath)))
+    const hasTestRef = refs.some((r) => isTestFile(toDisplayPath(rootDir, r.filePath)) || inCfgTest(r, cfgSpans))
     if (!hasTestRef) gaps.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
   }
   const leftOutList = [...leftOut].sort()

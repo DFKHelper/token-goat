@@ -102,6 +102,12 @@ export function runDead(opts: DeadOptions): number {
   // A denied file's symbols are never listed and its references never count as a use of another symbol.
   const isAllowed = deniedFileFilter()
   const scanned = assessableKinds.flatMap((k) => querySymbols({ kind: k, limit: UNBOUNDED_REF_LIMIT, rootDir }))
+  if (scanned.length === 0) {
+    // Nothing of the scanned kind exists, so "No dead symbols found." would mean nothing was checked; say which kinds the index does hold.
+    const present = distinctSymbolKinds(rootDir)
+    const tryKind = present.find((k) => !REF_BLIND_KINDS.includes(k))
+    if (present.length > 0) emitErr(`Note: the index holds no symbol of kind ${assessableKinds.join(', ')}, so nothing was checked. Kinds present: ${present.join(', ')}.${tryKind !== undefined ? ` Run dead again with --kind set to one of them.` : ''}`)
+  }
   const scannedFiles = [...new Set(scanned.map((s) => s.filePath))]
   const deniedFiles = new Set(scannedFiles.filter((f) => readDenial(f) !== null))
   const syms = scanned.filter((s) => !deniedFiles.has(s.filePath))

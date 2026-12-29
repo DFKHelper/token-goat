@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `test-for` and `coverage-gaps` now count a call inside a Rust `#[cfg(test)]` item of the same file as a test, and `test-for` names that file.
+- `test-for` no longer lists a test file that only shares a name with the target: one that does not import the target is skipped when it defines that name itself (an ambient `declare` does not count) or is written in a language that cannot call the target (TypeScript and JavaScript count as one family, C and C++ as another), and a test that imports the target is still listed.
+- `dead` now prints a note on stderr, naming the kinds the index does hold, when it finds no symbol of the scanned kind (a Java or C# project has no `function` symbols), so "No dead symbols found." is no longer read as a clean result.
 - `callers`, `call-chain` and `impact` now index the file a `file::name` spec names before looking the symbol up, so a function added since the file was last indexed is found instead of reported as not in its file
 - A project function named like a builtin (Python `open`, Rust `format` or `write`, Go `copy`, C `free`) is now recorded as called when its own file defines or imports that name, and a C or C++ member call such as `pool.free(p)` is recorded as a call of the method; a bare call of the builtin in a file that neither defines nor imports the name, and a Rust macro such as `format!`, are still left out of the references
 - `callers`, `impact`, `dead` and `brief` now keep a TypeScript call in a sibling package whose import resolves to the built `.d.ts` of the defining package, where before it was set aside as bound to another declaration; a call that binds to another declaration in a `.ts` source file is still set aside

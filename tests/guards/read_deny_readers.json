@@ -390,9 +390,9 @@
     "reason": "names only: git ref and pack files are read to name a branch or commit"
   },
   "graph_analysis.ts": {
-    "reads": 1,
-    "accessors": 9,
-    "reason": "names only: names, line spans and locations; runSimilar drops its full-text hits from denied files through deniedFileFilter"
+    "reads": 2,
+    "accessors": 10,
+    "reason": "names only: names, line spans and locations; runSimilar drops its full-text hits from denied files through deniedFileFilter; cfgTestSpans reads a Rust file for its #[cfg(test)] line numbers only and returns nothing for a file readDenial refuses"
   },
   "graph_commands.ts": {
     "reads": 1,
