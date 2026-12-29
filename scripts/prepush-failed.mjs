@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Keeps the record of which test files failed in the last pre-push, per leg, so the next push can re-run just those. Usage: node scripts/prepush-failed.mjs record STORE LEG SHA LOG | read STORE LEG | clear STORE LEG. `read` prints the recorded sha, then one failing file per line, and exits 1 when the leg has no record. A store that cannot be parsed makes the next selection a full one (hasUnparsedFailure) and is moved aside to STORE.corrupt by the next write. Built-in modules only.
+// Keeps the record of which test files failed in the last pre-push, per leg, so the next push can re-run just those. Usage: node scripts/prepush-failed.mjs record STORE LEG SHA LOG | read STORE LEG | clear STORE LEG | settle STORE LEG RANLIST... (a green focused leg drops only the recorded files its list files name, and prints the files it kept). `read` prints the recorded sha, then one failing file per line, and exits 1 when the leg has no record. A store that cannot be parsed makes the next selection a full one (hasUnparsedFailure) and is moved aside to STORE.corrupt by the next write. Built-in modules only.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { isMainModule } from './is-main-module.mjs'
@@ -93,6 +93,19 @@ export function clearFailure(store, leg) {
   saveStore(store, data)
 }
 
+/** @param {string} store @param {string} leg @param {Set<string>} ran the test files the green leg ran, or that were already green on its tree @returns {{kept: string[]}} the recorded failing files that did not run; the record keeps exactly those under its sha and is cleared when none is left. A leg entry that names no file, and a store that cannot be read, are left as they are: a run that cannot be shown to have covered a failed file never forgets it */
+export function settleFailure(store, leg, ran) {
+  const { data, corrupt } = inspectStore(store)
+  const entry = data[leg]
+  if (corrupt || entry === undefined || !isSoundEntry(entry) || entry.unparsed === true) return { kept: [] }
+  const kept = entry.files.filter((f) => !ran.has(f))
+  if (kept.length === entry.files.length) return { kept }
+  if (kept.length === 0) delete data[leg]
+  else data[leg] = { ...entry, files: kept }
+  saveStore(store, data)
+  return { kept }
+}
+
 /** @param {string} file @returns {string} the file's text, or '' when it does not exist */
 function readOptional(file) {
   try {
@@ -137,6 +150,10 @@ if (isMain) {
     process.stdout.write(`${rec.sha}\n${rec.files.join('\n')}\n`)
   } else if (cmd === 'clear' && store && leg) {
     clearFailure(store, leg)
+  } else if (cmd === 'settle' && store && leg) {
+    const ran = new Set(process.argv.slice(5).flatMap((list) => readOptional(list).split(/\r?\n/).map((f) => f.trim()).filter((f) => f !== '')))
+    const { kept } = settleFailure(store, leg, ran)
+    if (kept.length > 0) process.stdout.write(`pre-push: kept ${kept.length} failed test file(s) in the ${leg} record, they did not run this push: ${kept.join(', ')}\n`)
   } else if (cmd === 'owed' && store && leg && sha && log) {
     // For owed the fourth argument is the leg's plan file (one planned file per line), not a sha.
     const files = unfinishedFiles(readOptional(sha), readOptional(log))
@@ -153,7 +170,7 @@ if (isMain) {
     if (written) process.stdout.write(files.map((f) => `${f}\n`).join(''))
     process.exit(written ? 0 : 1)
   } else {
-    process.stderr.write('usage: node scripts/prepush-failed.mjs record STORE LEG SHA LOG | read STORE LEG | clear STORE LEG | owed STORE LEG PLAN LOG\n')
+    process.stderr.write('usage: node scripts/prepush-failed.mjs record STORE LEG SHA LOG | read STORE LEG | clear STORE LEG | settle STORE LEG RANLIST... | owed STORE LEG PLAN LOG\n')
     process.exit(2)
   }
 }

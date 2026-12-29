@@ -55,7 +55,7 @@ fi
 PIDS=()
 WSL_PID=""
 SECRETS_DIR=""
-declare -A START=() END=() PID_OF=() FAILED=() ABORTED=() STOPPED=() GREEN_TREE_OF=() GREEN_FOCUS_OF=()
+declare -A START=() END=() PID_OF=() FAILED=() ABORTED=() STOPPED=() GREEN_TREE_OF=() GREEN_FOCUS_OF=() FOCUS_OF=() REUSED_OF=()
 
 run_check() {
   local name=$1
@@ -188,9 +188,23 @@ start_suite_leg() {
     GREEN_TREE_OF[$1]="$LOG_DIR/green-tree-win.txt"
     GREEN_FOCUS_OF[$1]="$FOCUS_FILE"
     local green_rc=0
-    cap_run_stoppable "$ROOT_DIR" "$LOG_DIR/green-filter.out" node scripts/prepush-green.mjs filter win "$FOCUS_FILE" "${GREEN_TREE_OF[$1]}" || green_rc=$?
+    local reused="$LOG_DIR/reused-win.txt"
+    cap_run_stoppable "$ROOT_DIR" "$LOG_DIR/green-filter.out" node scripts/prepush-green.mjs filter win "$FOCUS_FILE" "${GREEN_TREE_OF[$1]}" --reused-out "$reused" || green_rc=$?
     if [[ "$green_rc" -eq "$CAP_STOP_RC" ]]; then cap_planning_stopped "$2"; return 0; fi
+    REUSED_OF[$1]="$reused"
+    # The time a green file would have cost goes to other tests: the selection runs again without the files the first filter found green, and the filter judges the new list.
+    if [[ -s "$reused" ]]; then
+      FOCUS_REUSED="$reused" focus_decide "$2"
+      if [[ -n "$FOCUS_STOPPED" || -e "$HARD_FLAG" ]]; then cap_planning_stopped "$2"; return 0; fi
+      if [[ -n "$FOCUS_FILE" ]]; then
+        GREEN_FOCUS_OF[$1]="$FOCUS_FILE"
+        cap_run_stoppable "$ROOT_DIR" "$LOG_DIR/green-filter.out" node scripts/prepush-green.mjs filter win "$FOCUS_FILE" "${GREEN_TREE_OF[$1]}" --reused-out "$reused.more" || green_rc=$?
+        if [[ "$green_rc" -eq "$CAP_STOP_RC" ]]; then cap_planning_stopped "$2"; return 0; fi
+        if [[ -s "$reused.more" ]]; then cat "$reused.more" >>"$reused"; fi
+      fi
+    fi
   fi
+  FOCUS_OF[$1]="$FOCUS_FILE"
   if [[ -n "$FOCUS_FILE" && ! -s "$FOCUS_FILE" ]]; then
     echo "pre-push: every selected test file was already green on this tree, so the $2 leg has nothing to run"
     run_check "$1" true
@@ -209,7 +223,16 @@ record_leg_outcome() {
   cap_bounded cap_clear_owed "$2"
   cap_bounded node "$ROOT_DIR/scripts/test-durations.mjs" "$LOG_DIR/$1.log" --record "$FAILED_STORE" "$2"
   # A green leg whose fill the wall-clock deadline cut keeps the record: a file that failed last time may be among the files it did not run.
-  if [[ -n "${FAILED[$1]:-}" ]]; then cap_bounded focus_record_failure "$2" "$LOG_DIR/$1.log"; elif [[ ! -s "$LOG_DIR/cut-$2.txt" ]]; then cap_bounded focus_clear "$2"; fi
+  # A green focused leg drops only the recorded files its list ran or found green, since the time budget may have put a failed file off; a green full leg ran them all.
+  if [[ -n "${FAILED[$1]:-}" ]]; then
+    cap_bounded focus_record_failure "$2" "$LOG_DIR/$1.log"
+  elif [[ -s "$LOG_DIR/cut-$2.txt" ]]; then
+    :
+  elif [[ -n "${FOCUS_OF[$1]:-}" ]]; then
+    cap_bounded focus_settle "$2" "${FOCUS_OF[$1]}" ${REUSED_OF[$1]:+"${REUSED_OF[$1]}"}
+  else
+    cap_bounded focus_clear "$2"
+  fi
   if [[ -z "${FAILED[$1]:-}" && -n "${GREEN_TREE_OF[$1]:-}" ]]; then
     cap_bounded bash -c 'cd "$1" && shift && node scripts/prepush-green.mjs record-files "$@"' _ "$ROOT_DIR" "$2" "${GREEN_FOCUS_OF[$1]}" "${GREEN_TREE_OF[$1]}"
   fi

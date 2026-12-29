@@ -16,7 +16,7 @@ focus_slurp() {
   REPLY="${REPLY%"${REPLY##*[!$nl]}"}"
 }
 
-# $1: leg (win or wsl). Sets FOCUS_FILE to the list of test files to run, or "" for the full leg, FOCUS_NOTE to the one line that says which and why, FOCUS_DEFERRED to the report of the files the time budget cut (empty when none), and FOCUS_PLAN to the plan file of a focused leg (first line the wall-clock deadline in epoch ms, then the fill files in priority order; every other focus file is the floor), "" for the full leg, which has no deadline.
+# $1: leg (win or wsl); FOCUS_REUSED, when set, names the list of files already green on this tree, which the selection leaves out so their time goes to other tests. Sets FOCUS_FILE to the list of test files to run, or "" for the full leg, FOCUS_NOTE to the one line that says which and why, FOCUS_DEFERRED to the report of the files the time budget cut (empty when none), and FOCUS_PLAN to the plan file of a focused leg (first line the wall-clock deadline in epoch ms, then the fill files in priority order; every other focus file is the floor), "" for the full leg, which has no deadline.
 focus_decide() {
   local leg=$1 sel nl first rc=0
   FOCUS_FILE=""
@@ -25,7 +25,7 @@ focus_decide() {
   FOCUS_STOPPED=""
   printf '%s' "$PUSH_STDIN" >"$LOG_DIR/push-refs.txt"
   # Runs under the hard stop: a selection still running at the stop is ended, and the leg does not start.
-  cap_run_stoppable "$PWD" "$LOG_DIR/select-$leg.out" env PREPUSH_ELAPSED_S="$SECONDS" node "$SELECT_TOOL" "$ROOT_DIR" "$leg" "$HEAD_SHA" "$LOG_DIR/push-refs.txt" "$FAILED_STORE" "$LOG_DIR/deferred-$leg.txt" "${PUSH_REMOTE:-}" "$LOG_DIR/plan-$leg.txt" || rc=$?
+  cap_run_stoppable "$PWD" "$LOG_DIR/select-$leg.out" env PREPUSH_ELAPSED_S="$SECONDS" node "$SELECT_TOOL" "$ROOT_DIR" "$leg" "$HEAD_SHA" "$LOG_DIR/push-refs.txt" "$FAILED_STORE" "$LOG_DIR/deferred-$leg.txt" "${PUSH_REMOTE:-}" "$LOG_DIR/plan-$leg.txt" "${FOCUS_REUSED:-}" || rc=$?
   if [[ "$rc" -eq "$CAP_STOP_RC" ]]; then
     FOCUS_STOPPED=1; return 0
   fi
@@ -39,7 +39,8 @@ focus_decide() {
   case "$first" in
     FOCUS$'\t'*)
       FOCUS_FILE="$LOG_DIR/focus-$leg.txt"
-      printf '%s\n' "${sel#*"$nl"}" >"$FOCUS_FILE"
+      # A selection that lists no file is the one FOCUS line, which has no newline to cut at.
+      if [[ "$sel" == *"$nl"* ]]; then printf '%s\n' "${sel#*"$nl"}" >"$FOCUS_FILE"; else : >"$FOCUS_FILE"; fi
       FOCUS_NOTE="${first#FOCUS$'\t'}"
       if [[ -s "$LOG_DIR/plan-$leg.txt" ]]; then FOCUS_PLAN="$LOG_DIR/plan-$leg.txt"; fi
       if [[ -s "$LOG_DIR/deferred-$leg.txt" ]]; then focus_slurp "$LOG_DIR/deferred-$leg.txt"; FOCUS_DEFERRED="$REPLY"; fi ;;
@@ -53,7 +54,14 @@ focus_record_failure() {
   node "$FAILED_TOOL" record "$FAILED_STORE" "$1" "$HEAD_SHA" "$2" || true
 }
 
-# $1: leg. A green leg has nothing left to re-run.
+# $1: leg. A green full leg ran everything, so it has nothing left to re-run.
 focus_clear() {
   node "$FAILED_TOOL" clear "$FAILED_STORE" "$1" || true
+}
+
+# $1: leg, then the list files of the test files the green focused leg ran or found green on its tree. Drops only the recorded failing files those lists name; a file the time budget put off stays recorded and is named on one line.
+focus_settle() {
+  local leg=$1
+  shift
+  node "$FAILED_TOOL" settle "$FAILED_STORE" "$leg" "$@" || true
 }

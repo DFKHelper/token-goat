@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reuses a green check or test file when the identical bytes already passed. The key is a git tree id of the working tree made through a temporary index (so unstaged and untracked, non-ignored edits change it), the leg, the platform, the node version, a hash of the installed-dependency record, the env knobs that can change a result and, for the test legs, a hash of dist/. Usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] -- CMD ARGS... | filter LEG FOCUS_FILE TREE_FILE | record-files LEG FOCUS_FILE TREE_FILE. PREPUSH_FULL=1 ignores every record; TG_PREPUSH_NO_REUSE=1 neither reads nor writes one. Built-in modules only.
+// Reuses a green check or test file when the identical bytes already passed. The key is a git tree id of the working tree made through a temporary index (so unstaged and untracked, non-ignored edits change it), the leg, the platform, the node version, a hash of the installed-dependency record, the env knobs that can change a result and, for the test legs, a hash of dist/. Usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] -- CMD ARGS... | filter LEG FOCUS_FILE TREE_FILE [--reused-out FILE, which receives the files the filter dropped] | record-files LEG FOCUS_FILE TREE_FILE. PREPUSH_FULL=1 ignores every record; TG_PREPUSH_NO_REUSE=1 neither reads nor writes one. Built-in modules only.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
@@ -411,6 +411,9 @@ async function main(argv, root, env) {
     const store = await storePath(root, env)
     if (cmd === 'filter') {
       writeFileSync(treeFile, '')
+      const outAt = rest.indexOf('--reused-out')
+      const reusedOut = outAt > -1 ? (rest[outAt + 1] ?? '') : ''
+      if (reusedOut) writeFileSync(reusedOut, '')
       if (!store || recordOff(env)) return 0
       const tree = await treeId(root)
       if (!tree) return 0
@@ -420,6 +423,7 @@ async function main(argv, root, env) {
       const { keep, reused } = splitGreen(files, readEntries(store), tree, keyParts(root, leg, env), keyParts(root, STATIC_LEG, env))
       if (reused.length > 0) {
         writeFileSync(focus, keep.map((f) => `${f}\n`).join(''))
+        if (reusedOut) writeFileSync(reusedOut, reused.map((f) => `${f}\n`).join(''))
         process.stdout.write(`pre-push: reused ${reused.length} green test file(s) on the same tree ${tree.slice(0, 12)} (${leg}, ${process.platform}, node ${process.version}): ${reused.slice(0, 8).join(', ')}${reused.length > 8 ? ', ...' : ''}; ${keep.length} left to run\n`)
       }
       return 0
@@ -433,7 +437,7 @@ async function main(argv, root, env) {
     }
     return 0
   }
-  process.stderr.write('usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] [--publish index|COMMIT] -- CMD... | filter LEG FOCUS TREE_FILE [--publish index|COMMIT] | record-files LEG FOCUS TREE_FILE\n')
+  process.stderr.write('usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] [--publish index|COMMIT] -- CMD... | filter LEG FOCUS TREE_FILE [--publish index|COMMIT] [--reused-out FILE] | record-files LEG FOCUS TREE_FILE\n')
   return 2
 }
 

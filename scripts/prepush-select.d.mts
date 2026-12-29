@@ -27,6 +27,7 @@ export interface SelectionIo {
   workers: number
   onRemote?: (sha: string) => boolean
   allTests?: () => string[] | null
+  reused?: () => string[]
   now?: () => number
 }
 export type Selection = { full: true; why: string } | { full: false; files: string[]; note: string; deferred: string[]; deferredReport: string; doubts: string[]; floor: string[]; fill: string[]; deadlineAtMs: number }

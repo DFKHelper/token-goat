@@ -286,6 +286,35 @@ describe('prepush selection: every doubt that was a full leg is now a bounded se
     expect(r.files.length + r.deferred.length).toBe(ALL_TESTS.length + 1)
   })
 
+  // HAND-DERIVED from the 70 s case above: every file costs 10 s, so the never-cut files cost 3.5 s each over 4 workers after the 45 s overhead, and each further file adds 3.5 s. Four never-cut files leave room for 3 more (69.5 s), three for 4 (the 55.5 s plus 4 x 3.5), two for 5.
+  it.each([
+    [[], 3],
+    [['tests/guards/a.test.ts'], 4],
+    [['tests/guards/a.test.ts', 'tests/guards/b.test.ts'], 5],
+  ])('guards green on this tree (%j) are not charged to the budget, so %i other tests fit', (reused, others) => {
+    const durations = Object.fromEntries(ALL_TESTS.map((f) => [f, 10_000]))
+    const r = select([m('package.json')], { env: { PREPUSH_BUDGET_S: '70' }, durations: () => durations, reused: () => reused })
+    if (r.full) throw new Error(`expected a bounded selection, got ${r.why}`)
+    const never = new Set([...GUARDS, ...MATRIX])
+    expect(r.files.filter((f) => !never.has(f))).toHaveLength(others)
+    for (const g of GUARDS) expect(r.files.includes(g)).toBe(!reused.includes(g))
+    for (const f of MATRIX) expect(r.files).toContain(f)
+    for (const f of reused) expect(r.deferred).not.toContain(f)
+    expect(r.deferred).toHaveLength(ALL_TESTS.length - GUARDS.length - MATRIX.length - others)
+  })
+
+  it('every guard green on this tree leaves a selection with the matrix and no guard, not the full leg', () => {
+    const r = select([m('package.json')], { reused: () => GUARDS })
+    expect(r.full).toBe(false)
+    expect(r.full === false && r.files).toEqual(expect.arrayContaining(MATRIX))
+    expect(r.full === false && r.files).not.toEqual(expect.arrayContaining(GUARDS))
+  })
+
+  it('a failed file that is also green on this tree is not run again', () => {
+    const r = select([m('package.json')], { failed: () => ['tests/old.test.ts'], reused: () => ['tests/old.test.ts'] })
+    expect(r.full === false && r.files).not.toContain('tests/old.test.ts')
+  })
+
   it('a text reader of the changed path runs before a cheaper unrelated test', () => {
     const durations = Object.fromEntries(ALL_TESTS.map((f) => [f, 10_000]))
     const r = select([m('package-lock.json')], { env: { PREPUSH_BUDGET_S: '63' }, durations: () => ({ ...durations, 'tests/o1.test.ts': 5000 }), readers: () => [['tests/x.test.ts'], [], []] })
@@ -372,6 +401,29 @@ describe('prepush selection: the pushed remote name, from the real script', () =
       const unnamed = run()
       expect(unnamed[0]).not.toContain('no pushed ref brings a commit the remote lacks')
       expect(unnamed).toContain('tests/a.test.ts')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('a guard named in the reused-file argument is left out of the selection, and a guard not named stays', () => {
+    // Fixture provenance: HAND-DERIVED. A temp repo whose only pushed branch brings one new commit, with two guard files, one of them named as already green.
+    const root = mkdtempSync(path.join(tmpdir(), 'prepush-reused-'))
+    try {
+      const git = (...a: string[]): string => execFileSync('git', a, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      git('init', '-q')
+      mkdirSync(path.join(root, 'tests', 'guards'), { recursive: true })
+      for (const f of ['tests/guards/g.test.ts', 'tests/guards/h.test.ts', 'tests/a.test.ts', 'tests/command_matrix_e2e.1.test.ts']) writeFileSync(path.join(root, f), 'export {}\n')
+      git('add', '.')
+      git('-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'one')
+      const head = git('rev-parse', 'HEAD').trim()
+      const pushFile = path.join(root, 'push.txt')
+      writeFileSync(pushFile, refLine(head, ZERO, 'refs/heads/main', 'refs/heads/main'))
+      const reusedFile = path.join(root, 'reused.txt')
+      writeFileSync(reusedFile, 'tests/guards/g.test.ts\n')
+      const lines = spawnSync(process.execPath, [SELECT_SCRIPT, root, 'win', head, pushFile, '', '', '', '', reusedFile], { encoding: 'utf8', timeout: 60000, env: hermeticEnv() }).stdout.split('\n')
+      expect(lines).not.toContain('tests/guards/g.test.ts')
+      expect(lines).toContain('tests/guards/h.test.ts')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

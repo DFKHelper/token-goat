@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Chooses which test files a pre-push suite leg runs, within a time budget. The pushed range (remote sha..local sha of each ref line git gives a pre-push hook) is turned into test files in priority order: every guard test and the built-bundle matrix when src changed (never cut), then the files that failed last time and the changed test files (each cheapest first, cut to the budget when they alone exceed it), then the tests that import a changed module, nearest first (scripts/prepush-graph.mjs), then the tests the import graph cannot see: those naming a changed path as text, and when src changed those reading src as text and those spawning the built bundle (scripts/prepush-readers.mjs). Those tests are added while the estimated wall time stays within the leg's budget (scripts/prepush-budget.mjs, costs from the duration table next to the failure record); every one not added is deferred to CI, which runs the full suite, and is listed. A documentation-only push runs the guards and the tests naming the document. A new ref is diffed from its merge base with origin/main. A ref whose commit is already in a remote-tracking ref of every remote (a tag of a pushed commit) adds no test files. Any doubt (no ref lines, a deleted ref, a ref that is not the checked-out commit, a new ref with no merge base, a range git cannot list, more than 200 paths, a pre-push hook file, test setup, a changed path outside src, tests and documentation, an unreadable import graph or failure record) keeps the never-cut classes plus the bundle matrix and spends the rest of the budget on the remaining tests, importers first, then text readers, then the cheapest; the cut files are deferred to CI and listed. Only PREPUSH_FULL=1 or a test tree that cannot be listed means the full leg. Usage: node scripts/prepush-select.mjs ROOT LEG HEAD_SHA PUSH_FILE STORE [DEFER_FILE]. Prints `FULL<TAB>reason` or `FOCUS<TAB>note` and then one repo-relative test path per line; DEFER_FILE receives the deferred-to-CI report. Built-in modules only.
+// Chooses which test files a pre-push suite leg runs, within a time budget; an optional last argument names a list of files already green on this tree, which the selection leaves out and does not charge. The pushed range (remote sha..local sha of each ref line git gives a pre-push hook) is turned into test files in priority order: every guard test and the built-bundle matrix when src changed (never cut), then the files that failed last time and the changed test files (each cheapest first, cut to the budget when they alone exceed it), then the tests that import a changed module, nearest first (scripts/prepush-graph.mjs), then the tests the import graph cannot see: those naming a changed path as text, and when src changed those reading src as text and those spawning the built bundle (scripts/prepush-readers.mjs). Those tests are added while the estimated wall time stays within the leg's budget (scripts/prepush-budget.mjs, costs from the duration table next to the failure record); every one not added is deferred to CI, which runs the full suite, and is listed. A documentation-only push runs the guards and the tests naming the document. A new ref is diffed from its merge base with origin/main. A ref whose commit is already in a remote-tracking ref of every remote (a tag of a pushed commit) adds no test files. Any doubt (no ref lines, a deleted ref, a ref that is not the checked-out commit, a new ref with no merge base, a range git cannot list, more than 200 paths, a pre-push hook file, test setup, a changed path outside src, tests and documentation, an unreadable import graph or failure record) keeps the never-cut classes plus the bundle matrix and spends the rest of the budget on the remaining tests, importers first, then text readers, then the cheapest; the cut files are deferred to CI and listed. Only PREPUSH_FULL=1 or a test tree that cannot be listed means the full leg. Usage: node scripts/prepush-select.mjs ROOT LEG HEAD_SHA PUSH_FILE STORE [DEFER_FILE]. Prints `FULL<TAB>reason` or `FOCUS<TAB>note` and then one repo-relative test path per line; DEFER_FILE receives the deferred-to-CI report. Built-in modules only.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -84,11 +84,14 @@ export function parseNameStatus(out) {
   return rows
 }
 
-/** @param {{ leg: string, headSha: string, pushText: string, env: Record<string, string | undefined>, changed: (from: string, to: string) => {status: string, path: string}[] | null, onRemote: (sha: string) => boolean, mergeBase: (sha: string) => string | null, failed: () => string[], unparsedFailure: () => boolean, exists: (rel: string) => boolean, guards: () => string[], matrix: () => string[], allTests: () => string[] | null, readers: (named: string[], srcChanged: boolean) => string[][] | null, importers: (modules: string[]) => Map<string, number> | null, setups: (modules: string[]) => string[] | null, durations: () => Record<string, number>, workers: number, }} io every outside fact comes in through here, so the decision is a pure function; onRemote is true only when the commit is positively known to be in a remote-tracking ref @returns {{full: true, why: string} | {full: false, files: string[], note: string, deferred: string[], deferredReport: string, doubts: string[]}} files are test files; full is only PREPUSH_FULL=1, or a test tree, the guard list or the bundle matrix that cannot be listed. Every other doubt (unreadable ref lines, unknown range, a path the import graph cannot see, an unreadable failure record) keeps the never-cut classes (failed before, changed tests, guards, the bundle matrix) and fills the budget with the remaining tests, importers first, then text readers, then the cheapest; deferredReport lists what the budget cut, empty when it cut nothing */
+/** @param {{ leg: string, headSha: string, pushText: string, env: Record<string, string | undefined>, changed: (from: string, to: string) => {status: string, path: string}[] | null, onRemote: (sha: string) => boolean, mergeBase: (sha: string) => string | null, failed: () => string[], unparsedFailure: () => boolean, exists: (rel: string) => boolean, guards: () => string[], matrix: () => string[], allTests: () => string[] | null, readers: (named: string[], srcChanged: boolean) => string[][] | null, importers: (modules: string[]) => Map<string, number> | null, setups: (modules: string[]) => string[] | null, durations: () => Record<string, number>, workers: number, reused?: () => string[], }} io every outside fact comes in through here, so the decision is a pure function; reused names the test files already green on this exact tree, which the leg does not run and the budget is not charged for; onRemote is true only when the commit is positively known to be in a remote-tracking ref @returns {{full: true, why: string} | {full: false, files: string[], note: string, deferred: string[], deferredReport: string, doubts: string[]}} files are test files; full is only PREPUSH_FULL=1, or a test tree, the guard list or the bundle matrix that cannot be listed. Every other doubt (unreadable ref lines, unknown range, a path the import graph cannot see, an unreadable failure record) keeps the never-cut classes (failed before, changed tests, guards, the bundle matrix) and fills the budget with the remaining tests, importers first, then text readers, then the cheapest; deferredReport lists what the budget cut, empty when it cut nothing */
 export function decideSelection(io) {
   const { leg } = io
   if (io.env['PREPUSH_FULL'] === '1' || io.env['TG_PREPUSH_FULL'] === '1') return { full: true, why: 'PREPUSH_FULL=1' }
   const doubts = []
+  // A file green on this exact tree is neither run nor charged to the budget; every other file keeps its place and its cost.
+  const reused = new Set(io.reused?.() ?? [])
+  const leaves = (rel) => !reused.has(rel) && io.exists(rel)
   const parsed = parsePushRefs(io.pushText)
   if (parsed.bad !== null) doubts.push(`unreadable pushed ref line "${parsed.bad}"`)
   else if (parsed.refs.length === 0) doubts.push('no pushed ref lines on stdin, so the range is unknown')
@@ -138,7 +141,9 @@ export function decideSelection(io) {
       continue
     }
     if (c.kind === 'skip' || !io.exists(p)) continue
-    if (c.kind === 'test') changedTests.push(p)
+    if (c.kind === 'test') {
+      if (!reused.has(p)) changedTests.push(p)
+    }
     else modules.push(p)
   }
   // The test tree is listed once, and first: a doubt with no listable test tree keeps its combined reason, whatever the guard or matrix listings say.
@@ -178,9 +183,9 @@ export function decideSelection(io) {
     if (found === null) doubts.push('the test files could not be scanned for readers of the changed files')
     else readerTiers = found
   }
-  const failed = io.failed().filter((f) => io.exists(f))
+  const failed = io.failed().filter((f) => leaves(f))
   // The floor that is never cut: every guard, and the matrix when src changed or a doubt could reach it. The last red files and the changed tests lead the fill order but are cut to the budget when they alone would exceed it.
-  const fixed = [...new Set([...guards, ...matrix])]
+  const fixed = [...new Set([...guards, ...matrix])].filter((f) => !reused.has(f))
   const durations = io.durations()
   const cost = costFn(durations)
   const timed = Object.keys(durations).length
@@ -192,14 +197,14 @@ export function decideSelection(io) {
   const lead = [...failedLead, ...changedLead]
   const taken = new Set([...fixed, ...lead])
   const importerOrder = [...distances]
-    .filter(([f]) => !taken.has(f) && io.exists(f))
+    .filter(([f]) => !taken.has(f) && leaves(f))
     .sort((a, b) => a[1] - b[1] || byCost(a[0], b[0]))
     .map(([f]) => f)
   // After the import tiers, each reader tier in turn; a file already placed higher is not placed again, and every file placed is either kept or listed as deferred.
   const placed = new Set([...taken, ...importerOrder])
   const readerOrder = []
   for (const tier of readerTiers) {
-    for (const f of tier.filter((t) => !placed.has(t) && io.exists(t)).sort(byCost)) {
+    for (const f of tier.filter((t) => !placed.has(t) && leaves(t)).sort(byCost)) {
       placed.add(f)
       readerOrder.push(f)
     }
@@ -209,7 +214,7 @@ export function decideSelection(io) {
   if (doubts.length > 0) {
     const all = listedTests()
     if (all === null || all.length === 0) return { full: true, why: `${doubts[0]}, and the test files could not be listed to choose among them` }
-    restOrder = all.filter((f) => !placed.has(f) && io.exists(f)).sort(byCost)
+    restOrder = all.filter((f) => !placed.has(f) && leaves(f)).sort(byCost)
   }
   const budget = legBudget(leg, io.env)
   const fit = fillBudget({ fixed, ordered: [...lead, ...importerOrder, ...readerOrder, ...restOrder], cost, workers: io.workers, budgetS: budget.seconds })
@@ -256,7 +261,7 @@ export function onEveryRemote(git, sha, pushed = '') {
 }
 
 function main() {
-  const [root, leg, headSha, pushFile, store, deferFile, pushedRemote = '', planFile = ''] = process.argv.slice(2)
+  const [root, leg, headSha, pushFile, store, deferFile, pushedRemote = '', planFile = '', reusedFile = ''] = process.argv.slice(2)
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' })
   // One read of the import graph serves both the importer and the setup seams for the same modules.
   const seams = importSeams((modules) => importReach(root, modules))
@@ -285,6 +290,7 @@ function main() {
     setups: seams.setups,
     durations: () => (store ? readDurations(durationsPath(store), leg) : {}),
     workers: workersFor(process.env, process.platform),
+    reused: () => (reusedFile && existsSync(reusedFile) ? readFileSync(reusedFile, 'utf8').split(/\r?\n/).filter((f) => f !== '') : []),
   })
   if (!result.full && deferFile) writeFileSync(deferFile, result.deferredReport)
   if (!result.full && planFile) writeFileSync(planFile, planText(result))
