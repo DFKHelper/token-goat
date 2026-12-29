@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest'
 
 import { reconcileDriftNote, type ReconcileResult } from '../src/reconcile.js'
 
+/** A sweep that left no file waiting for its embedding. */
+const NOTHING_OWED = { embedDeferred: 0 }
+
 function sweep(over: Partial<ReconcileResult>): ReconcileResult {
   return {
     scanned: 10,
@@ -12,6 +15,7 @@ function sweep(over: Partial<ReconcileResult>): ReconcileResult {
     mtimeOnly: 0,
     parserStale: 0,
     embedStale: 0,
+    ...NOTHING_OWED,
     budgetExhausted: false,
     deletionsIncomplete: false,
     cursorSaved: false,
