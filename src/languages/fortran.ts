@@ -340,7 +340,7 @@ export function extractFortran(content: string, filePath: string): StatementAdap
   const statements = isFixedForm(filePath, rawLines) ? fixedFormStatements(rawLines, imports, arms) : freeFormStatements(rawLines, imports, arms)
   const stack: Frame[] = []
   // Per open `#if`: the stack height at it and the frames its earlier arms left open. A header in a later arm that repeats one of them is the same routine, so it takes that frame over instead of opening a second.
-  const conditionals: ({ height: number; held: Frame[] } | null)[] = []
+  const conditionals: ({ height: number; held: Frame[]; byKey: Map<string, { items: Frame[]; next: number }>; taken: Set<Frame> } | null)[] = []
   let previous = 0
 
   const parent = (): string => {
@@ -349,10 +349,12 @@ export function extractFortran(content: string, filePath: string): StatementAdap
   }
   const inInterface = (): boolean => stack.length > 0 && stack[stack.length - 1]!.role === 'interface'
   const open = (name: string | undefined, kind: string, role: Role, line: number, named = true): void => {
-    const held = conditionals[conditionals.length - 1]?.held
-    const again = held?.findIndex((f) => f.kind === kind && f.role === role && f.index !== undefined && spans.name(f.index) === name) ?? -1
-    if (again >= 0) {
-      stack.push(held!.splice(again, 1)[0]!)
+    const top = conditionals[conditionals.length - 1]
+    const queue = top && name !== undefined ? top.byKey.get(`${kind}|${role}|${name}`) : undefined
+    if (top && queue && queue.next < queue.items.length) {
+      const again = queue.items[queue.next++]!
+      top.taken.add(again)
+      stack.push(again)
       return
     }
     // An interface body only restates a procedure defined elsewhere, so it is tracked but not listed.
@@ -372,13 +374,23 @@ export function extractFortran(content: string, filePath: string): StatementAdap
       const { arm } = arms[nextArm++]!
       const top = conditionals[conditionals.length - 1]
       if (arm === 'if') {
-        conditionals.push(conditionals.length < MAX_CONDITIONAL_NESTING ? { height: stack.length, held: [] } : null)
+        conditionals.push(conditionals.length < MAX_CONDITIONAL_NESTING ? { height: stack.length, held: [], byKey: new Map(), taken: new Set() } : null)
       } else if (arm === 'else') {
-        if (top) top.held.push(...stack.splice(top.height))
+        if (top) {
+          // Appended one at a time: a spread of an unbounded list into a call overflows the argument limit.
+          for (const frame of stack.splice(top.height)) {
+            if (!top.taken.delete(frame)) top.held.push(frame)
+            if (frame.index === undefined) continue
+            const key = `${frame.kind}|${frame.role}|${spans.name(frame.index)}`
+            const queue = top.byKey.get(key)
+            if (queue) queue.items.push(frame)
+            else top.byKey.set(key, { items: [frame], next: 0 })
+          }
+        }
       } else {
         conditionals.pop()
         // Frames no later arm took over are routines of the arm read first: they stay open, as they were without an `#else`.
-        if (top) stack.push(...top.held)
+        if (top) for (const frame of top.held) if (!top.taken.has(frame)) stack.push(frame)
       }
     }
   }

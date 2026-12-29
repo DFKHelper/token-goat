@@ -323,7 +323,7 @@ class PascalParser {
     return lo
   }
 
-  /** Skip a `begin` or `asm` block to its balancing `end`, returning that line. Both arms of a conditional directive are alternatives, so each `{$ELSE}` goes back to the depth held at its opening directive. */
+  /** Skip a `begin` or `asm` block to its balancing `end`, returning that line. Both arms of a conditional directive are alternatives, so each `{$ELSE}` goes back to the depth held at its opening directive, or to 0 when that directive stands before the block. */
   private block(): number {
     let depth = 0
     const opened: number[] = []
@@ -332,7 +332,7 @@ class PascalParser {
       while (d < this.directives.length && this.directives[d]!.at <= this.p) {
         const arm = this.directives[d++]!.arm
         if (arm === 'if') opened.push(depth)
-        else if (arm === 'else') depth = opened[opened.length - 1] ?? depth
+        else if (arm === 'else') depth = opened[opened.length - 1] ?? 0
         else opened.pop()
       }
       const t = this.toks[this.p++]!

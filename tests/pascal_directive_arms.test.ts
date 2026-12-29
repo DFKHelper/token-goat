@@ -53,3 +53,10 @@ describe('Pascal routine ends at its own end in both arms of a conditional direc
     expect(spans(src).slice(1)).toEqual(['procedure Spin 4-10', 'procedure Later 11-13'])
   })
 })
+
+describe('Pascal routine whose conditional opens before its begin', () => {
+  it('ends at its own end when each arm carries its own begin, and keeps the next routine', () => {
+    const src = ['unit U;', 'interface', 'implementation', 'procedure A;', '{$IFDEF X}', 'var i: Integer;', 'begin', '{$ELSE}', 'var j: Integer;', 'begin', '{$ENDIF}', '  Foo;', 'end;', 'procedure B;', 'begin', 'end;', 'end.']
+    expect(spans(src.join('\n'))).toEqual(['unit U 1-17', 'procedure A 4-13', 'procedure B 14-16'])
+  })
+})

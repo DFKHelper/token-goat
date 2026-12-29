@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { extractFortran } from '../src/languages/fortran.js'
+import { SpanCollector } from '../src/languages/span_collector.js'
 
 // Provenance: HAND-DERIVED. Sources are written from the C preprocessor conditional grammar that gfortran applies to .F90 files (#if, #ifdef, #ifndef, #elif, #else, #endif); the expected spans are counted by hand from the arrays below.
 
@@ -58,6 +59,20 @@ describe('Fortran routine ends at its own end when both arms of a conditional op
   it('does not read a comment or a string that mentions #else as a conditional', () => {
     const src = ['module m', 'contains', '  subroutine a', "    print *, '#else'", '! #else', '  end subroutine a', '  subroutine b', '  end subroutine b', 'end module m']
     expect(spans(src.join('\n'))).toEqual(['module m 1-9', 'subroutine a 3-6 in m', 'subroutine b 7-8 in m'])
+  })
+
+  // Provenance: HAND-DERIVED. The input is generated: 100000 unclosed module headers in each of the two arms.
+  it('reads 100000 unclosed headers in each arm without throwing and lists the first arm', () => {
+    const count = 100000
+    const arm = Array.from({ length: count }, (_, i) => `module m${i}`)
+    const src = ['#ifdef X', ...arm, '#else', ...[...arm].reverse(), '#endif', 'end module m0'].join('\n')
+    const names = vi.spyOn(SpanCollector.prototype, 'name')
+    const list = extractFortran(src, 'u.F90').symbols
+    const lookups = names.mock.calls.length
+    names.mockRestore()
+    expect(list.length).toBeGreaterThan(0)
+    expect(list[0]!.name).toBe('m0')
+    expect(lookups).toBeLessThan(count * 20)
   })
 
   it('keeps a routine that opens in the first arm only and ends after the conditional', () => {
