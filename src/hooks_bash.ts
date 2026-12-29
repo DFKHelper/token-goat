@@ -243,8 +243,8 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
 /** Files under this many lines are handed over whole, as the Read tool does, when they are also under its byte limit and not credentials. */
 const SHORT_FILE_LINES = 200
 
-function isShortWholeReadable(onDisk: string, size: number, lines: number): boolean {
-  return lines < SHORT_FILE_LINES && size < largeFileDenyBytes() && !isSecretFileName(onDisk)
+function isShortWholeReadable(onDisk: string, size: number, lines: number, event: HookEvent): boolean {
+  return lines < SHORT_FILE_LINES && size < largeFileDenyBytes(event) && !isSecretFileName(onDisk)
 }
 
 /** The line count of a file already confirmed small enough to read; the one place this module reads file text to count lines. */
@@ -253,12 +253,12 @@ function lineCountOf(onDisk: string): number {
 }
 
 /** True when a whole-file `cat` of `hintPath` may pass: a short file, not credentials, and not already held whole this session. */
-function shortCatPasses(hintPath: string, cwd: string): boolean {
+function shortCatPasses(hintPath: string, cwd: string, event: HookEvent): boolean {
   try {
     const onDisk = hostPathOfTypedPath(hintPath, cwd)
     const st = statSync(onDisk)
-    if (!st.isFile() || st.size >= largeFileDenyBytes() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
-    if (!isShortWholeReadable(onDisk, st.size, lineCountOf(onDisk))) return false
+    if (!st.isFile() || st.size >= largeFileDenyBytes(event) || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
+    if (!isShortWholeReadable(onDisk, st.size, lineCountOf(onDisk), event)) return false
     return !wasFileFullyReadThisSession(resolveIndexPath(hintPath, cwd))
   } catch {
     return false
@@ -272,6 +272,7 @@ function wholeFileRange(
   cwd: string,
   ranges: ReadonlyArray<readonly [number, number]>,
   tool: 'sed' | 'awk',
+  event: HookEvent,
 ): { start: number; end: number; cat: NonNullable<ReturnType<typeof classifyCatPath>>; reason: string } | null {
   const [range] = ranges
   if (ranges.length !== 1 || range === undefined || range[0] > 1) return null
@@ -282,7 +283,7 @@ function wholeFileRange(
     const st = statSync(onDisk)
     if (!st.isFile() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return null
     const total = lineCountOf(onDisk)
-    if (total === 0 || range[1] < total || isShortWholeReadable(onDisk, st.size, total)) return null
+    if (total === 0 || range[1] < total || isShortWholeReadable(onDisk, st.size, total, event)) return null
     return { start: range[0], end: range[1], cat, reason: '`' + tool + '` over lines ' + range[0] + '-' + range[1] + ' is the whole file (' + total + ' lines), and loads all of it into context.' }
   } catch {
     return null
@@ -479,7 +480,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       // Ranges served before the file changed on disk describe text that is no longer there, so they go before anything is measured against them, as the Read path drops them, and so do ranges no content hash vouches for (a file past 2 MiB, a legacy session), since a matching stat alone must not answer "you already read this".
       dropFileLineRangesIfChanged(sedDedupKey, true, hashNow)
       // A range from line 1 to the last line is `cat` spelled another way, and gets `cat`'s answer: pricing it against a surgical read of the same lines finds no saving, since that read is the whole file too, so `awk 'NR>=1 && NR<=324'` over a 324-line, 54KB skill passed with no word while `cat` of it was refused. Checked before the range is recorded, so a refusal does not count the lines as served.
-      const whole = singleLineRangeRead === null ? null : wholeFileRange(filePath, hintPath, hintCwd, ranges, tool)
+      const whole = singleLineRangeRead === null ? null : wholeFileRange(filePath, hintPath, hintCwd, ranges, tool, event)
       if (whole !== null && findRangeOverlap(getFileLineRanges(sedDedupKey), whole.start, whole.end) === null) {
         recordStat('session_hint', 0, 0)
         if (whole.cat.isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), whole.reason))
@@ -570,7 +571,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     recordStat('session_hint', 0, 0)
-    if (shortCatPasses(hintPath, hintCwd)) return passOutput()
+    if (shortCatPasses(hintPath, hintCwd, event)) return passOutput()
     const reason = '`' + cmd0 + '` loads the entire file into context.'
     if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), reason)

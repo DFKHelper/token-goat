@@ -155,7 +155,7 @@ const COVERED: Row[] = [
     run: async (d) => reasonOf(await relayInProcess('pre_tool_use', { session_id: 'refusal-sites-lock-grep', cwd: d, hook_event_name: 'PreToolUse', tool_name: 'Grep', tool_input: { pattern: 'react', path: path.join(d, 'package-lock.json') } })),
   },
   { site: "normalized.toLowerCase().endsWith('.tsbuildinfo') => denyOutput", label: 'a Read of a .tsbuildinfo cache is refused', expect: 'TypeScript incremental build cache', run: readOf('app.tsbuildinfo', 'refusal-sites-tsb') },
-  { site: 'gateSize >= largeFileDenyBytes() && !readOverridesLargeFileDeny(event, normalized, onDisk) => denyOutput', label: 'a first whole Read of a very large file is refused by size', expect: 'is very large', run: readOf('big.ts', 'refusal-sites-large') },
+  { site: 'gateSize >= largeFileDenyBytes(event) && !readOverridesLargeFileDeny(event, normalized, onDisk) => denyOutput', label: 'a first whole Read of a very large file is refused by size', expect: 'is very large', run: readOf('big.ts', 'refusal-sites-large') },
   {
     site: 'isPagingTracked && window.isExplicitSlice && prevRanges.length >= 3 && isSequentialChain && pagingWindowSpan !== undefined => denyOutput',
     label: 'a fourth sequential line-range slice is refused as paging',

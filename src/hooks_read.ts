@@ -24,7 +24,7 @@ import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
 import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileReadOrBookedThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, isStaleEditMarked, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
-import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
+import { readAllSessionManifests, eventContextPressure } from './compact.js'
 import { contextOutput, passOutput, denyOutput } from './hooks_common.js'
 import { store as snapshotStore } from './snapshots.js'
 import { escalateRepeatedFileTypeDeny, fileTypeHost, readFilePrefix, readOverridesFileTypeDeny, readOverridesLargeFileDeny } from './hooks_read_override.js'
@@ -122,9 +122,9 @@ const DENY_THRESHOLD_TIER_MULTIPLIERS: Record<'cool' | 'warm' | 'hot' | 'critica
 }
 
 /** First-read deny threshold: files this large are denied even on the first read (too expensive to load), tightened by the current session's context pressure. */
-export function largeFileDenyBytes(): number {
+export function largeFileDenyBytes(event?: HookEvent): number {
   const base = loadConfig().hints.large_read_redirect_bytes
-  const tier = getContextPressure(loadSessionCache(getSessionId()) ?? undefined, getTranscriptPath()).tier
+  const tier = eventContextPressure(event, getSessionId(), getTranscriptPath()).tier
   return Math.round(base * DENY_THRESHOLD_TIER_MULTIPLIERS[tier])
 }
 
@@ -670,7 +670,7 @@ function firstReadSymbolOutput(decision: ReadPolicyDecision, policyContext: Read
     if (!policyContext.quiet) {
       recordStat('session_hint', 0, 0)
     }
-    return quietContextOutput(decision.message + contextPressureAdvisorySuffix(), [policyContext.shownPath])
+    return quietContextOutput(decision.message + contextPressureAdvisorySuffix(policyContext.event),[policyContext.shownPath])
   }
   return null
 }
@@ -746,9 +746,9 @@ export function quietContextOutput(context: string, correlators?: readonly strin
 }
 
 /** Suffix appended to the large-file structural-nav hint when context pressure is elevated, gated on hints.context_threshold_advisory. Only 'hot'/'critical' warrant surfacing this -- 'cool'/'warm' are the normal operating range and would just be noise on every large-file hint. */
-function contextPressureAdvisorySuffix(): string {
+function contextPressureAdvisorySuffix(event?: HookEvent): string {
   if (!loadConfig().hints.context_threshold_advisory) return ''
-  const tier = getContextPressure(loadSessionCache(getSessionId()) ?? undefined, getTranscriptPath()).tier
+  const tier = eventContextPressure(event, getSessionId(), getTranscriptPath()).tier
   if (tier === 'hot') {
     return ' Context pressure: hot -- consider wrapping up soon or running /compact.'
   }
@@ -909,7 +909,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     const staleSize = statSize(onDisk)
     const staleSlice = staleSize !== null && staleSize >= LARGE_FILE_BYTES ? estimateRequestedSlice(event, normalized) : undefined
     const staleGateSize = staleSize !== null && staleSlice !== undefined ? (staleSlice.kind === 'bytes' ? Math.min(staleSlice.bytes, staleSize) : staleSize) : 0
-    if (staleGateSize < largeFileDenyBytes() || readOverridesLargeFileDeny(event, normalized, onDisk)) {
+    if (staleGateSize < largeFileDenyBytes(event) || readOverridesLargeFileDeny(event, normalized, onDisk)) {
       recordActualRead(event, normalized)
       recordActualSlice(event, normalized, hashNow)
       return passOutput()
@@ -1189,7 +1189,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           slice.kind === 'bytes' && markdownSize !== null
             ? Math.min(slice.bytes, markdownSize)
             : markdownSize
-        const tooLargeForFirstRead = gateSize !== null && gateSize >= largeFileDenyBytes()
+        const tooLargeForFirstRead = gateSize !== null && gateSize >= largeFileDenyBytes(event)
         const config = loadConfig()
         // The gate evaluateFirstReadSymbolPolicy applies to code: a positive byte threshold, and an index entry that still matches the file, so an unindexed or since-edited file keeps the heading tree. The count is the index's own, since `headings` stops at the first 40 H1-H3 lines.
         const policyEvidence = !alreadyRead && gateSize !== null &&
@@ -1793,7 +1793,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     const kb = toKB(size)
     const config = loadConfig()
     const hint = surgicalHint(normalized, basename, 1000)
-    if (gateSize >= largeFileDenyBytes() && !readOverridesLargeFileDeny(event, normalized, onDisk)) {
+    if (gateSize >= largeFileDenyBytes(event) && !readOverridesLargeFileDeny(event, normalized, onDisk)) {
       // The read is blocked outright, so it never actually happened — don't record it against re-read dedup. Otherwise a retry (this hook doesn't distinguish offset/limit params from a plain re-read) hits "already read this session" instead of this same actionable deny, leaving no way to follow its own advice.
       const denyCredit = counterfactualCredit(size)
       recordStat('session_hint', denyCredit, savedTokensFromBytes(denyCredit), undefined, 'large-file-deny')
@@ -1814,7 +1814,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     if (!isWithinQuietHours(config.hints.quiet_hours)) {
       recordStat('session_hint', 0, 0)
     }
-    return quietContextOutput((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' is large (' + kb + 'KB).').trimStart() + contextPressureAdvisorySuffix(), [shown])
+    return quietContextOutput((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' is large (' + kb + 'KB).').trimStart() + contextPressureAdvisorySuffix(event), [shown])
   }
 
   // Universal file type handler (catch-all for non-code, non-markdown large files)
@@ -1974,7 +1974,7 @@ export function preReadHandler(event: HookEvent): HookOutput {
     const shrinkReadAlreadyRecorded =
       event.toolName === 'Read' && wasFileReadThisSession(target)
     const largeImageRead =
-      event.toolName === 'Read' && (statSize(target) ?? 0) >= largeFileDenyBytes()
+      event.toolName === 'Read' && (statSize(target) ?? 0) >= largeFileDenyBytes(event)
     // A missing image, one a permission rule covers, or one whose ledger cannot take a write passes: the host reports or asks, and a deny that cannot lift never fires.
     const gateDenies = !shrinkReadAlreadyRecorded && !largeImageRead && statSize(target) !== null &&
       !readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target]) &&

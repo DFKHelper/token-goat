@@ -10,6 +10,8 @@ import { ensureDirSync, atomicWriteText, normalizePathForwardSlash } from './uti
 import { estimateTokens } from './overflow_guard.js'
 import { readSessionStateFile, sessionFileStem, AGENT_SALT_MARKER } from './session_store.js'
 import type { FileEntry } from './session.js'
+import type { HookEvent } from './hook_registry.js'
+import { sessionStateKey } from './hook_registry.js'
 import { readTranscriptTail } from './resident_context.js'
 
 // --------------------------------------------------------------------------- Constants ---------------------------------------------------------------------------
@@ -231,6 +233,15 @@ export function getContextPressure(cache?: SessionCacheObject, transcriptPath?: 
   } catch {
     return { fillFraction: 0.0, tier: 'cool' }
   }
+}
+
+/** The context pressure of the agent a hook event came from. Inside a subagent the session id, the recorded transcript path and the module's session state all belong to the parent, so an event with an agent id is measured from that agent's own state (`sessionStateKey`) and from a transcript only when the payload names the agent's own (`agent_transcript_path`); a host that sends no agent id is the main session, measured from `mainSessionId` and `mainTranscriptPath` as before. */
+export function eventContextPressure(event: HookEvent | undefined, mainSessionId: string | undefined, mainTranscriptPath: string | undefined): ContextPressure {
+  if (event !== undefined && event.agentId !== undefined) {
+    const own = event.raw['agent_transcript_path']
+    return getContextPressure(loadSessionCache(sessionStateKey(event)) ?? undefined, typeof own === 'string' && own !== '' ? own : undefined)
+  }
+  return getContextPressure(mainSessionId ? loadSessionCache(mainSessionId) ?? undefined : undefined, mainTranscriptPath)
 }
 
 /** Give the PreCompact summarizer pressure-tiered rules for rolling context cleanup. The recovery channel is intentionally excluded: it runs after the summary is written and carries declarative metadata, not instructions. */
