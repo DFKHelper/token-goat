@@ -386,13 +386,68 @@ export function upgradeClosingLine(outcome: { ok: true; repairUnfinished?: true 
   return '[✓] token-goat successfully updated.'
 }
 
-export type UpgradeOutcome = { ok: true; repairUnfinished?: true } | { ok: false; message: string; noNpm?: true }
+export type UpgradeOutcome = { ok: true; repairUnfinished?: true } | { ok: false; message: string; noNpm?: true; refused?: true }
 
 const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 
+/** Whether two package folders are the same place by name: separators and, on Windows, letter case do not tell folders apart. Callers pass real paths, so links are already resolved. */
+export function samePackageFolder(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const norm = (p: string): string => {
+    const flat = platform === 'win32' ? p.replace(/\\/g, '/') : p
+    const trimmed = flat.length > 1 ? flat.replace(/\/+$/, '') : flat
+    return platform === 'win32' ? trimmed.toLowerCase() : trimmed
+  }
+  return norm(a) === norm(b)
+}
+
+/** The command that upgrades a copy installed by pnpm or bun, read off its folder; null when the path names neither. */
+export function owningToolInstall(running: string): string | null {
+  const parts = running.split(/[\\/]/).map((part) => part.toLowerCase())
+  if (parts.includes('.pnpm') || parts.includes('pnpm')) return 'pnpm add -g token-goat@latest'
+  if (parts.includes('.bun')) return 'bun add -g token-goat@latest'
+  return null
+}
+
+/** The command to reinstall token-goat from this copy's own tool: pnpm's or bun's when its folder shows one, else npm's. Doctor advice names this, so it never recommends the npm install that performUpgrade refuses for a copy npm does not hold. */
+export function reinstallCommand(running: string | null = runningPackageRoot()): string {
+  return (running === null ? null : owningToolInstall(running)) ?? 'npm install -g token-goat'
+}
+
+export type UpgradeTarget = { kind: 'match' } | { kind: 'unknown'; note: string } | { kind: 'mismatch'; message: string }
+
+/** Whether npm's global folder holds the copy that is running, which is the only copy `npm install -g` replaces. Compared by real path, so a linked copy is the same one. When `npm root -g` cannot answer, the answer is unknown and the upgrade goes ahead as it always did. */
+export function checkUpgradeTarget(npm: NpmInvocation, running: string | null = runningPackageRoot()): UpgradeTarget {
+  if (running === null) return { kind: 'unknown', note: 'token-goat could not tell which folder it is running from, so it could not check that npm installs into it; upgrading anyway.' }
+  const res = spawnSync(npm.file, [...npm.prefix, 'root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const root = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+  if (!root) return { kind: 'unknown', note: '`npm root -g` did not answer, so token-goat could not check that npm installs into the folder it runs from; upgrading anyway.' }
+  let npmCopy: string | null
+  try {
+    npmCopy = fs.realpathSync(path.join(root, 'token-goat'))
+  } catch {
+    npmCopy = null
+  }
+  let runningReal = running
+  try {
+    runningReal = fs.realpathSync(running)
+  } catch {
+    // a folder that is gone is compared by the name it was given
+  }
+  if (npmCopy !== null && samePackageFolder(npmCopy, runningReal)) return { kind: 'match' }
+  const command = owningToolInstall(runningReal)
+  const held = npmCopy === null ? `npm's global folder (${root}) holds no copy` : `npm's global folder holds a different copy (${npmCopy})`
+  return {
+    kind: 'mismatch',
+    message: `this token-goat runs from ${runningReal}, and ${held}, so an npm global install would update a copy that is not this one and leave this one on the old version. Nothing was stopped or installed. ${command === null ? 'Upgrade it with the tool that installed it.' : `Run ${fencedCommand(command)} instead.`}`,
+  }
+}
+
 /** Installs token-goat@latest after stopping residents (Windows locks their modules: EPERM); never exits. */
-export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm()): Promise<UpgradeOutcome> {
+export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm(), running: string | null = runningPackageRoot()): Promise<UpgradeOutcome> {
   if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself, then run \`token-goat install\` to sync the hooks.`, noNpm: true }
+  const target = checkUpgradeTarget(npm, running)
+  if (target.kind === 'mismatch') return { ok: false, message: target.message, refused: true }
+  if (target.kind === 'unknown') console.log(target.note)
   let stoppedPid: number[] = []
   try {
     const { stopWorkerDetailed, workerLeftRunningNote, readPidFile, workerIdentityUnsettled } = await import('./worker_lifecycle.js')

@@ -32,8 +32,11 @@ export interface RunResult {
 }
 
 export function tgIsolatedEnv(base: string, extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const overridden = new Set([...Object.keys(extra ?? {}), 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'XDG_DATA_HOME'].map((k) => k.toLowerCase()))
+  // Windows variable names ignore case: an inherited NPM_EXECPATH beside an override named npm_execpath reached the child first and won (observed: both keys in the object, the real npm answered).
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !overridden.has(k.toLowerCase())))
   return {
-    ...process.env,
+    ...inherited,
     HOME: base,
     USERPROFILE: base,
     LOCALAPPDATA: base,

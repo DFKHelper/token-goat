@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
+import { reinstallCommand } from './cli_upgrade.js'
 import { realEntryPath } from './install_entry.js'
 import { resolveOnPath } from './process_util.js'
 import { extractErrorMessage } from './util.js'
@@ -53,12 +54,12 @@ export function checkHookEntryBuild(wired: readonly (readonly string[])[], pathC
   if (!fs.existsSync(entry)) return { name: NAME, status: 'warn', message: `hooks run ${entry}, which does not exist. ${recovery}` }
   const cli = pathCli()
   if (cli === null) {
-    return { name: NAME, status: 'warn', message: `hook entry build unknown: cannot find the PATH CLI build to compare with hook entry ${entry}; run npm install -g token-goat.` }
+    return { name: NAME, status: 'warn', message: `hook entry build unknown: cannot find the PATH CLI build to compare with hook entry ${entry}; run ${reinstallCommand()}.` }
   }
   const entryRead = sha256Of(entry)
   if ('error' in entryRead) return { name: NAME, status: 'warn', message: `cannot read hook entry ${entry} (${entryRead.error}). ${recovery}` }
   const cliRead = sha256Of(cli)
-  if ('error' in cliRead) return { name: NAME, status: 'warn', message: `cannot read the PATH CLI build ${cli} (${cliRead.error}); run npm install -g token-goat.` }
+  if ('error' in cliRead) return { name: NAME, status: 'warn', message: `cannot read the PATH CLI build ${cli} (${cliRead.error}); run ${reinstallCommand()}.` }
   const entryHash = entryRead.hash
   const cliHash = cliRead.hash
   if (entryHash === cliHash) return { name: NAME, status: 'ok', message: `hook entry ${entry} matches the PATH CLI build` }
