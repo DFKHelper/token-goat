@@ -459,6 +459,7 @@
     ["src/windows_powershell.ts","Specialized Subsystems"],
     ["src/windows_system32.ts","Specialized Subsystems"],
     ["src/worker_lifecycle.ts","Specialized Subsystems"],
+    ["src/workspace_imports.ts","Specialized Subsystems"],
     ["src/write_guard_hooks.ts","Specialized Subsystems"],
     ["src/write_guards.ts","Specialized Subsystems"],
     ["src/write_target.ts","Specialized Subsystems"],
