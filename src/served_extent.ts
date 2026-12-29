@@ -209,14 +209,36 @@ export async function servedExtents(sub: string, spec: string, cmd: string, proj
   if (sub === 'section') {
     const [{ readSection }, { readFileText }] = await Promise.all([import('./section_reader.js'), import('./read_commands.js')])
     // A denied file served nothing: the hook records no extent rather than failing.
-    const hit = ((): ReturnType<typeof readSection> => {
+    const sectionHit = (heading: string): ReturnType<typeof readSection> => {
       try {
-        return readSection(file, symbol, readFileText)
+        return readSection(file, heading, readFileText)
       } catch (err) {
         if (err instanceof ReadDeniedError) return null
         throw err
       }
-    })()
+    }
+    // `section "f::A,B"` prints A and B unless a heading reads "A,B" itself (runSection's own test), so book what each one resolved and not what the whole text matches loosely.
+    if (symbol.includes(',')) {
+      const { literalHeadingExists } = await import('./read_section.js')
+      const literal = ((): boolean => {
+        try {
+          return literalHeadingExists(file, symbol)
+        } catch (err) {
+          if (err instanceof ReadDeniedError) return true
+          throw err
+        }
+      })()
+      const names = symbol.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
+      if (!literal && names.length > 1) {
+        const listed: ServedExtent[] = []
+        for (const name of names) {
+          const part = sectionHit(name)
+          if (part !== null && part.occurrences === undefined) listed.push({ filePath: file, start: part.lineStart, end: part.lineEnd })
+        }
+        return listed
+      }
+    }
+    const hit = sectionHit(symbol)
     return hit !== null && hit.occurrences === undefined ? [{ filePath: file, start: hit.lineStart, end: hit.lineEnd }] : []
   }
   if (sub !== 'read') return []
