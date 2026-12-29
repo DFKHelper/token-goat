@@ -3,6 +3,7 @@
 import { globalDbPath } from './constants.js'
 import { getReadDb } from './db.js'
 import { ownProjectScope } from './nested_worktrees.js'
+import { DEFAULT_IMPORT_ROW_PREFIX } from './parser_types.js'
 import type { FileIndexEntry, RefEntry, SymbolEntry } from './parser_types.js'
 import { normalizePath } from './paths.js'
 import { fileRowByIndexKey, filePathSpellingsClause, pathEqClause as pathEq, pathSuffixClause, projectScopeClause } from './sql_path.js'
@@ -262,6 +263,15 @@ export function queryRefs(
   const db = getReadDb(dbPath)
   const rows = db.prepare(sql).all(...params, limit) as RefRow[]
   return rows.map(toRefEntry)
+}
+
+/** The default-import marker rows (name `#default:<spec>`) whose specifier contains `stem`, with the row's own name kept so the caller can read the specifier back. `stem` is the exporting file's name without its extension, a prefilter only: the caller resolves each specifier to a file before it trusts the row. */
+export function queryDefaultImportRows(opts: { stem: string; rootDir?: string }, dbPath: string = globalDbPath()): RefEntry[] {
+  const where: string[] = ['name >= ?', 'name < ?', "name LIKE ? ESCAPE '!'"]
+  const params: (string | number)[] = [DEFAULT_IMPORT_ROW_PREFIX, DEFAULT_IMPORT_ROW_PREFIX.slice(0, -1) + ';', `%${opts.stem.replace(/[!%_]/g, '!$&')}%`]
+  applyRootDirScope(opts.rootDir, 'file_path', where, params)
+  const sql = `SELECT file_path, name, line, col, context FROM refs WHERE ${where.join(' AND ')} ORDER BY file_path, line`
+  return (getReadDb(dbPath).prepare(sql).all(...params) as RefRow[]).map(toRefEntry)
 }
 
 /** True count of refs matching the same name/filePath/rootDir filters {@link queryRefs} accepts, ignoring `limit` entirely -- used so `token-goat refs --json` can report an honest `totalCount` instead of the count of whatever `queryRefs`'s own SQL `LIMIT` happened to let through (the same shape {@link countSymbols} fixed for `token-goat symbol --json`). */

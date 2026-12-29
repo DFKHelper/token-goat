@@ -1,6 +1,7 @@
 /** The `refs` command: every call site of a symbol, found by name in the index, narrowed by the TypeScript checker when the definition is a single TypeScript symbol, and printed per line, grouped by caller, or ranked by file with `--top`. */
 
 import { globalDbPath } from './constants.js'
+import { defaultImportRefsFor } from './default_import_refs.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { emit, emitErr } from './emit.js'
 import { refBlindKindVerdict } from './graph_commands.js'
@@ -175,9 +176,18 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
 
   // The spec's defining file is the one file this command names up front, so it heals before the query the way `read`/`symbol` heal theirs: a call added to it out of band has no row yet, and no row can lead the query to it afterwards.
   if (defFileHint !== undefined && !fileIsGone(defFileHint)) healStaleIndex(defFileHint)
-  let scanned = queryRefs(queryOpts)
+  // Uses of the symbol through a default import under another name are rows of another name; they join the rows by name, and the scan then runs unbounded so the page and the total count the merged set.
+  const defaultImportRows = (): RefEntry[] => (defFileHint === undefined ? [] : defaultImportRefsFor(symName, defFileHint, readFileText, queryOpts.rootDir !== undefined ? { rootDir: queryOpts.rootDir } : {}))
+  const followsDefaultImport = defaultImportRows().length > 0
+  if (followsDefaultImport) queryOpts.limit = UNBOUNDED_QUERY_LIMIT
+  const fetchRows = (): RefEntry[] => {
+    const rows = queryRefs(queryOpts)
+    if (!followsDefaultImport) return rows
+    return [...rows, ...defaultImportRows()].sort((a, b) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : a.line - b.line))
+  }
+  let scanned = fetchRows()
   // The other files are found only by querying, so heal what the query hit and ask once more: answering from the rows already fetched would print pre-edit line numbers (or a call that is gone) under a note saying a repeat would be current. A file whose reparse failed stays stale and warnIfFilesStale still warns about it.
-  if (healStaleResultFiles(scanned.map((r) => r.filePath)).healed) scanned = queryRefs(queryOpts)
+  if (healStaleResultFiles(scanned.map((r) => r.filePath)).healed) scanned = fetchRows()
   // How full the query window came back, and how big that window was, so a client-side filter drawn from a window that filled can report its count as a floor rather than as a total. See {@link refsTotal}.
   let preScanCount = scanned.length
   // A call site in a denied file carries stored source text: its row is dropped, the path said once.
@@ -189,7 +199,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const deniedRows = allowedRows.length < scanned.length
   if (deniedPage) {
     queryOpts.limit = UNBOUNDED_QUERY_LIMIT
-    scanned = queryRefs(queryOpts)
+    scanned = fetchRows()
     preScanCount = scanned.length
     scanned = dropDeniedRows(scanned, (r) => r.filePath, notedDenied)
   } else scanned = allowedRows
@@ -201,7 +211,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   if (refilled) {
     queryOpts.limit = UNBOUNDED_QUERY_LIMIT
     scanLimit = UNBOUNDED_QUERY_LIMIT
-    scanned = dropDeniedRows(queryRefs(queryOpts), (r) => r.filePath, notedDenied)
+    scanned = dropDeniedRows(fetchRows(), (r) => r.filePath, notedDenied)
     preScanCount = scanned.length
     setAside = { rows: 0 }
     results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside, queryOpts.rootDir)
@@ -219,7 +229,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const matchesGrep = refGrepFilter(opts.grep)
   if (matchesGrep !== undefined) results = results.filter(matchesGrep)
   // The typed-tier filter is a client-side filter over the same window as --exclude-tests/--grep, so a query where it alone dropped rows reports a floor whenever that window was finite: see refsTotal's doc comment.
-  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage || deniedRows || refilled
+  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage || deniedRows || refilled || followsDefaultImport
   const filteredTotal = clientFiltered ? results.length : undefined
   // Ahead of the page slice, so a page cut short keeps the live call sites and lets the dead ones fall off the end: see sinkGoneRows.
   results = sinkGoneRows(results, (r) => r.filePath)

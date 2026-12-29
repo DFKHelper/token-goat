@@ -328,6 +328,7 @@
     ["src/hook_watchdog.ts","Specialized Subsystems"],
     ["src/hook_server.ts","Specialized Subsystems"],
     ["src/html_query.ts","Specialized Subsystems"],
+    ["src/default_import_refs.ts","Specialized Subsystems"],
     ["src/import_export_extract.ts","Specialized Subsystems"],
     ["src/import_graph.ts","Specialized Subsystems"],
     ["src/index_freshness.ts","Specialized Subsystems"],

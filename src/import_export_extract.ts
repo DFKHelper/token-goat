@@ -300,6 +300,32 @@ function exportedDeclaratorNames(text: string, from: number): string[] {
   return names
 }
 
+/** The local names a TypeScript or JavaScript file exports as its default: `export default function|class NAME`, `export default NAME` and `export { NAME as default }` (not a re-export `from` another module). An anonymous default names nothing. */
+export function defaultExportNames(text: string, ext: string): string[] {
+  const e = readerExtension(ext.toLowerCase())
+  if (!['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'].includes(e)) return []
+  const code = blankCommentsAndLiterals(text, /^\.[jt]sx$/.test(e))
+  const id = '([\\p{ID_Start}$_][\\p{ID_Continue}$\\u200C\\u200D]*)'
+  const names: string[] = []
+  const add = (s: string | undefined): void => {
+    if (s !== undefined && s !== '' && !names.includes(s)) names.push(s)
+  }
+  const declRe = new RegExp(`\\bexport\\s+default\\s+(?:declare\\s+)?(?:abstract\\s+)?(?:async\\s+)?(?:function\\*?|class)\\s+(?!(?:extends|implements)\\b)${id}`, 'gu')
+  const bareRe = new RegExp(`\\bexport\\s+default\\s+${id}\\s*(?:;|$)`, 'gmu')
+  const listRe = /\bexport\s+(?:type\s+)?\{([^}]*)\}(\s*from\b)?/g
+  let m: RegExpExecArray | null
+  while ((m = declRe.exec(code)) !== null) add(m[1])
+  while ((m = bareRe.exec(code)) !== null) add(m[1])
+  while ((m = listRe.exec(code)) !== null) {
+    if (m[2] !== undefined) continue
+    for (const part of (m[1] ?? '').split(',')) {
+      const pair = /^\s*([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*)\s+as\s+default\s*$/u.exec(part)
+      add(pair?.[1])
+    }
+  }
+  return names
+}
+
 /** Extract exported symbol names from source text. The tree-sitter indexer stores a symbol's body starting at the inner declaration (e.g. `function`), not the `export` modifier on its parent statement, so a body-prefix heuristic misses real exports — this scans the source so `exports` is functional for the flagship TS/JS case as well as Python, Rust, and Java. */
 export function extractExportNames(text: string, ext: string): string[] {
   const names: string[] = []

@@ -7,10 +7,10 @@ import { requireTrackedFiles } from './repomap.js'
 import { foldPath } from './util.js'
 
 /** Extensions probed when a relative specifier does not name an existing file outright. `.cjs`/`.cts` are present deliberately: an earlier version of this list omitted them, so a relative import landing on a `.cjs`/`.cts` source resolved to nothing here while `runDeps` resolved it fine. */
-const DIRECT_PROBE_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs', '.cts', '.py'] as const
+export const DIRECT_PROBE_EXTENSIONS = ['','.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs', '.cts', '.py'] as const
 
 /** Extensions probed for a directory specifier's `index.*` barrel file. */
-const INDEX_PROBE_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'] as const
+export const INDEX_PROBE_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'] as const
 
 /** Extensions whose relative specifiers are traced, or that Python resolution handles. */
 const TS_FAMILY_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '.astro'])

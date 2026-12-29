@@ -139,6 +139,9 @@ export function detectLanguage(filePath: string): Language {
   return EXTENSION_LANGUAGE.get(ext) ?? 'unknown'
 }
 
+/** The name prefix of the row a default import leaves in `refs`: `#default:<module specifier>`, one at the import and one per use of the local name. No identifier starts with `#`, so no symbol shares the name; the exporting file is found at query time, when the specifier is resolved. */
+export const DEFAULT_IMPORT_ROW_PREFIX = '#default:'
+
 /** Extensions for languages token-goat recognizes by name but has neither a tree-sitter grammar nor a regex-fallback extractor for (see `ADAPTER_EXTRACTORS` in languages/registry.ts). These are not part of the {@link Language} union -- detectLanguage() maps them to `'unknown'` -- so a file in one of these languages indexes to zero symbols exactly like a genuinely empty or unrecognized file, with nothing to tell the two apart. This map exists purely to make that distinction visible in diagnostics (index/outline/skeleton), not to change indexing behavior. */
 export const UNSUPPORTED_LANGUAGE_EXTENSIONS: ReadonlyMap<string, string> = new Map([
   ['.rpg', 'RPG II or RPG III'],

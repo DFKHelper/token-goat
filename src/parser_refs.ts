@@ -2,6 +2,7 @@
 
 import { cFunctionName } from './parser_treesitter.js'
 import type { TsNode } from './parser_ts_types.js'
+import { DEFAULT_IMPORT_ROW_PREFIX } from './parser_types.js'
 import type { Language, RefEntry } from './parser_types.js'
 
 // Node types that introduce a named enclosing scope, per language. The walker pushes the node's `name` onto a stack while descending its children so each reference resolves to its innermost enclosing symbol.
@@ -846,6 +847,21 @@ function importAliases(root: TsNode, language: Language): Map<string, string> {
   return aliases
 }
 
+/** The top-level default imports of a TypeScript or JavaScript file (a default name alone, or beside a braced list): the local identifier node and the module specifier. Only a relative specifier counts, since a package or a path alias names no file the exporting side can be matched to. */
+function defaultImports(root: TsNode): Array<{ node: TsNode; spec: string }> {
+  const found: Array<{ node: TsNode; spec: string }> = []
+  for (const statement of root.namedChildren) {
+    if (statement.type !== 'import_statement') continue
+    const source = statement.childForFieldName('source')
+    const clause = statement.namedChildren.find((c) => c.type === 'import_clause')
+    const local = clause?.namedChildren.find((c) => c.type === 'identifier')
+    if (source === null || local === undefined) continue
+    const spec = source.text.slice(1, -1)
+    if (spec.startsWith('.')) found.push({ node: local, spec })
+  }
+  return found
+}
+
 /** Every name the file's top-level imports bring in (a TypeScript or JavaScript import, a Python from-import, a Rust use), over-approximated by the identifiers of the import, minus a Python module path. */
 function importedNames(root: TsNode, language: Language): Set<string> {
   const names = new Set<string>()
@@ -873,11 +889,15 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   const rubyScopes: RubyScope[] = []
   // Local name -> imported name, so a use of the local alias also records the symbol it imports.
   const aliases = importAliases(root, language)
+  // Local name -> module specifier of a default import: the exporting file's text is not read here, so each use is stored under the specifier and the query that names the file finds them.
+  const defaultSpecs = new Map<string, string>()
   const definedNames = new Set<string>()
   const deferredNoise: Array<Omit<RefEntry, 'filePath'>> = []
 
   const record = (name: string, node: TsNode, member = false): void => {
     recordName(name, node, member)
+    const spec = member ? undefined : defaultSpecs.get(name)
+    if (spec !== undefined && !boundNames.has(name)) recordName(DEFAULT_IMPORT_ROW_PREFIX + spec, node)
     const imported = aliases.get(name)
     if (imported !== undefined) recordName(imported, node, member)
   }
@@ -901,6 +921,13 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
     if (seen.has(key)) return
     seen.add(key)
     out.push({ filePath, name, line, col, context })
+  }
+
+  if (language === 'typescript' || language === 'javascript') {
+    for (const { node, spec } of defaultImports(root)) {
+      defaultSpecs.set(node.text, spec)
+      pushRow(DEFAULT_IMPORT_ROW_PREFIX + spec, node.startPosition.row + 1, node.startPosition.column, '')
+    }
   }
 
   // Renamed destructurings of a dynamic import or require found while walking: a use that comes before its declaration in the text was recorded under the local name only, so the pass after the walk gives it the exported name too.
