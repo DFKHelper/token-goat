@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { goTestFilter, jestFilter } from '../src/tool_filters/index.js'
+import { dotnetFilter, goTestFilter, jestFilter, pytestFilter } from '../src/tool_filters/index.js'
 import { truncateMiddleSmart } from '../src/tool_filters/helpers.js'
 
 const CAP = { maxLines: 200 }
@@ -93,5 +93,68 @@ describe('Jest failure kept inside long output', () => {
     const result = jestFilter.apply(text, '', 1, ['jest'], CAP)
     expect(result.text).toContain('FAIL src/sum.test.ts')
     expect(result.text).toContain('● Sum › adds two numbers')
+  })
+})
+
+// Provenance (FORMAT-DERIVED): the session header and `=== FAILURES ===` layout are the pytest output shown at https://docs.pytest.org/en/stable/how-to/output.html and in tests/tool_filters_pytest_gotest.test.ts; the printed `collecting data...` and `rootdir: x` lines are HAND-DERIVED captured stdout of a failing test.
+describe('pytest failure section', () => {
+  const text = [
+    '============================= test session starts ==============================',
+    'platform linux -- Python 3.12.1, pytest-8.0.0, pluggy-1.4.0',
+    'rootdir: /work/proj',
+    'collecting ... collected 1 item',
+    '',
+    'tests/test_a.py F                                                        [100%]',
+    '',
+    '=================================== FAILURES ===================================',
+    '____________________________________ test_a ____________________________________',
+    '    def test_a():',
+    '>       assert False',
+    'E       assert False',
+    '------------------------------ Captured stdout call ------------------------------',
+    'collecting data...',
+    'rootdir: x',
+    '=========================== short test summary info ============================',
+    'FAILED tests/test_a.py::test_a - assert False',
+    '============================== 1 failed in 0.05s ===============================',
+  ].join('\n')
+
+  it('keeps a printed collecting and rootdir line inside a failure, still drops the header ones', () => {
+    const result = pytestFilter.apply(text, '', 1, ['pytest'])
+    expect(result.text).toContain('collecting data...')
+    expect(result.text).toContain('rootdir: x')
+    expect(result.text).not.toContain('rootdir: /work/proj')
+    expect(result.text).not.toContain('platform linux')
+    expect(result.text).not.toContain('collecting ... collected')
+  })
+})
+
+// Provenance (FORMAT-DERIVED): the vstest console logger prints a real result as `  Passed <name> [<duration>]` and `  Failed <name> [<duration>]` (the same shape tests/tool_filters_stack_traces.test.ts feeds the filter); the printed `Passed 3 of 4 checks` line is HAND-DERIVED test output with no duration.
+describe('.NET failure block', () => {
+  const text = [
+    'Failed Svc.Tests.Checks [5 ms]',
+    '  Error Message:',
+    '   Assert.True() Failure',
+    '  Standard Output Messages:',
+    ' Passed 3 of 4 checks',
+    ' the fourth check printed a note',
+    '  Passed Svc.Tests.Other [3 ms]',
+    'Total tests: 2',
+    '     Passed: 1',
+    '     Failed: 1',
+  ].join('\n')
+
+  it('keeps a printed Passed line that has no duration and does not count it', () => {
+    const result = dotnetFilter.apply(text, '', 1, ['dotnet', 'test'])
+    expect(result.text).toContain(' Passed 3 of 4 checks')
+    expect(result.text).toContain('the fourth check printed a note')
+    expect(result.text).toContain('collapsed 1 passed test lines')
+    expect(result.text).not.toContain('Svc.Tests.Other')
+  })
+
+  it('still collapses a passing result line with its duration outside any failure', () => {
+    const passing = ['  Passed Svc.Tests.A [1 ms]', '  Passed Svc.Tests.B [< 1 ms]', 'Passed!  - Failed: 0, Passed: 2'].join('\n')
+    const result = dotnetFilter.apply(passing, '', 0, ['dotnet', 'test'])
+    expect(result.text).toContain('collapsed 2 passed test lines')
   })
 })

@@ -119,7 +119,8 @@ const DOTNET_BUILD_SUCCEEDED_RE = /^Build succeeded\.\s*$/i
 const DOTNET_MSBUILD_NOISE_RE =
   /^\s*(?:Project|Target|Task|Using) "|^\s*MSBuild version/i
 const DOTNET_TEST_PASS_RE = /^\s*(?:Passed|passed|\[PASS\]|√|✓)\s+\S/
-const DOTNET_TEST_FAIL_RE = /^\s*(?:Failed|failed|Error)\s+\S/
+const DOTNET_RESULT_DURATION_RE = /\[\s*(?:<\s*)?\d+(?:[.,]\d+)?\s*(?:ms|s|m|h|d|µs|us)(?:\s+\d+(?:[.,]\d+)?\s*(?:ms|s|m|h))*\s*\]\s*$/
+const DOTNET_TEST_FAIL_RE =/^\s*(?:Failed|failed|Error)\s+\S/
 const DOTNET_TEST_SUMMARY_RE =
   /^\s*(?:Test Run|Total tests|Passed:|Failed:|Skipped:|Test results file|Passed!|Failed!|Skipped!)/i
 const DOTNET_TEST_BANNER_RE = new RegExp(
@@ -254,7 +255,8 @@ export class DotnetFilter extends ToolFilter {
         inFailBlock = true
         continue
       }
-      if (DOTNET_TEST_PASS_RE.test(line)) {
+      // Inside a failure block a pass-looking line is a result only when it carries its duration in brackets; a line the test printed itself stays part of the block.
+      if (DOTNET_TEST_PASS_RE.test(line) && (!inFailBlock || DOTNET_RESULT_DURATION_RE.test(line))) {
         flushExternalFrames()
         passCount++
         inFailBlock = false
