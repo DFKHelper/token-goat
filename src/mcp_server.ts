@@ -8,6 +8,7 @@ import * as path from 'path'
 import type { CallToolResult, McpServer } from './mcp_jsonrpc.js'
 
 import { buildProjectMap, formatProjectMap, mapLookupBytesSaved } from './baseline.js'
+import { assertWalkableRoot } from './walk_index.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { ENV_KEYS, VERSION, dataDir, globalDbPath } from './constants.js'
 import { envStrList } from './env.js'
@@ -143,6 +144,37 @@ function ownRoot(): string {
   }
 }
 
+// A server started in the home folder, in a folder that contains it, or at a filesystem root has no project of its own: the same folders `index` refuses to walk (walk_index.ts::assertWalkableRoot), so the two never disagree about what counts as one project.
+function ownProjectRoot(): string | null {
+  const root = ownRoot()
+  try {
+    assertWalkableRoot(root)
+    return root
+  } catch {
+    return null
+  }
+}
+
+/** Thrown when a call names a file that two or more indexed projects hold and the server has no project of its own to prefer: the answer would come from a project the caller did not choose, so none is picked. */
+export class AmbiguousProjectError extends Error {}
+
+// The project of the first indexed row whose file exists. A server with a project of its own leaves the answer to it when one row lies under it; a server without one refuses when the existing rows belong to more than one project.
+function inferRootFromRows(filePaths: readonly string[], target: string): { ownWins: boolean; root: string | null } {
+  const own = ownProjectRoot()
+  if (own !== null && filePaths.some((p) => isUnderRoot(p, own))) return { ownWins: true, root: null }
+  const roots: string[] = []
+  for (const p of filePaths) {
+    if (!fs.existsSync(p)) continue
+    const root = resolveProjectRoot({ project: path.dirname(p) })
+    if (!roots.some((r) => forCompare(normalizePath(r)) === forCompare(normalizePath(root)))) roots.push(root)
+  }
+  if (roots.length === 0) return { ownWins: false, root: null }
+  if (own === null && roots.length > 1) {
+    throw new AmbiguousProjectError(`${echoedValue(target)} is in more than one indexed project (${roots.map((r) => normalizePath(r)).join(', ')}) and this server has no project of its own, so none was picked. Pass projectRoot: "<workspace-path>" to choose one.`)
+  }
+  return { ownWins: false, root: roots[0]! }
+}
+
 function isUnderRoot(filePath: string, root: string): boolean {
   const prefix = normalizePath(root).toLowerCase().replace(/\/+$/, '') + '/'
   return normalizePath(filePath).toLowerCase().startsWith(prefix)
@@ -181,6 +213,7 @@ export function inferProjectRootFromTarget(target: string): string | null {
   // 3. Search indexed files in global.db for matching suffix
   const dbPath = globalDbPath()
   if (fs.existsSync(dbPath)) {
+    let paths: string[] = []
     try {
       const db = getDb(dbPath)
       // Suffix equality (not LIKE) so `_` and `%` in a file name stay literal; shortest path first keeps the pick deterministic.
@@ -188,33 +221,26 @@ export function inferProjectRootFromTarget(target: string): string | null {
       const rows = db
         .prepare(`SELECT path FROM files WHERE ${suffix.clause} ORDER BY length(path), path LIMIT 5`)
         .all(...suffix.params(normalizePath(file))) as { path: string }[]
-
-      if (rows.some((row) => isUnderRoot(row.path, ownRoot()))) return null
-      for (const row of rows) {
-        if (fs.existsSync(row.path)) {
-          return resolveProjectRoot({ project: path.dirname(row.path) })
-        }
-      }
+      paths = rows.map((row) => row.path)
     } catch {
       // If DB is locked or query fails, skip silently
     }
+    const inferred = inferRootFromRows(paths, target)
+    if (inferred.ownWins || inferred.root !== null) return inferred.root
   }
 
   // 4. If target is a bare symbol name (no path, no separator), check symbols table
   if (!file.includes('/') && !file.includes('\\') && !file.includes('.')) {
     if (fs.existsSync(dbPath)) {
+      let paths: string[] = []
       try {
         const db = getDb(dbPath)
         const rows = db.prepare(`SELECT file_path FROM symbols WHERE name = ? ORDER BY file_path LIMIT 50`).all(file) as { file_path: string }[]
-        if (rows.some((row) => isUnderRoot(row.file_path, ownRoot()))) return null
-        for (const row of rows) {
-          if (fs.existsSync(row.file_path)) {
-            return resolveProjectRoot({ project: path.dirname(row.file_path) })
-          }
-        }
+        paths = rows.map((row) => row.file_path)
       } catch {
         // skip
       }
+      return inferRootFromRows(paths, target).root
     }
   }
 
