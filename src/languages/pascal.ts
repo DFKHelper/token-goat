@@ -242,18 +242,25 @@ class PascalParser {
     return prev.upper === 'IMPLEMENTATION' || prev.upper === 'INTERFACE' || VISIBILITY.has(prev.upper)
   }
 
-  /** Skip the directives after a routine header; true when one of them says the routine has no body here. */
-  private skipDirectives(): boolean {
-    let bodiless = false
+  /** Skip the directives after a routine header; says whether one of them (anywhere in a `cdecl external 'lib'` run, not only the first word) makes the routine a `forward` declaration, an `external` import, or neither. */
+  private skipDirectives(): 'forward' | 'external' | 'body' {
+    let found: 'forward' | 'external' | 'body' = 'body'
     for (;;) {
       if (this.isSym('[')) {
         this.skipGroup('[', ']')
         continue
       }
-      const u = this.upper()
-      if (this.at()?.type !== 'id' || !DIRECTIVES.has(u)) return bodiless
-      if (u === 'FORWARD' || u === 'EXTERNAL') bodiless = true
+      if (this.at()?.type !== 'id' || !DIRECTIVES.has(this.upper())) return found
+      const from = this.p
       this.skipStatement()
+      for (let k = from; k < this.p; k++) {
+        const t = this.toks[k]!
+        if (t.type !== 'id') continue
+        if (t.upper === 'FORWARD') found = 'forward'
+        else if (t.upper === 'EXTERNAL' && found !== 'forward') found = 'external'
+        // What follows `external` names the library and symbol; none of it is a directive.
+        if (t.upper === 'EXTERNAL') break
+      }
     }
   }
 
@@ -271,15 +278,21 @@ class PascalParser {
   }
 
   /** A routine in a unit's implementation part or a program, with its nested routines, to the `end` that closes its body. */
-  private routine(parent: string, depth: number): void {
+  private routine(parent: string, depth: number, restated = false): void {
     const h = this.routineHeader()
-    const bodiless = this.skipDirectives()
-    if (bodiless || h.parts.length === 0) return
+    const directive = this.skipDirectives()
+    // In a unit's interface part a routine only restates the header its implementation defines, unless it is an import.
+    if (directive === 'forward' || (restated && directive !== 'external') || h.parts.length === 0) return
     const name = h.parts[h.parts.length - 1]!
     const qualifier = h.parts.length > 1 ? h.parts[h.parts.length - 2]! : ''
     const kind = qualifier === '' ? h.word.toLowerCase() : MEMBER_KINDS[h.word]!
     const index = this.spans.open(name, kind, h.line, qualifier === '' ? parent : qualifier)
     if (qualifier !== '') this.implementations.add(`${qualifier.toUpperCase()}.${name.toUpperCase()}`)
+    // An import has no body: its symbol spans the header and directives alone.
+    if (directive === 'external') {
+      this.spans.close(index, this.lastLine())
+      return
+    }
     if (depth >= MAX_DEPTH) return
     // Declarations: labels, constants, types, variables and nested routines, up to the body.
     while (this.p < this.toks.length) {
@@ -525,13 +538,7 @@ class PascalParser {
         continue
       }
       if ((ROUTINE_WORDS.has(u) || (u === 'CLASS' && ROUTINE_WORDS.has(this.upper(1)))) && this.isRoutineStart()) {
-        if (inInterface) {
-          // A unit's interface part only restates the header of a routine its implementation part defines.
-          this.routineHeader()
-          this.skipDirectives()
-        } else {
-          this.routine('', 0)
-        }
+        this.routine('', 0, inInterface)
         continue
       }
       if (u === 'BEGIN' || u === 'ASM') {

@@ -255,7 +255,7 @@ describe('Pascal adapter', () => {
       '  Outer;',
       'end.',
     ].join('\n')
-    expect(shape(extractPascal(src, 'Hello.dpr'))).toEqual(['program Hello 1-22', 'procedure Outer 6-15', 'procedure Inner 7-12 Outer', 'procedure Fwd 16-19'])
+    expect(shape(extractPascal(src, 'Hello.dpr'))).toEqual(['program Hello 1-22', 'procedure Ext 4-4', 'procedure Outer 6-15', 'procedure Inner 7-12 Outer', 'procedure Fwd 16-19'])
   })
 
   // FORMAT-DERIVED: https://jean-lopes.github.io/dfm-to-json/ (the DFM grammar: object, inherited and inline components, item collections closed by end>).
