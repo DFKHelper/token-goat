@@ -5,7 +5,8 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { formatCommandError } from './command_error.js'
-import { runCliViaServer } from './hook_client.js'
+import { runCliViaServer, serverEnabled } from './hook_client.js'
+import { parseDirectHookArgv } from './direct_hook_argv.js'
 import { displaySafeText } from './paths.js'
 import { installEpipeGuard } from './process_util.js'
 
@@ -49,13 +50,25 @@ function flush(stream: NodeJS.WriteStream): Promise<void> {
   })
 }
 
+/** Ask a running server to answer a direct `token-goat hook <event>` call; `false` runs it locally. The module that does it loads only for such a call. */
+async function runHookViaServer(argv: readonly string[]): Promise<boolean> {
+  try {
+    const call = parseDirectHookArgv(argv)
+    if (call === undefined || process.stdin.isTTY === true || !serverEnabled()) return false
+    return await (await import('./direct_hook.js')).runDirectHook(call)
+  } catch {
+    return false
+  }
+}
+
 void (async () => {
   const started = performance.now()
-  const served = await runCliViaServer(process.argv)
+  const argv = process.argv
+  const served = (await runCliViaServer(argv)) || (await runHookViaServer(argv))
   const serverStalled = process.platform === 'win32' && performance.now() - started >= SERVER_STALL_THRESHOLD_MS
   let commandFailed = false
   try {
-    if (!served) await (await import('./cli.js')).run(process.argv, { armHookWatchdog: true })
+    if (!served) await (await import('./cli.js')).run(argv, { armHookWatchdog: true })
   } catch (error) {
     if (answerNodeWithoutSqlite(error)) return
     if (!serverStalled) throw error
