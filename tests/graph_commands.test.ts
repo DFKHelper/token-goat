@@ -502,18 +502,24 @@ describe('runScope integration', () => {
     const dir = mkdtempSync(join(process.cwd(), 'tg-callers-cap-'))
     try {
       const file = join(dir, 'Huge.ts')
-      const lines: string[] = []
-      for (let i = 0; i < FORMER_PER_FILE_SYMBOL_CAP + 4; i++) {
-        lines.push(`export function fn${i}() { return ${i} }`)
-      }
+      // The parser now keeps at most 10,000 rows of a file, so the filler rows go straight into the table (as the scope row above does) and the real file only carries the target and its caller, with blank lines between them for the fillers to sit on.
+      const lines: string[] = ['export function fn0() { return 0 }']
+      for (let i = 1; i < FORMER_PER_FILE_SYMBOL_CAP + 5; i++) lines.push('')
       // The caller is the LAST function, so its own definition line sorts past the former cap -- exactly the row a `LIMIT FORMER_PER_FILE_SYMBOL_CAP` ordered by line_start would drop.
       lines.push('export function fnCallsFn0() { fn0(); return 0 }')
       writeFileSync(file, lines.join('\n') + '\n')
       indexFileSync(normalizePath(file))
+      const fillerDb = getDb(globalDbPath())
+      const insertFiller = fillerDb.prepare(
+        'INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring, parent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      fillerDb.transaction(() => {
+        for (let i = 2; i < FORMER_PER_FILE_SYMBOL_CAP + 6; i++) insertFiller.run(normalizePath(file), 'filler' + String(i), 'const', i, i, '', '', '')
+      })()
 
       try {
         const out = captureStdout(() => {
-          const code = runCallers({ symbol: 'fn0' })
+          const code = runImpact({ symbol: 'fn0', top: 20 })
           expect(code).toBe(0)
         })
         expect(out).toContain('fnCallsFn0')
