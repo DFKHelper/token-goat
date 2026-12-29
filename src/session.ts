@@ -784,6 +784,11 @@ export function takeBashStartCwd(toolUseId: string): string | null {
   return cwd
 }
 
+/** The directory Bash call `toolUseId` started in, left held for the handler that consumes it: the failed-call hooks read it twice. */
+export function peekBashStartCwd(toolUseId: string): string | null {
+  return _bashStartCwds.get(toolUseId) ?? null
+}
+
 /** Start directories exactly as they were at hydration time, which session_store.ts's merge compares against the way it uses {@link curlDownloadsAtLoad}. */
 export function bashStartCwdsAtLoad(): ReadonlyMap<string, string> {
   return _bashStartCwdsAtLoad
@@ -894,20 +899,24 @@ export interface VerificationRun {
   readonly at: number
   /** The commit HEAD named when the run was recorded; absent when unreadable or an older build wrote it. */
   readonly head?: string
+  /** The project root of the folder the command ran in; absent when an older build wrote it, which then counts for every folder. */
+  readonly root?: string
 }
 
 /** Upper bound on distinct verification commands remembered per session. */
 export const MAX_VERIFICATION_RUNS = 8
 
-/** Remember a verification run, replacing an earlier run of the same command so only its latest verdict counts, and evicting the oldest past {@link MAX_VERIFICATION_RUNS}. */
+/** Remember a verification run, replacing an earlier run of the same command in the same project root so only its latest verdict counts, and evicting the oldest past {@link MAX_VERIFICATION_RUNS}. */
 export function recordVerificationRun(
   command: string,
   exitCode: number | null,
   at: number = Date.now(),
   head?: string,
+  root?: string,
 ): void {
-  _verificationRuns = _verificationRuns.filter((r) => r.command !== command)
-  _verificationRuns.push({ command, exitCode, at, ...(head !== undefined ? { head } : {}) })
+  // A run with a root also replaces an unrooted record of the command (an older build's, which counted for every folder).
+  _verificationRuns = _verificationRuns.filter((r) => r.command !== command || (r.root !== root && !(root !== undefined && r.root === undefined)))
+  _verificationRuns.push({ command, exitCode, at, ...(head !== undefined ? { head } : {}), ...(root !== undefined ? { root } : {}) })
   if (_verificationRuns.length > MAX_VERIFICATION_RUNS) _verificationRuns = _verificationRuns.slice(-MAX_VERIFICATION_RUNS)
 }
 

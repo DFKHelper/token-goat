@@ -750,13 +750,17 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   // Screenshot records from before the winning compaction are out of context.
   const diskSeenImages = (disk.compactedAt ?? 0) === compactedAt ? (disk.seenImageHashes ?? []) : []
   const memSeenImages = (mem.compactedAt ?? 0) === compactedAt ? (mem.seenImageHashes ?? []) : []
-  // One verification run per command, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
+  // One verification run per command and project root, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
   const latestRuns = new Map<string, VerificationRun>()
   for (const run of [...(disk.verificationRuns ?? []), ...(mem.verificationRuns ?? [])]) {
-    const seen = latestRuns.get(run.command)
-    if (seen === undefined || run.at >= seen.at) latestRuns.set(run.command, run)
+    const runKey = `${run.root ?? ''}\n${run.command}`
+    const seen = latestRuns.get(runKey)
+    if (seen === undefined || run.at >= seen.at) latestRuns.set(runKey, run)
   }
-  const verificationRuns = Array.from(latestRuns.values()).sort((a, b) => a.at - b.at).slice(-MAX_VERIFICATION_RUNS)
+  // A later run with a root stands in for an unrooted record of the same command, as recordVerificationRun does.
+  const rootedAt = new Map<string, number>()
+  for (const run of latestRuns.values()) if (run.root !== undefined) rootedAt.set(run.command, Math.max(rootedAt.get(run.command) ?? -1, run.at))
+  const verificationRuns = Array.from(latestRuns.values()).filter((run) => run.root !== undefined || (rootedAt.get(run.command) ?? -1) < run.at).sort((a, b) => a.at - b.at).slice(-MAX_VERIFICATION_RUNS)
   // recordFileEdit clears a single file's line-range history in-memory (an edit moves the numbers those ranges are matched on; the served-output ids are matched on bytes instead and survive), but that per-file deletion carries no epoch of its own, so the compaction filter above cannot see it -- an unrelated disk read from before the edit would otherwise resurrect the exact entry this process just cleared. Drop those files from the disk side before the union so the clearing actually sticks.
   const clearedRangeFiles = new Set(consumedFileLineRangeKeys())
   const clearedServedFiles = new Set(consumedFileServedOutputKeys())

@@ -816,7 +816,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
       const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
-      verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, cwd ?? undefined)
+      verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, runDir ?? cwd ?? undefined)
     }
     await noteShellForStoredMcpResults(event.sessionId, cmd, shellOfEvent(event))
     // Matches MIN_CACHE_BYTES's old hardcoded value as the config default, so an untouched install sees identical behavior; a configured cache_min_bytes now actually moves the floor instead of being silently ignored.

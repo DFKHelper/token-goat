@@ -1,0 +1,149 @@
+// A check result belongs to the project it ran in. Every expected verdict is HAND-DERIVED from the order of the edits and runs each row performs; the repositories are real temp repos, and run times are explicit offsets from the edit so no row depends on the clock.
+
+import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { postBashHandler } from '../src/hooks_bash_post.js'
+import { noteFailedVerificationHandler } from '../src/hooks_verification.js'
+import { clearModuleCaches } from '../src/reset.js'
+import { recordFileEdit, recordVerificationRun } from '../src/session.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { makeHookEvent } from './helpers/hook-event.js'
+import { evaluateVerification, noteFailedVerificationRun, noteVerificationRun, verificationScopeFor } from '../src/verification_state.js'
+
+const newSession = (): string => `s-perproj-${process.pid}-${Math.random().toString(36).slice(2)}`
+
+function inSession(key: string, work: () => void): void {
+  loadSessionState(key)
+  try {
+    work()
+  } finally {
+    saveSessionState(key)
+  }
+}
+
+const GIT_FLAGS = ['user.name=t', 'user.email=t@example.invalid', 'commit.gpgsign=false', 'gc.auto=0', 'maintenance.auto=false', 'core.hooksPath='].flatMap((s) => ['-c', s])
+
+function git(dir: string, ...args: string[]): void {
+  const env = { ...process.env }
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES']) delete env[name]
+  const res = spawnSync('git', [...GIT_FLAGS, ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30000 })
+  expect(res.status, `git ${args.join(' ')}: ${res.stderr}`).toBe(0)
+}
+
+const fwd = (p: string): string => p.replaceAll(path.sep, '/')
+const CHECK = 'npx vitest run tests/a.test.ts'
+
+describe('a check result is tied to the project it ran in', () => {
+  let base: string
+  let repoA: string
+  let repoB: string
+  // An offset past any edit this row makes, so a pass is always later than the edit without reading the clock.
+  const LATER = 60_000
+
+  beforeEach(() => {
+    clearModuleCaches()
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'claudecode')
+    for (const name of ['GIT_DIR', 'GIT_CEILING_DIRECTORIES']) vi.stubEnv(name, undefined)
+    // Under the working directory, not the OS temp dir, so the temp-dir dismissal of an edit cannot be what decides a row.
+    base = fs.mkdtempSync(path.join(process.cwd(), 'tg-perproj-'))
+    repoA = path.join(base, 'a')
+    repoB = path.join(base, 'b')
+    for (const repo of [repoA, repoB]) {
+      fs.mkdirSync(path.join(repo, 'src'), { recursive: true })
+      git(repo, 'init', '-q')
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+    }
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    fs.rmSync(base, { recursive: true, force: true })
+  })
+
+  it('an edit in B stays unchecked after a passing check in A', () => {
+    const sid = newSession()
+    inSession(sid, () => recordFileEdit(fwd(path.join(repoB, 'src', 'x.ts'))))
+    inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(repoA), Date.now() + LATER))
+    expect(evaluateVerification(sid, verificationScopeFor(fwd(repoA))).editedSinceLastPass).toEqual(['x.ts'])
+    expect(evaluateVerification(sid).editedSinceLastPass).toEqual(['x.ts'])
+  })
+
+  it('a passing check in B clears an edit in B', () => {
+    const sid = newSession()
+    inSession(sid, () => recordFileEdit(fwd(path.join(repoB, 'src', 'x.ts'))))
+    inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(repoB), Date.now() + LATER))
+    expect(evaluateVerification(sid, verificationScopeFor(fwd(repoB))).editedSinceLastPass).toEqual([])
+  })
+
+  it('a check run from a folder inside the project clears an edit anywhere in that project', () => {
+    const sid = newSession()
+    fs.mkdirSync(path.join(repoA, 'deep', 'er'), { recursive: true })
+    inSession(sid, () => recordFileEdit(fwd(path.join(repoA, 'src', 'x.ts'))))
+    inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(repoA, 'deep', 'er')), Date.now() + LATER))
+    expect(evaluateVerification(sid, verificationScopeFor(fwd(repoA))).editedSinceLastPass).toEqual([])
+  })
+
+  it('a failure in B survives a pass of the same command in A and a return to A', () => {
+    const sid = newSession()
+    inSession(sid, () => noteFailedVerificationRun(CHECK, 'Exit code 2\nFAIL', false, fwd(repoB), Date.now()))
+    inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(repoA), Date.now() + LATER))
+    const state = evaluateVerification(sid, verificationScopeFor(fwd(repoA)))
+    expect(state.failingUnresolved).toBe(true)
+    expect(state.latestRun?.exitCode).toBe(2)
+  })
+
+  it('a pass of the same command in B clears that failure', () => {
+    const sid = newSession()
+    inSession(sid, () => noteFailedVerificationRun(CHECK, 'Exit code 2\nFAIL', false, fwd(repoB), Date.now()))
+    inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(repoB), Date.now() + LATER))
+    expect(evaluateVerification(sid, verificationScopeFor(fwd(repoB))).failingUnresolved).toBe(false)
+  })
+
+  it('the post hook files a run under the folder its own cd reached, not the hook folder', async () => {
+    const sid = newSession()
+    inSession(sid, () => recordFileEdit(fwd(path.join(repoB, 'src', 'x.ts'))))
+    const command = `cd "${fwd(repoA)}" && ${CHECK}`
+    const event = makeHookEvent({ eventName: 'post_tool_use', toolName: 'Bash', sessionId: sid, toolInput: { command }, raw: { cwd: fwd(repoB), tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: 'ok', stderr: '' } } })
+    loadSessionState(sid)
+    try {
+      await postBashHandler(event)
+    } finally {
+      saveSessionState(sid)
+    }
+    const state = evaluateVerification(sid, verificationScopeFor(fwd(repoB)))
+    expect(state.runs.map((r) => r.root === undefined ? undefined : fwd(r.root).toLowerCase())).toEqual([fwd(repoA).toLowerCase()])
+    expect(state.editedSinceLastPass).toEqual(['x.ts'])
+  })
+
+  it('the failed-call hook files a failure under the folder its own cd reached', async () => {
+    const sid = newSession()
+    const command = `cd ${fwd(repoA)} && ${CHECK}`
+    const event = makeHookEvent({ eventName: 'post_tool_use_failure', toolName: 'Bash', sessionId: sid, toolInput: { command }, raw: { cwd: fwd(repoB), tool_name: 'Bash', tool_input: { command }, error: 'Exit code 1\nFAIL' } })
+    loadSessionState(sid)
+    try {
+      await noteFailedVerificationHandler(event)
+    } finally {
+      saveSessionState(sid)
+    }
+    const state = evaluateVerification(sid, verificationScopeFor(fwd(repoB)))
+    expect(state.runs.map((r) => r.root === undefined ? undefined : fwd(r.root).toLowerCase())).toEqual([fwd(repoA).toLowerCase()])
+  })
+
+  it('a run stored without a root (an older build) clears an edit in any folder, as before', () => {
+    const sid = newSession()
+    inSession(sid, () => recordFileEdit(fwd(path.join(repoB, 'src', 'x.ts'))))
+    inSession(sid, () => recordVerificationRun(CHECK, 0, Date.now() + LATER))
+    expect(evaluateVerification(sid, verificationScopeFor(fwd(repoA))).editedSinceLastPass).toEqual([])
+  })
+
+  it('the stored runs stay bounded across many projects', () => {
+    const sid = newSession()
+    inSession(sid, () => {
+      for (let i = 0; i < 20; i++) recordVerificationRun(CHECK, 0, 1000 + i, undefined, `${fwd(base)}/p${i}`)
+    })
+    expect(evaluateVerification(sid).runs.length).toBe(8)
+  })
+})
