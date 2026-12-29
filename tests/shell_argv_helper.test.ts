@@ -590,7 +590,10 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     const failure = reapOwned(sh, token, 'kill -HUP $$')
     expect(failure, 'a reap whose shell was ended by SIGHUP was read as clean').not.toBeNull()
     expect(failure, 'the failure does not name the signal that ended the reap shell').toMatch(/SIGHUP/)
-    expect(failure, 'the failure names a hangup only, though status 256 is also what a fatal error of the shell runtime reads as').toMatch(/fatal error/)
+    // MSYS reports the signal as status 256, which a fatal error of its runtime reads as too, so the Windows text says both; on Linux and macOS the shell is ended by a real signal, which names only the hangup.
+    if (process.platform === 'win32') expect(failure, 'the failure names a hangup only, though status 256 is also what a fatal error of the shell runtime reads as').toMatch(/fatal error/)
+    else expect(failure, 'a real SIGHUP was reported as a status of 256 or as a fatal error').toMatch(/killed by SIGHUP/)
+    if (process.platform !== 'win32') expect(failure, 'a real SIGHUP was blamed on a fatal error of the shell runtime').not.toMatch(/fatal error/)
   })
 
   // Provenance: HAND-DERIVED, the shell ends once without a verdict (a SIGKILL from inside, the only end no ignore refuses) while an owned process lives, so only a second run of the same script with the same token can end that process; the capture that motivated it is S/pr1.txt line 70 on, where the shell ended with status 256 on step owned-scan and the owned processes were left to a sweep.
