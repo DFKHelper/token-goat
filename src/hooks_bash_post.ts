@@ -20,6 +20,7 @@ import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './
 import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
+import { isCompressionProfile, type CompressionProfile } from './config_types.js'
 import { holdsMcpResult, markMcpSessionEdit } from './mcp_cache.js'
 import { deliveredOutputBytes, clipToDeliveryCap, bashOutputCapBytes } from './delivery_cap.js'
 import { foldDelivery, foldingEnabled, type FoldRow } from './fold_delivery.js'
@@ -419,8 +420,12 @@ async function maybeCompressCompoundOutput(
   const failedTestRun = exitCode !== null && exitCode !== 0
   if (failedTestRun && !isTestRunnerCommand(cmd)) return null
   let cfg: { enabled: boolean; disabled_filters: string[]; max_lines: number; max_bytes: number }
+  // The same fallback `bash_runner.ts` applies: `auto` or an unsupported persisted value is the balanced profile.
+  let profile: CompressionProfile = 'balanced'
   try {
-    cfg = loadConfig().bash_compress
+    const loaded = loadConfig()
+    cfg = loaded.bash_compress
+    if (isCompressionProfile(loaded.compression.profile)) profile = loaded.compression.profile
   } catch {
     return null
   }
@@ -438,6 +443,7 @@ async function maybeCompressCompoundOutput(
   const compressed = compressOutput(filter, output, '', exitCode ?? 0, filterArgv, {
     maxLines: cfg.max_lines,
     maxBytes: cfg.max_bytes,
+    compressionProfile: profile,
   })
   const minNet = resolveMinNetSavingsBytes()
   // Cheap necessary pre-check: the recall pointer below only ever makes the rewrite bigger, so anything failing here can never clear the gate once the pointer is priced in either. Failing fast keeps a hopeless case from paying for a cache write.

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `compression.profile` now also applies to the shortening a hook does after a pipeline, a joined command or a VS Code Chat command has run, where only `token-goat compress` obeyed it and `aggressive` and `minimal` read as `balanced`
 - Turning Bash output compression off with `bash_compress.enabled = false` or `TOKEN_GOAT_BASH_COMPRESS=false` (or `no`, `off`) now stops what runs after a command too, where only the value `0` did: a big file printed with `cat` is no longer swapped for its heading tree, a repeat is no longer swapped for a pointer, and large outputs no longer bring advice to run `token-goat compress`; refusals and secret masking are unchanged
 - `token-goat uninstall --vscode` no longer loses the restore of VS Code's `chat.useClaudeHooks` setting when `settings.json` cannot be read or parsed: it keeps its record, prints one line naming the file, exits 1, and a second uninstall after you fix the file turns the setting back on; a file that is gone or whose value you changed yourself still drops the record and is left as it is.
 - `token-goat uninstall --aider` now strips the token-goat block from both `CONVENTIONS.md` and `.aider.conventions.md` in the project, where it used to look only in the one install would pick today and left a block in the other when the second file was created after install; your own text in either file is unchanged and a file install did not create is never deleted.
