@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Session start no longer skips the drift sweep for five minutes after a branch switch or a commit: the sweep stamp now keeps the commit HEAD names and the git index file's modification time, read from the files before the listing starts, and is reused only while both still match; a folder that is not a git repository is judged by the stamp's age alone as before.
 - A Claude Code Read is now remembered only when the file on disk still holds the lines the host delivered (line endings, a byte order mark and a final line break are ignored): a file that grew, or changed inside those lines, between the host's read and the hook is no longer stored as seen, so the next Read runs; an unchanged file read twice is still refused, and a result without the delivered text is judged as before
 - A page fetched before a compaction is still listed, with its recall id, in the resume packet and the compaction manifest (up to 50 earlier pages are kept); a repeat of the same page and prompt after a compaction is still allowed, and a repeat of a page fetched since the compaction is still refused
 - The resume packet of the main session now lists the files its subagents edited as well as its own, newest first, one row per file, still at most 10; a subagent's own packet still lists only its own edits

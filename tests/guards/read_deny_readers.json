@@ -699,6 +699,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "reconcile_stamp.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "names only: git ref and pack files are read to name a branch or commit"
+  },
   "recovery_pairs.ts": {
     "reads": 3,
     "accessors": 0,

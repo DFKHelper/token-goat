@@ -14,7 +14,7 @@ import { indexedPathSpellingIsStale, isParseSkipEligible, treeSitterCoreAvailabl
 import { parserStampCurrent } from './stamp_authority.js'
 import { getDisplayRoot } from './project.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
-import { writeSweepStamp } from './reconcile_stamp.js'
+import { readGitMark, writeSweepStamp } from './reconcile_stamp.js'
 import { projectScopeClause } from './sql_path.js'
 import { countNoun, foldPath } from './util.js'
 
@@ -86,6 +86,8 @@ export interface ReconcileOptions {
   dbPath?: string
   /** Data directory whose dirty queue receives the drifted files. Defaults to the process's data directory; the worker passes the directory it drains. */
   queueDir?: string
+  /** The git state (reconcile_stamp.ts::readGitMark) read before the tracked files were listed, kept with the sweep stamp; null means unreadable. Left out, it is read when the sweep starts. */
+  gitMark?: string | null
 }
 
 /** Reads the resume point left by a previous budget-truncated sweep of `root`, or null when there is none (fresh project, a completed lap already cleared it, or the row cannot be read). Never throws: a corrupt or unreadable cursor degrades to "start from the beginning", not a crash. */
@@ -335,7 +337,8 @@ export function reconcileDriftNote(result: ReconcileResult, handedToWorker: bool
 export function reconcileProject(opts: ReconcileOptions = {}): ReconcileResult {
   const cwd = opts.cwd ?? process.cwd()
   const calledAt = Date.now()
-  const result = reconcileProjectWith({ ...opts, cwd }, listTrackedFiles(cwd, opts.listingTimeoutMs))
+  const gitMark = readGitMark(resolveIndexPath('.', cwd))
+  const result = reconcileProjectWith({ ...opts, cwd, gitMark }, listTrackedFiles(cwd, opts.listingTimeoutMs))
   // The listing is part of what this call cost, as it was before the sweep took it as an argument.
   return { ...result, elapsedMs: Date.now() - calledAt }
 }
@@ -551,7 +554,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
       clearReconcileCursor(dbPath, deletionKey)
     }
     // Only a full lap over a real listing whose drift all reached the queue lets session start skip the next sweeps.
-    if (!budgetExhausted && embedDeferred === 0 && !listing.timedOut && tracked.length > 0 && enqueued + alreadyPending === toEnqueue.length) writeSweepStamp(dbPath, projectRoot)
+    if (!budgetExhausted && embedDeferred === 0 && !listing.timedOut && tracked.length > 0 && enqueued + alreadyPending === toEnqueue.length) writeSweepStamp(dbPath, projectRoot, Date.now(), 'gitMark' in opts ? opts.gitMark : readGitMark(projectRoot))
   }
 
   return {

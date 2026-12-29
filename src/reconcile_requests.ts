@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor } from './dirty_queue.js'
 import { isIndexedRoot } from './indexed_roots.js'
 import { reconcileProjectWith } from './reconcile.js'
+import { readGitMark } from './reconcile_stamp.js'
 import { listTrackedFilesAsync } from './repomap.js'
 import { foldPath, runGitAsyncLazy } from './util.js'
 import { appendWorkerErrorLog, writeDrainHeartbeat } from './worker_lifecycle.js'
@@ -249,9 +250,11 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         logOutcome(dir, projectDir, `dropped, ${root} was not indexed on purpose`)
         continue
       }
+      // Read before the listing, so a switch during it leaves a stamp the next start does not trust.
+      const gitMark = readGitMark(path.resolve(root))
       const listing = await listTrackedFilesAsync(root, { includeUntracked: true })
       progressed()
-      const result = reconcileProjectWith({ cwd: root, dbPath, queueDir: dir }, listing)
+      const result = reconcileProjectWith({ cwd: root, dbPath, queueDir: dir, gitMark }, listing)
       progressed()
       swept++
       queued += result.enqueued
