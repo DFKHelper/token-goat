@@ -4,6 +4,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from 'fs'
 import * as os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join, resolve } from 'path'
+import { repositoryDir } from './git_hint.js'
 import { normalizePath } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
@@ -177,12 +178,36 @@ const requestGitState = new AsyncLocalStorage<Map<string, string | null>>()
 const requestShell = new AsyncLocalStorage<CommandShell | undefined>()
 
 /** Runs one Bash post request so its git-state reads share one answer per directory. */
-export function withRequestGitState<T>(request: () => T, shell?: CommandShell, exitStatusUnknown = false): T {
-  return requestExitUnknown.run(exitStatusUnknown, () => requestShell.run(shell, () => requestGitState.run(new Map(), request)))
+export function withRequestGitState<T>(request: () => T, shell?: CommandShell, exitStatusUnknown = false, runStartedMs?: number): T {
+  return requestRunStartedMs.run(runStartedMs, () => requestExitUnknown.run(exitStatusUnknown, () => requestShell.run(shell, () => requestGitState.run(new Map(), request))))
 }
 
 // Set when the host gave the Bash post request being served no exit status, so what it stored may be the tail of a longer run.
 const requestExitUnknown = new AsyncLocalStorage<boolean>()
+
+// When the call being served started (hook receive time minus the host's reported duration); unset where the host reports none.
+const requestRunStartedMs = new AsyncLocalStorage<number | undefined>()
+
+/** Whether HEAD or its reflog in the git folder of `dir` changed after `startedMs`: a branch switch, commit or reset happened during the run, so the git state read now is not the one the run saw. Two stats and no git process; an unreadable folder answers false, which is today's behaviour. */
+function gitMovedSince(dir: string, startedMs: number): boolean {
+  const gitDir = repositoryDir(dir)
+  if (gitDir === null) return false
+  for (const name of ['HEAD', join('logs', 'HEAD')]) {
+    try {
+      if (statSync(join(gitDir, name)).mtimeMs > startedMs) return true
+    } catch {
+      // A missing reflog is a repository that never moved HEAD, not a change.
+    }
+  }
+  return false
+}
+
+/** The git state of `dir` for a result being stored: the unknown mark when git moved during the run being served, else {@link gitStateFingerprintSync}. */
+function runGitState(dir: string): string | null {
+  const startedMs = requestRunStartedMs.getStore()
+  if (startedMs !== undefined && gitMovedSince(dir, startedMs)) return GIT_STATE_UNKNOWN
+  return gitStateFingerprintSync(dir)
+}
 
 function gitStateFingerprintSync(cwd: string): string | null {
   const memo = requestGitState.getStore()
@@ -524,7 +549,7 @@ export function storeBashOutputSync(command: string, output: string, exitCode: n
 export function storeBashOutputResultSync(command: string, output: string, exitCode: number, cwd: string | null = null): { id: string; persisted: boolean } {
   // The git state costs two git spawns and is the same for the command hash and the fingerprints below, so it is read once, and only if one of them asks for it.
   let gitState: { value: string | null } | null = null
-  const gitStateOnce = (): string | null => (gitState ??= { value: cwd ? gitStateFingerprintSync(gitRunDirOf(command, cwd)) : null }).value
+  const gitStateOnce = (): string | null => (gitState ??= { value: cwd ? runGitState(gitRunDirOf(command, cwd)) : null }).value
   const commandKey = commandHashSync(command, cwd, gitStateOnce)
   const id = outputIdFromCommandHash(commandKey, output)
   const fingerprints = computeBashFingerprints(command, cwd, gitStateOnce)

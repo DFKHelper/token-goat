@@ -791,6 +791,12 @@ async function noteShellForStoredMcpResults(sessionId: string | undefined, cmd: 
   if (splitShellSegments(cmd, shell).some((segment) => writes.segmentMayWriteFiles(segment) || writes.scanShellSyntax(segment).redirects.length > 0)) markMcpSessionEdit(sessionId)
 }
 
+/** When the call started: now, the hook's receive time, minus the `duration_ms` the host reports. Claude Code carries it on its Bash post events; the captured Copilot CLI and Codex Bash events carry none, so those hosts get undefined and keep the git state read after the run. */
+function runStartedAt(raw: Record<string, unknown>): number | undefined {
+  const duration = raw['duration_ms']
+  return typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? Date.now() - duration : undefined
+}
+
 /** post_tool_use handler for the Bash tool. Caches the output of monitoring and build commands so that `preBashHandler` can emit a recall hint the next time the same command is run, avoiding a redundant re-execution and the token cost of re-reading the output. */
 export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
   return withRequestGitState(async () => {
@@ -1119,7 +1125,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null)
+  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null, runStartedAt(event.raw))
 }
 
 /** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */

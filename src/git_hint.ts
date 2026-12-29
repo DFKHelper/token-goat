@@ -29,7 +29,7 @@ function readPrefix(file: string): string | null {
 const firstLine = (file: string): string => (readPrefix(file)?.split(/\r?\n/, 1)[0] ?? '').trim()
 
 /** The repository directory for `cwd`: the nearest ancestor's `.git` directory, or the directory a `.git` file (a linked worktree or submodule) points at, relative paths read from the folder holding that file. Null when there is none, a `.git` directory lacks objects/ or refs/ (git skips it), the walk crosses onto another device (a mount point stops git), or a `.git` file names nothing readable. An exported GIT_DIR names a repository independent of the directory, and an exported GIT_CEILING_DIRECTORIES can stop the walk short of it; neither is modelled, so each is unknown too. */
-function repositoryDir(cwd: string): string | null {
+export function repositoryDir(cwd: string): string | null {
   return locateRepository(cwd)?.gitDir ?? null
 }
 
