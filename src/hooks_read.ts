@@ -990,13 +990,15 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     )
   }
 
-  if (normalized.toLowerCase().endsWith('.tsbuildinfo')) {
+  if (normalized.toLowerCase().endsWith('.tsbuildinfo') && !exemptFromEarlyRefusal(event, normalized)) {
     return denyOutput(
       'This is a TypeScript incremental build cache file. You don\'t need to read it directly.',
     )
   }
 
-  if (event.toolName !== 'Grep' && isBuildArtifactPath(normalized)) {
+  // A .tsbuildinfo is also a generated extension, so the exemption its own refusal made above is made here too: it is JSON text, and its Grep, unseen window and read after a change are not a request to read a binary artifact.
+  const tsbuildinfoExempt = normalized.toLowerCase().endsWith('.tsbuildinfo') && exemptFromEarlyRefusal(event, normalized)
+  if (event.toolName !== 'Grep' && !tsbuildinfoExempt && isBuildArtifactPath(normalized)) {
     return denyOutput(
       'Generated/build artifact — read the source file instead.',
     )
