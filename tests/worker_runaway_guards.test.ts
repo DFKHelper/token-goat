@@ -281,11 +281,20 @@ describe('a damaged worker cooldown file', () => {
     })
   })
 
-  it('still pauses while the file is fresh, and when its modification time is in the future', () => {
+  it('starts a worker when the damaged file is dated further ahead than the longest pause', () => {
+    withSpawnEnabled((dir) => {
+      damage(dir, -HOUR_MS)
+      ensureWorkerAlive(dir)
+      expect(controls.spawn, 'a date far ahead must not hold the worker back until the clock reaches it').toHaveBeenCalledTimes(1)
+      expect(fs.existsSync(workerCooldownPath(dir))).toBe(false)
+    })
+  })
+
+  it('still pauses while the file is fresh, and when it is dated a little ahead', () => {
     withSpawnEnabled((dir) => {
       damage(dir, 0)
       ensureWorkerAlive(dir)
-      damage(dir, -HOUR_MS)
+      damage(dir, -10_000)
       ensureWorkerAlive(dir)
       expect(controls.spawn).not.toHaveBeenCalled()
       expect(fs.existsSync(workerCooldownPath(dir))).toBe(true)

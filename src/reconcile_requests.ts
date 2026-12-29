@@ -7,7 +7,7 @@ import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor
 import { isIndexedRoot } from './indexed_roots.js'
 import { reconcileProjectWith } from './reconcile.js'
 import { listTrackedFilesAsync } from './repomap.js'
-import { foldPath, runGitAsyncLazy } from './util.js'
+import { atomicWriteText, foldPath, runGitAsyncLazy } from './util.js'
 import { appendWorkerErrorLog, writeDrainHeartbeat } from './worker_lifecycle.js'
 
 /** What became of one requested project, for the worker's error log. */
@@ -322,9 +322,9 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     if (refused.length > 0) {
       // Only the refused lines stay, so a request that was put back is not also kept here and the claim never grows; if this write fails too the whole claim stays, which is wasted work but not lost work.
       try {
-        fs.writeFileSync(claimed, refused.map((root) => `${JSON.stringify(root)}\n`).join(''))
+        atomicWriteText(claimed, refused.map((root) => `${JSON.stringify(root)}\n`).join(''))
       } catch {
-        // The claim is unchanged.
+        // The claim is unchanged: the new text goes to a temp file first, so a full disk cannot empty it.
       }
     } else {
       try {

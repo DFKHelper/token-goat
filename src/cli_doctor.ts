@@ -970,7 +970,7 @@ export function checkWorker(dir: string): DoctorResult {
   if (workerRetiredIdle(dir)) return { name: 'Worker', status: 'ok', message: 'not running; it ended after its idle time with nothing queued, and the next file edit starts it' }
   const damaged = damagedWorkerCooldown(dir)
   if (damaged !== null) {
-    const wait = damaged.untilMs > Date.now() ? `no worker starts before ${new Date(damaged.untilMs).toISOString()}` : 'the next file edit sets it aside and starts a worker'
+    const wait = damaged.untilMs > Date.now() ? `no worker starts before ${new Date(damaged.untilMs).toISOString()}` : 'the next file edit removes it and starts a worker'
     return { name: 'Worker', status: 'warn', message: `not running; the pause file ${displaySafeText(damaged.path)} is damaged, ${wait}; \`token-goat worker start\` starts one now` }
   }
   return { name: 'Worker', status: 'warn', message: 'not running; run `token-goat worker start` (the next file edit also starts it, as does reading a code file the index has not caught up with; checked at most every 5 minutes)' }

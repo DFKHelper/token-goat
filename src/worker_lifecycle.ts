@@ -172,7 +172,7 @@ export function readWorkerCooldown(dir: string, nowMs = Date.now()): WorkerCoold
 /** The longest pause the worker itself writes (the lock-storm backoff cap and the RSS and CPU cooldowns are each 30 s); a damaged cooldown file is treated as a pause of this length from its modification time. */
 export const WORKER_LONGEST_PAUSE_MS = 30_000
 
-/** The damaged cooldown file for `dir` and when its stand-in pause ends, or null when the file is absent or reads fine. A modification time ahead of `nowMs` counts as now, so a clock set back cannot lengthen the pause. */
+/** The damaged cooldown file for `dir` and when its stand-in pause ends, or null when the file is absent or reads fine. A modification time further ahead of `nowMs` than that pause tells no age, so its pause is over: counting it as now would renew the pause at every look. */
 export function damagedWorkerCooldown(dir: string, nowMs = Date.now()): { readonly path: string; readonly untilMs: number } | null {
   const file = workerCooldownPath(dir)
   try {
@@ -182,7 +182,8 @@ export function damagedWorkerCooldown(dir: string, nowMs = Date.now()): { readon
     // Unreadable or malformed: judged by its age below.
   }
   try {
-    return { path: file, untilMs: Math.min(fs.statSync(file).mtimeMs, nowMs) + WORKER_LONGEST_PAUSE_MS }
+    const { mtimeMs } = fs.statSync(file)
+    return { path: file, untilMs: mtimeMs > nowMs + WORKER_LONGEST_PAUSE_MS ? nowMs : mtimeMs + WORKER_LONGEST_PAUSE_MS }
   } catch {
     return null
   }
