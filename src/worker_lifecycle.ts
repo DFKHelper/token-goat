@@ -6,8 +6,10 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { configEnvDigest } from './config.js'
 import { buildMustAvoidDefaultFolder, dataDir } from './constants.js'
 import { keepNewestHalf, liveWriteMarks } from './db_write_marks.js'
+import { envBool } from './env.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
@@ -138,6 +140,58 @@ export function workerPidPath(dir: string = dataDir()): string {
 /** Absolute path to the sibling file recording which on-disk bundle the running daemon was spawned from -- a separate file rather than a second line in worker.pid so an older token-goat reading the pid file with a strict `/^\d+$/` check keeps working unchanged. */
 export function workerStampPath(dir: string = dataDir()): string {
   return path.join(dir, 'worker.stamp')
+}
+
+/** Absolute path to the file recording the settings variables the running daemon was started with. */
+export function workerEnvStampPath(dir: string = dataDir()): string {
+  return path.join(dir, 'worker.env.json')
+}
+
+/** What a worker records about the settings variables it was started under: whether offline mode was on, and a digest per variable that was set. Values are never stored in readable form. */
+interface WorkerEnvRecord {
+  offline: boolean
+  vars: Record<string, string>
+}
+
+/** The environment record of the worker behind `dir`, or null when there is none, it is unreadable or it has another shape (a worker from an older build): all of those mean unknown, never different. */
+function readWorkerEnvRecord(dir: string): WorkerEnvRecord | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(workerEnvStampPath(dir), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const { offline, vars } = parsed as { offline?: unknown; vars?: unknown }
+    if (typeof offline !== 'boolean' || typeof vars !== 'object' || vars === null) return null
+    const clean: Record<string, string> = {}
+    for (const [k, v] of Object.entries(vars)) {
+      if (typeof v !== 'string') return null
+      clean[k] = v
+    }
+    return { offline, vars: clean }
+  } catch {
+    return null
+  }
+}
+
+/** The names of settings variables whose value differs between the running daemon and this process, sorted, or null when the daemon's own record is missing or unreadable. */
+export function describeWorkerEnvDrift(dir: string = dataDir()): string[] | null {
+  const record = readWorkerEnvRecord(dir)
+  if (record === null) return null
+  const mine = configEnvDigest()
+  const names = new Set([...Object.keys(record.vars), ...Object.keys(mine)])
+  return [...names].filter((k) => record.vars[k] !== mine[k]).sort()
+}
+
+/** A sentence naming the settings variables the running worker started with a different value for, or an empty string when none differs or the worker's record is unknown. Names only, never values. */
+export function workerEnvDriftNote(dir: string = dataDir()): string {
+  const names = describeWorkerEnvDrift(dir)
+  if (names === null || names.length === 0) return ''
+  return `the worker keeps the settings it was started with, and these differ in this process: ${names.join(', ')}`
+}
+
+/** True when offline mode is on for this process and the worker's record says it started with it off: the one difference that restarts a worker, because a worker that can still download breaks the promise offline mode makes. Any other difference, the reverse direction included, only gets named, so two terminals with different settings never take turns restarting one worker. */
+function workerLacksOfflineMode(dir: string): boolean {
+  if (!envBool('TOKEN_GOAT_OFFLINE', false)) return false
+  const record = readWorkerEnvRecord(dir)
+  return record !== null && !record.offline
 }
 
 export interface WorkerCooldown {
@@ -571,8 +625,8 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
   const livePid = readPidFile(dir)
   if (livePid !== null && pidAlive(livePid) && hasFreshWorkerHeartbeat(dir, livePid)) {
     // A live daemon keeps running the bundle it was spawned from, so after an upgrade or a rebuilt dist/token-goat.mjs it runs the pre-upgrade code until stopped; stop it the way `worker stop` does and spawn a fresh one.
-    if (workerBundleMatches(dir)) return
-    // The only branch of this hook that runs a process-list query and a taskkill (both inside stopWorker, each bounded by PROCESS_QUERY_TIMEOUT_MS): it needs a live daemon on a bundle that no longer matches, so it runs once per upgrade. It does not return: the spawn below follows it, as it follows a dead or missing daemon, unless the pid file now names a replacement.
+    if (workerBundleMatches(dir) && !workerLacksOfflineMode(dir)) return
+    // The only branch of this hook that runs a process-list query and a taskkill (both inside stopWorker, each bounded by PROCESS_QUERY_TIMEOUT_MS): it needs a live daemon on a bundle that no longer matches, or one started without the offline mode this process has on, so it runs once per upgrade or per offline switch. It does not return: the spawn below follows it, as it follows a dead or missing daemon, unless the pid file now names a replacement.
     stopWorker(dir, livePid)
     // The pid file naming anyone else now means another hook already replaced the daemon; spawning too would start a second one.
     const nowPid = readPidFile(dir)
@@ -1159,6 +1213,13 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
   // Best-effort: a failed write here just leaves the stamp missing, which workerBundleMatches already treats as a mismatch on the next check -- no worse than before this daemon ever stamped anything.
   try {
     fs.writeFileSync(workerStampPath(dir), currentDaemonStamp())
+  } catch {
+    // best-effort
+  }
+  // The settings the child inherited, recorded for the same reason; a failed write leaves the record missing, which reads as unknown and restarts nothing.
+  try {
+    const record: WorkerEnvRecord = { offline: envBool('TOKEN_GOAT_OFFLINE', false), vars: configEnvDigest() }
+    fs.writeFileSync(workerEnvStampPath(dir), JSON.stringify(record))
   } catch {
     // best-effort
   }

@@ -15,7 +15,7 @@ import { compareSemver } from './cli_upgrade.js'
 import { serverStatuses } from './hook_client.js'
 import { checkBuild } from './build_stamp.js'
 import { readMarker, type ServerStatus } from './hook_ipc.js'
-import { dataDirWriteRefusal, workerErrorLogPath } from './worker_lifecycle.js'
+import { dataDirWriteRefusal, workerEnvDriftNote, workerErrorLogPath } from './worker_lifecycle.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath, runningPackageRoot } from './constants.js'
 import { findPackageLeftovers, partialLeftoverLine, removePackageLeftovers, runningPackageParent, stuckLeftoverLine } from './package_leftovers.js'
@@ -1001,7 +1001,10 @@ function workerRetiredIdle(dir: string): boolean {
 
 /** The Worker line. A worker that retired by its own idle exit, with nothing queued and nothing logged after, is ok: the next file edit starts a new one. A worker stopped because its data directory refuses writes does not come back on its own, since every hook's auto-restart is refused the same way, so that case says why instead of the "not running" a stopped worker gets, which names `worker start`. A directory that does not exist yet is not probed: `worker start` creates it. */
 export function checkWorker(dir: string): DoctorResult {
-  if (checkWorkerRunning(dir)) return { name: 'Worker', status: 'ok', message: 'running' }
+  if (checkWorkerRunning(dir)) {
+    const drift = workerEnvDriftNote(dir)
+    return { name: 'Worker', status: 'ok', message: drift === '' ? 'running' : `running; ${drift}` }
+  }
   const refusal = fs.existsSync(dir) ? dataDirWriteRefusal(dir) : undefined
   if (refusal !== undefined) {
     return { name: 'Worker', status: 'fail', message: `not running, and cannot start: ${displaySafeText(dir)} cannot be written (${displaySafeText(extractErrorMessage(refusal))}); make it writable, then run \`token-goat worker start\`` }

@@ -40,7 +40,7 @@ import { isUnderSystemTemp, resolveProjectRoot } from './project.js'
 import { runParallelSearch } from './search/search_cli.js'
 import { ALL_CHANNELS, type SearchChannel } from './search/types.js'
 import { embedPolicyResolver, runDetachedWorkerDaemon } from './worker.js'
-import { ensureWorkerAlive, isWorkerRunning, startDetachedWorker, stopWorkerAndStraysDetailed, WorkerAlreadyRunningError, workerLeftRunningNote } from './worker_lifecycle.js'
+import { ensureWorkerAlive, isWorkerRunning, startDetachedWorker, stopWorkerAndStraysDetailed, WorkerAlreadyRunningError, workerEnvDriftNote, workerLeftRunningNote } from './worker_lifecycle.js'
 import { describeRetirement } from './stray_residents.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 // Loaded on demand inside cmdCompress, not at module scope: bash_runner pulls in the whole bash tool-filter registry (every language, linter, cloud and package-manager filter), which only the compress command ever uses. See the same reasoning for relay in cmdHook.
@@ -697,7 +697,12 @@ async function cmdWorkerStop(): Promise<void> {
 }
 
 function cmdWorkerStatus(): void {
-  out(isWorkerRunning() ? 'Worker is running.' : 'Worker is not running.')
+  if (!isWorkerRunning()) {
+    out('Worker is not running.')
+    return
+  }
+  const drift = workerEnvDriftNote()
+  out(drift === '' ? 'Worker is running.' : `Worker is running; ${drift}.`)
 }
 
 function cmdStats(opts: { json?: boolean; windowDays?: string; homeDir?: string; full?: boolean; short?: boolean; methodology?: boolean; hooks?: boolean; payloads?: boolean } = {}): void {

@@ -6,8 +6,9 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { checkWorker } from '../src/cli_doctor.js'
+import { configEnvDigest } from '../src/config.js'
 import { dirtyQueuePathFor } from '../src/dirty_queue.js'
-import { appendWorkerErrorLog } from '../src/worker_lifecycle.js'
+import { appendWorkerErrorLog, drainHeartbeatPathFor, workerEnvStampPath, workerPidPath } from '../src/worker_lifecycle.js'
 
 let dir: string
 
@@ -57,5 +58,46 @@ describe('checkWorker with no worker running', () => {
 
   it('warns when there is no log at all', () => {
     expect(checkWorker(dir).status).toBe('warn')
+  })
+})
+
+// Provenance: FORMAT-DERIVED. The record is the JSON src/worker_lifecycle.ts::startDetachedWorker writes beside the pid file (offline flag plus a digest per variable that was set); the pid file and heartbeat are the two files isWorkerRunning reads.
+describe('checkWorker with a running worker started under other settings', () => {
+  const OFFLINE = 'TOKEN_GOAT_OFFLINE'
+  let savedOffline: string | undefined
+
+  function runningWorker(record: unknown): void {
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    fs.mkdirSync(path.dirname(drainHeartbeatPathFor(dir)), { recursive: true })
+    fs.writeFileSync(drainHeartbeatPathFor(dir), `${process.pid}\n`)
+    if (record !== undefined) fs.writeFileSync(workerEnvStampPath(dir), JSON.stringify(record))
+  }
+
+  beforeEach(() => {
+    savedOffline = process.env[OFFLINE]
+    delete process.env[OFFLINE]
+  })
+  afterEach(() => {
+    if (savedOffline === undefined) delete process.env[OFFLINE]
+    else process.env[OFFLINE] = savedOffline
+  })
+
+  it('names the variable that differs and not its value', () => {
+    runningWorker({ offline: true, vars: { [OFFLINE]: 'abcdef0123456789' } })
+    const row = checkWorker(dir)
+    expect(row.status).toBe('ok')
+    expect(row.message).toContain('running')
+    expect(row.message).toContain(OFFLINE)
+    expect(row.message).not.toContain('abcdef0123456789')
+  })
+
+  it('says only "running" when the settings agree', () => {
+    runningWorker({ offline: false, vars: configEnvDigest() })
+    expect(checkWorker(dir).message).toBe('running')
+  })
+
+  it('says only "running" for a worker with no record, which counts as unknown', () => {
+    runningWorker(undefined)
+    expect(checkWorker(dir).message).toBe('running')
   })
 })

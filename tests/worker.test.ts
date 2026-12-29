@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { abandonEmbedSlotWaiters, abandonQueuedEmbeds, drainOnce, makeIndexer, maybeSpawnRssSuccessor, nextWorkerRssHandoffState, pendingEmbeddings, processDirtyBatch, clearRetryCount, resolveWorkerRssRetireBytes, runWorkerLoop, sigtermDrainDeadline, WORKER_RSS_RETIRE_BYTES, hasRecentForegroundActivity } from '../src/worker.js'
 import { getDirtyPathsFor } from '../src/dirty_queue.js'
-import { claimWorkerPidFile, clearWorkerCooldown, currentDaemonStamp, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, readWorkerCooldown, readWorkerRssHandoffState, resolvePollIntervalMs, stopWorker, stopWorkerDetailed, workerCooldownPath, workerLeftRunningNote, workerPidPath, workerStampPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
+import { claimWorkerPidFile, clearWorkerCooldown, currentDaemonStamp, daemonEntryScript, describeWorkerEnvDrift, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, readWorkerCooldown, readWorkerRssHandoffState, resolvePollIntervalMs, startDetachedWorker, stopWorker, stopWorkerDetailed, workerCooldownPath, workerEnvStampPath, workerLeftRunningNote, workerPidPath, workerStampPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
 import * as parserModule from '../src/parser.js'
 import * as projectModule from '../src/project.js'
 import { recordKnownRoot } from '../src/known_roots.js'
@@ -293,6 +293,88 @@ describe('ensureWorkerAlive (auto-heal regression)', () => {
     } finally {
       killSpy.mockRestore()
     }
+  })
+
+  describe('settings variables of the process that started the worker', () => {
+    // Provenance: HAND-DERIVED from the case text: a worker keeps the environment of the process that started it, so offline mode set later never reached it; any other difference is only named, never acted on, so two terminals cannot take turns restarting one worker.
+    const OFFLINE = 'TOKEN_GOAT_OFFLINE'
+    const OTHER = 'TOKEN_GOAT_WEB_CACHE_MAX_FILES'
+    const SECRET_VALUE = '987654'
+    const saved = new Map<string, string | undefined>()
+
+    function setEnv(key: string, value: string | undefined): void {
+      if (!saved.has(key)) saved.set(key, process.env[key])
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+
+    /** Start a real worker under the given settings, as `worker start` does, and give it the heartbeat a live daemon writes. */
+    function startWorkerUnder(settings: Record<string, string | undefined>): number {
+      for (const [k, v] of Object.entries(settings)) setEnv(k, v)
+      const pid = startDetachedWorker({ dataDir: DIR })
+      writeWorkerHeartbeat(DIR, pid)
+      expect(isWorkerRunning(DIR)).toBe(true)
+      return pid
+    }
+
+    /** One more hook call, past the health-check throttle. */
+    function nextHookCall(): number {
+      fs.rmSync(path.join(DIR, 'worker-healthcheck.marker'), { force: true })
+      ensureWorkerAlive(DIR)
+      const pid = Number(fs.readFileSync(workerPidPath(DIR), 'utf8').trim())
+      if (pid !== process.pid) writeWorkerHeartbeat(DIR, pid)
+      return pid
+    }
+
+    afterEach(() => {
+      try {
+        stopWorker(DIR)
+      } finally {
+        for (const [k, v] of saved) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+        saved.clear()
+      }
+    })
+
+    it('restarts a worker once when offline mode is newly on, and a second call leaves the new one alone', () => {
+      const first = startWorkerUnder({ [OFFLINE]: undefined })
+      setEnv(OFFLINE, '1')
+      const second = nextHookCall()
+      expect(second).not.toBe(first)
+      const third = nextHookCall()
+      expect(third).toBe(second)
+    })
+
+    it('leaves a worker alone, and names the variable, when offline mode is on for it and off for the caller', () => {
+      const first = startWorkerUnder({ [OFFLINE]: '1' })
+      setEnv(OFFLINE, undefined)
+      expect(nextHookCall()).toBe(first)
+      expect(describeWorkerEnvDrift(DIR)).toEqual([OFFLINE])
+    })
+
+    it('leaves a worker alone, and names only the variable, when another settings variable differs', () => {
+      const first = startWorkerUnder({ [OFFLINE]: undefined, [OTHER]: undefined })
+      setEnv(OTHER, SECRET_VALUE)
+      expect(nextHookCall()).toBe(first)
+      expect(describeWorkerEnvDrift(DIR)).toEqual([OTHER])
+      expect(fs.readFileSync(workerEnvStampPath(DIR), 'utf8')).not.toContain(SECRET_VALUE)
+    })
+
+    it('counts a worker with no settings record as unknown: no restart, nothing named', () => {
+      const first = startWorkerUnder({ [OFFLINE]: undefined })
+      fs.rmSync(workerEnvStampPath(DIR), { force: true })
+      setEnv(OFFLINE, '1')
+      expect(nextHookCall()).toBe(first)
+      expect(nextHookCall()).toBe(first)
+      expect(describeWorkerEnvDrift(DIR)).toBeNull()
+    })
+
+    it('does not name any variable for a worker that started under the same settings', () => {
+      startWorkerUnder({ [OFFLINE]: '1', [OTHER]: SECRET_VALUE })
+      expect(describeWorkerEnvDrift(DIR)).toEqual([])
+    })
   })
 
   // Provenance: HAND-DERIVED. A stamp naming another install's script is honoured only while that file exists: a script deleted by an upgrade or a removed worktree leaves a daemon nobody can match to a bundle, which would otherwise outlive its build for good.

@@ -900,9 +900,9 @@
     "reason": "guarded at worker.ts:makeIndexer: indexVerdict runs before indexFileSync; rest is queue files (including set-aside draining files) and the worker RSS handoff ledger"
   },
   "worker_lifecycle.ts": {
-    "reads": 6,
+    "reads": 7,
     "accessors": 0,
-    "reason": "own state: worker pid, heartbeat, displaced, rss-handoff and cooldown files in the data directory"
+    "reason": "own state: worker pid, heartbeat, displaced, rss-handoff, cooldown and start-settings files in the data directory"
   },
   "write_guard_hooks.ts": {
     "reads": 5,

@@ -341,6 +341,16 @@ export function configEnvFingerprint(): string {
   return JSON.stringify(snap)
 }
 
+/** Each settings variable that is set, mapped to a short digest of its value: enough to tell that a value changed and which variable it was, without keeping the value itself in readable form. */
+export function configEnvDigest(): Record<string, string> {
+  const digest: Record<string, string> = {}
+  for (const k of allEnvKeys()) {
+    const v = process.env[k]
+    if (v !== undefined) digest[k] = shortFingerprint(v)
+  }
+  return digest
+}
+
 interface CacheEntry {
   config: Config
   contentFp: string
