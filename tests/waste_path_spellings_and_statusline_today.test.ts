@@ -5,6 +5,8 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { tokensSavedToday } from '../src/cli_statusline.js'
+import { globalDbPath } from '../src/constants.js'
+import { clearPerRequestCaches } from '../src/reset.js'
 import { getGlobalDb } from '../src/stats.js'
 import { costPerCall, neverTouchedAgain, parseTranscript } from '../src/waste.js'
 
@@ -118,6 +120,21 @@ describe('tokensSavedToday counts from local midnight', () => {
     seed(new Date(2026, 2, 7, 23, 59, 0), 900)
     seed(new Date(2026, 2, 8, 0, 1, 0), 3)
     expect(tokensSavedToday()).toBe(3)
+  })
+
+  it('is null and creates no database file when there is none yet', () => {
+    const dbFile = globalDbPath()
+    // The suite's isolated data folder, never a real one: refuse to delete anything outside the temp directory.
+    expect(path.resolve(dbFile).startsWith(path.resolve(os.tmpdir()))).toBe(true)
+    clearPerRequestCaches()
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbFile + suffix, { force: true })
+    try {
+      expect(tokensSavedToday()).toBeNull()
+      expect(fs.existsSync(dbFile)).toBe(false)
+    } finally {
+      // The schema-applied memo still names the file just removed; clear it so the next open rebuilds the schema.
+      clearPerRequestCaches()
+    }
   })
 
   it('is null, not 0, when the totals could not be read in full', () => {

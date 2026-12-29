@@ -127,6 +127,26 @@ describe('harness detection', () => {
         expect(detectHarness()).toBe('claudecode')
       })
 
+      // A shell started inside Copilot CLI that then starts the inner host: the inner host's own variable wins. HAND-DERIVED from the case text; the variable names are the ones the branches above read.
+      it('stays claudecode beside the other Claude Code signals', () => {
+        for (const [key, value] of [['TERM_PROGRAM', 'claude-code'], ['CLAUDE_CODE_VERSION', '2.0.0']] as const) {
+          delete process.env['TERM_PROGRAM']
+          delete process.env['CLAUDE_CODE_VERSION']
+          process.env['COPILOT_AGENT_SESSION_ID'] = 'cp-1'
+          process.env[key] = value
+          expect(detectHarness(), key).toBe('claudecode')
+        }
+      })
+
+      it('stays codex beside either Codex session variable', () => {
+        process.env['COPILOT_AGENT_SESSION_ID'] = 'cp-1'
+        process.env['CODEX_SESSION_ID'] = 'cx-1'
+        expect(detectHarness()).toBe('codex')
+        delete process.env['CODEX_SESSION_ID']
+        process.env['CODEX_SESSION'] = 'cx-1'
+        expect(detectHarness()).toBe('codex')
+      })
+
       it('counts an empty value as absent', () => {
         process.env['COPILOT_AGENT_SESSION_ID'] = ''
         process.env['OPENAI_API_KEY'] = 'sk-test'
