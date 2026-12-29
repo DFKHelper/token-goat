@@ -95,6 +95,7 @@ const EXEMPT: ReadonlyArray<{ file: string; fn: string; call: string; reason: st
       'never hand-edited or read by anything but token-goat',
   },
   { file: 'src/bridges/copilot_cli_install.ts', fn: 'releaseCopilotHooksFile', call: "writeIfDifferent(ownersPath, [...owners].sort().join('\\n') + '\\n')", reason: 'same owners-file bookkeeping as installCopilotHooksFile above' },
+  { file: 'src/bridges/copilot_cli_install.ts', fn: 'releaseCopilotHooksFile', call: "writeIfDifferent(configPath, JSON.stringify(buildConfig(path.join(hooksDir, HOOKS_SCRIPT_FILE), owners), null, 2) + '\\n', !copyKept)", reason: 'the backup flag is the negation of copyKept: keepEditedHooksCopy just copied the file through backupFile, and the rewrite makes its own backup only when that copy was not made, so the file is never overwritten without one' },
   { file: 'src/bridges/grok_install.ts', fn: 'installGrokFiles', call: "writeIfDifferent(grokLegacyHookScriptPath(), legacyShimForwarder('{}'))", reason: 'generated backward-compat forwarder script, same class as the Claude Code forwarder above' },
   { file: 'src/bridges/grok_install.ts', fn: 'installGrokFiles', call: 'writeIfDifferent(scriptPath, GROK_HOOK_SCRIPT)', reason: 'generated hook shim script, same class as installHooks above' },
   { file: 'src/bridges/kimi_install.ts', fn: 'installKimiFiles', call: "atomicWriteText(kimiLegacyHookScriptPath(), legacyShimForwarder(''))", reason: 'generated backward-compat forwarder script, same class as the Claude Code forwarder above' },
