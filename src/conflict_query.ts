@@ -205,6 +205,15 @@ function indentBlock(content: string): string {
     .join('\n')
 }
 
+/** A warning about the whole file (git holds it as unmerged) carries line 0, which is not a line of the file and is never printed as one. */
+function isFileLevelWarning(w: ConflictWarning): boolean {
+  return w.line === 0
+}
+
+function warningLine(w: ConflictWarning): string {
+  return isFileLevelWarning(w) ? `    ${displaySafeText(w.message)}` : `    line ${w.line}: ${displaySafeText(w.message)}`
+}
+
 function formatSingleFileConflicts(result: FileConflicts): string {
   const lines: string[] = []
   if (result.regions.length > 0) {
@@ -233,11 +242,11 @@ function formatSingleFileConflicts(result: FileConflicts): string {
       }
     }
   } else {
-    lines.push(`${displaySafeText(result.filePath)} -- no conflicts`)
+    lines.push(`${displaySafeText(result.filePath)} -- ${result.warnings.some(isFileLevelWarning) ? 'unmerged' : 'no conflicts'}`)
   }
   if (result.warnings.length > 0) {
     lines.push('  warnings:')
-    for (const w of result.warnings) lines.push(`    line ${w.line}: ${displaySafeText(w.message)}`)
+    for (const w of result.warnings) lines.push(warningLine(w))
   }
   return lines.join('\n')
 }
@@ -259,11 +268,11 @@ function formatSingleFileSummary(summary: FileConflictsSummary): string {
       lines.push(`  lines ${r.lineStart}-${r.lineEnd}  ours=${displaySafeText(r.oursLabel || '(unlabeled)')}${baseText} theirs=${displaySafeText(r.theirsLabel || '(unlabeled)')}`)
     }
   } else {
-    lines.push(`${displaySafeText(summary.filePath)} -- no conflicts`)
+    lines.push(`${displaySafeText(summary.filePath)} -- ${summary.warnings.some(isFileLevelWarning) ? 'unmerged' : 'no conflicts'}`)
   }
   if (summary.warnings.length > 0) {
     lines.push('  warnings:')
-    for (const w of summary.warnings) lines.push(`    line ${w.line}: ${displaySafeText(w.message)}`)
+    for (const w of summary.warnings) lines.push(warningLine(w))
   }
   return lines.join('\n')
 }

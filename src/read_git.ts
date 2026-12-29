@@ -61,10 +61,14 @@ function gitUnmergedFiles(scope: string, scopeIsFile: boolean): string[] {
   return found
 }
 
-/** What `conflicts` reports for a file git lists as unmerged that carries no markers (deleted on one side, or binary), so it is never taken for clean. */
-function unmergedWithoutMarkers(filePath: string): ReturnType<typeof parseConflicts> {
-  const message = 'unmerged in git (a conflict is still open) but the file carries no conflict markers: it was deleted on one side or is binary; see git status'
-  return { filePath, regions: [], warnings: [{ filePath, line: 0, message }] }
+/** What `conflicts` reports for a file git lists as unmerged that carries no markers, so it is never taken for clean. The text is null when the file is missing from disk; a NUL byte means binary; otherwise the markers are gone and the file is waiting for `git add`. */
+function unmergedWithoutMarkers(filePath: string, text: string | null): ReturnType<typeof parseConflicts> {
+  const head = 'unmerged in git (a conflict is still open) but the file carries no conflict markers'
+  let why: string
+  if (text === null) why = 'the file is missing from disk (deleted on one side): resolve it with git rm, or restore it and git add it'
+  else if (text.includes('\0')) why = 'the file is binary, so git cannot mark it: pick a side and git add it'
+  else why = 'the markers are gone and the file still needs git add (or git rm, if one side deleted it)'
+  return { filePath, regions: [], warnings: [{ filePath, line: 0, message: `${head}: ${why}; see git status` }] }
 }
 
 export function runConflicts(opts: ConflictsCliOptions): number {
@@ -134,13 +138,13 @@ export function runConflicts(opts: ConflictsCliOptions): number {
         emitErr(formatCommandError(couldNotReadError(opts.path)))
         return 1
       }
-      if (isUnmerged) results.push(unmergedWithoutMarkers(f))
+      if (isUnmerged) results.push(unmergedWithoutMarkers(f, null))
       else unreadable++
       continue
     }
     const parsed = parseConflicts(f, text, contextLines)
     if (parsed.regions.length > 0 || parsed.warnings.length > 0) results.push(parsed)
-    else if (isUnmerged) results.push(unmergedWithoutMarkers(f))
+    else if (isUnmerged) results.push(unmergedWithoutMarkers(f, text))
   }
 
   noteUnsearchedDenied(deniedSkipped)
