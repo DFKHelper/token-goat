@@ -12,7 +12,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { getFileLineRanges } from '../src/session.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
-// Provenance: FORMAT-DERIVED from the Codex truncation text reported in the Q3 report (report_404_Q3.md): a header `Warning: truncated output (original token count: N)` and a middle marker. The q3_*.rs copies hold neither string, so the wording is UNVERIFIED against a shipped Codex build.
+// Provenance: FORMAT-DERIVED from the Codex truncation text a review of its source quoted: a header `Warning: truncated output (original token count: N)` and a middle marker. Neither string was captured from a run, so the wording is UNVERIFIED against a shipped Codex build.
 const HEADER = 'Warning: truncated output (original token count: 12345)'
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SESSION_ID = 'codex-truncated-session'

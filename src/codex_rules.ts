@@ -138,7 +138,9 @@ function loadCodexRulePatterns(cwd: string, { readIfExists, selfAndAncestors, so
 }
 
 // Heads that run text they are given as a command, so a deletion named anywhere in their words may run.
-const RUNS_ITS_ARGUMENT = /^(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|eval|xargs|env|exec|nohup|time|nice|command|builtin|start-process|invoke-expression|iex|invoke-command|icm|wsl|ssh)$/
+const RUNS_ITS_ARGUMENT = /^(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|eval|xargs|env|exec|nohup|time|nice|command|builtin|start-process|invoke-expression|iex|invoke-command|icm|wsl|ssh|then|do|else|elif|if|while|until|!)$/
+// Global git options that take the next word as their value, so that word is not the subcommand.
+const GIT_VALUE_OPTION = /^(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)$/
 // A deletion word anywhere in the text a command runner is handed.
 const DELETION_WORD = /(?:^|[\s;&|(`'"])(?:rm|rmdir|sudo|doas|unlink|shred|del|erase|rd|ri|remove-item|git\s+(?:reset|rm|clean))(?![\w-])/i
 // A PowerShell switch that is a prefix of -Force or -Recurse, with or without `:value`.
@@ -199,7 +201,7 @@ function shellSegments(line: string): string[][] | null {
   return segments
 }
 
-/** Whether a line holds, in any segment of its chain, a command Codex asks about before it runs: a forced or recursive delete (`rm -rf`, `Remove-Item -Recurse -Force`, `del /f`, `rd /s`), `sudo`, `git reset`, `git rm`, `git clean`, `find -delete` and `-exec`, or a shell or runner handed text that names one. A rewrite moves the line into an argument of `token-goat compress`, where Codex's own check would no longer see the delete. The list is the Codex shell-safety class as the S/q3_*.rs copies do not hold it, so it errs toward true: a rewrite skipped costs tokens, a delete hidden from the prompt costs files. True too when the line cannot be split. */
+/** Whether a line holds, in any segment of its chain, a command Codex asks about before it runs: a forced or recursive delete (`rm -rf`, `Remove-Item -Recurse -Force`, `del /f`, `rd /s`), `sudo`, `git reset`, `git rm`, `git clean`, `find -delete` and `-exec`, or a shell or runner handed text that names one. A rewrite moves the line into an argument of `token-goat compress`, where Codex's own check would no longer see the delete. The list was written without Codex's own source at hand, so it errs toward true: a rewrite skipped costs tokens, a delete hidden from the prompt costs files. True too when the line cannot be split. */
 export function codexMayAskAboutLine(line: string): boolean {
   const segments = shellSegments(line)
   if (segments === null) return true
@@ -211,7 +213,7 @@ export function codexMayAskAboutLine(line: string): boolean {
     if (head === 'sudo' || head === 'doas') return true
     if (RUNS_ITS_ARGUMENT.test(head)) return DELETION_WORD.test(rest.join(' '))
     if (head === 'rm') return rest.some((w) => forceOrRecurseLetters(w) || w === '--force' || w === '--recursive' || w === '--no-preserve-root')
-    if (head === 'git') return /^(?:reset|rm|clean)$/.test(rest.find((w) => !w.startsWith('-')) ?? '')
+    if (head === 'git') return /^(?:reset|rm|clean)$/.test(rest.find((w, i) => !w.startsWith('-') && !GIT_VALUE_OPTION.test(rest[i - 1] ?? '')) ?? '')
     if (head === 'find') return rest.some((w) => w === '-delete' || w === '-exec' || w === '-execdir' || w === '-ok')
     if (['remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir'].includes(head)) return rest.some((w) => PWSH_FORCE_OR_RECURSE.test(w) || /^\/[fsq]$/i.test(w) || (head !== 'rmdir' && forceOrRecurseLetters(w)))
     return false

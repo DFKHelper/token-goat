@@ -730,7 +730,7 @@ describe('permissionNeutralRewrite on Codex: rules files', () => {
     expect(codex('git add . && rm build.log')).toEqual(shipped('git add . && rm build.log'))
   })
 
-  // FORMAT-DERIVED: the read is a capped interpreter read as token-goat's own preBash wraps it; the delete forms are Codex's dangerous-command class (rm with a force flag, PowerShell Remove-Item with -Force/-Recurse) from the Codex shell safety check, which the S/q3_*.rs copies do not hold, so the exact list is unverified here and the check errs toward skipping. Command values are HAND-DERIVED.
+  // FORMAT-DERIVED: the read is a capped interpreter read as token-goat's own preBash wraps it; the delete forms are Codex's dangerous-command class (rm with a force flag, PowerShell Remove-Item with -Force/-Recurse) as in the Codex shell safety check, whose source was not at hand, so the exact list is unverified here and the check errs toward skipping. Command values are HAND-DERIVED.
   describe('with no rules file, a delete Codex would stop to ask about is never hidden in a rewrite', () => {
     const read = `python3 -c "print(open('r.json').read())"`
     it.each([
@@ -745,6 +745,10 @@ describe('permissionNeutralRewrite on Codex: rules files', () => {
       [`${read}; bash -c 'rm -rf build'`],
       [`${read}; echo "$(rm -rf build)"`],
       ['go build ./... && rm -rf "build'],
+      [`${read}; git -C sub reset --hard`],
+      [`${read}; git -c core.pager=cat clean -fd`],
+      [`${read}; if true; then rm -rf build; fi`],
+      [`${read}; for d in a b; do rm -rf $d; done`],
     ])('skips %s', (command) => {
       expect(codex(command)).toBeNull()
     })
@@ -754,7 +758,7 @@ describe('permissionNeutralRewrite on Codex: rules files', () => {
       expect(codex(`${'; '.repeat(40000)}rm -rf build`)).toBeNull()
     })
 
-    it.each([[`${read}`], [`${read}; rm build.log`], [`${read} && echo "rm -rf is not run"`], ['go build ./... && Remove-Item build.log']])('still ships %s', (command) => {
+    it.each([[`${read}`], [`${read}; rm build.log`], [`${read} && echo "rm -rf is not run"`], [`${read}; git -C sub log reset`], ['go build ./... && Remove-Item build.log']])('still ships %s', (command) => {
       expect(codex(command)).toEqual(shipped(command))
     })
   })
