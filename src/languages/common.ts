@@ -2,6 +2,7 @@
 
 import type { SymbolEntry } from '../parser_types.js'
 import { escapeRegExp } from '../util.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import { precedingDocComment, type DocCommentStyle } from '../doc_comment.js'
 
 // --------------------------------------------------------------------------- Line-index helpers ---------------------------------------------------------------------------
@@ -1613,7 +1614,7 @@ export function makeSymbolEmitter(
   sections: MiniSection[],
   seen: Set<string>,
   filePath: string,
-  maxSymbols = 10_000,
+  maxSymbols = MAX_SYMBOLS_PER_FILE,
   maxHeadingLen = 120,
 ): (name: string, kind: string, line: number) => void {
   return function emit(name: string, kind: string, line: number): void {

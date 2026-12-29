@@ -330,6 +330,9 @@ export const INLINE_SYMBOL_MAX_BYTES = 12_000
 /** Upper bound on the number of symbols fetched in one SQL query for skeleton/outline, and on the number listed in one result. */
 export const SKELETON_SYMBOL_CAP = 5000
 
+/** The most symbol rows one file stores: the regex adapters stop here through makeSymbolEmitter, and parseContent in parser.ts applies it to every extractor, tree-sitter and structured ones included. Refs and sections are not bounded by it. */
+export const MAX_SYMBOLS_PER_FILE = 10_000
+
 /** Per-process capture cap (stdout and stderr each). Beyond this the child is killed and an overflow marker is appended — 32 MiB covers any real command. Held here, not in bash_runner.ts, so the hook that reads it does not import bash_runner.ts and process_tree.ts. */
 export const MAX_CAPTURE_BYTES = 32 * 1024 * 1024
 export const MAX_FULL_SCAN_BYTES = 512 * 1024 * 1024

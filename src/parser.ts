@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import * as path from 'node:path'
 
 import { isNonTextAsset, NON_TEXT_ASSET_SET_ID } from './asset_extensions.js'
-import { globalDbPath, SYMBOL_BODY_CHAR_CAP } from './constants.js'
+import { globalDbPath, MAX_SYMBOLS_PER_FILE, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { getDb } from './db.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { loadConfig } from './config.js'
@@ -476,7 +476,18 @@ function mergeParseResults(...results: readonly ParseContentResult[]): ParseCont
 }
 
 /** Shared sync core: pick an extractor for `language` and run it on `content`. */
+/** The one place a file's symbol rows are bounded, so every extractor (tree-sitter, structured and regex) stops at {@link MAX_SYMBOLS_PER_FILE}; the first rows in file order stay, and refs are passed on untouched. */
+function boundSymbols(symbols: SymbolEntry[]): SymbolEntry[] {
+  return symbols.length > MAX_SYMBOLS_PER_FILE ? symbols.slice(0, MAX_SYMBOLS_PER_FILE) : symbols
+}
+
 function parseContent(content: string, filePath: string, language: Language): ParseContentResult {
+  const parsed = parseContentUnbounded(content, filePath, language)
+  const symbols = boundSymbols(parsed.symbols)
+  return symbols === parsed.symbols ? parsed : { ...parsed, symbols }
+}
+
+function parseContentUnbounded(content: string, filePath: string, language: Language): ParseContentResult {
   // Strip a UTF-8 BOM (U+FEFF) and read a lone CR as a line break: both entry points (parseFile, indexFileSync) funnel through here, so this is the single place it needs to happen. A CR-only file otherwise put every symbol on line 1. Sha/hash computation elsewhere stays on the raw original bytes — only this decoded copy is affected.
   content = normalizeSourceText(content)
 
@@ -582,7 +593,7 @@ function parseWithTreeSitter(content: string, filePath: string, language: Langua
 export function parseSourceSymbolsTreeSitterOnly(content: string, filePath: string, language: Language): SymbolEntry[] | null {
   // The same normalization parseContent does, for the same reason: a BOM would shift every tree-sitter offset by one, and a lone CR would put every symbol on line 1.
   const parsed = parseWithTreeSitter(normalizeSourceText(content), filePath, language)
-  return parsed === null ? null : parsed.symbols
+  return parsed === null ? null : boundSymbols(parsed.symbols)
 }
 
 /** Symbols for one file's content from the indexer's own readers, for a caller reading a revision's text. */
