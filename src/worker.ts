@@ -1716,8 +1716,8 @@ export async function runWorkerLoop(
         // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile.
         if (ready && (!embeddingsWereReady || stamps !== disabledStampsSeen)) embedBacklogCursor = ''
         embeddingsWereReady = ready
-        // Once per sweep: the flag is spent here, so a finished walk over an unchanged project does not start again on every idle cycle.
-        if (ready && sweepOwesEmbedWalk) {
+        // Once per sweep, and only between walks: a sweep that lands mid-walk waits for it to finish, since restarting it would keep the files late in path order out of reach when sweeps keep coming. A finished walk over an unchanged project does not start again on every idle cycle.
+        if (ready && sweepOwesEmbedWalk && embedBacklogCursor === null) {
           embedBacklogCursor = ''
           sweepOwesEmbedWalk = false
         }
