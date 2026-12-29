@@ -1,6 +1,7 @@
 /** Near-miss search for an Edit whose `old_string` is not in the file. The model's copy of the text usually differs from the disk by something invisible in a transcript (trailing blanks, a curly quote, a dash, a non-breaking space, a re-indented block), so the diagnostic that names the exact on-disk lines saves the read-and-retry round trip. findNearMiss is pure; the caller owns the file read and its size cap, and describeNearMiss owns the redaction, caps and fencing of what is printed. */
 
 import { canQuoteArg, quotedArgs } from './hint_suggestion_guard.js'
+import { isDotenvPath } from './dotenv_redact.js'
 import { isSecretFileName } from './secret_file_names.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { UNTRUSTED_FILE_TAG } from './injection_scan.js'
@@ -203,9 +204,14 @@ function readInstead(changed: readonly string[]): string {
   return `fencing escaped characters in ${where}, so that text is not the file's own: read ${where} of the file to copy it`
 }
 
+/** Whether the file's name says it holds credentials or env values: the credential names and every name `isDotenvPath` reads as an env file (`.envrc`, `prod.env`), so no function here prints text from it. */
+function holdsNoPrintableText(display: string): boolean {
+  return isSecretFileName(display) || isDotenvPath(display)
+}
+
 /** The on-disk text of up to {@link MAX_SPANS} of `ranges`, each widened by one of `contexts` (the widest that fits is used) and fenced as third-party file text, with its line numbers outside the fence; null when nothing may or can be printed: a file whose name marks it as holding credentials, or a first range that does not fit. The caps bound all spans together and are measured on the redacted text that would be printed; redaction runs before them so a secret cut by a cap cannot survive as a prefix. More spans are kept before a wider context is, since the point of a span is telling the candidates apart. */
 export function fencedSpans(fileText: string, display: string, ranges: readonly LineRange[], contexts: readonly number[]): { text: string; count: number; changed: string[] } | null {
-  if (isSecretFileName(display)) return null
+  if (holdsNoPrintableText(display)) return null
   const lines = splitLines(fileText)
   const final = lines[lines.length - 1]
   const lineCount = final !== undefined && lines.length > 1 && final.start === fileText.length ? lines.length - 1 : lines.length
@@ -298,7 +304,7 @@ export function describeNearMiss(fileText: string, display: string, miss: NearMi
   }
   const range = only.startLine === only.endLine ? `line ${only.startLine} matches` : `lines ${only.startLine}-${only.endLine} match`
   const span = redactOrWithhold(fileText.slice(only.start, only.end), true)
-  if (isSecretFileName(display) || only.endLine - only.startLine + 1 > MAX_SPAN_LINES || Buffer.byteLength(span, 'utf8') > MAX_SPAN_BYTES) {
+  if (holdsNoPrintableText(display) || only.endLine - only.startLine + 1 > MAX_SPAN_LINES || Buffer.byteLength(span, 'utf8') > MAX_SPAN_BYTES) {
     return `${head}, but ${range}, ${note}. View that range to copy the exact text.`
   }
   const fenced = fenceFileText(span)
