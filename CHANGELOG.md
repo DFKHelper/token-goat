@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The plain `stats` report's "Last 7 Days" list and the small daily chart in the rich report now cover the last 7 and the last 30 local calendar days, today included, where they used to show the newest days that held rows however old they were; when none of the last 7 days holds a row the report says "No events in the last 7 days." and prints no empty heading.
 - A command run from a GitHub Copilot CLI shell is now recorded under the `copilot_cli` host when `COPILOT_AGENT_SESSION_ID` is set and no Claude Code, Hermes, Codex, opencode, Grok or OpenClaw signal is present, where an `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` in that shell made it read as Codex, Claude Code or Gemini; an empty variable still counts as absent, and what hooks record is unchanged.
 - The statusline's "tg saved" figure now counts from local midnight instead of the last 24 hours, and is left out when the stats totals could not be read in full, where it used to show a partial figure.
 - `waste` and `audit` now treat a read file as used again when a later command names it with forward slashes or by its path relative to the folder it was read in, as a whole path; `a.ts` is still not matched by `extra.ts`, `lib/src/a.ts` or `a.tsx`.

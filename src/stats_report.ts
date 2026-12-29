@@ -6,7 +6,7 @@ import { displaySafeText } from './paths.js'
 import { hideErrorText } from './secret_redact.js'
 import type { StatsData } from './render/types.js'
 import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
-import { PRICING_VERSION_UNRECORDED, hasMixedPricingEras, hookCallsCoverFewerDays, hookCallsDaysCounted, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
+import { PRICING_VERSION_UNRECORDED, hasMixedPricingEras, hookCallsCoverFewerDays, hookCallsDaysCounted, noStatsMessage, statsWriteFailuresLine, summarize, toLocalDateKey, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
 import { checkInstructionGates } from './cli_doctor_guidance.js'
 import { VERSION } from './version.js'
@@ -151,17 +151,26 @@ function _plainTextStats(summary: StatsSummary): void {
     }
   }
 
-  if (summary.by_day.length > 0) {
+  const recentDays = _daysWithinLast(summary.by_day, 7)
+  if (recentDays.length > 0) {
     lines.push('', '## Last 7 Days')
-    for (const row of summary.by_day.slice(0, 7)) {
+    for (const row of recentDays) {
       lines.push(
         `  ${row.date} ${row.events.toString().padStart(6)} events  ${fmtBytes(row.bytes_saved).padStart(8)}  ${row.tokens_saved.toString().padStart(8)} tokens`,
       )
     }
   }
 
+  if (summary.by_day.length > 0 && recentDays.length === 0) lines.push('', 'No events in the last 7 days.')
+
   lines.push(...genericHeadsLines(summary))
   console.log(lines.join('\n'))
+}
+
+/** The rows of `by_day` whose local calendar date falls in the last `days` days, today included: the same local dates `by_day` is keyed by (toLocalDateKey), compared as text because the keys are zero-padded. The rows keep their order. */
+function _daysWithinLast<T extends { date: string }>(byDay: readonly T[], days: number, now: Date = new Date()): T[] {
+  const first = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)))
+  return byDay.filter((d) => d.date >= first)
 }
 
 /** Build the StatsData payload consumed by the rich TTY renderer from a StatsSummary. */
@@ -184,7 +193,7 @@ function _buildStatsData(summary: StatsSummary, windowDays: number, rootDir?: st
     windowDays > 0 ? new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000) : new Date(0)
 
   // Build sparklines from by_day (reverse from newest-first to oldest-first)
-  const sparkDays = [...summary.by_day].reverse().slice(-30)
+  const sparkDays = _daysWithinLast(summary.by_day, 30, now).reverse()
   const sparklines =
     sparkDays.length > 1
       ? {
