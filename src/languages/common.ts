@@ -784,8 +784,10 @@ export type QuoteRunClose = 'first' | 'last'
 export function closingQuoteRunEnd(text: string, from: number, quote: string, len: number, runClose: QuoteRunClose): number {
   for (let i = from; i < text.length; i++) {
     if (text[i] !== quote) continue
+    // Only 'last' needs the whole run; counting past `len` for 'first' made a long run of quotes cost its length at every opener.
+    const cap = runClose === 'last' ? Infinity : len
     let run = 0
-    while (text[i + run] === quote) run++
+    while (run < cap && text[i + run] === quote) run++
     if (run >= len) return runClose === 'last' ? i + run : i + len
     i += run - 1
   }
