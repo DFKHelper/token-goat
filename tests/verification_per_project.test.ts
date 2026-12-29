@@ -2,6 +2,7 @@
 
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -137,6 +138,68 @@ describe('a check result is tied to the project it ran in', () => {
     inSession(sid, () => recordFileEdit(fwd(path.join(repoB, 'src', 'x.ts'))))
     inSession(sid, () => recordVerificationRun(CHECK, 0, Date.now() + LATER))
     expect(evaluateVerification(sid, verificationScopeFor(fwd(repoA))).editedSinceLastPass).toEqual([])
+  })
+
+  describe('one repository is one project', () => {
+    // HAND-DERIVED: a repository with packages/a and packages/b (each with its own package.json) is one unit for a check, as before the per-project keying; a nested clone with its own .git is another.
+    let pkgA: string
+    let pkgB: string
+    beforeEach(() => {
+      for (const pkg of ['a', 'b']) {
+        fs.mkdirSync(path.join(repoA, 'packages', pkg, 'src'), { recursive: true })
+        fs.writeFileSync(path.join(repoA, 'packages', pkg, 'package.json'), '{}')
+      }
+      pkgA = path.join(repoA, 'packages', 'a')
+      pkgB = path.join(repoA, 'packages', 'b')
+    })
+
+    it('a pass in packages/a clears an edit in packages/b of the same repository', () => {
+      const sid = newSession()
+      inSession(sid, () => recordFileEdit(fwd(path.join(pkgB, 'src', 'x.ts'))))
+      inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(pkgA), Date.now() + LATER))
+      expect(evaluateVerification(sid, verificationScopeFor(fwd(pkgA))).editedSinceLastPass).toEqual([])
+    })
+
+    it('a pass from the top clears an edit in a package', () => {
+      const sid = newSession()
+      inSession(sid, () => recordFileEdit(fwd(path.join(pkgB, 'src', 'x.ts'))))
+      inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(repoA), Date.now() + LATER))
+      expect(evaluateVerification(sid, verificationScopeFor(fwd(pkgB))).editedSinceLastPass).toEqual([])
+    })
+
+    it('a pass from the top replaces a failure of the same command in a package', () => {
+      const sid = newSession()
+      inSession(sid, () => noteFailedVerificationRun(CHECK, 'Exit code 2\nFAIL', false, fwd(pkgA), Date.now()))
+      inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(repoA), Date.now() + LATER))
+      const state = evaluateVerification(sid, verificationScopeFor(fwd(pkgA)))
+      expect(state.failingUnresolved).toBe(false)
+      expect(state.runs.length).toBe(1)
+    })
+
+    it('a nested clone stays apart from the outer repository', () => {
+      const inner = path.join(repoA, 'vendor', 'inner')
+      fs.mkdirSync(path.join(inner, 'src'), { recursive: true })
+      git(inner, 'init', '-q')
+      git(inner, 'commit', '-q', '--allow-empty', '-m', 'one')
+      const sid = newSession()
+      inSession(sid, () => recordFileEdit(fwd(path.join(inner, 'src', 'x.ts'))))
+      inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(pkgA), Date.now() + LATER))
+      expect(evaluateVerification(sid, verificationScopeFor(fwd(pkgA))).editedSinceLastPass).toEqual(['x.ts'])
+    })
+
+    it('a folder with no repository above it keeps its project root as the key', () => {
+      const loose = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-perproj-loose-'))
+      try {
+        fs.mkdirSync(path.join(loose, 'p', 'src'), { recursive: true })
+        fs.writeFileSync(path.join(loose, 'p', 'package.json'), '{}')
+        const sid = newSession()
+        inSession(sid, () => noteVerificationRun(CHECK, 0, false, fwd(path.join(loose, 'p', 'src')), Date.now()))
+        const roots = evaluateVerification(sid).runs.map((r) => (r.root === undefined ? undefined : fwd(r.root).toLowerCase()))
+        expect(roots).toEqual([fwd(path.join(loose, 'p')).toLowerCase()])
+      } finally {
+        fs.rmSync(loose, { recursive: true, force: true })
+      }
+    })
   })
 
   it('the stored runs stay bounded across many projects', () => {

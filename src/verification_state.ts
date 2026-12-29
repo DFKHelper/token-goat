@@ -14,7 +14,7 @@ import {
   isScriptCheckSegment,
   launcherCarriedCheck,
 } from './verification_commands.js'
-import { readHeadCommit } from './git_hint.js'
+import { readHeadCommit, repositoryRoot } from './git_hint.js'
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import * as os from 'node:os'
@@ -322,9 +322,9 @@ export function noteVerificationRun(
   }
 }
 
-/** The project root of the folder a command ran in (the nearest project marker above it, else the folder itself), or undefined when no folder is known. A run keeps it so a pass in one project is never read as a pass in another. */
+/** The unit a command's result belongs to: the folder holding the nearest `.git` above where it ran (a repository is one unit, so a pass in one package covers the whole repository; a nested clone or submodule has its own `.git` and stays apart), else with no repository the nearest project marker above it, else the folder itself; undefined when no folder is known. A run keeps it so a pass in one project is never read as a pass in another. */
 function rootAt(cwd: string | undefined): string | undefined {
-  return cwd === undefined ? undefined : (findProject(cwd)?.root ?? cwd)
+  return cwd === undefined ? undefined : (repositoryRoot(cwd) ?? findProject(cwd)?.root ?? cwd)
 }
 
 /** The commit HEAD names in `cwd` now, or undefined when there is no cwd or it cannot be read. */
@@ -492,7 +492,13 @@ function runCoversFile(run: VerificationRun, filePath: string): boolean {
   try {
     const root = foldPath(canonicalize(run.root))
     const target = foldPath(canonicalize(filePath))
-    return target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`) || isInsideRoot(filePath, run.root)
+    const inside = target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`) || isInsideRoot(filePath, run.root)
+    if (!inside) return false
+    // A nested clone or submodule under the run's repository is another unit: a pass of the outer one does not cover a file whose own repository sits deeper.
+    const own = repositoryRoot(path.dirname(filePath))
+    if (own === null) return true
+    const ownFolded = foldPath(canonicalize(own))
+    return ownFolded === root || !ownFolded.startsWith(root.endsWith('/') ? root : `${root}/`)
   } catch {
     return true
   }
