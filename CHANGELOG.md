@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A running build made after the source build of the same version is no longer called stale, at session start or in `doctor`: both now name it only when the source build was made later, and still do when either build time is missing or unreadable.
+- The cached session-start text is now keyed on the exact build stamp and the bundle folder as well as the version, so two builds of one version, such as two worktrees, no longer share an entry.
 - `token-goat upgrade` run from an older copy no longer rewrites the hooks, shim, instructions block and pointer back to its own version when the hook pointer names a newer version (stable or prerelease); it now acts only when the pointer names an older one, and a missing or unreadable pointer behaves as before.
 - `token-goat upgrade` run from a development checkout whose hook pointer names an older version now changes nothing, exits 0 and prints one line naming `token-goat install --dev`, where it used to call the installer without that flag, be refused and exit 1; an installed package with an older pointer still syncs the hooks.
 - A `mcp-serve` session that was open during an upgrade now answers a tool call that needs a file npm removed with "token-goat was upgraded while this session was open ... Restart this session", where it used to print Node's `Cannot find module` line, and `semantic` names the upgrade in its keyword-search notice.

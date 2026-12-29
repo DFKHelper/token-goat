@@ -128,6 +128,29 @@ describe('the build stamp tells two builds of one version apart', () => {
       expect(staleBuildNote(dist, running, from)).toContain('bbb2222-20261024T110000Z')
     })
 
+    it('says nothing when the running build was made after the source build of the same version, in the note and in doctor', () => {
+      const { dist, running } = installed('bbb2222-20261025T100000Z')
+      const from = checkout('token-goat', 'aaa1111-20261024T110000Z')
+      expect(staleBuildNote(dist, running, from)).toBeNull()
+      const row = checkBuild(dist, running, from)
+      expect(row.status).toBe('ok')
+      expect(row.message).not.toContain('rebuild')
+    })
+
+    it('still names a running build that is older than the source build, in the note and in doctor', () => {
+      const { dist, running } = installed('aaa1111-20261024T100000Z')
+      const from = checkout('token-goat', 'bbb2222-20261025T100000Z')
+      expect(staleBuildNote(dist, running, from)).toContain('bbb2222-20261025T100000Z')
+      expect(checkBuild(dist, running, from).status).toBe('warn')
+    })
+
+    it('keeps the stale answer when either build time is missing or unreadable', () => {
+      const same = '2.9.32'
+      // HAND-DERIVED: a stamp without a trailing UTC time and a builtAt that is not a date carry no time to compare.
+      expect(compareBuilds({ stamp: 'abc1234', version: same }, { version: same, stamp: 'def5678-20261024T110000Z' }).kind).toBe('stale')
+      expect(compareBuilds({ stamp: 'abc1234-20261024T100000Z', version: same }, { version: same, stamp: 'def5678', builtAt: 'not a date' }).kind).toBe('stale')
+    })
+
     it('is quiet when the installed copy is the source build', () => {
       const { dist, running } = installed('aaa1111-20261024T100000Z')
       const from = checkout('token-goat', 'aaa1111-20261024T100000Z')

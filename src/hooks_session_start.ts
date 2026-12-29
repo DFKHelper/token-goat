@@ -13,6 +13,8 @@ import { buildDeltaCapsule } from './evidence_cache.js'
 import { ENV_KEYS } from './constants.js'
 import { envBool, envInt } from './env.js'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { BUILD_STAMP } from './version.js'
 import { requestReconcileSafe } from './hooks_index.js'
 import { dirtyQueueKey, readPendingDirtyPathsStrict } from './dirty_queue.js'
 import { countNoun, ensureDirSync, extractErrorMessage } from './util.js'
@@ -56,10 +58,13 @@ function sessionStartCacheDir(): string {
   return path.join(dataDir(), 'cache', 'session-start')
 }
 
-function sessionStartCacheKey(cwd: string | undefined, indexed: boolean): string {
+/** The key of the cached core text: the version, the exact build and the folder it runs from (two worktrees of one version differ in both) and the state the text is read from. */
+export function sessionStartCacheKey(cwd: string | undefined, indexed: boolean, build: { stamp: string; dir: string } = { stamp: BUILD_STAMP, dir: path.dirname(fileURLToPath(import.meta.url)) }): string {
   const payload = JSON.stringify({
     v: 1,
     version: VERSION,
+    stamp: build.stamp,
+    bundle: build.dir,
     cwd: cwd ?? '',
     indexed,
     offline: envBool('TOKEN_GOAT_OFFLINE', false),

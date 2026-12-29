@@ -39,12 +39,25 @@ export type BuildVerdict =
   | { kind: 'stale'; running: string; installed: string; version: string }
   | { kind: 'unverifiable'; running: string; reason: string }
 
-/** Compares a process's build against the one on disk. Only a same-version mismatch between two real stamps is `stale`: a different version is the upgrade path's business (`update`), and `unknown` on either side proves nothing, so it is reported as unverifiable rather than guessed at. */
+/** When a build was made, in whole seconds since the epoch: its `builtAt` when that reads as a date, else the UTC time that ends a stamp (`<commit>-YYYYMMDDTHHMMSSZ`), else null. */
+function builtAtSeconds(stamp: string, builtAt?: string): number | null {
+  const parsed = builtAt === undefined ? Number.NaN : Date.parse(builtAt)
+  if (Number.isFinite(parsed)) return Math.floor(parsed / 1000)
+  const m = /-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(stamp)
+  if (m === null) return null
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]))
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
+}
+
+/** Compares a process's build against the one on disk. Only a same-version mismatch between two real stamps is `stale`, and only when the other build was made later than the running one or either time cannot be read: a different version is the upgrade path's business (`update`), and `unknown` on either side proves nothing, so it is reported as unverifiable rather than guessed at. A build made after the one on disk is not stale: telling its user to rebuild would send them back to older code. */
 export function compareBuilds(running: { stamp: string; version: string }, installed: BuildInfo | null): BuildVerdict {
   if (installed === null) return { kind: 'unverifiable', running: running.stamp, reason: 'no build-info.json beside the bundle' }
   if (running.stamp === 'unknown' || installed.stamp === 'unknown') return { kind: 'unverifiable', running: running.stamp, reason: 'the build carries no commit stamp (built without .git)' }
   if (installed.version !== running.version) return { kind: 'unverifiable', running: running.stamp, reason: `installed version is ${installed.version}, not ${running.version}` }
   if (installed.stamp === running.stamp) return { kind: 'current', stamp: running.stamp }
+  const runningAt = builtAtSeconds(running.stamp)
+  const installedAt = builtAtSeconds(installed.stamp, installed.builtAt)
+  if (runningAt !== null && installedAt !== null && installedAt <= runningAt) return { kind: 'unverifiable', running: running.stamp, reason: `the build on disk, ${installed.stamp}, was made no later than this one` }
   return { kind: 'stale', running: running.stamp, installed: installed.stamp, version: running.version }
 }
 
