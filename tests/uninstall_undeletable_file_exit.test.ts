@@ -96,6 +96,21 @@ describe('cmdUninstall when a file it must remove cannot be deleted', () => {
     expect(stdout.join('')).not.toContain('No token-goat Codex CLI integration to remove.')
   })
 
+  // Provenance: HAND-DERIVED. The test makes its own link, so a linked Codex home is tried on every machine; the message must carry the spelling the user gave.
+  it('Codex: the stuck file is named by the spelling given when the Codex home is a link', async () => {
+    const real = path.join(home, 'codex-real')
+    const link = path.join(home, 'codex-link')
+    fs.mkdirSync(real)
+    fs.symlinkSync(real, link, 'junction')
+    process.env.CODEX_HOME = link
+    const stuck = codexHookScriptPath()
+    expect(stuck.startsWith(link)).toBe(true)
+    occupy(stuck)
+    await expect(cmdUninstall({ codex: true })).resolves.toBeUndefined()
+    expect(process.exitCode).toBe(1)
+    expect(stderr.join('')).toContain(`token-goat: could not remove ${stuck}:`)
+  })
+
   it('Codex with the base Claude Code uninstall: the Claude Code file is named, and the Codex line is not blamed', async () => {
     const stuck = claudeHookScriptPath()
     occupy(stuck)
