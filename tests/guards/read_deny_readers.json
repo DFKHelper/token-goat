@@ -691,8 +691,8 @@
   },
   "read_symbol.ts": {
     "reads": 0,
-    "accessors": 4,
-    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows"
+    "accessors": 6,
+    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows; the Class.method rows pass rowKept, which asks fileAllowed, and the sibling lookup only names a parent"
   },
   "reconcile_requests.ts": {
     "reads": 2,

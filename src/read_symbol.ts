@@ -3,9 +3,10 @@
 import { dirname } from 'node:path'
 import { extractSignature } from './read_signature.js'
 import { isIgnoredIndexPath } from './baseline.js'
-import { isNodeModulesPath } from './path_containment.js'
+import { isInsideRoot, isNodeModulesPath } from './path_containment.js'
 import { querySymbols, queryRefCounts, countSymbols, distinctSymbolKinds, DEFAULT_QUERY_LIMIT } from './index_reader.js'
 import { CORE_SYMBOL_KINDS } from './graph_traversal.js'
+import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import { toDisplayPath, displaySafeJson, displaySafeText } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
@@ -16,9 +17,9 @@ import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { findProject, getDisplayRoot, resolveProjectRoot } from './project.js'
 import type { SymbolEntry } from './parser_types.js'
 import { FirstRows, forEachSymbol, projectStructuredFiles, symbolsById, type SymbolHead } from './symbol_scan.js'
-import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
+import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import { DIDYOUMEAN_LIMIT, didYouMean, findStructuredKeyPath, nearNamesSkippedNote, nearSymbolNames, rankSimilarNames } from './read_suggest.js'
-import { confinementRefusal, isCDeclarationRow, resolveProjectConfinement, stripHtmlIdSpelling } from './read_spec.js'
+import { confinementRefusal, findParentName, isCDeclarationRow, resolveProjectConfinement, stripHtmlIdSpelling } from './read_spec.js'
 import { formatStatsSuffix, hasRealDocstring } from './read_meta.js'
 import { dropDeniedRows, noteOmitted, readDenial } from './read_deny.js'
 import { DELETED_TAG, docCommentLines, fileIsGone, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, indexFreshness, largestFileSize, recordReadStat, recordStaleServed, resolveBody, sinkGoneRows, staleWarning, truncationFooter, type TruncationTotal } from './read_commands.js'
@@ -251,6 +252,27 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
     stillStale = heal.stillStale
     if (heal.healed) sweep = runSweep()
   }
+  // `Class.method` is a form `read` accepts: when the whole name misses, the member's own rows are kept if the class around them is the one named.
+  if (opts.name !== undefined && sweep.kept.length === 0 && opts.name.includes('.')) {
+    const cut = opts.name.lastIndexOf('.')
+    const qualifier = opts.name.slice(0, cut).split('.').pop() ?? ''
+    const member = opts.name.slice(cut + 1)
+    if (qualifier !== '' && member !== '') {
+      const siblingsByFile = new Map<string, SymbolEntry[]>()
+      const siblings = (filePath: string): SymbolEntry[] => {
+        if (!siblingsByFile.has(filePath)) siblingsByFile.set(filePath, querySymbols({ filePath, limit: UNBOUNDED_QUERY_LIMIT }))
+        return siblingsByFile.get(filePath) ?? []
+      }
+      // limit: the member's first 500 rows are read revisit-when: a member name is shared by more rows than that in one scope
+      const owned = querySymbols({ ...queryOpts, name: member, limit: 500 }).filter((r) => rowKept(r) && findParentName(r, siblings(r.filePath)) === qualifier)
+      if (owned.length > 0) {
+        const isMine = (r: SymbolEntry): boolean => preferRoot !== undefined && isInsideRoot(r.filePath, preferRoot)
+        const ownedMine = owned.filter(isMine)
+        sweep = { ...sweep, kept: [...ownedMine, ...owned.filter((r) => !isMine(r))], keptCount: owned.length, scanned: owned.length, mineCount: ownedMine.length, mineKept: ownedMine.length }
+        anyClientFilter = true
+      }
+    }
+  }
   const preFilterCount = sweep.scanned
   const unordered = sweep.kept.slice(0, effectiveLimit)
   // Applied inside each group, so the leading project's rows stay ahead of everyone else's whatever their kind.
@@ -355,6 +377,10 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
         )
       : undefined
 
+  // Rows came back but none lies under the project the call ran in: the reader would take another project's definition for their own.
+  const noneHere = preferRoot !== undefined && sweep.mineCount === 0
+  const coverage = noneHere ? indexCoverageLine(globalDbPath(), preferRoot, true) : undefined
+
   if (opts.json === true) {
     // With --sig the rows print their signature, not the body, so the cap measures the rows as printed.
     const capped = guardJsonRows(opts.sig === true ? results.map((s) => ({ ...s, body: extractSignature(resolveBody(s), s.kind, s.filePath) })) : results)
@@ -379,7 +405,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
       ...(stillStale.has(s.filePath) || namedFileStale ? { stale: true } : {}),
       ...(refCounts !== undefined ? { refCount: refCounts.get(s.name) ?? 0, hasDoc: hasRealDocstring(s.docstring) } : {}),
     }))
-    const payload = { items, truncated: truncatedFlag, totalCount: trueTotal }
+    const payload = { items, truncated: truncatedFlag, totalCount: trueTotal, ...(noneHere ? { noneInThisProject: true, ...(coverage !== undefined ? { indexCoverage: coverage } : {}) } : {}) }
     if (opts.file !== undefined) recordStaleServed('symbol', indexFreshness(resolveSpecPath(opts.file, opts.projectRoot ?? process.cwd())))
     const text = redactReadJson(payload)
     recordReadStat('symbol_lookup', fullSourceBytes, text, opts.name ?? opts.file ?? opts.grep)
@@ -413,7 +439,6 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   })
   const warning = opts.file !== undefined ? staleWarning(resolveSpecPath(opts.file, opts.projectRoot ?? process.cwd()), 'symbol') : ''
   const text = guardText(warning + blocks.join('\n\n'), 'symbol')
-  recordReadStat('symbol_lookup', fullSourceBytes, text, opts.name ?? opts.file ?? opts.grep)
   // Under a client-side filter the sweep walked every row in scope, so its kept count is the exact total rather than a floor.
   let cachedTotal: TruncationTotal | undefined
   const symbolTotal = (): TruncationTotal => {
@@ -426,5 +451,9 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   // `-p` only narrows the search when some matches live in other projects: with every match already local the flag is a no-op.
   const someElsewhere = mineTotal > 0 && mineTotal < symbolTotal().count
   const mineNote = someElsewhere ? `\ntoken-goat: ${mineTotal} of the matches are in this project and listed first; pass -p to search only it` : ''
-  return { text: text + footer + mineNote, code: 0 }
+  const noneNote = noneHere ? `\ntoken-goat: none of these matches is in this project${coverage !== undefined ? `\n${coverage}` : ''}` : ''
+  const printed = text + footer + mineNote + noneNote
+  // Booked on what is printed, notes included, so the saving is never counted on text the reader did not receive.
+  recordReadStat('symbol_lookup', fullSourceBytes, printed, opts.name ?? opts.file ?? opts.grep)
+  return { text: printed, code: 0 }
 }
