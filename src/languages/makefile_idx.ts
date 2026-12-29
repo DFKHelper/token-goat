@@ -93,6 +93,27 @@ const SPECIAL_TARGETS = new Set([
   '.LOW_RESOLUTION_TIME', '.POSIX', '.MAKEFLAGS',
 ])
 
+/** `text` with every balanced `$(...)` and `${...}` (nesting allowed) overwritten by underscores, newlines kept, length unchanged; a reference that never closes is left as written. */
+function maskMakeReferences(text: string): string {
+  if (!text.includes('$')) return text
+  const out = text.split('')
+  const opens: number[] = []
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) {
+      opens.push(i)
+      i++
+    } else if (opens.length > 0 && (c === '(' || c === '{')) {
+      opens.push(i)
+    } else if (opens.length > 0 && (c === ')' || c === '}')) {
+      const start = opens.pop()!
+      if (opens.length > 0) continue
+      for (let j = start; j <= i; j++) if (out[j] !== '\n') out[j] = '_'
+    }
+  }
+  return out.join('')
+}
+
 export function extractMakefile(content: string, filePath: string): SymbolEntry[] {
   const symbols: SymbolEntry[] = []
   const sections: MiniSection[] = []
@@ -105,9 +126,10 @@ export function extractMakefile(content: string, filePath: string): SymbolEntry[
 
   const { noContinuation: strippedNoContinuation, forTargets: strippedForTargets } = maskContinuationAndDefines(stripped)
 
-  // Targets (scan a copy with continuation lines and define...endef bodies masked out, so wrapped assignments and script content embedded in a define block are never mistaken for a target declaration)
-  for (const m of strippedForTargets.matchAll(TARGET_RE)) {
-    const rawTarget = m[1]?.trim() ?? ''
+  // Targets (scan a copy with continuation lines and define...endef bodies masked out, so wrapped assignments and script content embedded in a define block are never mistaken for a target declaration) A reference or call (`$(X:.c=.o)`, `${DIR}`, `$(info a:b)`) is blanked to a plain word on the copy the rule pattern reads, so its colon and equals sign are not a rule's; names are cut from the original at the same offsets.
+  const ruleScan = maskMakeReferences(strippedForTargets)
+  for (const m of ruleScan.matchAll(TARGET_RE)) {
+    const rawTarget = (strippedForTargets.slice(m.index ?? 0, (m.index ?? 0) + (m[1]?.length ?? 0))).trim()
     if (!rawTarget) continue
     const line = offsetToLine(lineIndex, m.index ?? 0)
     // A rule may declare multiple space-separated targets on one line (e.g. `all clean:`), each of which is a real, independently-lookup-able target — emit them individually rather than fusing them into one bogus "all clean" symbol.

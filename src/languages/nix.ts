@@ -16,10 +16,14 @@ function maskNix(content: string): string {
   const out: string[] = new Array(n)
   const stack: Frame[] = []
   let i = 0
+  let inIdent = false
 
   while (i < n) {
     const top = stack[stack.length - 1]
     const inCode = top === undefined || top.kind === 'interp'
+    // An identifier may hold single quotes (`foo''`), so two quotes right after one are part of the name and open no string; the flag is set again only by the ordinary-character path below.
+    const identBefore: boolean = inIdent
+    inIdent = false
 
     if (inCode) {
       if (content[i] === '#') {
@@ -42,7 +46,7 @@ function maskNix(content: string): string {
         i++
         continue
       }
-      if (content[i] === "'" && content[i + 1] === "'") {
+      if (content[i] === "'" && content[i + 1] === "'" && !identBefore) {
         stack.push({ kind: 'istring' })
         out[i] = ' '
         out[i + 1] = ' '
@@ -68,6 +72,7 @@ function maskNix(content: string): string {
       }
       // Ordinary character. Top-level code (stack empty) is real, unmasked source; the same detection logic run for `interp` frame content (comments/nested strings/brace depth, all handled above) still applies, but every char inside a string -- including an interpolation's own expression code -- is part of that string's whole masked span (see module doc), so it is masked here whenever the stack is non-empty.
       out[i] = stack.length > 0 ? (content[i] === '\n' ? '\n' : ' ') : content[i]!
+      inIdent = identBefore ? /[\w'-]/.test(content[i]!) : /[A-Za-z_]/.test(content[i]!)
       i++
       continue
     }
@@ -147,7 +152,12 @@ function maskNix(content: string): string {
 interface Def {
   readonly kind: string
   readonly name: string
+  // Offset in the line just past the binding's `=`.
+  readonly afterEquals: number
 }
+
+type NixFrame = { kind: 'binding'; symbol: number } | { kind: 'bracket' | 'let' | 'with' }
+const NIX_TOKEN_RE = /[{}[\]();]|\b(?:let|in|with|assert)\b/g
 
 // Attribute path (`name`, or a dotted `a.b.c`) followed by a single `=`; the negative lookahead rejects `==`.
 
@@ -163,7 +173,7 @@ function classifyLine(maskedLine: string, letDepthBefore: number): Def | undefin
   const name = m[1]!
   const letBeforeBinding = /\blet\b/.test(maskedLine.slice(0, m.index))
   const kind = letDepthBefore > 0 || letBeforeBinding ? 'let_binding' : 'attribute'
-  return { kind, name }
+  return { kind, name, afterEquals: m.index + m[0].length }
 }
 
 const MAX_DEFS = 10_000 // raised from 500: the cap every sibling adapter uses, see makeSymbolEmitter's comment in common.ts
@@ -179,6 +189,15 @@ export function extractNix(content: string, filePath: string): SymbolEntry[] {
   const symbols: SymbolEntry[] = []
   const seen = new Set<string>()
   let letDepth = 0
+  const frames: NixFrame[] = []
+  const ends = new Map<number, number>()
+  // Drops every frame from `at` up; a binding among them ends on `line`, or keeps its one line when `line` is -1 (a bracket or `in` closed it with no semicolon).
+  const closeFrames = (at: number, line: number): void => {
+    while (frames.length > at) {
+      const f = frames.pop()!
+      if (f.kind === 'binding' && line >= 0) ends.set(f.symbol, line)
+    }
+  }
 
   for (let idx = 0; idx < n; idx++) {
     if (symbols.length >= MAX_DEFS) break
@@ -187,12 +206,38 @@ export function extractNix(content: string, filePath: string): SymbolEntry[] {
     const insOnLine = (maskedLine.match(IN_RE) ?? []).length
     const def = classifyLine(maskedLine, letDepth)
     letDepth = Math.max(0, letDepth + letsOnLine - insOnLine)
-    if (def === undefined) continue
-    if (!def.name || def.name.length > MAX_NAME_LEN) continue
-    const key = `${def.name}\0${idx + 1}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    symbols.push(makeLineSymbol(filePath, def.name, def.kind, idx + 1, rawLines[idx] ?? ''))
+    let pendingAt = -1
+    if (def !== undefined && def.name && def.name.length <= MAX_NAME_LEN && !seen.has(`${def.name}\0${idx + 1}`)) {
+      seen.add(`${def.name}\0${idx + 1}`)
+      symbols.push(makeLineSymbol(filePath, def.name, def.kind, idx + 1, rawLines[idx] ?? ''))
+      pendingAt = def.afterEquals
+    }
+    // A binding ends at the `;` that closes it at its own nesting level: one inside brackets, a `let ... in`, or after a `with`/`assert` head belongs to something else. Frames are pushed as the scan reaches the binding's `=`.
+    for (const t of maskedLine.matchAll(NIX_TOKEN_RE)) {
+      if (pendingAt >= 0 && t.index >= pendingAt) {
+        frames.push({ kind: 'binding', symbol: symbols.length - 1 })
+        pendingAt = -1
+      }
+      const w = t[0]
+      if (w === ';') {
+        const top = frames[frames.length - 1]
+        if (top?.kind === 'with') frames.pop()
+        else if (top?.kind === 'binding') closeFrames(frames.length - 1, idx)
+      } else if (w === '{' || w === '[' || w === '(') frames.push({ kind: 'bracket' })
+      else if (w === 'let' || w === 'with' || w === 'assert') frames.push({ kind: w === 'let' ? 'let' : 'with' })
+      else {
+        const opener = w === 'in' ? 'let' : 'bracket'
+        let at = frames.length - 1
+        while (at >= 0 && frames[at]!.kind !== opener) at--
+        if (at >= 0) closeFrames(at, -1)
+      }
+    }
+    if (pendingAt >= 0) frames.push({ kind: 'binding', symbol: symbols.length - 1 })
+  }
+  for (let k = 0; k < symbols.length; k++) {
+    const s = symbols[k]!
+    const end = ends.get(k)
+    if (end !== undefined && end + 1 > s.lineStart) symbols[k] = { ...s, lineEnd: end + 1, body: rawLines.slice(s.lineStart - 1, end + 1).join('\n') }
   }
   return symbols
 }
