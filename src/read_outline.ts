@@ -360,7 +360,7 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
   for (const sym of filtered) {
     const lineStr = sym.lineStart.toString().padStart(6)
     const statsStr = formatStatsSuffix(refCounts, sym)
-    lines.push(`  ${lineStr}  ${sym.kind.padEnd(10)}  ${displaySafeText(sym.name)}  ${displaySafeText(firstBodyLine(sym.body))}${statsStr}`)
+    lines.push(`  ${lineStr}  ${sym.kind.padEnd(10)}  ${displaySafeText(sym.name)}  ${displaySafeText(firstBodyLine(sym.body === '' ? resolveBody(sym) : sym.body))}${statsStr}`)
   }
   const text = guardText(staleWarning(resolved, 'skeleton') + lines.join('\n'), 'symbol')
   recordReadStat('stub_view', fullSourceBytes, text, opts.file)

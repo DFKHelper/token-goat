@@ -29,7 +29,7 @@ import { resolveSpecPath } from './spec_path.js'
 import { parseJsonOrJsonc } from './jsonc_text.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { parseYamlDocument, parseYamlDocumentAsWritten } from './read_structured_data.js'
-import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, sinkGoneRows, sumFileSizes, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
+import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, resolveBody, sinkGoneRows, sumFileSizes, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
 import { capListField, fenceResultCell, guardAndFenceFileText, maskRowsTheCapCanKeep, redactKeyedValue, redactReadJson, redactReadText, WITHHELD_PLACEHOLDER } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { emit, emitErr } from './emit.js'
@@ -727,8 +727,12 @@ export function runExports(opts: ImportsExportsOptions): number {
   // The row that passed the export test stands for its name; a namesake the file also holds (a method `start` beside `export function start()`) is only the fallback for a name found in the text alone.
   const exportedRow = new Map<string, SymbolEntry>()
   const names: string[] = []
+  const isEcmaScript = /^\.(?:[cm]?[jt]s|[jt]sx)$/.test(path.extname(opts.file).toLowerCase())
+  // A JS or TS module exports through the `export` keyword or a CommonJS assignment; `public` and `exportCsv()` open a class member or a method, not an export.
+  const exportPrefix = isEcmaScript ? /^(?:export(?=[\s{*])|exports\.|module\.exports\b)/ : /^(?:export|pub\b|public\b)/
   for (const s of symbols) {
-    if (/^(?:export|pub\b|public\b)/.test(s.body.trimStart()) && !names.includes(s.name)) {
+    const body = s.body === '' ? resolveBody(s) : s.body
+    if (exportPrefix.test(body.trimStart()) && !names.includes(s.name)) {
       names.push(s.name)
       exportedRow.set(s.name, s)
     }
