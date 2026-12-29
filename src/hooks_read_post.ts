@@ -230,12 +230,13 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
             // Split out of the single condition this used to be so that only the floor's own refusals are recorded: a file under min_lines had no hint to compose, and a suppressed one was already replaced upstream by a better rewrite, and booking either as a decline would credit this gate with refusing work it never had.
             logSuppressedDetection('read_structural_nav', event.sessionId, normalized)
           } else {
-            // Advisory only -- the read is not blocked, so nothing was saved here either.
-            recordStat('session_hint', 0, 0)
             // A ranged read was not a full read, so there is nothing to "re-read"; it is paging that the structural commands replace.
             const instead = deliveredWhole ? 'instead of a future full re-read' : 'instead of paging through it'
             // A note quiet hours drops is not spent, so the next read of the file after the window still gets it.
-            if (!isWithinQuietHours(config.hints.quiet_hours)) markHintShown(repeatKey)
+            const given = !isWithinQuietHours(config.hints.quiet_hours)
+            if (given) markHintShown(repeatKey)
+            // Advisory only -- the read is not blocked, so nothing was saved here either; a note quiet hours drops is not counted.
+            if (given) recordStat('session_hint', 0, 0)
             return quietContextOutput(
               'This file is ' + lineCount + ' lines. Use `token-goat skeleton ' + quotedArg(shown) + '` or `token-goat outline ' + quotedArg(shown) + '` for structural navigation ' + instead + '.',
             )
