@@ -6,7 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
-- Token-goat now assumes Claude Code delivers 30,000 characters of a Bash result before it saves the rest to a file, not 20,000, which is what 200 recorded sessions show; `BASH_MAX_OUTPUT_LENGTH` set to a positive whole number moves that limit (kept between 4,000 and 128,000), and any other value is ignored.
+- Token-goat now assumes Claude Code delivers 30,000 characters of a Bash result before it saves the rest to a file, not 20,000, which is what 200 recorded sessions show; `BASH_MAX_OUTPUT_LENGTH` set to a smaller positive whole number lowers that limit (never under 4,000), and any other value is ignored.
 - When a rewritten Bash answer is cut to fit that limit, the note now says how many lines were left out and names `token-goat bash-output <id> --lines A-B` for just those lines, next to `--full` for all of it; when the lines cannot be counted the note names the whole output as before.
 - `token-goat read <missing path> 1-5` now says `Could not read` for the missing file, as the `::1-5` form does, instead of `Invalid spec` and a silently ignored range; a bare name that is not a path keeps its answer, and the exit code is unchanged.
 - A Grep inside `node_modules` is no longer refused, since a search there is how a caller finds one line and the refusal named no command that searches; a Read inside `node_modules` is still refused once and now names `token-goat read "<that file>" "1-200"` (the old `section` example failed on a `.js` file), and Grep of lock files, build output and large files is refused as before.

@@ -1,4 +1,4 @@
-// The Claude Code Bash cap is 30,000 and BASH_MAX_OUTPUT_LENGTH moves it. FIXTURE PROVENANCE - the 30,000 figure is CAPTURE: 200 recorded transcripts (78,603 Bash results) held a largest whole output of 29,705 bytes and a smallest persisted tool-results file of 30,123 bytes. The 4000 and 128000 clamp is FORMAT-DERIVED from the installed claude.exe 'bashOutputMaxChars' setting text ("default 30000; values clamp to 4000-128000"). Expected sizes below are HAND-DERIVED.
+// The Claude Code Bash cap is 30,000 and BASH_MAX_OUTPUT_LENGTH can only lower it. FIXTURE PROVENANCE - the 30,000 figure is CAPTURE: 200 recorded transcripts (78,603 Bash results) held a largest whole output of 29,705 bytes and a smallest persisted tool-results file of 30,123 bytes. The 4000 floor is FORMAT-DERIVED from the installed claude.exe 'bashOutputMaxChars' setting text ("default 30000; values clamp to 4000-128000"). Expected sizes below are HAND-DERIVED.
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES, CLAUDE_CODE_PERSISTED_PREVIEW_BYTES, bashOutputCapBytes, deliveredOutputBytes } from '../src/delivery_cap.js'
@@ -19,10 +19,12 @@ describe('the Claude Code Bash delivery cap', () => {
   })
 
   it.each([
-    ['50000', 50_000],
+    ['20000', 20_000],
+    ['30001', 30_000],
+    ['50000', 30_000],
     ['1000', 4000],
-    ['999999', 128_000],
-  ])('follows BASH_MAX_OUTPUT_LENGTH=%s as %i', (value, expected) => {
+    ['999999', 30_000],
+  ])('reads BASH_MAX_OUTPUT_LENGTH=%s as %i, never above the default', (value, expected) => {
     process.env['BASH_MAX_OUTPUT_LENGTH'] = value
     expect(bashOutputCapBytes('claudecode')).toBe(expected)
   })

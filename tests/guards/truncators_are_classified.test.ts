@@ -427,7 +427,7 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     'claudeCodeCapFromEnv',
     {
       bucket: 'shortens-a-count-or-a-digest-not-free-text',
-      reason: 'delivery_cap.ts reads BASH_MAX_OUTPUT_LENGTH as a whole number and clamps it between two constants; it shortens no string, it returns a number.',
+      reason: 'delivery_cap.ts reads BASH_MAX_OUTPUT_LENGTH as a whole number and keeps it between two constants; it shortens no string, it returns a number.',
     },
   ],
   [

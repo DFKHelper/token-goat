@@ -11,17 +11,16 @@ export const CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES = 30_000
 /** Bytes of its own text Claude Code actually shows the model once an over-cap Bash result is persisted, not the full {@link CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES} head. CAPTURE: live-tested against Claude Code 2.1.276 (`claude --print --model haiku --setting-sources ""`, 41-43 KB outputs), whose own wrapper reads "Preview (first 2KB)" literally -- see memory project_persisted_bash_output_hook_sees_20k_head_model_sees_2kb.md. Applies whether the persisted output is the command's own raw text or a token-goat rewrite that kept `persistedOutputPath`, since the harness re-checks the field it is handed either way. */
 export const CLAUDE_CODE_PERSISTED_PREVIEW_BYTES = 2048
 
-/** Smallest and largest cap the host accepts: the installed claude.exe states its `bashOutputMaxChars` setting clamps to 4000-128000 and that the setting also replaces BASH_MAX_OUTPUT_LENGTH. */
+/** Smallest cap the host accepts: the installed claude.exe states its `bashOutputMaxChars` setting clamps to 4000-128000. */
 const CLAUDE_CODE_CAP_MIN = 4000
-const CLAUDE_CODE_CAP_MAX = 128_000
 
-/** The cap, or a positive whole number from BASH_MAX_OUTPUT_LENGTH clamped to what the host accepts. */
+/** The cap, lowered by a positive whole BASH_MAX_OUTPUT_LENGTH and never raised by it: only the `bashOutputMaxChars` setting is known to raise the host's own cut, and a cap set above that cut loses the closing fence and the recall pointer, while one set below it only clips a little early. */
 function claudeCodeCapFromEnv(): number {
   const raw = process.env['BASH_MAX_OUTPUT_LENGTH']
   if (raw === undefined || !/^[0-9]{1,9}$/.test(raw)) return CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES
   const n = Number(raw)
   if (n <= 0) return CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES
-  return Math.min(CLAUDE_CODE_CAP_MAX, Math.max(CLAUDE_CODE_CAP_MIN, n))
+  return Math.min(CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES, Math.max(CLAUDE_CODE_CAP_MIN, n))
 }
 
 /** Bash-result delivery cap for the given harness, or null when that harness has no measured cap. Deliberately a per-harness lookup rather than a universal constant. Codex, opencode, pi and Copilot each truncate on their own rules, and applying Claude Code's number to them would under-credit -- the same class of error as over-crediting, pointing the other way. A harness absent from this table is credited uncapped until someone measures it. */
