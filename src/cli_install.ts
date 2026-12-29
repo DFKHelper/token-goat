@@ -8,16 +8,16 @@ import { installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findS
 import type { HookScope } from './install.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { commandForEntry, commandsForEntry } from './entry_command.js'
-import { installCodex, isCodexInstalled, uninstallCodex } from './bridges/codex_install.js'
-import { installGemini, isGeminiInstalled, uninstallGemini } from './bridges/gemini_install.js'
-import { installQwen, isQwenInstalled, uninstallQwen } from './bridges/qwen_install.js'
-import { installKimi, isKimiInstalled, uninstallKimi } from './bridges/kimi_install.js'
+import { codexAgentsPath, codexHookScriptPath, installCodex, isCodexInstalled, uninstallCodex } from './bridges/codex_install.js'
+import { geminiSettingsPath, installGemini, isGeminiInstalled, uninstallGemini } from './bridges/gemini_install.js'
+import { installQwen, isQwenInstalled, qwenSettingsPath, uninstallQwen } from './bridges/qwen_install.js'
+import { installKimi, isKimiInstalled, KIMI_GUIDANCE_BEGIN, kimiAgentsPath, kimiHookScriptPath, uninstallKimi } from './bridges/kimi_install.js'
 import { assertHermesHookCommandsCarryable, HermesConfigParseError, HermesConfigRefusedError, installHermes, isHermesInstalled, uninstallHermes } from './bridges/hermes_install.js'
 import { installPi, isPiInstalled, uninstallPi } from './bridges/pi_install.js'
 import { installOpencode, isOpencodeInstalled, uninstallOpencode } from './bridges/opencode_install.js'
-import { installOpenclaw, isOpenclawInstalled, uninstallOpenclaw } from './bridges/openclaw_install.js'
-import { copilotHooksFilePaths, HOOKS_SCRIPT_FILE, installCopilotCli, isCopilotCliInstalled, uninstallCopilotCli } from './bridges/copilot_cli_install.js'
-import { installGrok, isGrokInstalled, uninstallGrok } from './bridges/grok_install.js'
+import { installOpenclaw, isOpenclawInstalled, openclawConfigPath, openclawPluginPath, uninstallOpenclaw } from './bridges/openclaw_install.js'
+import { COPILOT_INSTRUCTIONS_BEGIN, copilotCliHooksDir, copilotCliInstructionsPath, copilotHooksFilePaths, HOOKS_SCRIPT_FILE, installCopilotCli, isCopilotCliInstalled, uninstallCopilotCli } from './bridges/copilot_cli_install.js'
+import { grokHookScriptPath, installGrok, isGrokInstalled, uninstallGrok } from './bridges/grok_install.js'
 import { installAntigravity, isAntigravityInstalled, uninstallAntigravity } from './bridges/antigravity_install.js'
 import { installVscode, otherScopeHasManagedServer, restoreVscodeClaudeHooks, uninstallVscode, vscodeDecoderConfigured, vscodeClaudeHooksRestorePending, vscodeHooksDir, vscodeHooksInstalled, vscodeInstalledInScope, vscodeRunsTokenGoatClaudeHooks, vscodeScopeFromFlags } from './bridges/vscode_install.js'
 import { installCursor, isCursorInstalled, uninstallCursor } from './bridges/cursor_install.js'
@@ -34,7 +34,8 @@ import { installVerificationNotice } from './bridges_status.js'
 import type { HarnessName } from './bridges/types.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, takeFailedRemovals } from './util.js'
 import { contentHash, extractCompactFromMarker, storeCompact, skillOutputsDir } from './skill_cache.js'
-import { formatBytes, purgeDataDirectories } from './purge.js'
+import { codexConfigPath, formatBytes, grokConfigPath, kimiConfigPath, purgeDataDirectories } from './purge.js'
+import { readCopilotHooksOwners } from './bridges/copilot_hooks_owners.js'
 import { recordStat } from './stats.js'
 import { closeAllDbs } from './db.js'
 import { CLAUDE_HOOKS_UNINSTALLED_KIND } from './hook_latency.js'
@@ -838,6 +839,32 @@ interface LeftoverIntegration {
   detail?: string
 }
 
+/** The text of `file`, or '' when it is missing or unreadable: a detector that cannot read a file cannot claim anything is in it. */
+function textOf(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+/** A token-goat hook command in a JSON settings file, edited or not: the entry script's name, then `hook <event>`. Someone else's hook does not name token-goat. */
+const OWN_HOOK_LINE = /token-goat[^\r\n]*\bhook\s+[a-z_]+/
+
+/** Whether any hook, shim or block of token-goat is in the host's files, current or not. `leftoverIntegrations` asks this rather than "is every hook current", because one edited or missing hook leaves the others running. */
+const footprint = {
+  codex: (): boolean =>
+    fs.existsSync(codexHookScriptPath()) || /token-goat codex hooks|token-goat-shim/.test(textOf(codexConfigPath())) || textOf(codexAgentsPath()).includes('<!-- token-goat-codex-begin -->'),
+  gemini: (): boolean => OWN_HOOK_LINE.test(textOf(geminiSettingsPath())),
+  qwen: (): boolean => OWN_HOOK_LINE.test(textOf(qwenSettingsPath())),
+  kimi: (): boolean =>
+    fs.existsSync(kimiHookScriptPath()) || /token-goat-kimi-hooks-begin|token-goat-shim/.test(textOf(kimiConfigPath())) || textOf(kimiAgentsPath()).includes(KIMI_GUIDANCE_BEGIN),
+  openclaw: (): boolean => fs.existsSync(openclawPluginPath()) || /"token-goat"/.test(textOf(openclawConfigPath())),
+  copilot: (opts: { local?: boolean }): boolean =>
+    readCopilotHooksOwners(copilotCliHooksDir(opts)).has('copilot') || textOf(copilotCliInstructionsPath(opts)).includes(COPILOT_INSTRUCTIONS_BEGIN),
+  grok: (): boolean => fs.existsSync(grokConfigPath()) || fs.existsSync(grokHookScriptPath()),
+}
+
 /** Detects, never removes. Each entry pairs the flag that was not passed with a detector that reads the harness's own config, so a caller who only ever installed the Claude Code hooks sees nothing. */
 export function leftoverIntegrations(opts: {
   codex?: boolean
@@ -876,21 +903,21 @@ export function leftoverIntegrations(opts: {
       label: 'VS Code integration (user scope)',
       detail: vscodeDetail({ project: false }),
     },
-    { skipped: opts.codex !== true, present: isCodexInstalled, flag: '--codex', label: 'Codex CLI integration' },
-    { skipped: opts.gemini !== true, present: isGeminiInstalled, flag: '--gemini', label: 'Gemini CLI integration' },
-    { skipped: opts.qwen !== true, present: isQwenInstalled, flag: '--qwen', label: 'Qwen Code integration' },
-    { skipped: opts.kimi !== true, present: isKimiInstalled, flag: '--kimi', label: 'Kimi Code integration' },
+    { skipped: opts.codex !== true, present: () => isCodexInstalled() || footprint.codex(), flag: '--codex', label: 'Codex CLI integration' },
+    { skipped: opts.gemini !== true, present: () => isGeminiInstalled() || footprint.gemini(), flag: '--gemini', label: 'Gemini CLI integration' },
+    { skipped: opts.qwen !== true, present: () => isQwenInstalled() || footprint.qwen(), flag: '--qwen', label: 'Qwen Code integration' },
+    { skipped: opts.kimi !== true, present: () => isKimiInstalled() || footprint.kimi(), flag: '--kimi', label: 'Kimi Code integration' },
     { skipped: opts.hermes !== true, present: isHermesInstalled, flag: '--hermes', label: 'Hermes Agent integration' },
     { skipped: opts.pi !== true, present: () => isPiInstalled() || isPiInstalled({ local: true }), flag: '--pi', label: 'pi extension' },
-    { skipped: opts.openclaw !== true, present: isOpenclawInstalled, flag: '--openclaw', label: 'OpenClaw integration' },
+    { skipped: opts.openclaw !== true, present: () => isOpenclawInstalled() || footprint.openclaw(), flag: '--openclaw', label: 'OpenClaw integration' },
     {
       skipped: opts.copilot !== true,
-      present: () => isCopilotCliInstalled() || isCopilotCliInstalled({ local: true }),
+      present: () => isCopilotCliInstalled() || isCopilotCliInstalled({ local: true }) || footprint.copilot({}) || footprint.copilot({ local: true }),
       flag: '--copilot',
       label: 'Copilot CLI integration',
     },
     { skipped: opts.opencode !== true, present: isOpencodeInstalled, flag: '--opencode', label: 'opencode plugin' },
-    { skipped: opts.grok !== true, present: isGrokInstalled, flag: '--grok', label: 'Grok CLI integration' },
+    { skipped: opts.grok !== true, present: () => isGrokInstalled() || footprint.grok(), flag: '--grok', label: 'Grok CLI integration' },
     { skipped: opts.antigravity !== true, present: isAntigravityInstalled, flag: '--antigravity', label: 'Antigravity CLI integration' },
     {
       skipped: opts.visualstudio !== true,
