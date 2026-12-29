@@ -8,10 +8,14 @@ import {
   stripStringLiterals,
   type MultilineStringState,
   type AdapterImport,
+  type StripStringOpts,
   makeLineSymbol,
 } from './common.js'
 import { bodyResumeAt, bodySegments, endOpenMember, type BodySegment, type OpenMember } from './body_segments.js'
 import { pushAll } from '../util.js'
+
+// PHP double-quoted strings hold both `{$expr}` and `${expr}` holes (php.net/manual/en/language.types.string.php, "Complex (curly) syntax" and "Simple syntax").
+const PHP_STRIP: StripStringOpts = { dollarBraceHoles: true, braceDollarHoles: true }
 
 // PHP keywords are case-insensitive (PHP Manual, "Language Reference" > "Classes and Objects" > "The Basics", and "Functions" > "User-defined functions"), so `Class Repo`, `Public Function run()` and `Var $x` are legal and still turn up in older code. Matching them case-sensitively dropped the entire declaration, and with it every member the class context would have scoped. Each matcher below therefore carries `i`, which changes only the literal keywords: every capture here is `[A-Za-z_]`/`[\w\\]`/`[^'"]`, already case-agnostic, so a name is still indexed with the exact case the source wrote it in.
 const NAMESPACE_RE = /^namespace\s+([\w\\]+)\s*;/i
@@ -378,7 +382,7 @@ function extractPhpInternal(
       lineMembers.push(sym)
       settled.add(sym)
       if (seg.open) open = { sym, depth: bodyDepth + 1 }
-      else if (seg === segs[segs.length - 1] && sym.kind !== 'const' && sym.kind !== 'var' && !/[;}]$/.test(text) && stripStringLiterals(text).split('(').length === stripStringLiterals(text).split(')').length) pendingBrace = { sym, depth: bodyDepth + 1 }
+      else if (seg === segs[segs.length - 1] && sym.kind !== 'const' && sym.kind !== 'var' && !/[;}]$/.test(text) && stripStringLiterals(text, PHP_STRIP).split('(').length === stripStringLiterals(text, PHP_STRIP).split(')').length) pendingBrace = { sym, depth: bodyDepth + 1 }
     }
     return open
   }
@@ -427,7 +431,7 @@ function extractPhpInternal(
 
     // Track brace depth. Apply the net delta (opens minus closes) before the pop check so a class's closing brace pops its context on the same line; checking before subtracting closes would leave the stale class on the stack and mis-parent the next top-level declaration. Brace-count on a string-stripped copy of the line so a literal brace inside a string literal is never counted as real nesting. On an attribute line the comment search starts past the `#[`, so the `#` that opens it is not taken for a comment marker.
     const commentFrom = attrOpen ? line.indexOf('#[') + 2 : 0
-    const braceLine = stripStringLiterals(quoted.code.slice(0, commentFrom) + stripLineComment(quoted.code.slice(commentFrom), ['//', '#']))
+    const braceLine = stripStringLiterals(quoted.code.slice(0, commentFrom) + stripLineComment(quoted.code.slice(commentFrom), ['//', '#']), PHP_STRIP)
     codeLines[i] = braceLine
     const openB = (braceLine.match(/\{/g) ?? []).length
     const closeB = (braceLine.match(/\}/g) ?? []).length

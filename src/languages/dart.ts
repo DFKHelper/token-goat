@@ -13,7 +13,7 @@ import {
   makeLineSymbol,
 } from './common.js'
 
-const DART_STRIP: StripStringOpts = { tripleQuotes: true, singleQuoteHoles: true }
+const DART_STRIP: StripStringOpts = { tripleQuotes: true, singleQuoteHoles: true, dollarBraceHoles: true }
 
 interface TypeFrame {
   name: string

@@ -579,6 +579,10 @@ export interface StripStringOpts {
   singleQuoteHoles?: boolean
   /** Scala, where only a string written with an interpolator prefix (`s"`, `f"`, `raw"`) has holes: a plain `"${"` is text. */
   interpolatorPrefix?: boolean
+  /** A double-quoted string holds `${expr}` holes whose content is code: Kotlin, Dart, Scala (with an interpolator) and PHP. Without it a `${` is plain text, as in C# and Swift, where a brace after it must not open code. */
+  dollarBraceHoles?: boolean
+  /** A double-quoted string holds `{$expr}` holes whose content is code: PHP's complex syntax, which no other language here has. */
+  braceDollarHoles?: boolean
   /** The line comment forms of the language being read, for the block comment opener scan: a `/*` after one of them opens nothing. Defaults to `//`; CSS passes none, since a `//` there is part of a url and starts no comment. */
   lineComments?: readonly string[]
 }
@@ -747,14 +751,14 @@ export function stripStringLiterals(line: string, opts: StripStringOpts = {}): s
         i++
         continue
       }
-      if (!top.bareBraceHole && ch === '$' && line[i + 1] === '{') {
+      if (opts.dollarBraceHoles === true && !top.bareBraceHole && ch === '$' && line[i + 1] === '{') {
         // Kotlin interpolation hole: `${expr}`.
         stack.push({ kind: 'hole', depth: 0 })
         out += line.slice(i, i + 2)
         i += 2
         continue
       }
-      if (!top.bareBraceHole && ch === '{' && line[i + 1] === '$') {
+      if (opts.braceDollarHoles === true && !top.bareBraceHole && ch === '{' && line[i + 1] === '$') {
         // PHP complex-variable interpolation: `{$expr}`.
         stack.push({ kind: 'hole', depth: 0 })
         out += ch

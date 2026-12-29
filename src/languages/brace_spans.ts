@@ -260,7 +260,7 @@ export function findMatchingBraceEndLine(
     }
     if (ch === '"' || ch === "'" || (backtick && ch === '`')) {
       quote = ch
-      rawPrefixed = opts?.rPrefixRawStrings === true && content[i - 1] === 'r' && !/[A-Za-z0-9_$]/.test(content[i - 2] ?? '')
+      rawPrefixed = opensRPrefixedString(content, i, opts)
       verbatim = escapes === 'csharp' && ch === '"' && opensCsharpVerbatimString(content, i)
       interpolated = interpolation !== undefined && opensInterpolatedString(content, i, interpolation)
       continue
@@ -337,7 +337,7 @@ export function assignBraceBlockSpans(
     const nextStart = starts.find((s) => s > sym.lineStart)
     if (opts.expressionBodies === true) {
       const arrowLast = Math.min(nextStart !== undefined ? nextStart - 1 : totalLines, sym.lineStart + BRACE_SEARCH_HARD_MAX_LINES)
-      const arrowEnd = findArrowBodyEndLine(scanContent, lineIndex, sym.lineStart, arrowLast, BRACE_SEARCH_MAX_LINES)
+      const arrowEnd = findArrowBodyEndLine(scanContent, lineIndex, sym.lineStart, arrowLast, BRACE_SEARCH_MAX_LINES, scanOpts)
       if (arrowEnd !== null) {
         return arrowEnd <= sym.lineStart ? withWholeLineBody(sym, lines) : { ...sym, lineEnd: arrowEnd, body: lines.slice(sym.lineStart - 1, arrowEnd).join('\n') }
       }
@@ -379,6 +379,39 @@ const BRACE_SEARCH_MAX_LINES = 10
 
 /** The absolute limit on that search, which counts every line, including those inside an open parenthesis or after a `=>`. A long parameter list or a long arrow body is read whole up to here, and the search still never passes the next symbol's start line. */
 const BRACE_SEARCH_HARD_MAX_LINES = 400
+
+/** Whether the quote at `i` opens a raw string (`r'...'`), where a backslash is ordinary text. The one rule shared by every walk of a header or body, so they cannot disagree on where such a string ends. */
+function opensRPrefixedString(content: string, i: number, opts: BraceScanOpts | undefined): boolean {
+  return opts?.rPrefixRawStrings === true && content[i - 1] === 'r' && !/[A-Za-z0-9_$]/.test(content[i - 2] ?? '')
+}
+
+/** Index just past the Dart string that starts at `i` (single-line, triple-quoted, or raw), or null when `i` starts none. A raw string takes no escapes and no holes, and a triple-quoted one runs to its closer. */
+function skipDartLiteral(content: string, i: number, to: number, opts: BraceScanOpts): number | null {
+  const q = content[i]
+  if (q !== '"' && q !== "'") return null
+  const raw = opensRPrefixedString(content, i, opts)
+  if (content.startsWith(q + q + q, i)) {
+    const end = closingQuoteRunEnd(content, i + 3, q, 3, opts.tripleQuoteRunClose ?? 'last')
+    return end === -1 ? to : end
+  }
+  const interpolated = !raw && opensInterpolatedString(content, i, 'dart')
+  for (let k = i + 1; k < to; k++) {
+    const ch = content[k]
+    if (ch === '\n') return k
+    if (interpolated) {
+      const past = skipInterpolationAt(content, k, to, 'dart')
+      if (past !== null) { k = past - 1; continue }
+    }
+    if (ch === '\\' && !raw) { k++; continue }
+    if (ch === q) return k + 1
+  }
+  return to
+}
+
+/** The literal the arrow-body walk skips at `i`: a Dart string under Dart's own rules, anything else under C#'s. */
+function skipArrowLiteral(content: string, i: number, to: number, opts: BraceScanOpts): number | null {
+  return opts.interpolation === 'dart' ? skipDartLiteral(content, i, to, opts) : skipCsharpLiteral(content, i, to)
+}
 
 /** Index just past the `{ ... }` hole that opens at `i` inside a C# interpolated string, skipping any literal nested in it. */
 function skipCsharpInterpolationHole(content: string, i: number, to: number): number {
@@ -436,7 +469,7 @@ function skipCsharpLiteral(content: string, i: number, to: number): number | nul
 }
 
 /** Last line of a C# expression-bodied member (`Name(args) => expr;`, `Prop => expr;`) that starts on `startLine`, or null when the declaration has no `=>` body: a `{` or `;` reached at bracket depth 0 before any `=>` means a block body or a bodiless declaration, and the brace walk owns those. The body ends at the first `;` at depth 0, so a multi-line `a &&\n b;` is spanned whole. Strings, chars, comments, verbatim, interpolated and raw strings are skipped, so a `;` or `=>` inside one is text. */
-function findArrowBodyEndLine(content: string, lineIndex: readonly number[], startLine: number, lastSearchLine: number, softLines: number): number | null {
+function findArrowBodyEndLine(content: string, lineIndex: readonly number[], startLine: number, lastSearchLine: number, softLines: number, opts: BraceScanOpts): number | null {
   const from = lineIndex[startLine - 1]
   if (from === undefined) return null
   const to = lineIndex[lastSearchLine] ?? content.length
@@ -458,7 +491,7 @@ function findArrowBodyEndLine(content: string, lineIndex: readonly number[], sta
       i = end + 1
       continue
     }
-    const lit = skipCsharpLiteral(content, i, to)
+    const lit = skipArrowLiteral(content, i, to, opts)
     if (lit !== null) { i = lit - 1; continue }
     if (ch === '(' || ch === '[') depth++
     else if (ch === ')' || ch === ']') { if (depth > 0) depth-- }
@@ -720,6 +753,7 @@ function findBlockOpenBrace(
   const to = lineIndex[lastSearchLine] ?? content.length
   const interpolation = opts?.interpolation
   let interpolated = false
+  let rawPrefixed = false
   let quote: string | null = null
   // Round/square-bracket depth, so a keyword inside a multi-line parameter list or call is not mistaken for the start of a new statement (see the keyword stop below).
   let parenDepth = 0
@@ -758,7 +792,7 @@ function findBlockOpenBrace(
         if (!step.open) quote = null
         continue
       }
-      if (ch === '\\') { i++; continue }
+      if (ch === '\\' && !rawPrefixed) { i++; continue }
       if (ch === quote) quote = null
       continue
     }
@@ -817,6 +851,7 @@ function findBlockOpenBrace(
     }
     if (ch === '"' || ch === "'") {
       quote = ch
+      rawPrefixed = opensRPrefixedString(content, i, opts)
       verbatim = stringEscapes === 'csharp' && ch === '"' && opensCsharpVerbatimString(content, i)
       interpolated = interpolation !== undefined && opensInterpolatedString(content, i, interpolation)
       continue
