@@ -89,7 +89,7 @@ import { isImagePath } from './asset_extensions.js'
 import { compactPathFor, isCompactFresh, readCompactBody } from './doc_compact.js'
 import { findVerifiedFileEvidence, readEvidenceFileText } from './evidence_cache.js'
 import { cutLinesToCap, getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
-import { dataDir, INLINE_SYMBOL_MAX_BYTES } from './constants.js'
+import { dataDir, INLINE_SYMBOL_MAX_BYTES, MAX_CAPTURE_BYTES } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
 import { fileIdentity } from './handle_stat.js'
@@ -256,16 +256,27 @@ function memoByFileIdentity<T>(
   return value
 }
 
+/** True when the file exists and is over the size `bash-output --file` reads whole; an unreadable path is not. */
+function fileOverCaptureLimit(rawPath: string): boolean {
+  try {
+    return fs.statSync(rawPath).size > MAX_CAPTURE_BYTES
+  } catch {
+    return false
+  }
+}
+
 /** Recall hint for a session artifact file. Names a `bash-output --file` command that actually works: the artifact is on disk but not in the bash-output cache, so a bare `bash-output --tail N` (no id/path) or `bash-output <id>` (id is not a cache key) both error. `--file <path>` reads the file and applies the slice. */
 function sessionArtifactRecall(rawPath: string): string {
   const filePath = displaySafePath(rawPath)
+  // A file over the capture limit is refused whole by --grep and --lines, so only its two ends are offered.
+  if (fileOverCaptureLimit(rawPath)) return 'Use `token-goat bash-output --file ' + quotedArg(filePath) + ' --tail 50` (or `--head 50`) to read an end of the file instead of the full file.'
   return 'Use `token-goat bash-output --file ' + quotedArg(filePath) + ' --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.'
 }
 
 /** The refusal of a cut-short saved result: the unseen lines as `--lines`, since `--tail` cannot reach a middle the host skipped. */
 function unseenArtifactRecall(normalized: string): string {
   const unseen = truncatedUnseenRange(normalized)
-  if (unseen === null) return sessionArtifactRecall(normalized)
+  if (unseen === null || fileOverCaptureLimit(normalized)) return sessionArtifactRecall(normalized)
   return 'Use `token-goat bash-output --file ' + quotedArg(displaySafePath(normalized)) + ' --lines ' + unseen.start + '-' + unseen.end + '` to read the lines the host never showed.'
 }
 
