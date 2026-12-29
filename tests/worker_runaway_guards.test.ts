@@ -243,6 +243,65 @@ describe('worker cooldown gate', () => {
   })
 })
 
+describe('a damaged worker cooldown file', () => {
+  // HAND-DERIVED: the worker's longest pause is 30 s (LOCK_BACKOFF_MAX_MS in src/duty_cycle.ts, the two 30 s cooldown constants in src/worker.ts); the rows use an age of an hour and of none, far from that edge.
+  const HOUR_MS = 3_600_000
+
+  function withSpawnEnabled(run: (dir: string) => void): void {
+    const saved = { spawn: process.env['TOKEN_GOAT_NO_WORKER_SPAWN'], defer: process.env['TG_SESSION_START_DEFER_WORKER'] }
+    process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = '0'
+    delete process.env['TG_SESSION_START_DEFER_WORKER']
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+    Object.defineProperty(child, 'pid', { value: 424242 })
+    controls.spawn.mockReturnValue(child)
+    try {
+      run(scratch())
+    } finally {
+      if (saved.spawn === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
+      else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = saved.spawn
+      if (saved.defer === undefined) delete process.env['TG_SESSION_START_DEFER_WORKER']
+      else process.env['TG_SESSION_START_DEFER_WORKER'] = saved.defer
+    }
+  }
+
+  function damage(dir: string, ageMs: number): void {
+    fs.writeFileSync(workerCooldownPath(dir), '{"reason": "lock-st')
+    const at = new Date(Date.now() - ageMs)
+    fs.utimesSync(workerCooldownPath(dir), at, at)
+  }
+
+  it('lets a worker start once the file is older than the longest pause, and says so once', () => {
+    withSpawnEnabled((dir) => {
+      damage(dir, HOUR_MS)
+      ensureWorkerAlive(dir)
+      expect(controls.spawn, 'a damaged file past the longest pause must not block the worker for good').toHaveBeenCalledTimes(1)
+      const log = fs.readFileSync(path.join(dir, 'worker-errors.log'), 'utf8').split('\n').filter((line) => line.includes('worker-cooldown.json'))
+      expect(log).toHaveLength(1)
+      expect(fs.existsSync(workerCooldownPath(dir)), 'the damaged file is removed so a later hook neither logs it again nor reads it').toBe(false)
+    })
+  })
+
+  it('still pauses while the file is fresh, and when its modification time is in the future', () => {
+    withSpawnEnabled((dir) => {
+      damage(dir, 0)
+      ensureWorkerAlive(dir)
+      damage(dir, -HOUR_MS)
+      ensureWorkerAlive(dir)
+      expect(controls.spawn).not.toHaveBeenCalled()
+      expect(fs.existsSync(workerCooldownPath(dir))).toBe(true)
+    })
+  })
+
+  it('is named by doctor while it pauses the worker', async () => {
+    const { checkWorker } = await import('../src/cli_doctor.js')
+    const dir = scratch()
+    damage(dir, 0)
+    const result = checkWorker(dir)
+    expect(result.message).toContain('worker-cooldown.json')
+    expect(result.message).toContain('damaged')
+  })
+})
+
 describe('RSS successor spawn recovery', () => {
   it('persists a short recovery cooldown when successor spawning throws', () => {
     const dir = scratch()

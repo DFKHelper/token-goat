@@ -169,6 +169,25 @@ export function readWorkerCooldown(dir: string, nowMs = Date.now()): WorkerCoold
   return cooldown.untilMs > nowMs ? cooldown : null
 }
 
+/** The longest pause the worker itself writes (the lock-storm backoff cap and the RSS and CPU cooldowns are each 30 s); a damaged cooldown file is treated as a pause of this length from its modification time. */
+export const WORKER_LONGEST_PAUSE_MS = 30_000
+
+/** The damaged cooldown file for `dir` and when its stand-in pause ends, or null when the file is absent or reads fine. A modification time ahead of `nowMs` counts as now, so a clock set back cannot lengthen the pause. */
+export function damagedWorkerCooldown(dir: string, nowMs = Date.now()): { readonly path: string; readonly untilMs: number } | null {
+  const file = workerCooldownPath(dir)
+  try {
+    readWorkerCooldown(dir, nowMs)
+    return null
+  } catch {
+    // Unreadable or malformed: judged by its age below.
+  }
+  try {
+    return { path: file, untilMs: Math.min(fs.statSync(file).mtimeMs, nowMs) + WORKER_LONGEST_PAUSE_MS }
+  } catch {
+    return null
+  }
+}
+
 /** Persist a reasoned worker auto-heal cooldown atomically. */
 export function writeWorkerCooldown(dir: string, reason: string, backoffMs: number, nowMs = Date.now()): void {
   if (reason.trim() === '') throw new TypeError('reason must not be empty')
@@ -547,7 +566,19 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
   try {
     if (readWorkerCooldown(dir) !== null) return
   } catch {
-    return
+    // A damaged pause file holds the worker back only for the longest pause from its last write; nothing but a running worker removes it, so a longer wait would be for good.
+    const nowMs = Date.now()
+    const damaged = damagedWorkerCooldown(dir, nowMs)
+    if (damaged !== null) {
+      if (damaged.untilMs > nowMs) return
+      // Removed so the next hook neither logs it again nor reads it, and the worker's own write replaces it.
+      try {
+        fs.rmSync(damaged.path, { force: true })
+        appendWorkerErrorLog(dir, `${new Date(nowMs).toISOString()} worker-cooldown.json was damaged and older than the longest pause; removed so a worker can start\n`)
+      } catch {
+        // Not removed: the pause still counts as over, and nothing is logged for a removal that did not happen.
+      }
+    }
   }
   const markerPath = workerHealthCheckMarkerPath(dir)
   try {
