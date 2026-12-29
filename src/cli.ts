@@ -50,6 +50,7 @@ import { runSemantic, runSemanticMulti } from './read_semantic.js'
 import { runSemanticDistances } from './semantic_distances.js'
 import {
   runExitText,
+  warnConfigFaultOnce,
   requireInt,
   requireNonNegativeInt,
   requirePositiveInt,
@@ -77,7 +78,7 @@ import { buildCommandManifest, filterCommandManifest, formatCommandManifest } fr
 import { ensureNewline, extractErrorMessage, cappedSourceBytesSaved, isUnderBlockedRoot, countNoun } from './util.js'
 import { findProject } from './project.js'
 import { colorStdout, stripAnsiEscapes } from './render/ansi.js'
-import { loadConfig, getLastConfigParseError, getLastProjectConfigParseError, lastProjectConfigLockedKeys, withConfigProjectRoot } from './config.js'
+import { loadConfig, getLastProjectConfigParseError, lastProjectConfigLockedKeys, withConfigProjectRoot } from './config.js'
 import { COMPRESSION_PROFILES, parseCompressionProfile } from './config_types.js'
 import { applyIndexingPriority } from './process_priority.js'
 import { runStats } from './cli_stats.js'
@@ -1080,12 +1081,7 @@ export function buildProgram(): Command {
     async (...args: unknown[]): Promise<void> => {
       process.exitCode = undefined
       // loadConfig() silently falls back to defaults on a config.toml parse failure, same as when the file is simply missing -- surface the distinction here, once per invocation, so a corrupt config doesn't look identical to "no config yet" for every command.
-      loadConfig()
-      const parseErr = getLastConfigParseError()
-      if (parseErr !== null) {
-        // The parser quotes the offending line of the file back, so this banner carries file bytes in a line prefixed with token-goat's own name.
-        err(`token-goat: config.toml failed to parse (${displaySafeText(parseErr)}); using defaults — run \`token-goat config validate\` for details`)
-      }
+      warnConfigFaultOnce()
       // Same distinction as above, for the optional per-project .token-goat.toml override -- it fails open (global-only config still loads), but a corrupt project file should not look identical to "no project override" for every command.
       const projectParseErr = getLastProjectConfigParseError()
       if (projectParseErr !== null) {

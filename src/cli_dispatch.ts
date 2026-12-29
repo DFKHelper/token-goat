@@ -2,6 +2,8 @@
 
 import * as fs from 'node:fs'
 import { extractErrorMessage } from './util.js'
+import { configFaultNotice, loadConfig } from './config.js'
+import { displaySafeText } from './paths.js'
 import { extraFileArgsNote } from './read_spec.js'
 import { out, outWithPayload, err, CliError } from './cli.js'
 import { commandFailureJson, formatCommandError, formatFailedResultText } from './command_error.js'
@@ -25,7 +27,25 @@ export function readStdinPaths(): string[] {
     .map((line) => (line.length > 1 && line.startsWith('"') && line.endsWith('"') ? unquoteGitPath(line.slice(1, -1)) : line))
 }
 
+let configFaultWarned = false
+
+/** Says on stderr, once per process, that config.toml did not parse. Every command route calls it, so a settings file with a typo is never silent on `read`, `symbol` or `semantic`; a failing load is left to the command itself. */
+export function warnConfigFaultOnce(): void {
+  if (configFaultWarned) return
+  try {
+    loadConfig()
+  } catch {
+    return
+  }
+  const notice = configFaultNotice()
+  if (notice === null) return
+  configFaultWarned = true
+  // The parser quotes the offending line of the file back, so this banner carries file bytes in a line prefixed with token-goat's own name.
+  err(`token-goat: ${displaySafeText(notice)}`)
+}
+
 export function runExit(fn: () => number): void {
+  warnConfigFaultOnce()
   try {
     process.exitCode = fn()
   } catch (e) {
@@ -35,6 +55,7 @@ export function runExit(fn: () => number): void {
 
 /** Same adapter as `runExit` for a handler that awaits, such as `answer` running `search` inline. The returned promise settles after `process.exitCode` is set, so `parseAsync` waits for it. */
 export async function runExitAsync(fn: () => Promise<number>): Promise<void> {
+  warnConfigFaultOnce()
   try {
     process.exitCode = await fn()
   } catch (e) {
@@ -51,6 +72,7 @@ function exitWithFailure(e: unknown): void {
 
 /** Same adapter as `runExit`, but for the `run*` handlers that return `{ text, code }` instead of printing directly. Writes `text` to stdout on success (code 0), or to stderr as a command error otherwise, then maps `code` onto `process.exitCode` — preserving which stream each handler's message goes to (these handlers only ever write to one stream per call). */
 export function runExitText(fn: () => { text: string; code: number }, onStdoutPayload?: (payload: string) => void): void {
+  warnConfigFaultOnce()
   try {
     const { text, code } = fn()
     if (code === 0) {

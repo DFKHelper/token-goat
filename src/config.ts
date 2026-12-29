@@ -348,6 +348,7 @@ interface CacheEntry {
   // The per-project read and lock results are part of what a hit must restore: loadConfig() returns early, so without these a hit would report no parse error and no ignored keys for a file that has them.
   projectParseError: string | null
   projectLockedKeys: string[]
+  keptLastGood: boolean
 }
 
 let _cached: CacheEntry | null = null
@@ -499,7 +500,31 @@ export function loadConfigOrDefaults(load: () => Config): Config {
 const CONFIG_READ_RETRY_MS = 50
 let _lastGoodGlobalRaw: Record<string, unknown> | null = null
 let _configUnread = false
-registerReset(() => { _lastGoodGlobalRaw = null; _configUnread = false })
+// True when the settings in force are the last good ones, because the file in front of this process does not parse.
+let _keptLastGood = false
+registerReset(() => { _lastGoodGlobalRaw = null; _configUnread = false; _keptLastGood = false })
+
+/** True when config.toml does not parse and this process has no earlier good settings, so what it holds is the defaults rather than anyone's choices. */
+export function isConfigFallback(): boolean {
+  return _lastConfigParseError !== null && !_configUnread && !_keptLastGood
+}
+
+/** The warning for a config.toml that does not parse, or null when the last load found none: the line, the cause, which settings are in force, and for a backslash fault the cure. The same sentence goes to stderr, the session-start text and the worker log. Not display-safe: the caller escapes it for its own sink. */
+export function configFaultNotice(): string | null {
+  const err = _lastConfigParseError
+  if (err === null || _configUnread) return null
+  const lines = err.split('\n')
+  const caret = lines.findIndex((l) => l.trim() === '^')
+  let lineNo = ''
+  for (let i = caret - 1; i >= 0; i--) {
+    const m = /^(\d+):/.exec(lines[i] ?? '')
+    if (m) { lineNo = ` at line ${m[1]}`; break }
+  }
+  const cause = (lines[0] ?? '').replace(/^Invalid TOML document:\s*/, '')
+  const cure = /escape/.test(cause) ? " A backslash inside double quotes is an escape: write the value in single quotes ('C:\\Users\\me', '\\d{8}')." : ''
+  const inForce = _keptLastGood ? 'keeping the last good settings until it parses' : 'using defaults, so excluded folders, offline mode and redaction patterns are off'
+  return `config.toml failed to parse${lineNo} (${cause}); ${inForce}.${cure} Run \`token-goat config validate\` for details.`
+}
 
 /** True when the most recent loadConfig() found config.toml present but unreadable (a lock, a permission error), so the settings it returned may not be the user's. */
 export function isConfigUnread(): boolean {
@@ -557,10 +582,13 @@ export function loadConfig(projectRoot?: string): Config {
     _lastConfigParseError = _cached.parseError
     _lastProjectConfigParseError = _cached.projectParseError
     setLastProjectConfigLockedKeys(_cached.projectLockedKeys)
+    _keptLastGood = _cached.keptLastGood
     return _cached.config
   }
 
   let raw: Record<string, unknown> = {}
+  let parseFailed = false
+  _keptLastGood = false
   if (unread) {
     raw = _lastGoodGlobalRaw ?? {}
     _lastConfigParseError = readError
@@ -570,6 +598,9 @@ export function loadConfig(projectRoot?: string): Config {
       _lastConfigParseError = null
     } catch (e) {
       _lastConfigParseError = extractErrorMessage(e)
+      // A process that had good settings keeps them until the file parses again; one that never had any starts on the defaults.
+      parseFailed = true
+      if (_lastGoodGlobalRaw !== null) { raw = _lastGoodGlobalRaw; _keptLastGood = true }
     }
   } else {
     _lastConfigParseError = readError
@@ -590,7 +621,7 @@ export function loadConfig(projectRoot?: string): Config {
 
   const cfg = deepFreeze(_buildConfig(raw, projectRaw))
   if (unread) return cfg
-  _lastGoodGlobalRaw = raw
+  if (!parseFailed) _lastGoodGlobalRaw = raw
 
   _cached = {
     config: cfg,
@@ -601,6 +632,7 @@ export function loadConfig(projectRoot?: string): Config {
     parseError: _lastConfigParseError,
     projectParseError: _lastProjectConfigParseError,
     projectLockedKeys: stripLockedProjectKeys(projectRaw).dropped,
+    keptLastGood: _keptLastGood,
   }
   return cfg
 }

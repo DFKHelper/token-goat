@@ -14,7 +14,7 @@ import { parserStampCurrent } from './stamp_authority.js'
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
 
-import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
+import { configFaultNotice, configProjectRootFor, getLastConfigParseError, isConfigFallback, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
@@ -113,6 +113,7 @@ let activeLockStorm: {
 let retryPendingAfterDrain = false
 // Data directories whose worker log already names the current unread spell of config.toml.
 const configUnreadLogged = new Set<string>()
+const configFaultLogged = new Map<string, string>()
 // limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
@@ -917,6 +918,17 @@ export function drainOnce(
     return 0
   }
   configUnreadLogged.delete(dir)
+  // A file that does not parse is named once per version of its text. A worker with no earlier good settings has only the defaults, so it indexes nothing (no new file outside the roots it knows) and leaves the queue alone until the file parses; one that had good settings keeps working on them.
+  const fault = configFaultNotice()
+  const faultKey = fault === null ? undefined : (getLastConfigParseError() ?? fault)
+  if (faultKey !== configFaultLogged.get(dir)) {
+    if (faultKey === undefined) configFaultLogged.delete(dir)
+    else {
+      configFaultLogged.set(dir, faultKey)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} ${fault ?? ''}${isConfigFallback() ? ' The worker indexes nothing until it parses and leaves the dirty queue alone.' : ''}\n`)
+    }
+  }
+  if (isConfigFallback()) return 0
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
   const dbPath = path.join(dir, 'global.db')
