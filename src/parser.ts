@@ -997,13 +997,12 @@ export function canonicalizeIndexPath(rawPath: string): string {
   const realBase = path.basename(realNorm)
   if (base === realBase) return absPath
   if (foldPath(base) !== foldPath(realBase)) return absPath
-  // The resolved file must live in the directory the caller named. `fs.realpathSync.native` also follows symlinks and Windows junctions, so `alias.ts` can resolve to `../elsewhere/Alias.ts` -- fold-equal basenames, entirely different file. Adopting that spelling would name a directory entry that does not exist where the row says it does.
-  const callerDir = cut < 0 ? normalizePath(path.resolve('.')) : normalizePath(absPath.slice(0, cut))
-  if (foldPath(callerDir) !== foldPath(path.dirname(realNorm))) return absPath
+  // A linked file names its target, so `alias.ts` can resolve to `../elsewhere/Alias.ts` -- fold-equal basenames, entirely different entry. Only a file that is not itself a link has a last segment that is its own directory entry, and that holds whatever links lie above it.
+  if (pathIsLink(absPath)) return absPath
   return absPath.slice(0, cut + 1) + realBase
 }
 
-/** True when the index's stored spelling of `absPath` no longer matches the file's real spelling on disk. Only ever true on a case-insensitive filesystem, which is where the problem lives. {@link getFileEntry} finds a row by folded path, so after `mv b.ts B.ts` the lookup still hits and the content is byte-identical -- the sha gate skips the file, and the row goes on saying `b.ts` forever. Nothing else corrects it: the file still exists, so the deletion sweep leaves it alone, and only a later change to the file's *content* rewrites the row. Until then every `symbol`, `read`, `refs` and `map` answer names the path with a spelling it no longer has, which is the one thing this tool exists to get right. The real spelling is read from the filesystem rather than taken from the caller, because no caller's spelling is authoritative: the walk reports the dirent's, git reports the one in its own index (still the old one until the rename is staged), and the edit hook reports whatever the editor passed. Trusting the caller would let two of them rewrite the row back and forth on alternate runs. Deliberately narrowed to a pure case difference, by the fold comparison against the resolved spelling on the last line. `realpathSync` also resolves symlinks and Windows junctions, so a project reached through a link resolves to a structurally different path -- without that comparison every file in such a project would read as stale on every run and the whole tree would reindex forever. The identical fold check earlier is a cheap filter for a caller naming a structurally different path, not a second correctness guard. This costs one realpath per file per index run, which is noise beside the full-file read and hash `fingerprintFile` already performs for the same file on the same pass. A file whose spelling has actually drifted pays for two more, one in each writer (see canonicalizeIndexPath) -- three in total, on the one run that corrects it and never again. */
+/** True when the index's stored spelling of `absPath` no longer matches the file's real spelling on disk. Only ever true on a case-insensitive filesystem, which is where the problem lives. {@link getFileEntry} finds a row by folded path, so after `mv b.ts B.ts` the lookup still hits and the content is byte-identical -- the sha gate skips the file, and the row goes on saying `b.ts` forever. Nothing else corrects it: the file still exists, so the deletion sweep leaves it alone, and only a later change to the file's *content* rewrites the row. Until then every `symbol`, `read`, `refs` and `map` answer names the path with a spelling it no longer has, which is the one thing this tool exists to get right. The real spelling is read from the filesystem rather than taken from the caller, because no caller's spelling is authoritative: the walk reports the dirent's, git reports the one in its own index (still the old one until the rename is staged), and the edit hook reports whatever the editor passed. Trusting the caller would let two of them rewrite the row back and forth on alternate runs. Deliberately narrowed to a pure case difference, by the fold comparison against the resolved spelling on the last line. `realpathSync` also resolves symlinks and Windows junctions, so a project reached through a link resolves to a path with a different prefix -- the comparison therefore walks from the last name backwards and stops at the first name that differs by more than letter case, and an entry that is itself a link is never a rename (one lstat, paid only when the answer is true). Without that, every file in such a project would read as stale on every run and the whole tree would reindex forever. The identical fold check earlier is a cheap filter for a caller naming a structurally different path, not a second correctness guard. This costs one realpath per file per index run, which is noise beside the full-file read and hash `fingerprintFile` already performs for the same file on the same pass. A file whose spelling has actually drifted pays for two more, one in each writer (see canonicalizeIndexPath) -- three in total, on the one run that corrects it and never again. */
 export function indexedPathSpellingIsStale(storedPath: string, absPath: string): boolean {
   if (!isCaseInsensitiveFs()) return false
   // Both sides go through normalizePath, and the stored side is not exempt: the incremental worker writes the dirty queue's own spelling straight through, so a row indexed by the daemon can carry an upper-case drive letter (`C:/...`) where the bulk `index` command's rows carry the lower-case one normalizePath produces. Comparing a raw stored value against a normalized candidate makes that difference look like a stale spelling, and the file then reindexes on every single drain, forever.
@@ -1019,26 +1018,30 @@ export function indexedPathSpellingIsStale(storedPath: string, absPath: string):
     return false
   }
   if (real === stored) return false
-  if (foldPath(real) !== foldPath(stored)) return false
-
-  // Both real and stored have the same folded path, but real was canonicalized from the filesystem root by fs.realpathSync.native (expanding canonical case for all parent directories, e.g. C:/Windows/Temp vs C:/WINDOWS/TEMP), whereas stored/candidate may share an ambient directory prefix. Compare segments: if the filename (last segment) differs, the file was renamed.
+  // Compare from the end: the names below a link are the project's own, while the part above it is wherever the link points, so the walk stops at the first name that differs by more than letter case. A name that differs only in case is a rename unless that entry is itself a link, which keeps the name it was given.
   const storedSegments = stored.split('/')
   const realSegments = real.split('/')
-  if (storedSegments.length !== realSegments.length) return real !== stored
-
-  const storedBase = storedSegments[storedSegments.length - 1]
-  const realBase = realSegments[realSegments.length - 1]
-  if (storedBase !== realBase) return true
-
-  for (let i = storedSegments.length - 2; i >= 0; i--) {
-    if (storedSegments[i] !== realSegments[i]) {
-      if (storedSegments.slice(0, i + 1).join('/') === candidate.split('/').slice(0, i + 1).join('/')) {
-        continue
-      }
-      return true
-    }
+  const candidateSegments = candidate.split('/')
+  for (let back = 1; back <= Math.min(storedSegments.length, realSegments.length); back++) {
+    const depth = storedSegments.length - back
+    const storedName = storedSegments[depth]!
+    const realName = realSegments[realSegments.length - back]!
+    if (foldPath(storedName) !== foldPath(realName)) return false
+    if (storedName === realName) continue
+    // A folder's spelling only counts when the caller names it differently from the row: a caller repeating the row's own ambient prefix says nothing about it.
+    if (back > 1 && storedSegments.slice(0, depth + 1).join('/') === candidateSegments.slice(0, depth + 1).join('/')) continue
+    return !pathIsLink(candidateSegments.slice(0, depth + 1).join('/'))
   }
   return false
+}
+
+/** True when `target` is itself a symlink or junction. A path that cannot be read counts as a link, so a caller deciding to rewrite a name leaves it alone. */
+function pathIsLink(target: string): boolean {
+  try {
+    return fs.lstatSync(target).isSymbolicLink()
+  } catch {
+    return true
+  }
 }
 
 /** The shared read side of the embed-freshness gate used by both worker.ts::makeIndexer and cli.ts's bulk index loop. Returns true when the file's stored `embed_sha` already represents the correct terminal embedding state for the CURRENT environment, so re-running indexFileEmbeddings would do no useful work and can be skipped: - embeddings config-disabled: fresh only when stored is the `disabled:` marker for this sha. - enabled + a bare sha match: fresh (the file was really embedded, or was empty / policy-skipped with nothing to embed -- both are terminal regardless of deps). - enabled but deps currently unavailable: an `unavailable:` marker for this sha is also fresh, so an unchanged file is not re-entered on every worker drain while deps stay missing. - enabled + deps available: an `unavailable:` (or `disabled:`) marker is NOT fresh, forcing the real first embed now that it can finally succeed. - enabled + an `oversize:` marker: fresh only while `symbolOnlyKb` still matches the threshold the marker was stamped under, so raising `indexing.large_file_symbol_only_kb` re-examines the file instead of leaving it permanently skipped. See {@link OVERSIZE_EMBED_SHA_PREFIX}. - a `secret:` marker, whatever the embeddings and deps state: fresh only when it equals {@link secretEmbedSha} for this sha. The marker bears the embed fingerprint, so a changed secret-name rule is a mismatch and the file is judged again. See {@link SECRET_EMBED_SHA_PREFIX}. `symbolOnlyKb` is the caller's current `indexing.large_file_symbol_only_kb`. Pass 0 when no config is in hand: config validation floors that key at 1, so 0 matches no stamped marker and the file is re-examined rather than assumed current, which is the safe direction. */
