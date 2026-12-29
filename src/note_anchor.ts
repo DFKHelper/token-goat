@@ -2,15 +2,28 @@
 
 import * as fs from 'node:fs';
 import { globalDbPath } from './constants.js';
+import { getReadDb } from './db.js';
 import { computeSymbolFingerprints, symbolNamesInFile } from './notes.js';
 import { resolveIndexPath } from './paths.js';
-import type { AnchorStatus, NoteAnchor } from './project_memory.js';
+import type { AnchorStatus, AnchorStatusOf, NoteAnchor } from './project_memory.js';
 
-/** Compare the anchored symbol's indexed body under `root` against the hash recorded when the note was set. */
-export function anchorStatus(root: string, anchor: NoteAnchor, dbPath: string = globalDbPath()): AnchorStatus {
+/** The resolver for one listing of notes: once the index fails to open it answers `unknown` for every later note without asking again, because each failed open retries until the WAL deadline and a listing of N notes would wait N times. A new one per listing, never shared, so the next listing asks afresh. */
+export function listingAnchorStatus(dbPath: string = globalDbPath()): AnchorStatusOf {
+  let unreadable = false;
+  return (root, anchor) => (unreadable ? 'unknown' : anchorStatus(root, anchor, dbPath, () => { unreadable = true; }));
+}
+
+/** Compare the anchored symbol's indexed body under `root` against the hash recorded when the note was set. `onUnreadable` is told when the index could not be opened at all. */
+export function anchorStatus(root: string, anchor: NoteAnchor, dbPath: string = globalDbPath(), onUnreadable?: () => void): AnchorStatus {
   try {
     const abs = resolveIndexPath(anchor.file, root);
     if (!fs.existsSync(abs)) return 'gone';
+    try {
+      getReadDb(dbPath);
+    } catch {
+      onUnreadable?.();
+      return 'unknown';
+    }
     const now = computeSymbolFingerprints(abs, anchor.symbol, dbPath);
     if (now.length === 1) return now[0] === anchor.sha ? 'current' : 'changed';
     // A name that has become ambiguous since the note was set is current while the declaration it was bound to is unchanged; otherwise which one it meant is unknowable.

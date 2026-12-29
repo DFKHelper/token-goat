@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Listing notes no longer waits 15 seconds per anchored note when the index cannot be written: `note-get`, `note-list` and `note list` or `note get` now read the index without writing, as `symbol` does, and after one failed open the rest of a listing, on the command and at session start, is marked unknown without opening it again. `note set`, `note unset`, `note clear` and `note-add` still fail on such an index with their present error.
 - The hook that collapsed the plan echo in an approved ExitPlanMode result is removed: it never acted, and no capture shows the host accepts a replaced plan result. An install that still carries its matcher gets an empty pass.
 - `token-goat stats --payloads` now counts and probes the same notes `note list` shows, so a linked worktree or nested package reports the main checkout's notes instead of none.
 - The notice that a similar subagent spawn is already outstanding now goes to the agent that is spawning, as added context on Claude Code and Copilot CLI, instead of being written into the new subagent's prompt; on a host that drops pre-tool context (opencode, openclaw, pi) the notice is left out, and a near-duplicate spawn on a host that carries it goes out without the session briefing, since one answer cannot hold both.

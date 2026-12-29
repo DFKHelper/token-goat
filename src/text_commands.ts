@@ -12,7 +12,7 @@ import { emitErr } from './emit.js'
 import { ownGet } from './own_lookup.js'
 import { displaySafeText, toDisplayPath, displaySafeJson } from './paths.js'
 import { autoNoteAnchor, resolveNoteAnchor } from './cli_file_ops.js'
-import { anchorStatus } from './note_anchor.js'
+import { listingAnchorStatus } from './note_anchor.js'
 import { findProject, getDisplayRoot, type Project } from './project.js'
 import { anchorLabel, clearScope, detailsLabel, loadScopeEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, notesScopeFor, oneLineNoteValue, setEntry, unsetScopeEntry, type NoteDetailsInput, type NoteEntry, type NotesScope } from './project_memory.js'
 import { getSessionFiles } from './session.js'
@@ -567,8 +567,9 @@ export function cmdNote(
         process.stdout.write('(no notes set)\n')
       } else {
         const now = Date.now()
+        const statusOf = listingAnchorStatus()
         for (const [k, note] of pairs) {
-          const flag = note.anchor === undefined ? '' : anchorLabel(anchorStatus(project.root, note.anchor))
+          const flag = note.anchor === undefined ? '' : anchorLabel(statusOf(project.root, note.anchor))
           process.stdout.write(`${k}${noteAgeLabel(note, now)}${flag}${displaySafeText(detailsLabel(note))} = ${noteValueForDisplay(note.value)}\n`)
         }
       }

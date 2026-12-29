@@ -7,7 +7,7 @@ import { buildDeltaCapsule } from './evidence_cache.js'
 import { installedClaudeMdBlock, installedSkillDescription, skillPath } from './install.js'
 import { displaySafeJson, normalizePath } from './paths.js'
 import { findProject } from './project.js'
-import { anchorStatus } from './note_anchor.js'
+import { listingAnchorStatus } from './note_anchor.js'
 import { loadDatedEntries, loadScopeEntries, notesScopeFor, projectNotesFor, type NotesScope } from './project_memory.js'
 import { isIndexedRoot } from './indexed_roots.js'
 import { buildReminder } from './session_reminder.js'
@@ -132,7 +132,7 @@ export function measurePayloads(cwd: string, dir?: string): PayloadReport {
   const reminder = reminderOn ? buildReminder(isIndexedRoot(cwd)) : null
   const capsule = reminderOn ? buildDeltaCapsule(cwd) : null
   // With the resolver session start passes, so the measured block carries the same markers.
-  const notes = projectNotesFor(cwd, anchorStatus)
+  const notes = projectNotesFor(cwd, listingAnchorStatus())
   // The scope `note list` and the session-start block read, so a worktree or nested package counts the main checkout's notes.
   const scope = notesScopeFor(cwd)
   const noteCount = scope === null ? 0 : Object.keys(loadScopeEntries(scope)).length

@@ -233,8 +233,8 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
   const recovery = options.skipRecovery === true ? null : await postCompactRecovery(event)
   const cwd = getCwd(event)
   // Resolved outside the reminder gate for the same reason as the packet: notes are findings the session recorded on purpose, not routing advice a user opts out of. Loaded here rather than imported: the anchor resolver reads the index, and this module is on the eager path of every hook, not just this one.
-  const { anchorStatus } = await import('./note_anchor.js')
-  const notes = projectNotesFor(cwd, anchorStatus)
+  const { listingAnchorStatus } = await import('./note_anchor.js')
+  const notes = projectNotesFor(cwd, listingAnchorStatus())
   try {
     // The switch drops the reminder text only: the project-map request, the drift sweep, the capsule and the update notices still run.
     const reminderOn = loadConfig().hints.session_start_reminder
