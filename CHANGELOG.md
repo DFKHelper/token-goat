@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `config set redaction.custom_patterns` now splits the value on line breaks only, as its environment variable does, so a pattern holding a comma (`{8,}`, `[0-9,]`) stays one pattern instead of two that never match the secret; with more than one pattern it prints the count and each pattern on its own line, and a JSON array and every other list (still split on commas) work as before.
 - A private key spread over several hunks of one file now stays hidden in `diff`, `log` and `pr-slice` when a hunk in the middle holds only key body and no marker: the hunks between an open start marker and the end marker that closes it are hidden too, while a start marker with no end later in the file still hides only its own hunk.
 - `diff` and `log` on a symbol now redact each hunk and each commit on its own, so one private-key marker with no partner hides only the hunk or commit that holds it and no longer the hunk headers and commits after it; a whole key and a key cut inside its own hunk are still hidden.
 - `pdf-extract` now redacts each page on its own, so a private key cut by `--pages` (a start marker with body and no end marker, or body and an end marker with no start) is hidden on that page, and a key running from one page to a later one hides the pages between as well; a whole key on one page is still hidden, and pages without a marker print unchanged.

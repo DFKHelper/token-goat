@@ -1103,6 +1103,9 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
+/** String lists whose entries may hold a comma (a regex quantifier range or a character class), so the variable and `config set` split them on line breaks only. */
+export const LINE_SPLIT_LIST_KEYS: ReadonlySet<string> = new Set(['redaction.custom_patterns'])
+
 /** Settings the loader works out from another setting when the file lacks them (a complement, a cut-down to a sibling's value); a save writes one only when the file already has it, the caller named it, or its value differs from what loading the file gives, since the loaded value is not something anyone wrote. */
 export const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([
   'hint_stats.defiance_threshold_pct',

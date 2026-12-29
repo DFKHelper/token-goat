@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
-import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection } from './config.js'
+import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection, LINE_SPLIT_LIST_KEYS } from './config.js'
+import { envStrList } from './env.js'
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtractiveCompact, writeCompact } from './doc_compact.js'
@@ -191,7 +192,7 @@ function walkParent(obj: Record<string, unknown>, parts: string[]): { parent: Re
 }
 
 /** Coerce `raw` string to the same JS type as `existing`. */
-function coerce(raw: string, existing: unknown, defaultValue?: unknown): unknown {
+function coerce(raw: string, existing: unknown, defaultValue?: unknown, key = ''): unknown {
   if (typeof existing === 'boolean') {
     if (raw === 'true' || raw === '1') return true
     if (raw === 'false' || raw === '0') return false
@@ -224,7 +225,8 @@ function coerce(raw: string, existing: unknown, defaultValue?: unknown): unknown
       }
       return parsed
     }
-    const parts = raw.split(',').map((s) => s.trim()).filter(Boolean)
+    // A list whose entries may hold a comma splits on line breaks only, the way its environment variable does.
+    const parts = envStrList(key, [], LINE_SPLIT_LIST_KEYS.has(key) ? '\n' : ',', raw)
     if (isNumberList) {
       return parts.map((p) => {
         const n = Number(p)
@@ -394,7 +396,7 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
         throw new Error(`config set: ${echoedValue(key)} is a section, not a settable field — set an individual key within it instead (e.g. ${key}.<field>)`)
       }
       const defaultAtKey = walkGet(defaultConfig() as unknown as Record<string, unknown>, parts)
-      const coercedValue = coerce(value, existing, defaultAtKey.found ? defaultAtKey.value : undefined)
+      const coercedValue = coerce(value, existing, defaultAtKey.found ? defaultAtKey.value : undefined, key)
       ref.parent[ref.leaf] = coercedValue
       if (typeof coercedValue === 'number') {
         // Validate using targeted field validator rather than rebuilding entire config tree. This checks the field's documented bounds and any cross-field constraints (e.g., per-output max must not exceed total max).
@@ -439,6 +441,10 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
       return
     }
     emit(`${key} = ${displaySafeJson(coerced, 0)}`)
+    if (LINE_SPLIT_LIST_KEYS.has(key) && Array.isArray(coerced) && coerced.length > 1) {
+      emit(`${coerced.length} patterns:`)
+      for (const entry of coerced) emit(`  ${displaySafeText(String(entry))}`)
+    }
     return
   }
 
