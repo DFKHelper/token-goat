@@ -176,6 +176,19 @@ describe('doctor index size threshold and auto-reclaim', () => {
     expect(repair.checkedIntegrity).toEqual({ ok: true, mode: 'smoke' })
   })
 
+  // HAND-DERIVED: an empty index well under the default cap; the repair reads its mode off the integrity result, not off the file size.
+  it('a repair typed without --fast checks the index page by page, and --fast (the pull) checks it lightly', async () => {
+    getDb(path.join(tmpHome, 'global.db'))
+    vi.stubEnv('TOKEN_GOAT_EMBEDDINGS_ENABLED', '0')
+    invalidateConfigCache()
+    const projectRoot = path.join(tmpHome, 'project')
+    fs.mkdirSync(projectRoot)
+    const typed = await runDoctorRepair({ dataDir: tmpHome, rootDir: projectRoot })
+    expect(typed.checkedIntegrity).toEqual({ ok: true, mode: 'full' })
+    const pull = await runDoctorRepair({ dataDir: tmpHome, rootDir: projectRoot, fast: true })
+    expect(pull.checkedIntegrity).toEqual({ ok: true, mode: 'smoke' })
+  })
+
   it('uses the default full-scan cap for invalid overrides', () => {
     const dbPath = path.join(tmpHome, 'global.db')
     const db = getDb(dbPath)
