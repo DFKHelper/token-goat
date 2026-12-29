@@ -1,4 +1,7 @@
 // Provenance: HAND-DERIVED for the git answers. A killed git is `{ exitCode: -1, timedOut: true }` (src/types.ts::GitResult, the Node 24.12 ETIMEDOUT CAPTURE in src/util.ts::runGit); a git that ran and refused is a non-zero exit without timedOut; the `cat-file --batch-check` rows (`<oid> <type> <size>`, `<query> missing`) are git's documented batch-check output (git-cat-file(1)). Which caller reads which field is the contract under test, so it is stated here, not read off the callers. The git boundary is replaced by a function the test controls, because a real git cannot be made slow on an event on every platform; the real-git side of the timeout is tests/run_git_default_timeout.test.ts and tests/run_git_timeout_reaps_git.test.ts.
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GitResult } from '../src/types.js'
@@ -17,6 +20,7 @@ import { isIndexedRoot } from '../src/indexed_roots.js'
 import { formatInstallIndexResult, queueInstallIndex } from '../src/install_index.js'
 import { resolveProjectRoot } from '../src/project.js'
 import { runChanged } from '../src/read_git.js'
+import { querySymbols } from '../src/index_reader.js'
 import { reconcileProject } from '../src/reconcile.js'
 import { listTrackedFiles, requireTrackedFiles } from '../src/repomap.js'
 import { indexableDir } from './helpers/temp-config.js'
@@ -224,5 +228,33 @@ describe('a git killed by a signal is unknown at the other callers', () => {
     git.answer = () => SIGNAL_KILLED
     resolveProjectRoot({ project: dir })
     expect(stderr.filter((line) => line.includes('git did not answer while finding the project root'))).toHaveLength(1)
+  })
+})
+
+describe('index when no git program exists, in a folder that does', () => {
+  // Provenance: FORMAT-DERIVED from src/util.ts::runGit, which reports a spawn that never started as unfinished with the spawn error text (ENOENT) in stderr and neither timedOut nor signal; the same shape the real-PATH row above produces.
+  const MISSING: GitResult = { stdout: '', stderr: 'spawnSync git ENOENT', exitCode: -1, unfinished: true }
+
+  it('goes on with --walk instead of saying git did not answer in time', async () => {
+    const dir = indexableDir()
+    fs.writeFileSync(path.join(dir, 'zqNoGitWalk.ts'), 'export function zqNoGitWalk(): number { return 1 }\n')
+    const dbPath = path.join(dir, 'no-git.db')
+    git.answer = () => MISSING
+    await cmdIndex(dir, { walk: true, dbPath })
+    expect(querySymbols({ name: 'zqNoGitWalk', limit: 10 }, dbPath)).toHaveLength(1)
+  })
+
+  it('without --walk names the flag and says git could not be started, not that it was slow', async () => {
+    git.answer = () => MISSING
+    const message = await cmdIndex(indexableDir()).then(() => '', (e: unknown) => (e instanceof Error ? e.message : String(e)))
+    expect(message).toContain('--walk')
+    expect(message).toContain('git could not be started')
+    expect(message).not.toContain('did not answer in time')
+  })
+
+  it('leaves the other callers reading the same listing as unknown', () => {
+    git.answer = () => MISSING
+    expect(listTrackedFiles(indexableDir())).toMatchObject({ files: [], timedOut: true })
+    expect(() => buildImportGraph(indexableDir())).toThrow(/git could not be started/)
   })
 })

@@ -922,6 +922,11 @@ function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string, com
   const show = runGit(['show', `${ref}:./${rel}`], { cwd })
   // Outside a repository no revision holds any file: name the repository, not a file that is missing at that revision.
   if (show.exitCode !== 0 && /not a git repository/i.test(show.stderr)) return { error: `git ${command} failed: not a git repository` }
+  // Only git's own "path not in revision" answer means the file is missing there; a killed or refused git is a failure, never a missing file.
+  if (show.exitCode !== 0 && (show.unfinished === true || !/does not exist in|exists on disk, but not in|is outside repository/i.test(show.stderr))) {
+    const reason = show.stderr.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? 'git did not answer in time'
+    return { error: `git ${command} failed: ${displaySafeText(reason)}` }
+  }
   if (show.exitCode !== 0) return { error: `${echoedValue(match.filePath)} does not exist at ${echoedValue(ref)}` }
   const symbols = parseSymbolsAsIndexed(show.stdout, match.filePath, detectLanguage(match.filePath))
   if (symbols.length === 0) {

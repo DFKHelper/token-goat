@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `index --walk` now goes on in a folder when no git program exists, and without `--walk` the message says git could not be started and names that flag, instead of saying git was slow.
+- The note that files "could not be queued" no longer counts files that were already waiting in the queue.
+- `log` and `diff` of a symbol now report a git that failed or was killed while reading the file at a revision, and say a file does not exist there only when git says so.
+- `failures` prints its delta before it saves the new baseline, so a closed pipe no longer loses the delta.
 - An edit of a file that already holds a mock declaration line such as `const mockServer = ...` is no longer refused when git gives no answer; an edit that adds such a line, a second copy of it, or an edit of a file that cannot be read is still refused.
 - A folder whose git timed out is remembered for five minutes by the resident hook server, so the next hooks there do not wait for git again; the answer stays unknown and is never read as unchanged.
 - A model download that fails on this machine after the host answered (a full disk, a folder that is missing, a refused rename) now pauses further automatic downloads the same way a host failure does, instead of fetching the 34 MB file again for every few files, and a rename that Windows refuses with EPERM or EBUSY is tried again; a file that arrives whole with the wrong length or digest is still not held.

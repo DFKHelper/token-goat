@@ -423,8 +423,9 @@ export function cmdFailures(
   const signatures = failureSignatures(result)
   const prior = loadFailureSnapshot(project.hash, key)
   const delta = computeFailureDelta(prior?.signatures ?? null, signatures)
-  saveFailureSnapshot(project.hash, key, { signatures, runner: result.runner, storedAt: Date.now() })
+  // Printed first: a print that fails leaves the old baseline for the next run, and a delta the reader never saw is not one to replace it with.
   out(opts.json === true ? formatFailureDeltaJson(delta, result.runner) : formatFailureDeltaText(delta, result.runner))
+  saveFailureSnapshot(project.hash, key, { signatures, runner: result.runner, storedAt: Date.now() })
 }
 
 /** Exit status for every outcome that is not a pass: a failing, timed-out, killed or unstartable command. */
