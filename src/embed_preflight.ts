@@ -111,7 +111,7 @@ export async function checkSemanticReadiness(options?: Parameters<typeof checkEm
 }
 
 /** The stderr notice for files `index` left unembedded because offline mode holds the model download, or null when offline mode is off and the usual "the worker downloads it" wording applies. Names the setting that holds it (the environment variable, config.toml, or the project's own file), says which commands need no model, and points at the directory the pinned files can be copied into, since neither the worker nor --warm can fetch them while offline. */
-export function offlineEmbedNotice(fileCount: string, rootDir?: string): string | null {
+export function offlineEmbedNotice(fileCount: string, rootDir?: string, rerunCommand = 'token-goat index'): string | null {
   const cfg = loadConfig(rootDir)
   if (!cfg.network.offline) return null
   const state = resolveConfigKeyLayer('network.offline', cfg.network.offline, cfg as unknown as Record<string, unknown>, getProjectConfigInfo(rootDir))
@@ -121,5 +121,5 @@ export function offlineEmbedNotice(fileCount: string, rootDir?: string): string 
       : state.layer === 'project'
         ? `${displaySafeText(state.path)} sets network.offline`
         : 'network.offline is on in config.toml'
-  return `token-goat: index: ${fileCount} not embedded: the embedding model is not downloaded and ${holder}, so nothing will download it. symbol, read, outline and section work now; semantic falls back to keyword search. To embed them, unset it so the model can be downloaded, or copy the pinned model files into ${modelDir()}; then run \`token-goat index\` again.`
+  return `token-goat: index: ${fileCount} not embedded: the embedding model is not downloaded and ${holder}, so nothing will download it. symbol, read, outline and section work now; semantic falls back to keyword search. To embed them, unset it so the model can be downloaded, or copy the pinned model files into ${modelDir()}; then run \`${rerunCommand}\` again.`
 }

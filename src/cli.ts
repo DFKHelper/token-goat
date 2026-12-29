@@ -587,17 +587,18 @@ export async function cmdIndex(
     leftForWorker.length > 0 && queueTargetsCurrentDataDir
       ? enqueueDirtyPathsSafe(leftForWorker, { alreadyResolved: true })
       : 0
+  const rerunIndex = opts.ephemeral === true ? `token-goat index --ephemeral --embed ${quotedArg(root)}` : 'token-goat index'
   if (embedsDeferred > 0) {
     // No worker reads an ephemeral index outside the data folder, so none is started for it.
     if (queueTargetsCurrentDataDir) ensureWorkerAlive()
-    const offlineNotice = offlineEmbedNotice(countNoun(embedsDeferred, 'file'), root)
+    const offlineNotice = offlineEmbedNotice(countNoun(embedsDeferred, 'file'), root, rerunIndex)
     if (offlineNotice !== null) err(offlineNotice)
     else if (!queueTargetsCurrentDataDir) err(`token-goat: index: ${countNoun(embedsDeferred, 'file')} not embedded yet: the embedding model is not downloaded, and no background worker reads an ephemeral index. To embed them, run \`${WARM_COMMAND}\` and then \`token-goat index --ephemeral --embed ${quotedArg(root)}\`.`)
     else err(`token-goat: index: ${countNoun(embedsDeferred, 'file')} not embedded yet: the embedding model is not downloaded. The background worker downloads it and embeds them; to do it now, run \`${WARM_COMMAND}\` and then \`token-goat index\` again.`)
   }
   if (embedsDeferredNoWorker > 0) {
     const files = countNoun(embedsDeferredNoWorker, 'file')
-    err(offlineEmbedNotice(files, root) ?? `token-goat: index: ${files} not embedded: the embedding model is not downloaded, and the background worker does not embed files under the system temp directory. To embed them, run \`${WARM_COMMAND}\` and then \`token-goat index\` again.`)
+    err(offlineEmbedNotice(files, root, rerunIndex) ?? `token-goat: index: ${files} not embedded: the embedding model is not downloaded, and the background worker does not embed files under the system temp directory. To embed them, run \`${WARM_COMMAND}\` and then \`${rerunIndex}\` again.`)
   }
   if (embedsOwnedElsewhere > 0) {
     err(`token-goat: index: ${countNoun(embedsOwnedElsewhere, 'file')} not embedded: a newer build of token-goat owns the embeddings in this index, and this build writes none into it. Update this install to embed them.`)
@@ -606,7 +607,7 @@ export async function cmdIndex(
   if (leftForWorker.length > 0 && !queueTargetsCurrentDataDir) {
     err(`token-goat: index: ${countNoun(leftForWorker.length, 'file')} left unembedded in ephemeral storage (${dbPath}). To embed them here, run \`token-goat index --ephemeral --embed ${quotedArg(root)}\`.`)
   } else if (leftForWorker.length > 0 && handedToWorker === 0) {
-    err(`token-goat: index: ${countNoun(leftForWorker.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`token-goat index --embed\`.`)
+    err(`token-goat: index: ${countNoun(leftForWorker.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`${opts.ephemeral === true ? rerunIndex : 'token-goat index --embed'}\`.`)
   } else if (embedsBackground > 0 && queueTargetsCurrentDataDir) {
     err(`token-goat: index: ${countNoun(embedsBackground, 'file')} left for the background worker to embed; \`semantic\` uses keyword search for them until it finishes. To embed them here instead, run \`token-goat index --embed\`.`)
   }

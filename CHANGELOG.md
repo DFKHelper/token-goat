@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The offline and temp-folder notices of `token-goat index --ephemeral` now end with `token-goat index --ephemeral --embed "<folder>"` instead of a bare `token-goat index`, as does the not-handed-to-worker notice; the persistent-index text is unchanged.
 - `GhFilter` drops only the tip line of a `gh event listen` hint, its command line, and that command's flag and backslash-continuation lines; an indented error line after the tip is now kept, and stderr with no tip is returned as it came.
 - `token-goat index --ephemeral` run from outside `/dev/shm` no longer starts a background worker or says one will download the model and embed the files, since no worker reads an ephemeral index; it now says so and prints the command to run, `token-goat index --ephemeral --embed` with the quoted folder you typed (a run without `--ephemeral` prints and starts what it did before).
 - `makeIndexer` and `dispatchEmbed` now still pass secret-named files through `indexFileEmbeddings` while `modelDownloadHeld()` is true, because the secret-file stamp writes no vectors and never touches the embedding model.

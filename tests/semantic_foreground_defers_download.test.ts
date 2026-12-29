@@ -170,5 +170,29 @@ describe('index with the model missing and offline mode on', () => {
     expect(stderr).toMatch(/symbol, read, outline and section/)
     expect(stderr).not.toContain('The background worker downloads it')
     expect(stderr).not.toContain(WARM_COMMAND)
+    expect(stderr).toContain('; then run `token-goat index` again.')
+  })
+
+  // HAND-DERIVED: the rerun for an ephemeral index is the one the ephemeral notices in cmdIndex already print: index --ephemeral --embed with the quoted folder.
+  it('names the ephemeral rerun command, with the folder, for an ephemeral index', async () => {
+    const dbDir = fs.mkdtempSync(path.join(TMP, 'eph-off-'))
+    const stderr: string[] = []
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr.push(String(chunk))
+      return true
+    })
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const dbPath = path.join(dbDir, 'global.db')
+    try {
+      await cmdIndex(INDEXABLE, { walk: true, ephemeral: true, dbPath })
+    } finally {
+      closeDb(dbPath)
+      err.mockRestore()
+      out.mockRestore()
+    }
+    const text = stderr.join('')
+    expect(text).toContain('TOKEN_GOAT_OFFLINE')
+    expect(text).toContain(`; then run \`token-goat index --ephemeral --embed "${INDEXABLE}"\` again.`)
+    expect(text).not.toContain('`token-goat index` again')
   })
 })
