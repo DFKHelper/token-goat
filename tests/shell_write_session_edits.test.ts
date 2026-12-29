@@ -1,5 +1,5 @@
 /** A file a shell command wrote counts as a session edit, so the Stop note (evaluateVerification) says it was edited after the last passing check. PROVENANCE: the Claude Code Bash payload (`tool_input.command`, `tool_response.stdout`/`stderr`/`exit_code`) is FORMAT-DERIVED from tests/shell_write_requests.test.ts; the Copilot CLI payload (`_tg_harness`, `textResultForLlm` with the `<shellId ... completed with exit code N>` trailer) is FORMAT-DERIVED from tests/bash_real_outcome_booking.test.ts, which takes it from Copilot's own session logs; every command and file name is HAND-DERIVED and synthetic. */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -83,6 +83,17 @@ describe('a file a shell command wrote is a session edit', () => {
     const dir = project()
     writeFileSync(join(dir, 'dist', 'out.ts'), 'x\n')
     expect(await editedAfterPass('claude', 'sed -i s/x/y/ dist/out.ts', dir)).toEqual([])
+  })
+
+  it('a project that itself sits under a folder named dist or .cache still records its own edits, and not its build output', async () => {
+    for (const parent of ['dist', '.cache']) {
+      const holder = project()
+      const dir = join(holder, parent, 'app')
+      cpSync(project(), dir, { recursive: true })
+      writeFileSync(join(dir, 'dist', 'out.ts'), 'x\n')
+      expect(await editedAfterPass('claude', 'sed -i s/1/2/ src/a.ts', dir), parent).toEqual(['a.ts'])
+      expect(await editedAfterPass('claude', 'sed -i s/x/y/ dist/out.ts', dir), parent).toEqual([])
+    }
   })
 
   it('a git restore of a file is not an edit', async () => {

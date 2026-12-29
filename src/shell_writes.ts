@@ -946,9 +946,11 @@ function enqueueRewrittenPath(absPath: string): void {
 /** Record a file a shell command wrote as a session edit, so the Stop note and the manifest see it: only a file on disk inside the run folder's project, never one in the OS temp folder or under a build output (`dist/`, `node_modules/`, caches). Best effort: a failed lookup records nothing. */
 function recordShellEdit(absPath: string, runDir: string): void {
   try {
-    if (!fs.statSync(absPath).isFile() || isUnderSystemTemp(absPath) || isNoisePath(absPath)) return
+    if (!fs.statSync(absPath).isFile() || isUnderSystemTemp(absPath)) return
     const root = findProject(runDir)?.root
-    if (root !== undefined && isInsideRoot(absPath, root)) recordFileEdit(absPath)
+    if (root === undefined || !isInsideRoot(absPath, root)) return
+    // Judged below the root: the folders above it say where the user keeps the project, not what the file is.
+    if (!isNoisePath(`/${path.relative(root, absPath)}`)) recordFileEdit(absPath)
   } catch {
     return
   }
