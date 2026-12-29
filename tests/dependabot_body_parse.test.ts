@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @ts-expect-error -- a maintainer script in plain JavaScript, deliberately outside the typed source tree.
-import { isDependabotPullRequest, isValidPackageName, npmCommand, packageNamesFromBody, summarizeGuardFailure } from '../scripts/dependabot-body.mjs'
+import { isDependabotPullRequest, isValidPackageName, lockFilesBeyondRoot, npmCommand, packageNamesFromBody, summarizeGuardFailure } from '../scripts/dependabot-body.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -306,5 +307,43 @@ describe('npmCommand', () => {
     expect(res.error, String(res.error)).toBeUndefined()
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/)
+  })
+})
+
+describe('lock files a pull request changes beyond the root lock', () => {
+  // FORMAT-DERIVED: `gh pr view --json files` lists each changed file as an object with a `path` (field name listed by `gh pr view --help`, gh 2.104.0); the paths are the repository's own lock locations.
+  const file = (p: string): { path: string } => ({ path: p })
+
+  it('names a lock in a subdirectory, so a pull request for vscode-extension is not taken for a root refresh', () => {
+    expect(lockFilesBeyondRoot([file('vscode-extension/package.json'), file('vscode-extension/package-lock.json')])).toEqual(['vscode-extension/package-lock.json'])
+  })
+
+  it('names the subdirectory lock even when the root lock changes with it', () => {
+    expect(lockFilesBeyondRoot([file('package-lock.json'), file('vscode-extension/package-lock.json')])).toEqual(['vscode-extension/package-lock.json'])
+  })
+
+  it('names nothing for a pull request that changes the root lock and a manifest', () => {
+    expect(lockFilesBeyondRoot([file('package.json'), file('package-lock.json')])).toEqual([])
+  })
+
+  // The fake gh is a shell script, which Node runs without a shell only where the file is executable; Windows would need a compiled gh.exe, so the row runs on Linux and macOS and the helper rows above cover the rest.
+  it.runIf(process.platform !== 'win32')('the refresh script refuses a pull request for the vscode-extension lock and names it, without writing anything', () => {
+    // HAND-DERIVED: a fake gh answering the two calls the script makes with the JSON shapes `gh pr list --json ...` and `gh pr view --json body,files` print; it never contacts GitHub.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-fake-gh-'))
+    try {
+      const listing = JSON.stringify([{ number: 7, title: 't', headRefName: 'dependabot/npm_and_yarn/vscode-extension/x', author: { login: 'app/dependabot' }, isCrossRepository: false }])
+      const view = JSON.stringify({ body: '| [x](https://example.invalid) | 1.0.0 to 1.0.1 |', files: [{ path: 'vscode-extension/package-lock.json' }] })
+      fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ "$2" = "list" ]; then echo '${listing}'; else echo '${view}'; fi\n`, { mode: 0o755 })
+      const res = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'refresh-dependabot-lock.mjs')], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` } })
+      expect(res.status, res.stdout).toBe(1)
+      expect(res.stderr).toContain('#7 changes vscode-extension/package-lock.json, which this script does not refresh')
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true })
+    }
+  })
+
+  it('names nothing when the list is empty, and ignores an entry that is not a file record', () => {
+    expect(lockFilesBeyondRoot([])).toEqual([])
+    expect(lockFilesBeyondRoot([null, 3, {}, file('docs/package-lock.json.md')])).toEqual([])
   })
 })

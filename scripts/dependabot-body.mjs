@@ -55,6 +55,12 @@ export function summarizeGuardFailure(error) {
   return `the guard did not report a result; it exited ${error?.status ?? 'abnormally'}${tail ? `:\n${tail}` : ' with no output'}`
 }
 
+/** The lock files a pull request changes beyond the root `package-lock.json`, from the `files` of `gh pr view --json files` (each `{ path }`). The refresh script updates the root lock only, so a pull request for `vscode-extension/package-lock.json` would be reported as refreshed while its own lock stayed as it was. */
+export function lockFilesBeyondRoot(files) {
+  const paths = Array.isArray(files) ? files.map((entry) => entry?.path) : []
+  return paths.filter((file) => typeof file === 'string' && file.endsWith('/package-lock.json'))
+}
+
 /** True when an entry from `gh pr list --json number,title,headRefName,author,isCrossRepository` is genuinely Dependabot's. A branch name is not an identity. This repository is public, so anyone may open a pull request from a fork on a branch called `dependabot/npm_and_yarn/anything` and write whatever package table they like in the body -- and the body is what decides which packages get resolved. So the author has to be the Dependabot app and the head branch has to live in this repository. Exported rather than left inline so a test can run it against real `gh` output: a check that only reads the script's source for the right field names passes just as happily when the field names are wrong. */
 export function isDependabotPullRequest(pr) {
   return Boolean(pr) && typeof pr.headRefName === 'string' && pr.headRefName.startsWith('dependabot/npm_and_yarn/') && pr.author?.login === 'app/dependabot' && pr.isCrossRepository === false

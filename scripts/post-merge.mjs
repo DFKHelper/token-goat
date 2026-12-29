@@ -1100,6 +1100,33 @@ export function hydrateNativeHookClient({
   }
 }
 
+function readLockPackages(file) {
+  try {
+    const packages = JSON.parse(fs.readFileSync(file, 'utf8'))?.packages
+    return packages !== null && typeof packages === 'object' ? packages : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether node_modules holds the install package-lock.json asks for, from the two files npm keeps: the lock and node_modules/.package-lock.json, which lists only what is on disk. They are not byte-equal after a clean install (the hidden lock has no root entry and leaves out optional packages of other platforms), so only what both must share is compared: every installed package is in the lock at the same version, and every non-optional package of the lock is installed. A missing or malformed file is a mismatch. `reason` names the first difference. A wrong "equal" leaves a tree broken after a failed install; a wrong "differs" costs one needless install on every pull. */
+function installedLockMatch(root) {
+  // A checkout that was never installed has no install to fall behind the lock; the build that follows says what is missing.
+  if (!fs.existsSync(path.join(root, 'node_modules'))) return { matches: true, reason: '' }
+  const lock = readLockPackages(path.join(root, 'package-lock.json'))
+  if (lock === null) return { matches: false, reason: 'package-lock.json is missing or unreadable' }
+  const hidden = readLockPackages(path.join(root, 'node_modules', '.package-lock.json'))
+  if (hidden === null) return { matches: false, reason: 'node_modules/.package-lock.json is missing or unreadable' }
+  for (const [key, entry] of Object.entries(hidden)) {
+    if (!(key in lock)) return { matches: false, reason: `${key} is installed but not in package-lock.json` }
+    if (entry?.version !== lock[key]?.version) return { matches: false, reason: `${key} is installed at ${entry?.version} but package-lock.json has ${lock[key]?.version}` }
+  }
+  for (const [key, entry] of Object.entries(lock)) {
+    if (key !== '' && entry?.optional !== true && !(key in hidden)) return { matches: false, reason: `${key} is in package-lock.json but not installed` }
+  }
+  return { matches: true, reason: '' }
+}
+
 /** Where `node_modules` really lives when it is a symlink or junction resolving outside this checkout (a linked worktree sharing the main checkout's install), else null. lstat sees the link itself and realpath follows it; Node reports a Windows junction as a symbolic link to lstat, which `tests/post_merge_lock_and_links.test.ts` pins. */
 function externalNodeModules() {
   const modules = path.join(projectRoot, 'node_modules')
@@ -1135,11 +1162,15 @@ async function main() {
   console.log('[token-goat post-merge] Synchronizing token-goat after git pull/merge...')
 
   // 1. Dependency update if lockfile changed
-  if (changed === null || changed.includes('package-lock.json')) {
+  const lockChanged = changed === null || changed.includes('package-lock.json')
+  // A pull that did not change the lock still installs when an earlier pull's install failed and left node_modules behind the lock.
+  const stale = lockChanged ? { matches: true, reason: '' } : installedLockMatch(projectRoot)
+  if (lockChanged || !stale.matches) {
     const shared = externalNodeModules()
     if (shared !== null) {
       console.log(`[token-goat post-merge] Skipping npm install: node_modules is a link to ${shared}, outside this checkout, and an install here would change it for every checkout sharing it.`)
     } else {
+      if (!lockChanged) console.log(`[token-goat post-merge] node_modules does not match package-lock.json (${stale.reason}); installing.`)
       if (!(await installKeepingLock())) {
         console.error('[token-goat post-merge] npm install failed; aborting build and synchronization.')
         process.exitCode = 1

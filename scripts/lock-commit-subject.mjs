@@ -7,11 +7,11 @@ import { isMainModule } from './is-main-module.mjs'
 /** The subjects this repository's own history uses: `chore(deps): ...` and Dependabot's `chore(deps-dev): ...`, `release: 2.9.30`, and the older `chore(release): 2.9.19`. */
 const DEPENDENCY_OR_RELEASE = /^(?:chore\(deps[a-z-]*\)|chore\(release\)|release)!?:/
 
-/** `git revert` words its subject `Revert "<reverted subject>"`, and undoing a dependency commit is a dependency change, so a revert is allowed exactly when the subject it reverts is (a revert of a revert unwraps twice). A revert of a `fix: ...` is not. */
+/** `git revert` words its subject `Revert "<reverted subject>"`, and applying a reverted commit again words it `Reapply "<that subject>"`; undoing or redoing a dependency commit is a dependency change, so either is allowed exactly when the subject it wraps is (a wrapper of a wrapper unwraps twice). A revert or reapply of a `fix: ...` is not. */
 function isAllowedSubject(subject) {
   if (DEPENDENCY_OR_RELEASE.test(subject) || /^Merge /.test(subject)) return true
-  const reverted = /^Revert "(.+)"$/.exec(subject)
-  return reverted !== null && isAllowedSubject(reverted[1])
+  const wrapped = /^(?:Revert|Reapply) "(.+)"$/.exec(subject)
+  return wrapped !== null && isAllowedSubject(wrapped[1])
 }
 
 export function isLockFile(file) {
