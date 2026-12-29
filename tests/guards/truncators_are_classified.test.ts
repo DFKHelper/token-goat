@@ -587,8 +587,8 @@ describe('every truncation/shortening helper is classified (redaction-precedes-t
     ).toContain('mcpInputPreview')
   })
 
-  it('recordGrepQuery and recordGlobQuery are still uncalled outside session.ts', () => {
-    // Neither grepQueries nor globQueries (SerializedSession fields) has a live writer today -- recordGrepQuery/recordGlobQuery are exported but never called from anywhere else in src, so the raw grep/glob pattern text they would store never actually reaches disk. That is an absence of exercise, not a redaction guarantee: the moment a caller appears, a raw grep pattern (which can itself be a credential someone searched for) would persist unredacted. This assertion is what turns "currently unused" into an enforced fact rather than a belief: if it goes red, the new caller needs redaction added at the writer (see recordOutstandingAgentSpawn for the pattern) before this test's failure is resolved by widening it rather than fixing it.
+  it('recordGrepQuery and recordGlobQuery are reached only by the classified wiring sites', () => {
+    // Both are live: hooks_grep.ts and hooks_glob.ts hand them to createDedupHooks by name (`recordQuery: recordGrepQuery`), so a scan for a call `fn(` sees nothing. This scan matches the bare name anywhere outside session.ts, comments stripped, import lines aside, so a function passed by name, aliased or called is found. The query signature they store holds the model's own grep or glob pattern, which can itself be a credential; it is classified, not assumed: the maps are in memory and reach disk only through session_store.ts's save path, which runs redactSerializedJson over the whole serialized state (asserted below). A new reference anywhere else is red until it is classified here.
     const srcFiles: string[] = []
     ;(function walk(dir: string) {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -597,19 +597,27 @@ describe('every truncation/shortening helper is classified (redaction-precedes-t
         else if (e.name.endsWith('.ts') && !e.name.endsWith('.test.ts')) srcFiles.push(p)
       }
     })(SRC_DIR)
-    for (const fn of ['recordGrepQuery', 'recordGlobQuery']) {
-      const callers = srcFiles.filter((p) => {
-        if (path.basename(p) === 'session.ts') return false // the declaration itself
-        const code = stripComments(fs.readFileSync(p, 'utf8'))
-        return new RegExp(`\\b${fn}\\s*\\(`).test(code)
-      })
+    const classifiedWiring = new Map<string, readonly string[]>([
+      ['recordGrepQuery', ['hooks_grep.ts']],
+      ['recordGlobQuery', ['hooks_glob.ts']],
+    ])
+    for (const [fn, allowed] of classifiedWiring) {
+      const refs = srcFiles
+        .filter((p) => {
+          if (path.basename(p) === 'session.ts') return false // the declaration itself
+          const code = stripComments(fs.readFileSync(p, 'utf8'))
+            .split('\n')
+            .filter((line) => !/^\s*import\b/.test(line))
+            .join('\n')
+          return new RegExp(`\\b${fn}\\b`).test(code)
+        })
+        .map((p) => path.basename(p))
       expect(
-        callers,
-        `${fn} now has a caller outside session.ts (${callers.join(', ')}). Its argument is raw ` +
-          'pattern text with no redaction at the writer -- add a redactSecrets() call at the push ' +
-          'site (mirroring recordOutstandingAgentSpawn) before wiring this live, then update this ' +
-          'guard\'s comment.',
-      ).toEqual([])
+        refs,
+        `${fn} is referenced outside the classified wiring (${refs.join(', ')}). Its argument is the model's own pattern text, redacted only by the save-path backstop; classify the new site here before wiring it.`,
+      ).toEqual([...allowed])
     }
+    const store = fs.readFileSync(path.join(SRC_DIR, 'session_store.ts'), 'utf8')
+    expect(store, 'the save path no longer runs redactSerializedJson over the serialized session; the grep and glob signatures would reach disk raw').toMatch(/redactSerializedJson\(JSON\.stringify\(/)
   })
 })
