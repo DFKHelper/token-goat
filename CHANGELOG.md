@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `diff` and `log` on a symbol now redact each hunk and each commit on its own, so one private-key marker with no partner hides only the hunk or commit that holds it and no longer the hunk headers and commits after it; a whole key and a key cut inside its own hunk are still hidden.
+- A snapshot diff handed to the model by the read hooks now redacts the old and the current file whole before comparing them, so a changed line inside a private key whose start marker is on an unchanged line is no longer shown; a change with no marker nearby is shown as before.
 - `pr-slice` now hides a private key that is cut by the piece it prints (a start marker with body lines and no end marker, or body lines and an end marker with no start) in a diff hunk, a review comment's `diff_hunk` and body, and the description, where only a whole key was hidden before; each hunk, comment body and description field is redacted on its own, so the file and hunk header lines and every clean comment stay readable, and a whole key is still hidden.
 - `pack` now hides a private key marker quoted in one file (or in the instruction text) from that text only, where one lone start or end marker used to hide every file after or before it in the bundle; a whole key, or one cut at the end of a file, is still hidden, and the token count in the header now counts what is printed.
 - `install --gemini` and `install --qwen` now also wire the SessionStart event, so those sessions get the same short command reminder at start; an older install without it reads as stale in doctor until it is reinstalled, and uninstall removes it.

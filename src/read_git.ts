@@ -5,7 +5,7 @@ import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFile
 import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
 import { unquoteGitPath } from './pack.js'
-import { redactReadJson, redactReadText } from './fence_cap.js'
+import { redactDiffHunks, redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
 import { parseSymbolsAsIndexed } from './parser.js'
@@ -785,7 +785,8 @@ export function runDiff(opts: DiffOptions): number {
 
   const span = diffSpan(match, opts.ref, cwd)
   if ('error' in span) return reportCommandError(span.error)
-  const { hunks } = splitDiffHunks(redactReadText(diffResult.stdout))
+  // Each hunk is redacted alone, after the split, so one lone marker hides its own hunk and not the headers after it.
+  const hunks = splitDiffHunks(diffResult.stdout).hunks.map((h) => ({ ...h, text: redactDiffHunks(h.text) }))
   const diffFileScoped = isVirtualIndexedPath(match.filePath)
   const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
 
@@ -849,6 +850,27 @@ function dropExtraLogCommit(stdout: string, max: number): { stdout: string; more
     if (seen > max) return { stdout: lines.slice(0, i).join('\n'), more: true }
   }
   return { stdout, more: false }
+}
+
+/** Redact git log text one commit at a time: the message and the diff of each commit are cut texts of their own, so a lone marker in one commit cannot hide the commits around it. */
+function redactLogText(stdout: string): string {
+  const lines = stdout.split(/\r?\n/)
+  const out: string[] = []
+  let chunk: string[] = []
+  const flush = (): void => {
+    if (chunk.length === 0) return
+    const at = chunk.findIndex((l) => l.startsWith('diff --git'))
+    const head = at === -1 ? chunk : chunk.slice(0, at)
+    out.push(redactReadText(head.join('\n')))
+    if (at !== -1) out.push(redactDiffHunks(chunk.slice(at).join('\n')))
+    chunk = []
+  }
+  for (const line of lines) {
+    if (/^commit [0-9a-f]{40}/.test(line)) flush()
+    chunk.push(line)
+  }
+  flush()
+  return out.join('\n')
 }
 
 function parseLogDashLOutput(stdout: string): LogEntry[] {
@@ -988,7 +1010,7 @@ export function runLog(opts: LogOptions): number {
   }
 
   if (opts.json === true) {
-    const parsed = parseLogDashLOutput(redactReadText(logResult.stdout))
+    const parsed = parseLogDashLOutput(logResult.stdout).map((e) => ({ ...e, message: redactReadText(e.message), diff: redactDiffHunks(e.diff) }))
     if (parsed.length === 0) return reportCommandError(`git log printed history for ${echoedValue(match.filePath)} that has no commit header token-goat can read`)
     const capped = guardJsonRows(parsed)
     emit(
@@ -1010,6 +1032,6 @@ export function runLog(opts: LogOptions): number {
   const logNote = fileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'this history covers the whole file rather than this symbol alone')] : []
   // After the guard, so the cap cannot trim off the line that says the list stops at the limit.
   const moreNote = trimmed.more ? `\n\ntoken-goat: ${forClient(`showing the newest ${maxCount} commits; older history exists, rerun with --max-count ${maxCount * 2} or more to see it`)}` : ''
-  emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff') + moreNote)
+  emit(guardText([header, ...logNote, redactLogText(logResult.stdout)].join('\n'), 'diff') + moreNote)
   return 0
 }
