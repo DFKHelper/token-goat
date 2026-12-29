@@ -5,7 +5,7 @@ import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFile
 import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
 import { unquoteGitPath } from './pack.js'
-import { redactDiffHunks, redactReadJson, redactReadText } from './fence_cap.js'
+import { redactDiffHunks, redactHunkSet, redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
 import { parseSymbolsAsIndexed } from './parser.js'
@@ -786,7 +786,9 @@ export function runDiff(opts: DiffOptions): number {
   const span = diffSpan(match, opts.ref, cwd)
   if ('error' in span) return reportCommandError(span.error)
   // Each hunk is redacted alone, after the split, so one lone marker hides its own hunk and not the headers after it.
-  const hunks = splitDiffHunks(diffResult.stdout).hunks.map((h) => ({ ...h, text: redactDiffHunks(h.text) }))
+  const split = splitDiffHunks(diffResult.stdout).hunks
+  const hunkTexts = redactHunkSet(split.map((h) => h.text))
+  const hunks = split.map((h, i) => ({ ...h, text: hunkTexts[i] as string }))
   const diffFileScoped = isVirtualIndexedPath(match.filePath)
   const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
 

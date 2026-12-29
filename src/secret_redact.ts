@@ -388,6 +388,17 @@ export function redactSecrets(text: string, config: Config = loadConfigOrDefault
 const PEM_BEGIN_MARKER = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/g
 const PEM_END_MARKER = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/g
 
+/** Whether a piece of a longer text leaves a private key open at its end (a BEGIN marker with no END after it) or holds the end of one opened before it (an END marker with no BEGIN before it). */
+export function keyMarkerState(text: string): { readonly opens: boolean; readonly closes: boolean } {
+  const begins = [...text.matchAll(PEM_BEGIN_MARKER)].map((m) => m.index)
+  const ends = [...text.matchAll(PEM_END_MARKER)].map((m) => m.index)
+  const lastBegin = begins.at(-1)
+  const firstEnd = ends[0]
+  const opens = lastBegin !== undefined && !ends.some((e) => e > lastBegin)
+  const closes = firstEnd !== undefined && !begins.some((b) => b < firstEnd)
+  return { opens, closes }
+}
+
 /** One line of the base64 body of a key, 40 or more characters long (a PEM body line is 64, an OpenSSH one 70, an armored PGP one 76). */
 const KEY_BODY_LINE = /^[A-Za-z0-9+/]{40,}={0,2}$/
 

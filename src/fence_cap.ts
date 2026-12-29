@@ -5,7 +5,7 @@ import { GUARD_UNITS_PER_TOKEN, guardUnits } from './token_estimate.js'
 import { LargeInteger, parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { displaySafeJson } from './paths.js'
 import { redactOrWithhold, WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
-import { redactSecrets } from './secret_redact.js'
+import { keyMarkerState, redactSecrets } from './secret_redact.js'
 import { fenceFileFieldIfMatched, fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
 
 /** {@link guardText}, then a fence under `tag` around what the cap kept, with the cap's marker below the closing tag. The cap keeps leading lines only, so fencing first lets it cut the closing tag off and leaves token-goat's marker inside the fence. */
@@ -67,25 +67,55 @@ const DIFF_HUNK_HEADER_RE = /^@@+ /
 export function redactDiffHunks(diff: string): string {
   const lines = diff.split('\n')
   const out: string[] = []
-  let body: string[] = []
-  let inHunk = false
+  // The body lines of each hunk of the file section being read; a hunk is redacted with its siblings so a key spread over several hunks is hidden whole.
+  let section: Array<{ header: string; body: string[] }> = []
   const flush = (): void => {
-    if (body.length > 0) out.push(...redactReadText(body.join('\n')).split('\n'))
-    body = []
+    const redacted = redactCutPieces(section.map((h) => h.body.join('\n')))
+    section.forEach((h, i) => {
+      out.push(h.header)
+      if (h.body.length > 0) out.push(...(redacted[i] as string).split('\n'))
+    })
+    section = []
   }
   for (const line of lines) {
-    if (DIFF_FILE_HEADER_RE.test(line) || DIFF_HUNK_HEADER_RE.test(line)) {
+    if (DIFF_FILE_HEADER_RE.test(line)) {
       flush()
-      inHunk = DIFF_HUNK_HEADER_RE.test(line)
       out.push(redactSecrets(line).text)
-    } else if (inHunk) {
-      body.push(line)
+    } else if (DIFF_HUNK_HEADER_RE.test(line)) {
+      section.push({ header: redactSecrets(line).text, body: [] })
+    } else if (section.length > 0) {
+      section[section.length - 1]!.body.push(line)
     } else {
       out.push(redactSecrets(line).text)
     }
   }
   flush()
   return out.join('\n')
+}
+
+const KEY_BLOCK_PLACEHOLDER = '[REDACTED:private_key_block]'
+
+/** The pieces of one text that a reader prints apart (the hunks of one file, the pages of one pdf), each redacted as a text of its own, so a lone marker hides its own piece only. A piece that leaves a key open with a later piece holding the matching end also hides every piece between them, which hold key body and no marker. */
+export function redactCutPieces(pieces: readonly string[]): string[] {
+  const states = pieces.map(keyMarkerState)
+  const hidden = new Set<number>()
+  for (let i = 0; i < pieces.length; i++) {
+    if (!states[i]!.opens) continue
+    let j = i + 1
+    while (j < pieces.length && !states[j]!.closes && !states[j]!.opens) j++
+    if (j < pieces.length && states[j]!.closes) for (let k = i + 1; k < j; k++) hidden.add(k)
+  }
+  return pieces.map((piece, i) => (hidden.has(i) ? piece.split('\n').map((l) => (l === '' ? l : KEY_BLOCK_PLACEHOLDER)).join('\n') : redactReadText(piece)))
+}
+
+/** Hunks of one file, each starting at its `@@` line: header lines one at a time, bodies as the pieces of one text. */
+export function redactHunkSet(hunks: readonly string[]): string[] {
+  const split = hunks.map((h) => {
+    const lines = h.split('\n')
+    return { head: redactSecrets(lines[0] ?? '').text, body: lines.slice(1).join('\n'), hasBody: lines.length > 1 }
+  })
+  const bodies = redactCutPieces(split.map((h) => h.body))
+  return split.map((h, i) => (h.hasBody ? `${h.head}\n${bodies[i]}` : h.head))
 }
 
 /** The keys of a `--json` payload whose array of strings is consecutive lines of one file, so a block spanning several elements has to be redacted across them rather than one element at a time. */
