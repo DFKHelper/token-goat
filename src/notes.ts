@@ -275,15 +275,21 @@ function mismatchState(stored: { stamp: string }, filePath: string, dbPath: stri
 
 type NoteState = 'fresh' | 'stale' | 'unknown'
 
+/** What a note's file with no symbol rows says: stale when the file is gone from disk, unknown when it is there, since rows lost from an index say nothing about the file's source. */
+function noRowsState(filePath: string, dbPath: string): 'stale' | 'unknown' {
+  if (!fs.existsSync(filePath)) return 'stale'
+  return symbolNamesInFile(filePath, dbPath).length === 0 ? 'unknown' : 'stale'
+}
+
 function noteState(note: NoteRow, dbPath: string): NoteState {
   const stored = splitFingerprint(note.fingerprint)
   if (note.symbol !== WHOLE_FILE_NOTE_SYMBOL) {
     const now = computeSymbolFingerprints(note.filePath, note.symbol, dbPath)
     if (now.includes(stored.hash)) return 'fresh'
-    return now.length === 0 ? 'stale' : mismatchState(stored, note.filePath, dbPath)
+    return now.length === 0 ? noRowsState(note.filePath, dbPath) : mismatchState(stored, note.filePath, dbPath)
   }
   if (computeFileFingerprint(note.filePath, dbPath) === stored.hash) return 'fresh'
-  return mismatchState(stored, note.filePath, dbPath)
+  return symbolNamesInFile(note.filePath, dbPath).length === 0 ? noRowsState(note.filePath, dbPath) : mismatchState(stored, note.filePath, dbPath)
 }
 
 /** True when `note`'s stored fingerprint no longer matches the current indexed state of what it's attached to -- i.e. the underlying code changed (or, for a symbol note, the symbol itself vanished or was renamed) since the note was written. A mismatch that a different parser stamp could explain is not stale: it is unknown, and reads false here. Purely a read: never mutates or deletes the note. */

@@ -472,21 +472,33 @@ export function healStaleIndex(resolvedPath: string): void {
 export const STALE_CHECK_FILE_CAP = 25
 
 /** Heals the index rows behind a result set whose files the caller never named, and reports whether anything was reindexed so the caller can re-run its query and answer from the fresh rows. This is the self-healing half of what {@link healStaleIndex} gives a command that resolves one named file up front: heal, then query. A command that finds its files only by querying has to do it the other way round, so it has to ask again. A file that is gone from disk is skipped rather than healed. Its rows are what the index last saw, every surface here tags them DELETED per row, and reindexing would delete them -- turning a labelled answer into no answer at all. */
-export function healStaleResultFiles(filePaths: readonly string[], cap = STALE_CHECK_FILE_CAP): { healed: boolean; stillStale: ReadonlySet<string> } {
+export function healStaleResultFiles(
+  filePaths: readonly string[],
+  cap = STALE_CHECK_FILE_CAP,
+  opts: { indexNeverIndexed?: boolean } = {},
+): { healed: boolean; stillStale: ReadonlySet<string>; unchecked: ReadonlySet<string> } {
   const checked = new Set<string>()
   const stillStale = new Set<string>()
+  const unchecked = new Set<string>()
   let healed = false
   for (const raw of filePaths) {
-    if (checked.size >= cap) break
-    if (checked.has(raw) || fileIsGone(raw)) continue
+    if (checked.has(raw) || unchecked.has(raw) || fileIsGone(raw)) continue
+    if (checked.size >= cap) {
+      unchecked.add(raw)
+      continue
+    }
     checked.add(raw)
-    if (staleWarning(raw) === '') continue
+    if (staleWarning(raw) === '') {
+      // A file the index has no rows for reads as fresh here, so a caller that must not judge it by nothing asks for it to be indexed first.
+      if (opts.indexNeverIndexed === true && (getFileEntry(raw)?.sha ?? '') === '') healStaleIndex(raw)
+      continue
+    }
     healStaleIndex(raw)
     // healStaleIndex is best-effort: a parse error, an unreadable file or a DB error leaves the stale rows in place and says nothing. A single-file command notices because its trailing staleWarning() call runs after the heal; this is that same second look. Without it a failed heal is indistinguishable from a successful one and the caller gets the old body, silently, which is the exact shape of the defect this whole function exists to close.
     if (staleWarning(raw) === '') healed = true
     else stillStale.add(raw)
   }
-  return { healed, stillStale }
+  return { healed, stillStale, unchecked }
 }
 
 /** Self-heal AND warn for a multi-file command's own result set, the sibling of the `healStaleIndex`+`staleWarning` pair every single-file surgical-read command already runs, for the shape `refs`/`ask`/`semantic`/`trace --bodies`/`locate` have instead: several distinct result files from one query, none of which the caller named directly, so there is no one file to check before the query the way `runSymbol` checks the file in its spec. This answers stale rows exactly as loudly as those commands do -- console.warn rather than folded into the JSON body, so JSON consumers get an unambiguous stdout payload while still seeing the warning on stderr -- rather than the silent behavior these commands had before: a wrong answer with no warning is worse than a slow one, and warning-then-still-answering is what every single-file command here already does. MUST be called with the files a query's results actually came from, AFTER that query already ran (mirrors `healStaleIndex`'s own contract: it does not re-fetch anything, so healing here only benefits the *next* call to this command, same as the single-file commands above). `servedBy` names the command, which books the answer through {@link recordStaleServed}. */

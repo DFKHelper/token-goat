@@ -29,7 +29,7 @@ import { resolveSpecPath } from './spec_path.js'
 import { parseJsonOrJsonc } from './jsonc_text.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { parseYamlDocument, parseYamlDocumentAsWritten } from './read_structured_data.js'
-import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, sinkGoneRows, sumFileSizes, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
+import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, sinkGoneRows, sumFileSizes, healStaleResultFiles, STALE_CHECK_FILE_CAP, warnIfFilesStale } from './read_commands.js'
 import { capListField, fenceResultCell, guardAndFenceFileText, maskRowsTheCapCanKeep, redactKeyedValue, redactReadJson, redactReadText, WITHHELD_PLACEHOLDER } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { emit, emitErr } from './emit.js'
@@ -963,7 +963,9 @@ export interface NoteListOptions {
 export function runNoteList(opts: NoteListOptions = {}): { text: string; code: number } {
   const notes = listNotes()
   // Staleness is judged from the index rows, so a note's file edited since is refreshed first, as `note get` does for the one it opens.
-  healStaleResultFiles(notes.map((n) => n.filePath))
+  const { unchecked } = healStaleResultFiles(notes.map((n) => n.filePath), STALE_CHECK_FILE_CAP, { indexNeverIndexed: true })
+  const notChecked = notes.filter((n) => unchecked.has(n.filePath)).length
+  const notCheckedLine = notChecked === 0 ? '' : notCheckedNotice(notChecked, unchecked)
   const withStale = notes.map((note) => ({ note, stale: isNoteStale(note) }))
   const filtered = opts.staleOnly === true ? withStale.filter((n) => n.stale) : withStale
 
@@ -975,6 +977,7 @@ export function runNoteList(opts: NoteListOptions = {}): { text: string; code: n
       updatedAt: note.updatedAt,
     }))
     recordStat('note_list')
+    if (notCheckedLine !== '') emitErr(notCheckedLine)
     return { text: displaySafeJson(items), code: 0 }
   }
 
@@ -982,7 +985,8 @@ export function runNoteList(opts: NoteListOptions = {}): { text: string; code: n
   if (filtered.length === 0) {
     if (opts.staleOnly === true && withStale.length > 0) {
       const noun = withStale.length === 1 ? 'note' : 'notes'
-      return { text: `No stale notes (${withStale.length} ${noun} recorded, none stale).`, code: 0 }
+      const recorded = notChecked === 0 ? `${withStale.length} ${noun} recorded, none stale` : `${withStale.length} ${noun} recorded`
+      return { text: [`No stale notes (${recorded}).`, notCheckedLine].filter((l) => l !== '').join('\n'), code: 0 }
     }
     return { text: opts.staleOnly === true ? 'No stale notes.' : 'No notes recorded.', code: 0 }
   }
@@ -992,7 +996,14 @@ export function runNoteList(opts: NoteListOptions = {}): { text: string; code: n
     const target = note.symbol === WHOLE_FILE_NOTE_SYMBOL ? displayFile : `${displayFile}::${note.symbol}`
     return `${stale ? '[STALE] ' : ''}${target}`
   })
-  return { text: lines.join('\n'), code: 0 }
+  return { text: [...lines, ...(notCheckedLine === '' ? [] : [notCheckedLine])].join('\n'), code: 0 }
+}
+
+/** The line that says how many notes `note-list` left unjudged because their files lay past the check cap, with the one command that brings those files' rows up to date, as typed. */
+function notCheckedNotice(notes: number, files: ReadonlySet<string>): string {
+  const root = getDisplayRoot() ?? path.dirname([...files][0] as string)
+  const noun = notes === 1 ? 'note was' : 'notes were'
+  return `${notes} ${noun} not checked: the files lie past the ${STALE_CHECK_FILE_CAP}-file check limit. Check them with: token-goat index ${quotedArg(root)}`
 }
 
 /** The scan `find` and `locate` share: rows of a denied file are never offered, so never counted. */
