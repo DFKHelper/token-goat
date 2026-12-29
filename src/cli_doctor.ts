@@ -1167,12 +1167,12 @@ function collectDoctorRows(
   return { results, antivirusAt }
 }
 
-/** Format and print doctor results to stdout. */
 /** The line under the missing-pregen notice: the install that writes pregen.json, in the form the running build accepts. */
 export function pregenRemediationLine(): string {
   return `Remediation: ${commandForEntry('token-goat install')} (it writes pregen.json from the skills that carry a compact marker)`
 }
 
+/** Format and print doctor results to stdout. */
 export function printDoctorResults(results: DoctorResult[]): void {
   console.log('\ntoken-goat doctor\n')
 
