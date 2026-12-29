@@ -475,7 +475,6 @@ function mergeParseResults(...results: readonly ParseContentResult[]): ParseCont
   return { symbols, refs }
 }
 
-/** Shared sync core: pick an extractor for `language` and run it on `content`. */
 /** The one place a file's symbol rows are bounded, so every extractor (tree-sitter, structured and regex) stops at {@link MAX_SYMBOLS_PER_FILE}; the first rows in file order stay, and refs are passed on untouched. */
 function boundSymbols(symbols: SymbolEntry[]): SymbolEntry[] {
   return symbols.length > MAX_SYMBOLS_PER_FILE ? symbols.slice(0, MAX_SYMBOLS_PER_FILE) : symbols
@@ -487,6 +486,7 @@ function parseContent(content: string, filePath: string, language: Language): Pa
   return symbols === parsed.symbols ? parsed : { ...parsed, symbols }
 }
 
+/** Shared sync core: pick an extractor for `language` and run it on `content`. */
 function parseContentUnbounded(content: string, filePath: string, language: Language): ParseContentResult {
   // Strip a UTF-8 BOM (U+FEFF) and read a lone CR as a line break: both entry points (parseFile, indexFileSync) funnel through here, so this is the single place it needs to happen. A CR-only file otherwise put every symbol on line 1. Sha/hash computation elsewhere stays on the raw original bytes — only this decoded copy is affected.
   content = normalizeSourceText(content)
