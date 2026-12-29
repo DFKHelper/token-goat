@@ -1492,6 +1492,7 @@ export async function runWorkerLoop(
   // The daemon runs its sessions on at most one thread however many the foreground CLI is configured to use; see DAEMON_EMBED_THREADS.
   setSessionThreadLimit(DAEMON_EMBED_THREADS)
   let embeddingsWereReady = true
+  let userConfigWasOn = true
   let disabledStampsSeen = disabledStampCount()
   // Flips true the first time we see the pid file naming our own pid (the parent claims it shortly after spawning us, so early polls may see it empty). Once set, losing ownership means another daemon took over -- see the self-terminate check below.
   let slotOwnership: SlotOwnership = 'never-owned'
@@ -1759,8 +1760,9 @@ export async function runWorkerLoop(
         const stamps = disabledStampCount()
         // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile. With embeddings off in the user config a new marker is the common case, not news, so it restarts nothing: the walk the start and a sweep owe is what reaches a project that turned them on.
         const userConfigOn = loadConfig().indexing?.embeddings_enabled !== false
-        if (ready && (!embeddingsWereReady || (userConfigOn && stamps !== disabledStampsSeen))) embedBacklogCursor = ''
+        if (ready && (!embeddingsWereReady || (userConfigOn && (!userConfigWasOn || stamps !== disabledStampsSeen)))) embedBacklogCursor = ''
         embeddingsWereReady = ready
+        userConfigWasOn = userConfigOn
         // Once per sweep, and only between walks: a sweep that lands mid-walk waits for it to finish, since restarting it would keep the files late in path order out of reach when sweeps keep coming. A finished walk over an unchanged project does not start again on every idle cycle.
         if (ready && sweepOwesEmbedWalk && embedBacklogCursor === null) {
           embedBacklogCursor = ''
