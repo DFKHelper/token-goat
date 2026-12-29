@@ -393,11 +393,13 @@ export function releaseCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
     // The remaining owner's key set can differ from the shared one (VS Code alone reads SubagentStart), so the config is rewritten for who is left.
     const configPath = path.join(hooksDir, HOOKS_CONFIG_FILE)
     // A hook the user added is about to be rewritten away, so a copy of the file as it is goes first and survives the last owner leaving; the rewrite makes its own backup only when no copy was kept, so one edit leaves one copy.
-    const copyKept = fs.existsSync(configPath) && keepEditedHooksCopy(configPath, 'copilot', { keepBackups, rewritten: true })
+    const copyKept = fs.existsSync(configPath) && keepEditedHooksCopy(configPath, 'copilot', { keepBackups, rewritten: true }) === 'kept'
     if (fs.existsSync(configPath)) writeIfDifferent(configPath, JSON.stringify(buildConfig(path.join(hooksDir, HOOKS_SCRIPT_FILE), owners), null, 2) + '\n', !copyKept)
     return true
   }
-  const editedCopyKept = keepEditedHooksCopy(path.join(hooksDir, HOOKS_CONFIG_FILE), 'copilot', { keepBackups }) || (!keepBackups && keepEarlierEditedCopy(path.join(hooksDir, HOOKS_CONFIG_FILE), 'copilot'))
+  const copyOutcome = keepEditedHooksCopy(path.join(hooksDir, HOOKS_CONFIG_FILE), 'copilot', { keepBackups })
+  // A copy that could not be made leaves every backup in place, the earlier ones included, so the older copies are not sorted either.
+  const editedCopyKept = copyOutcome !== 'none' || (!keepBackups && keepEarlierEditedCopy(path.join(hooksDir, HOOKS_CONFIG_FILE), 'copilot'))
   const configRemoved = removeFileInScope(path.join(hooksDir, HOOKS_CONFIG_FILE))
   // The timestamped backups of this config are token-goat's own litter, so they leave with it -- unless the caller is a migration, which is an install and must leave every recovery copy it just made in place. See stripDelimitedBlock's own keepBackups for the same distinction.
   if (!keepBackups && !editedCopyKept) removeCreatedBackups(path.join(hooksDir, HOOKS_CONFIG_FILE))

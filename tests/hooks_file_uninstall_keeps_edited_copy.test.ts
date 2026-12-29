@@ -3,6 +3,8 @@ import * as path from 'node:path'
 
 import type * as NodeOs from 'node:os'
 
+import type * as TgUtil from '../src/util.js'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('node:os', async (importOriginal) => {
@@ -12,6 +14,20 @@ vi.mock('node:os', async (importOriginal) => {
 
 import * as os from 'node:os'
 
+// Lets a row make the one copy of a hooks file fail the way a full disk or a refused write does, and leaves every other call to the real function.
+const copyFault = vi.hoisted(() => ({ failFor: undefined as string | undefined }))
+vi.mock('../src/util.js', async (importOriginal) => {
+  const original = await importOriginal<typeof TgUtil>()
+  return {
+    ...original,
+    backupFile: (p: string): void => {
+      if (copyFault.failFor !== undefined && p === copyFault.failFor) throw Object.assign(new Error('EACCES: permission denied, copyfile'), { code: 'EACCES' })
+      original.backupFile(p)
+    },
+  }
+})
+
+import { backupFile } from '../src/util.js'
 import { copilotCliHooksDir, installCopilotCli, uninstallCopilotCli } from '../src/bridges/copilot_cli_install.js'
 import { HOOKS_CONFIG_FILE } from '../src/bridges/copilot_hooks_owners.js'
 import { installGrok, uninstallGrok } from '../src/bridges/grok_install.js'
@@ -54,6 +70,7 @@ afterEach(() => {
     if (savedEnv[k] === undefined) delete process.env[k]
     else process.env[k] = savedEnv[k]
   }
+  copyFault.failFor = undefined
   fs.rmSync(TMP, { recursive: true, force: true })
 })
 
@@ -130,6 +147,26 @@ for (const host of HOSTS) {
       expect(notices).toHaveLength(1)
       expect(notices[0]).toContain(displaySafeText(config))
       expect(notices[0]).toContain(displaySafeText(backups[0] as string))
+    })
+
+    it('removes no backup and names no new copy when the copy cannot be made', () => {
+      host.install()
+      const config = host.config()
+      const data = JSON.parse(fs.readFileSync(config, 'utf8')) as { hooks: Record<string, unknown[]> }
+      host.addHook(data)
+      fs.writeFileSync(config, JSON.stringify(data, null, 2) + '\n')
+      backupFile(config)
+      const older = leftBackups(config)
+      expect(older).toHaveLength(1)
+      host.addHook(data)
+      fs.writeFileSync(config, JSON.stringify(data, null, 2) + '\n')
+      copyFault.failFor = config
+      expect(host.uninstall()).toBe(true)
+      expect(leftBackups(config)).toEqual(older)
+      const lines = stderr.filter((l) => l.includes('does not write'))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('could not keep a copy')
+      expect(lines[0]).not.toContain('is kept at')
     })
   })
 }

@@ -180,58 +180,90 @@ function existingBackups(configPath: string): string[] {
     .filter((b) => fs.existsSync(b))
 }
 
+/** The first added command as one display-safe line, cut at 120 characters. */
+function shownHook(added: readonly string[]): string {
+  const first = added[0] ?? ''
+  return displaySafeText(first.length > 120 ? `${first.slice(0, 120)}...` : first)
+}
+
 /** The one line printed when a copy of `configPath` as it was is kept because it held `added`; `rewritten` says the file itself stays, rewritten for the hosts still using it, instead of being removed. */
 export function keptHooksCopyNotice(configPath: string, copy: string, added: readonly string[], rewritten: boolean): string {
-  const first = added[0] ?? ''
-  const shown = displaySafeText(first.length > 120 ? `${first.slice(0, 120)}...` : first)
   const what = rewritten ? 'rewrote' : 'removed'
-  return `token-goat: ${what} ${displaySafeText(configPath)}, which held a hook token-goat does not write (${shown}); a copy of it as it was is kept at ${displaySafeText(copy)}\n`
+  return `token-goat: ${what} ${displaySafeText(configPath)}, which held a hook token-goat does not write (${shownHook(added)}); a copy of it as it was is kept at ${displaySafeText(copy)}\n`
+}
+
+/** The one line printed when `configPath` held `added` and no copy of it could be made: it names no copy and says every earlier backup stays. */
+export function unkeptHooksCopyNotice(configPath: string, added: readonly string[], rewritten: boolean): string {
+  const what = rewritten ? 'rewrote' : 'removed'
+  return `token-goat: ${what} ${displaySafeText(configPath)}, which held a hook token-goat does not write (${shownHook(added)}), and could not keep a copy of it; no earlier backup was removed\n`
 }
 
 /** What a caller is about to do to a token-goat hooks file: `keepBackups` is a migration that must leave every recovery copy, `rewritten` means the file stays rewritten instead of being deleted. */
 export interface HooksCopyOptions { readonly keepBackups?: boolean; readonly rewritten?: boolean }
 
-/** Call before deleting or rewriting a token-goat hooks file. When it holds a hook token-goat does not write, makes a copy of it as it is, drops the earlier backups once that copy exists (not at all for a migration), prints the one line naming the copy and returns true; the caller then leaves the backups alone. An untouched file returns false and prints nothing, and a copy that could not be made prints no line. */
-export function keepEditedHooksCopy(configPath: string, host: 'copilot' | 'grok', options: HooksCopyOptions = {}): boolean {
+/** `none`: the file held nothing token-goat does not write. `kept`: a copy of it was made. `failed`: it held such a hook and no copy could be made, so the caller leaves every backup alone. */
+export type HooksCopyOutcome = 'none' | 'kept' | 'failed'
+
+/** The added hook commands a backup holds, or undefined when it cannot be read, so it is never judged. */
+function addedInBackup(backup: string, host: 'copilot' | 'grok'): string[] | undefined {
+  try {
+    return addedHookCommands(fs.readFileSync(backup, 'utf8'), host)
+  } catch {
+    return undefined
+  }
+}
+
+/** Removes each backup of `older` (oldest first) whose added hooks the copies kept so far already hold; one that holds a hook none of them holds, or that cannot be read, stays, and its hooks count as held from then on. */
+function dropCoveredBackups(older: readonly string[], held: Set<string>, host: 'copilot' | 'grok'): void {
+  for (const b of [...older].reverse()) {
+    const found = addedInBackup(b, host)
+    if (found === undefined) continue
+    if (found.every((command) => held.has(command))) fs.rmSync(b, { force: true })
+    else for (const command of found) held.add(command)
+  }
+}
+
+/** Call before deleting or rewriting a token-goat hooks file. When it holds a hook token-goat does not write, makes a copy of it as it is, drops the earlier backups whose added hooks that copy holds once it exists (not at all for a migration), keeps each one holding another added hook, prints the one line naming the copy and returns `kept`; the caller then leaves the backups alone. An untouched file returns `none` and prints nothing. A copy that could not be made returns `failed`, removes no backup and prints a line that names no copy. */
+export function keepEditedHooksCopy(configPath: string, host: 'copilot' | 'grok', options: HooksCopyOptions = {}): HooksCopyOutcome {
   let text: string
   try {
     text = fs.readFileSync(configPath, 'utf8')
   } catch {
-    return false
+    return 'none'
   }
   const added = addedHookCommands(text, host)
-  if (added.length === 0) return false
+  if (added.length === 0) return 'none'
   const older = existingBackups(configPath)
+  let copy: string | undefined
   try {
     backupFile(configPath)
+    copy = existingBackups(configPath).filter((b) => !older.includes(b)).pop()
   } catch {
-    return false
+    copy = undefined
   }
-  const copy = existingBackups(configPath).filter((b) => !older.includes(b)).pop()
-  if (copy === undefined) return false
-  if (options.keepBackups !== true) for (const b of older) fs.rmSync(b, { force: true })
+  if (copy === undefined) {
+    process.stderr.write(unkeptHooksCopyNotice(configPath, added, options.rewritten === true))
+    return 'failed'
+  }
+  if (options.keepBackups !== true) dropCoveredBackups(older, new Set(added), host)
   process.stderr.write(keptHooksCopyNotice(configPath, copy, added, options.rewritten === true))
-  return true
+  return 'kept'
 }
 
-/** For the last owner's uninstall, which sees a file an earlier owner's rewrite made plain: when an earlier backup holds a hook token-goat does not write, keeps the newest such one, drops the other backups and returns true. */
+/** For the last owner's uninstall, which sees a file an earlier owner's rewrite made plain: when an earlier backup holds a hook token-goat does not write, keeps the newest such one and each older one holding another added hook, drops the other backups and returns true. */
 export function keepEarlierEditedCopy(configPath: string, host: 'copilot' | 'grok'): boolean {
   const backups = existingBackups(configPath)
   let kept: string | undefined
   let added: string[] = []
   for (const b of backups) {
-    try {
-      const found = addedHookCommands(fs.readFileSync(b, 'utf8'), host)
-      if (found.length > 0) {
-        kept = b
-        added = found
-      }
-    } catch {
-      continue
+    const found = addedInBackup(b, host)
+    if (found !== undefined && found.length > 0) {
+      kept = b
+      added = found
     }
   }
   if (kept === undefined) return false
-  for (const b of backups) if (b !== kept) fs.rmSync(b, { force: true })
+  dropCoveredBackups(backups.filter((b) => b !== kept), new Set(added), host)
   process.stderr.write(keptHooksCopyNotice(configPath, kept, added, false))
   return true
 }

@@ -177,7 +177,7 @@ export function uninstallGrok(): boolean {
   const scriptPath = grokHookScriptPath()
 
   let removedAny = false
-  const editedCopyKept = keepEditedHooksCopy(configPath, 'grok')
+  const editedCopyKept = keepEditedHooksCopy(configPath, 'grok') !== 'none'
   try {
     fs.unlinkSync(configPath)
     removedAny = true

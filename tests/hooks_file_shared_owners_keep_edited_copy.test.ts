@@ -65,10 +65,10 @@ function leftBackups(): string[] {
 }
 
 // FORMAT-DERIVED: a Copilot hooks entry is a {bash, powershell} object, as buildConfig in src/bridges/copilot_cli_install.ts writes it.
-function addUserHook(): void {
+function addUserHook(name = 'user-added'): void {
   const data = JSON.parse(fs.readFileSync(config(), 'utf8')) as { hooks: Record<string, unknown[]> }
   const key = Object.keys(data.hooks)[0] as string
-  data.hooks[key]!.push({ type: 'command', bash: 'echo user-added', powershell: 'echo user-added' })
+  data.hooks[key]!.push({ type: 'command', bash: `echo ${name}`, powershell: `echo ${name}` })
   fs.writeFileSync(config(), JSON.stringify(data, null, 2) + '\n')
 }
 
@@ -107,6 +107,50 @@ describe('a hooks file shared by two hosts keeps a hook the user added', () => {
     const afterLast = leftBackups()
     expect(afterLast).toHaveLength(1)
     expect(fs.readFileSync(afterLast[0] as string, 'utf8')).toContain('user-added')
+  })
+
+  it('keeps the copy holding the first added hook when the second uninstall holds a different one', () => {
+    installCopilotCli()
+    installVscode()
+    addUserHook('hook-x')
+    expect(uninstallCopilotCli()).toBe(true)
+    addUserHook('hook-y')
+    expect(uninstallVscode()).toBe(true)
+    expect(fs.existsSync(config())).toBe(false)
+    const left = leftBackups()
+    expect(left).toHaveLength(2)
+    expect(left.filter((b) => fs.readFileSync(b, 'utf8').includes('hook-x'))).toHaveLength(1)
+    expect(left.filter((b) => fs.readFileSync(b, 'utf8').includes('hook-y'))).toHaveLength(1)
+    expect(notices()).toHaveLength(2)
+  })
+
+  it('keeps each older copy that holds its own added hook when the last file is untouched', () => {
+    installCopilotCli()
+    installVscode()
+    addUserHook('hook-x')
+    expect(uninstallCopilotCli()).toBe(true)
+    const plain = fs.readFileSync(config(), 'utf8')
+    addUserHook('hook-y')
+    backupFile(config())
+    fs.writeFileSync(config(), plain)
+    expect(uninstallVscode()).toBe(true)
+    const left = leftBackups()
+    expect(left).toHaveLength(2)
+    expect(left.filter((b) => fs.readFileSync(b, 'utf8').includes('hook-x'))).toHaveLength(1)
+    expect(left.filter((b) => fs.readFileSync(b, 'utf8').includes('hook-y'))).toHaveLength(1)
+  })
+
+  it('keeps only the newest copy when both copies hold the same added hook', () => {
+    installCopilotCli()
+    installVscode()
+    addUserHook('hook-x')
+    expect(uninstallCopilotCli()).toBe(true)
+    addUserHook('hook-x')
+    expect(uninstallVscode()).toBe(true)
+    const left = leftBackups()
+    expect(left).toHaveLength(1)
+    expect(fs.readFileSync(left[0] as string, 'utf8')).toContain('hook-x')
+    expect(notices()).toHaveLength(2)
   })
 
   it('stays silent and leaves no backup for an untouched file', () => {
