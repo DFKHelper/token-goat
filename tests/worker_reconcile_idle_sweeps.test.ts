@@ -31,6 +31,8 @@ const fn = (name: string): string => `export function ${name}(): number {\n  ret
 const clock = { now: 1_700_000_000_000 }
 // The clock a give-up is stamped at, and the first backoff the stamp allows.
 const GIVE_UP_AT = 1_700_000_000_000
+// The first sweep of these rows queues nothing, so the next window is double the base one (HAND-DERIVED from SWEEP_MIN_INTERVAL_MS; the doubling is pinned in tests/reconcile_requests_quiet_window.test.ts).
+const AFTER_EMPTY_SWEEP_WINDOW_MS = 2 * SWEEP_MIN_INTERVAL_MS
 const FIRST_BACKOFF_MS = 30_000
 const scratch: string[] = []
 
@@ -91,7 +93,7 @@ describe('reconcile requests sweep a repository at most once per window', () => 
     clock.now += 1000
     appendReconcileRequest(fx.dir, fx.repo)
     expect(await drainReconcileRequestsAsync(fx.dir), 'a request inside the window is held, not swept').toBe(0)
-    clock.now += SWEEP_MIN_INTERVAL_MS
+    clock.now += AFTER_EMPTY_SWEEP_WINDOW_MS
     expect(await drainReconcileRequestsAsync(fx.dir), 'the held sweep fires once the window passes, with no new request').toBe(1)
     expect(await drainReconcileRequestsAsync(fx.dir), 'nothing is pending after the held sweep ran').toBe(0)
   })
@@ -121,7 +123,7 @@ describe('reconcile requests sweep a repository at most once per window', () => 
     appendReconcileRequest(fx.dir, fx.repo)
     expect(await drainReconcileRequestsAsync(fx.dir)).toBe(1)
     fs.writeFileSync(fx.lib, fn(NEW_SYMBOL))
-    clock.now += SWEEP_MIN_INTERVAL_MS
+    clock.now += AFTER_EMPTY_SWEEP_WINDOW_MS
     appendReconcileRequest(fx.dir, fx.repo)
     expect(await drainReconcileRequestsAsync(fx.dir), 'a request after the window sweeps the changed repository').toBe(1)
     drainAll(fx.dir)
@@ -152,7 +154,7 @@ describe('reconcile requests sweep a repository at most once per window', () => 
     expect(await drainReconcileRequestsAsync(fx.dir), 'a request inside the window is held').toBe(0)
     vi.resetModules()
     const reloaded = await import('../src/reconcile_requests.js')
-    clock.now += SWEEP_MIN_INTERVAL_MS
+    clock.now += AFTER_EMPTY_SWEEP_WINDOW_MS
     expect(await reloaded.drainReconcileRequestsAsync(fx.dir), 'the held request survives a reload and sweeps once the window passes').toBe(1)
     // The reloaded db module holds its own connection; close it so the afterEach cleanup can remove the directory.
     ;(await import('../src/db.js')).closeAllDbs()
@@ -170,7 +172,7 @@ describe('reconcile requests sweep a repository at most once per window', () => 
       const lines = fs.readFileSync(live, 'utf8').split('\n').filter((l) => l.trim() !== '')
       expect(lines, `cycle ${cycle}: the held request is kept as one line, not one per request`).toHaveLength(1)
     }
-    clock.now += SWEEP_MIN_INTERVAL_MS
+    clock.now += AFTER_EMPTY_SWEEP_WINDOW_MS
     expect(await drainReconcileRequestsAsync(fx.dir), 'the held request is swept once the window passes').toBe(1)
     expect(fs.existsSync(live), 'nothing is left on disk once the held request is swept').toBe(false)
   })

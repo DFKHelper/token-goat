@@ -144,7 +144,7 @@ export const SWEEP_MAX_QUIET_INTERVAL_MS = 120_000
 
 interface QuietWindow {
   windowMs: number
-  mark: string | null
+  mark: string
 }
 
 const quietWindows = new Map<string, QuietWindow>()
@@ -169,6 +169,11 @@ function noteSweepResult(dir: string, root: string, queuedFiles: number): void {
     return
   }
   const mark = readGitMark(path.resolve(root))
+  // A repository whose mark cannot be read keeps the base window: a later change to it could not be told from no change.
+  if (mark === null) {
+    quietWindows.delete(key)
+    return
+  }
   quietWindows.set(key, { windowMs: Math.min(windowMsFor(key) * 2, SWEEP_MAX_QUIET_INTERVAL_MS), mark })
 }
 
@@ -178,8 +183,9 @@ function sweptWithinWindow(dir: string, root: string, nowMs: number = Date.now()
   // A clock stepped backward makes the gap negative; that is an expired window, not a held one.
   if (last === undefined || nowMs < last) return false
   const quiet = quietWindows.get(key)
-  // A branch change (or a mark git could not give) ends the longer window; the base window still bounds a burst.
-  if (quiet !== undefined && readGitMark(path.resolve(root)) !== quiet.mark) {
+  // A branch change, or a mark git cannot give now (null never equals a stored mark), ends the longer window; the base window still bounds a burst.
+  const current = quiet === undefined ? undefined : readGitMark(path.resolve(root))
+  if (quiet !== undefined && current !== quiet.mark) {
     quietWindows.delete(key)
     return nowMs - last < SWEEP_MIN_INTERVAL_MS
   }
@@ -218,7 +224,9 @@ function setTimeoutCount<V>(entries: Map<string, V>, key: string, value: V): voi
 }
 
 /** Sweep every project named in the reconcile-request file under `dir` against the index in `dir`'s global.db, enqueueing the files that drifted for the next drain cycle. Only a project indexed on purpose is swept (see indexed_roots.ts), the rule session start applies; a request whose directory git cannot place in a repository any more, or whose project was not indexed on purpose, is dropped with a line in the worker error log. A sweep that ran out of its budget puts its project back so the next cycle resumes at the saved cursor. Git runs without blocking the event loop, so a repository whose git hangs delays this sweep without freezing the event loop: signal handlers and timers keep running. Returns how many projects were swept. Never throws. */
-export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number; queued: number; held?: number }, nowMs: number = Date.now()): Promise<number> {
+export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number; queued: number; held?: number }, clock: number | (() => number) = Date.now): Promise<number> {
+  // Read at each use, so a window counts from the end of a slow sweep; a number is a fixed clock for a caller that injects one.
+  const now = typeof clock === 'function' ? clock : (): number => clock
   drainCycle += 1
   let claimed: string | null
   try {
@@ -236,7 +244,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     }
   }
   // Requests the rate bound held back come back here once their window has passed, so they are swept without another request arriving.
-  requested = [...new Set([...takeDueDeferredRequests(dir), ...requested])]
+  requested = [...new Set([...takeDueDeferredRequests(dir, now()), ...requested])]
   // An empty claim still falls through to its removal below: returning here would leave it, and claimReconcileRequests hands a leftover claim back before any new request.
   if (requested.length === 0 && claimed === null) return 0
   const dbPath = path.join(dir, 'global.db')
@@ -253,7 +261,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   const progressed = (): void => writeDrainHeartbeat(dir, true)
   for (const projectDir of requested) {
     // A request whose last sweep failed waits out its own spacing; the others in this drain go on.
-    if (heldUntilMs(failedTries[projectDir], nowMs)) {
+    if (heldUntilMs(failedTries[projectDir], now())) {
       failedThisDrain.add(projectDir)
       requeue.push(projectDir)
       continue
@@ -261,7 +269,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     try {
       // A repository this worker already resolved and swept inside the window needs no git call to know it is held back.
       const known = rootOfRequest.get(requestKey(dir, projectDir))
-      if (known !== undefined && sweptWithinWindow(dir, known, nowMs)) {
+      if (known !== undefined && sweptWithinWindow(dir, known, now())) {
         deferSweep(dir, known, projectDir)
         requeue.push(projectDir)
         continue
@@ -335,7 +343,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       if (targets.length === 1) rootOfRequest.set(requestKey(dir, projectDir), targets[0] as string)
       else rootOfRequest.delete(requestKey(dir, projectDir))
       for (const root of targets) {
-        if (sweptWithinWindow(dir, root, nowMs)) {
+        if (sweptWithinWindow(dir, root, now())) {
           // A package comes back as its own request, so one still in its window never holds back the rest of the top level's.
           const again = perPackage ? root : projectDir
           deferSweep(dir, root, again)
@@ -370,7 +378,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         if (timeouts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
         if (dropped) {
           // The window still bounds how often a hung repository is listed again.
-          markSwept(dir, root, nowMs)
+          markSwept(dir, root, now())
           if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
           continue
         }
@@ -388,7 +396,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         // A budget-cut sweep continues next cycle; a git timeout retries only once the window has passed.
         if (result.budgetExhausted || result.gitTimedOut) requeue.push(root)
         if (!result.budgetExhausted) {
-          markSwept(dir, root, nowMs)
+          markSwept(dir, root, now())
           if (!result.gitTimedOut) noteSweepResult(dir, root, result.enqueued)
         }
         logOutcome(dir, projectDir, `swept ${root}: ${result.scanned} scanned, ${result.enqueued} queued${result.gitTimedOut ? ', git did not answer in time listing the files, retrying after the sweep window' : result.budgetExhausted ? ', budget spent, continuing next cycle' : ''}`)
@@ -403,7 +411,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         delete failedTries[projectDir]
         logOutcome(dir, projectDir, `gave up after ${FAILED_SWEEP_DROP_AFTER} failed tries, the request is dropped`)
       } else {
-        failedTries[projectDir] = { n: tries, notBeforeMs: nowMs + FAILED_SWEEP_FIRST_WAIT_MS * 2 ** (tries - 1) }
+        failedTries[projectDir] = { n: tries, notBeforeMs: now() + FAILED_SWEEP_FIRST_WAIT_MS * 2 ** (tries - 1) }
         requeue.push(projectDir)
       }
     }

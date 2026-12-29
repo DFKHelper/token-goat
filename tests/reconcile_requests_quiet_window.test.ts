@@ -130,4 +130,57 @@ describe('a quiet project is swept less often', () => {
       h.done()
     }
   })
+  it('keeps the base window for a repository whose git mark cannot be read', async () => {
+    readGitMark.mockReturnValue(null)
+    const h = await harness()
+    try {
+      expect(await h.sweepsAt(0)).toBe(1)
+      expect(await h.sweepsAt(29)).toBe(0)
+      expect(await h.sweepsAt(31)).toBe(1)
+    } finally {
+      h.done()
+    }
+  })
+
+  it('falls back to the base window when the mark becomes unreadable after a quiet sweep', async () => {
+    const h = await harness()
+    try {
+      expect(await h.sweepsAt(0)).toBe(1)
+      expect(await h.sweepsAt(31)).toBe(0)
+      readGitMark.mockReturnValue(null)
+      expect(await h.sweepsAt(31)).toBe(1)
+    } finally {
+      h.done()
+    }
+  })
+
+  it('counts the window from the end of a sweep that took 40 seconds, and sweeps a root asked for twice once', async () => {
+    const h = await harness()
+    try {
+      let now = T0
+      const clock = (): number => now
+      reconcileProjectWith.mockImplementation(() => {
+        now += 40 * SECOND
+        return sweepResult(1)
+      })
+      appendReconcileRequest(h.dataDir, h.project)
+      appendReconcileRequest(h.dataDir, h.project)
+      await h.mod.drainReconcileRequestsAsync(h.dataDir, undefined, clock)
+      expect(reconcileProjectWith.mock.calls.length, 'a root asked for twice in one drain is swept once').toBe(1)
+      // The sweep ended at 40 s; a request right after it, and one 29 s after the end, are held.
+      appendReconcileRequest(h.dataDir, h.project)
+      await h.mod.drainReconcileRequestsAsync(h.dataDir, undefined, clock)
+      expect(reconcileProjectWith.mock.calls.length, 'a request right after a slow sweep is held for the window counted from its end').toBe(1)
+      now += 29 * SECOND
+      appendReconcileRequest(h.dataDir, h.project)
+      await h.mod.drainReconcileRequestsAsync(h.dataDir, undefined, clock)
+      expect(reconcileProjectWith.mock.calls.length, 'still inside the window 29 s after the end').toBe(1)
+      now += 2 * SECOND
+      appendReconcileRequest(h.dataDir, h.project)
+      await h.mod.drainReconcileRequestsAsync(h.dataDir, undefined, clock)
+      expect(reconcileProjectWith.mock.calls.length, 'the window has passed 31 s after the end').toBe(2)
+    } finally {
+      h.done()
+    }
+  })
 })
