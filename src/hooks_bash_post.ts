@@ -924,7 +924,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const { isCappedOutput } = await import('./overflow_guard.js')
       // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
       const deliveredWhole = !persisted && !isCappedOutput(output)
-      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath))
+      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd, tgRead.filePath, runDir) + cliReadFileStamp(tgRead.filePath))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
       if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)

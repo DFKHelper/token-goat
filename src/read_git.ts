@@ -332,11 +332,27 @@ export function keepRequestedFile(diffText: string, filePath: string): string {
   }).join('')
 }
 
+// The folder to run git in for `filePath`: its own folder, so a nested clone or submodule answers for itself and not the repository the caller stands in. A virtual or missing path keeps `fallback`.
+function fileGitDir(filePath: string, fallback: string): string {
+  if (isVirtualIndexedPath(filePath)) return fallback
+  const dir = path.dirname(filePath)
+  try {
+    if (!fs.statSync(dir).isDirectory()) return fallback
+    // A file that sits outside the caller's folder (a link out of the project) keeps the caller's folder.
+    const rel = path.relative(realSpelling(fallback), realSpelling(dir))
+    return rel.startsWith('..') || path.isAbsolute(rel) ? fallback : dir
+  } catch {
+    return fallback
+  }
+}
+
 /** The absolute old path git pairs with `filePath` as a rename in a diff against `ref`, or null. */
 function renameSourceOf(ref: string | undefined, filePath: string, cwd: string): string | null {
   const listing = runGit(['diff', ...(ref !== undefined ? [ref] : []), '--name-status', '-M', '--no-color'], { cwd })
   if (listing.exitCode !== 0) return null
-  const root = resolveProjectRoot({ project: cwd })
+  // git names these paths from the repository's top folder, which is not `cwd` when `cwd` is a folder inside it.
+  const top = runGit(['rev-parse', '--show-toplevel'], { cwd })
+  const root = top.exitCode === 0 && top.stdout.trim() !== '' ? top.stdout.trim() : resolveProjectRoot({ project: cwd })
   const want = foldPath(realSpelling(filePath))
   const { files, renamedFrom } = parseNameStatus(listing.stdout)
   for (const file of files) {
@@ -348,7 +364,8 @@ function renameSourceOf(ref: string | undefined, filePath: string, cwd: string):
 }
 
 /** `git diff` of one indexed file, matched literally (a `[id].ts` is no glob) and cut to its own sections. */
-function runFileDiff(ref: string | undefined, filePath: string, cwd: string): GitResult {
+function runFileDiff(ref: string | undefined, filePath: string, callerCwd: string): GitResult {
+  const cwd = fileGitDir(filePath, callerCwd)
   const refArgs = ref !== undefined ? [ref] : []
   // Prefixes pinned as `changed` pins them, so diff.noprefix and diff.mnemonicPrefix cannot change headers.
   const prefixes = ['--src-prefix=a/', '--dst-prefix=b/']
@@ -922,7 +939,7 @@ function rangeNewSide(ref: string | undefined): string | undefined {
 function diffSpan(match: SymbolEntry, ref: string | undefined, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
   const side = rangeNewSide(ref)
   if (side === undefined) return { lineStart: match.lineStart, lineEnd: match.lineEnd }
-  return symbolLinesAtRevision(match, side, cwd, 'diff')
+  return symbolLinesAtRevision(match, side, fileGitDir(match.filePath, cwd), 'diff')
 }
 
 // Prints a failure as a token-goat error and returns the exit code it sets.
@@ -938,7 +955,7 @@ export function runLog(opts: LogOptions): number {
   }
   const match = resolveSymbolSpecOrEmitError('log', opts.spec, opts.projectRoot)
   if (match === null) return 1
-  const cwd = opts.projectRoot ?? process.cwd()
+  const cwd = fileGitDir(match.filePath, opts.projectRoot ?? process.cwd())
   const maxCount = opts.maxCount ?? DEFAULT_LOG_MAX_COUNT
   // One more than the limit, so a longer history shows as longer; 0 stays 0 (git prints nothing then).
   const askCount = maxCount > 0 ? maxCount + 1 : maxCount

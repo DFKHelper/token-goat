@@ -846,7 +846,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // CLI surgical-read dedup: warn on an exact repeat `token-goat symbol|read|section` invocation, and cross-check against the Read-tool ledger (a file already fully Read this session may already cover the same content).
   const tgRead = extractTgSurgicalRead(cmd, runDir)
   if (tgRead !== null) {
-    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath)
+    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd, tgRead.filePath, runDir) + cliReadFileStamp(tgRead.filePath)
     const notes = []
     if (wasCliReadThisSession(cliKey) && !wasHintShown('cli_repeat::' + cliKey)) {
       markHintShown('cli_repeat::' + cliKey)

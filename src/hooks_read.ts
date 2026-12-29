@@ -1474,9 +1474,14 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   // Grep's cost/relevance depends on its pattern, not just the directory/file it's scoped to — re-scoping several Greps at the same path with different patterns is a legitimate workflow, so Grep is exempt from the count-based re-read dedup below (unlike a repeated whole-file Read).
   if (event.toolName !== 'Grep' && !isImageAsset && wasFileReadThisSession(normalized)) {
     const entry = getSessionFileEntry(normalized)
-    const editedPagingHint = entry?.wasEdited === true
-      ? ' Recently edited -- run `git diff HEAD -- ' + quotedArg(shown) + '` or `token-goat changed --symbol` to inspect recent changes.'
-      : ''
+    const hintCwd = getCwd(event) ?? process.cwd()
+    // A file outside the hook folder's project belongs to another repository: git is told that folder, and `changed` (which reads this project's index) is left out.
+    const outsideProject = !isInsideRoot(normalized, (findProject(hintCwd) ?? makeProjectAt(hintCwd)).root)
+    const editedPagingHint = entry?.wasEdited !== true
+      ? ''
+      : outsideProject
+        ? ' Recently edited -- run `git -C ' + quotedArg(path.dirname(normalized)) + ' diff HEAD -- ' + quotedArg(path.basename(normalized)) + '` to inspect recent changes.'
+        : ' Recently edited -- run `git diff HEAD -- ' + quotedArg(shown) + '` or `token-goat changed --symbol` to inspect recent changes.'
     // Both counts are epoch-scoped: a read from before the last compaction no longer describes what the model currently holds, so it neither counts toward a deny nor shows in the "N reads" a deny quotes. `fullReads` is whole-file re-reads only -- a file touched by nothing but a few narrow offset/limit/view-range slices has never actually been read in full, so the count-based denies below (which assume every prior touch handed over the whole file) must gate on it, not on `reads`, which a slice bumps too.
     const counts = entry !== undefined ? epochReadCounts(entry) : { reads: 1, fullReads: 0 }
     const reads = Math.max(1, counts.reads)
