@@ -528,8 +528,8 @@ describe('parseFile', () => {
     const hFile = write('plain.h', 'int add(int a, int b);\n#define MAX 100\n')
     const result = await parseFile(hFile)
     expect(result.language).toBe('c')
-    // The prototype itself indexes as a function (see the dedicated prototype test below); #define is preprocessor text, not a tree-sitter declaration, and stays unindexed.
-    expect(result.symbols.map((s) => s.name)).toEqual(['add'])
+    // The prototype indexes as a function (see the dedicated prototype test below) and a `#define` with a value indexes as a constant (tests/parser_cpp_macro_names.test.ts).
+    expect(result.symbols.map((s) => [s.name, s.kind])).toEqual([['add', 'function'], ['MAX', 'constant']])
   })
 
   // Provenance: HAND-DERIVED from S/p52_probe/a2.h (a Linux-style C header); the words class/new/template are C++ keywords used as C identifiers.
