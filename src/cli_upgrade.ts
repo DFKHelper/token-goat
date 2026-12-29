@@ -429,6 +429,13 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     // The process list is best effort: the install below reports any lock a stray still holds.
   }
   const install = spawnSync(npm.file, [...npm.prefix, 'install', '-g', 'token-goat@latest'], { stdio: 'inherit', windowsHide: true })
+  // Only now: a hook that saw no marker during the swap could start the old package's worker. A fresh marker would hold the next edit's worker start off for minutes.
+  try {
+    const { clearWorkerHealthCheckMarker } = await import('./worker_lifecycle.js')
+    clearWorkerHealthCheckMarker(dataDir())
+  } catch {
+    // Best effort: an unreadable folder leaves the throttle, which the next worker start overwrites.
+  }
   if (install.status !== 0) {
     const why = install.error ? install.error.message : `exit code ${install.status ?? 'unknown'}`
     return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}, then run \`token-goat install\` to sync the hooks.` }

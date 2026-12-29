@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat upgrade` now clears the worker's five-minute health-check marker once npm has returned, whether npm succeeded or failed, so the first edit after an upgrade starts a worker at once instead of leaving the queue unread and `symbol`, `read` and `semantic` on the old index; the marker stays in place while npm runs.
 - On Codex, output that opens with Codex's own `Warning: truncated output (original token count: N)` line is now treated like a result the host persisted: it is not booked as a read, a line range or served output, since the model saw a cut copy. Text that only quotes those words further in is still booked as before.
 - `install --codex` now prints one line when the Codex home holds a non-blank `AGENTS.override.md`, which Codex reads in place of `AGENTS.md`, saying the token-goat guidance will not be read until it is gone. The override file is never edited, and a blank one prints nothing.
 - On Codex, a shell rewrite is no longer made when `cloud-config-bundle-cache.json` or a `managed-config-*.json` in the Codex home names `prefix_rules`, or is over 1 MB, is not JSON or cannot be read, as an administrator's command rules delivered from the cloud no longer matched the rewritten line; with no such file, or a file with no command rules, rewrites ship as before.
