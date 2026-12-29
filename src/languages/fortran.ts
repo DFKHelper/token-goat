@@ -316,6 +316,8 @@ interface Frame {
   readonly index: number | undefined
   readonly kind: string
   readonly role: Role
+  /** The nearest listed frame at or under this one on the stack, set when it is pushed. */
+  owner: number | undefined
 }
 
 // END <keyword>: the frame kind each closes. Checked in order, so BLOCKDATA wins over a longer name that starts the same.
@@ -344,8 +346,13 @@ export function extractFortran(content: string, filePath: string): StatementAdap
   let previous = 0
 
   const parent = (): string => {
-    for (let k = stack.length - 1; k >= 0; k--) if (stack[k]!.index !== undefined) return spans.name(stack[k]!.index)
-    return ''
+    const owner = stack[stack.length - 1]?.owner
+    return owner === undefined ? '' : spans.name(owner)
+  }
+  // Each frame carries the listed frame it stands in, so a file with more open headers than the row cap allows is not walked again for every header.
+  const push = (frame: Frame): void => {
+    frame.owner = frame.index ?? stack[stack.length - 1]?.owner
+    stack.push(frame)
   }
   const inInterface = (): boolean => stack.length > 0 && stack[stack.length - 1]!.role === 'interface'
   const open = (name: string | undefined, kind: string, role: Role, line: number, named = true): void => {
@@ -354,12 +361,12 @@ export function extractFortran(content: string, filePath: string): StatementAdap
     if (top && queue && queue.next < queue.items.length) {
       const again = queue.items[queue.next++]!
       top.taken.add(again)
-      stack.push(again)
+      push(again)
       return
     }
     // An interface body only restates a procedure defined elsewhere, so it is tracked but not listed.
     const index = named && name !== undefined && !inInterface() ? spans.open(name, kind, line, parent()) : undefined
-    stack.push({ index, kind, role })
+    push({ index, kind, role, owner: undefined })
   }
   const closeTo = (match: (f: Frame) => boolean, end: number): void => {
     let k = stack.length - 1
@@ -390,7 +397,7 @@ export function extractFortran(content: string, filePath: string): StatementAdap
       } else {
         conditionals.pop()
         // Frames no later arm took over are routines of the arm read first: they stay open, as they were without an `#else`.
-        if (top) for (const frame of top.held) if (!top.taken.has(frame)) stack.push(frame)
+        if (top) for (const frame of top.held) if (!top.taken.has(frame)) push(frame)
       }
     }
   }

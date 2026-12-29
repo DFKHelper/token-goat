@@ -61,18 +61,27 @@ describe('Fortran routine ends at its own end when both arms of a conditional op
     expect(spans(src.join('\n'))).toEqual(['module m 1-9', 'subroutine a 3-6 in m', 'subroutine b 7-8 in m'])
   })
 
-  // Provenance: HAND-DERIVED. The input is generated: 100000 unclosed module headers in each of the two arms.
-  it('reads 100000 unclosed headers in each arm without throwing and lists the first arm', () => {
-    const count = 100000
+  // Provenance: HAND-DERIVED. The input is generated: unclosed module headers in each of the two arms, the second arm in reverse order.
+  const unclosedArms = (count: number): string => {
     const arm = Array.from({ length: count }, (_, i) => `module m${i}`)
-    const src = ['#ifdef X', ...arm, '#else', ...[...arm].reverse(), '#endif', 'end module m0'].join('\n')
+    return ['#ifdef X', ...arm, '#else', ...[...arm].reverse(), '#endif', 'end module m0'].join('\n')
+  }
+
+  it('finds the header a later arm repeats without walking every held one', () => {
+    const count = 1000
     const names = vi.spyOn(SpanCollector.prototype, 'name')
-    const list = extractFortran(src, 'u.F90').symbols
-    const lookups = names.mock.calls.length
-    names.mockRestore()
-    expect(list.length).toBeGreaterThan(0)
-    expect(list[0]!.name).toBe('m0')
-    expect(lookups).toBeLessThan(count * 20)
+    try {
+      const list = extractFortran(unclosedArms(count), 'u.F90').symbols
+      expect(list).toHaveLength(count)
+      expect(names.mock.calls.length).toBeGreaterThan(0)
+      expect(names.mock.calls.length).toBeLessThan(count * 20)
+    } finally {
+      names.mockRestore()
+    }
+  })
+
+  it('holds more unclosed headers than one call can take as arguments', () => {
+    expect(extractFortran(unclosedArms(130000), 'u.F90').symbols[0]!.name).toBe('m0')
   })
 
   it('keeps a routine that opens in the first arm only and ends after the conditional', () => {
