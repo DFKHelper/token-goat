@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { loadConfig } from './config.js'
 import { formatIndexSearchFailure } from './command_error.js'
 import { globalDbPath } from './constants.js'
+import { chunkVectorsTableExists } from './chunk_vectors.js'
 import { getReadDb } from './db.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { emitErr } from './emit.js'
@@ -188,8 +189,10 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   }
   const rootDir = opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() })
   let projectCoverage: { indexedFiles: number; embeddedFiles: number } | undefined
+  let vectorsLoaded: boolean | undefined
   try {
     projectCoverage = getEmbeddingCoverage(globalDbPath(), rootDir)
+    vectorsLoaded = chunkVectorsTableExists(getReadDb(globalDbPath()))
   } catch {
     // DB or project root not yet initialized
   }
@@ -201,6 +204,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
         ...(opts.warm !== undefined ? { warm: opts.warm } : {}),
         projectRoot: rootDir,
         ...(projectCoverage !== undefined ? { coverage: projectCoverage } : {}),
+        ...(vectorsLoaded !== undefined ? { vectorsLoaded } : {}),
       })
     return opts.warm === true ? withExplicitDownload(check) : check()
   }

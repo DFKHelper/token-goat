@@ -213,6 +213,27 @@ export class EmbeddingModel {
   }
 }
 
+/** The command that puts sqlite-vec back: a global install of the latest release with the optional packages, where its platform build lives. */
+export const SQLITE_VEC_REINSTALL = 'npm install -g token-goat@latest --include=optional'
+
+// The platform-arch pairs that have a sqlite-vec build, read off the sqlite-vec-* optional packages in package-lock.json (darwin-arm64, darwin-x64, linux-arm64, linux-x64, windows-x64). There is none for win32-arm64.
+const SQLITE_VEC_BUILDS: ReadonlySet<string> = new Set(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'])
+
+export interface VectorTarget {
+  readonly platform: string
+  readonly arch: string
+}
+
+/** The machine this process runs on, as the pair sqlite-vec publishes builds by. */
+export function currentVectorTarget(): VectorTarget {
+  return { platform: process.platform, arch: process.arch }
+}
+
+/** Whether sqlite-vec publishes a build for this machine. When it does not, no reinstall can make semantic search work there. */
+export function sqliteVecHasBuild(target: VectorTarget): boolean {
+  return SQLITE_VEC_BUILDS.has(`${target.platform}-${target.arch}`)
+}
+
 export type EmbeddingPreflightStatus =
   | 'ready'
   | 'missing_runtime'
@@ -220,6 +241,7 @@ export type EmbeddingPreflightStatus =
   | 'load_error'
   | 'disabled'
   | 'no_embeddings'
+  | 'missing_vector_extension'
 
 export interface EmbeddingPreflightResult {
   readonly status: EmbeddingPreflightStatus
@@ -252,6 +274,10 @@ export async function checkEmbeddingPreflight(options?: {
   projectRoot?: string
   modelName?: string
   coverage?: { indexedFiles: number; embeddedFiles: number }
+  /** Whether the index database's sqlite-vec extension loaded; left out when the caller has no database to ask. */
+  vectorsLoaded?: boolean
+  /** The machine to judge sqlite-vec builds against; this one by default. */
+  vectorTarget?: VectorTarget
 }): Promise<EmbeddingPreflightResult> {
   const modelName = options?.modelName ?? DEFAULT_MODEL
   const cfg = loadConfig()
@@ -351,6 +377,20 @@ export async function checkEmbeddingPreflight(options?: {
         error: err,
       })
     }
+  }
+
+  if (options?.vectorsLoaded === false) {
+    const target = options.vectorTarget ?? currentVectorTarget()
+    const built = sqliteVecHasBuild(target)
+    return buildResult({
+      status: 'missing_vector_extension',
+      available: false,
+      message: built
+        ? 'The vector extension sqlite-vec did not load, so semantic search fell back to keyword matches'
+        : `Semantic search is unavailable on ${target.platform}-${target.arch}: sqlite-vec publishes no build for it, so it falls back to keyword matches`,
+      ...(built ? { suggestion: `Reinstall it with ${fencedCommand(SQLITE_VEC_REINSTALL)}` } : {}),
+      ...(options.coverage !== undefined ? { coverage: options.coverage } : {}),
+    })
   }
 
   const coverage = options?.coverage

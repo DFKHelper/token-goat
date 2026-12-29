@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { chunkVectorsTableExists } from '../chunk_vectors.js';
 import { getReadDb } from '../db.js';
 import { globalDbPath } from '../constants.js';
 import { DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD } from '../embeddings.js'
@@ -241,7 +242,14 @@ function embeddingCoverageNote(rootDir: string | undefined): string | undefined 
 /** Searches dense embeddings and semantic vectors, through the same relevance floor and weak-match label `semantic` applies, so a configured `semantic.max_distance` narrows both and a page of nearest-neighbour noise says so in both. */
 async function searchSemanticChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string; note?: string; lowConfidence?: SearchLowConfidence }> {
   try {
-    const preflight = await checkSemanticReadiness(rootDir !== undefined ? { projectRoot: rootDir } : undefined);
+    // An unreadable database leaves the state unknown, and the preflight then answers as it did before.
+    let vectorsLoaded: boolean | undefined;
+    try {
+      vectorsLoaded = chunkVectorsTableExists(getReadDb(globalDbPath()));
+    } catch {
+      vectorsLoaded = undefined;
+    }
+    const preflight = await checkSemanticReadiness({ ...(rootDir !== undefined ? { projectRoot: rootDir } : {}), ...(vectorsLoaded !== undefined ? { vectorsLoaded } : {}) });
     if (preflight.status !== 'ready') {
       return { hits: [], degradedReason: `Semantic indexing not ready: ${preflight.summary}` };
     }

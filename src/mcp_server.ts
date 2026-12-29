@@ -41,6 +41,7 @@ import { resolveProjectRoot } from './project.js'
 import { getProjectIndexCounts, getEmbeddingCoverage, isIndexEmptyForProject } from './index_health.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
+import { chunkVectorsTableExists } from './chunk_vectors.js'
 import { getDb } from './db.js'
 import { embeddingsDepsAvailable } from './embeddings.js'
 import { checkSemanticReadiness } from './embed_preflight.js'
@@ -818,11 +819,13 @@ export async function createMcpServer(): Promise<McpServer> {
       const workerAlive = isWorkerRunning(resolvedDataDir)
 
       let embeddingsAvailable = false
+      let vectorsLoaded: boolean | undefined
       let coverage: { indexedFiles: number; embeddedFiles: number } | undefined
       if (databaseExists && queryError === undefined) {
         try {
           embeddingsAvailable = embeddingsDepsAvailable(getDb(dbPath))
           coverage = getEmbeddingCoverage(dbPath, rootDir)
+          vectorsLoaded = chunkVectorsTableExists(getDb(dbPath))
         } catch {
           embeddingsAvailable = false
         }
@@ -831,6 +834,7 @@ export async function createMcpServer(): Promise<McpServer> {
       const preflight = await checkSemanticReadiness({
         projectRoot: rootDir,
         ...(coverage !== undefined ? { coverage } : {}),
+        ...(vectorsLoaded !== undefined ? { vectorsLoaded } : {}),
       })
 
       const status = {
