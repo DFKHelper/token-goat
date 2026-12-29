@@ -579,6 +579,11 @@
     "accessors": 0,
     "reason": "guarded at pack.ts:collectFiles: readDenial runs before a collected file is opened"
   },
+  "package_leftovers.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "count only: the package.json of an old token-goat copy beside the install is parsed for its name and only a yes or no is kept"
+  },
   "parser.ts": {
     "reads": 5,
     "accessors": 0,

@@ -16,7 +16,8 @@ import { checkBuild } from './build_stamp.js'
 import { readMarker, type ServerStatus } from './hook_ipc.js'
 import { dataDirWriteRefusal, workerErrorLogPath } from './worker_lifecycle.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
-import { dataDir as defaultDataDir, configPath as defaultConfigPath } from './constants.js'
+import { dataDir as defaultDataDir, configPath as defaultConfigPath, runningPackageRoot } from './constants.js'
+import { findPackageLeftovers, partialLeftoverLine, removePackageLeftovers, runningPackageParent, stuckLeftoverLine } from './package_leftovers.js'
 import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 import type { Config } from './config.js'
@@ -83,6 +84,24 @@ export function checkInstall(): DoctorResult {
   }
   // The package name is read from the manifest rather than written here: it was hardcoded as `token-goat-ts`, which is not the published name and is an unregistered, claimable npm package. This message prints exactly when a user's install is broken and they are most likely to run the command in it, and it installs globally.
   return { name: 'Installation', status: 'fail', message: `token-goat command not found; run: npm install -g ${PACKAGE_NAME}` }
+}
+
+/** One warning row per old package folder npm left beside the installed package; none when there is none. `parent` defaults to the folder that holds the running package, and a build that is not an installed `token-goat` package has none. */
+export function checkOldPackageFolders(parent: string | null = runningPackageParent(runningPackageRoot())): DoctorResult[] {
+  if (parent === null) return []
+  const { ours, partial } = findPackageLeftovers(parent)
+  const name = 'Installation old copy'
+  return [
+    ...ours.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} is an old copy of token-goat that an upgrade could not delete while a session used it. Close open agent sessions, then run \`token-goat doctor --fix\` to remove it.` })),
+    ...partial.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} looks like a leftover of an old token-goat copy but holds no package.json. \`doctor --fix\` leaves it; delete it yourself once no session uses it.` })),
+  ]
+}
+
+/** `doctor --fix`: removes those folders, and returns the lines to print about them. */
+export function fixOldPackageFolders(parent: string | null = runningPackageParent(runningPackageRoot())): string[] {
+  if (parent === null) return []
+  const report = removePackageLeftovers(parent)
+  return [...report.removed.map((dir) => `Removed the old copy of token-goat at ${dir}.`), ...report.stuck.map(stuckLeftoverLine), ...report.partial.map(partialLeftoverLine)]
 }
 
 /** Check whether the optional `typescript` compiler API loaded (`ts_refs.ts`'s type-resolved exact-refs tier needs it). Missing/failed load only degrades `refs` to its name-based tier, so this is a warn, not a fail. */
@@ -1025,6 +1044,7 @@ function collectDoctorRows(
 
   // Basic checks
   results.push(checkInstall())
+  results.push(...checkOldPackageFolders())
   results.push(checkBuild())
   results.push(checkNodeSecurityFixes())
   results.push(checkTsCompiler())
@@ -1295,6 +1315,11 @@ export async function runDoctorAndExit(opts?: string | {
     }
 
     repairErrors = errors
+
+    // An upgrade that ran inside the repair already cleared what it could; this covers the repair that ran no upgrade.
+    const oldCopyLines = options.fix === true ? fixOldPackageFolders() : []
+    for (const line of oldCopyLines) console.log(displaySafeText(line))
+    if (oldCopyLines.length > 0) console.log()
   }
 
   const processes = options.processes ?? (options.fast === true ? [] : undefined)

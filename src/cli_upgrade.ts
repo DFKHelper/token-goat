@@ -440,8 +440,10 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     const why = install.error ? install.error.message : `exit code ${install.status ?? 'unknown'}`
     return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}, then run \`token-goat install\` to sync the hooks.` }
   }
+  const globalRoot = npmGlobalRoot(npm)
+  await clearOldPackageFolders(globalRoot)
   console.log(`Syncing token-goat hooks and integration manifests...`)
-  const launcher = installedLauncher(npm)
+  const launcher = installedLauncher(npm, { globalRoot })
   if (launcher) {
     const sync = spawnSync(process.execPath, [launcher, 'install', '--sync-installed'], { stdio: 'inherit', windowsHide: true })
     // A failed sync does not skip the repair: it still fixes stale shims and strays, and the failure is reported after it.
@@ -469,8 +471,21 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   return { ok: true }
 }
 
-/** The bundle npm just installed, found from `npm root -g`. Null when npm cannot say or the file is not there. Unbounded in time unless a caller passes `timeoutMs`: the install path waits on npm's install above, and a deadline there made a slow PC fall back to the old in-process sync without saying so. */
-export function installedLauncher(npm: NpmInvocation, opts: { timeoutMs?: number } = {}): string | null {
+/** Removes the `.token-goat-<hash>` folder npm leaves beside the package when an open session locks a file in the old one (it warns and exits 0), and says on stderr what it could not clear; never throws. */
+async function clearOldPackageFolders(root: string): Promise<void> {
+  try {
+    if (!root) return
+    const { removePackageLeftovers, stuckLeftoverLine, partialLeftoverLine } = await import('./package_leftovers.js')
+    const report = removePackageLeftovers(root)
+    for (const dir of report.stuck) console.error(stuckLeftoverLine(dir))
+    for (const dir of report.partial) console.error(partialLeftoverLine(dir))
+  } catch {
+    // Best effort: the leftover is only disk space, and `doctor` reports it.
+  }
+}
+
+/** The folder `npm install -g` puts packages in, from `npm root -g`; empty when npm cannot say. */
+function npmGlobalRoot(npm: NpmInvocation, opts: { timeoutMs?: number } = {}): string {
   // No bound asked for means no `timeout` key at all, not an undefined one.
   const bound = opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs, killSignal: 'SIGKILL' as const }
   const res = spawnSync(npm.file, [...npm.prefix, 'root', '-g'], {
@@ -479,7 +494,13 @@ export function installedLauncher(npm: NpmInvocation, opts: { timeoutMs?: number
     windowsHide: true,
     ...bound,
   })
-  const root = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+  return res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+}
+
+/** The bundle npm just installed, found from `npm root -g`. Null when npm cannot say or the file is not there. Unbounded in time unless a caller passes `timeoutMs`: the install path waits on npm's install above, and a deadline there made a slow PC fall back to the old in-process sync without saying so. */
+export function installedLauncher(npm: NpmInvocation, opts: { timeoutMs?: number; globalRoot?: string } = {}): string | null {
+  // A caller that already asked npm passes the answer, empty when npm could not say, so npm is asked once.
+  const root = opts.globalRoot ?? npmGlobalRoot(npm, opts)
   if (!root) return null
   const launcher = path.join(root, 'token-goat', 'dist', 'token-goat.mjs')
   return fs.existsSync(launcher) ? launcher : null

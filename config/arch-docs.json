@@ -428,6 +428,7 @@
     ["src/spec_path.ts","Specialized Subsystems"],
     ["src/sql_path.ts","Specialized Subsystems"],
     ["src/stdin_json.ts","Specialized Subsystems"],
+    ["src/package_leftovers.ts","Specialized Subsystems"],
     ["src/stray_residents.ts","Specialized Subsystems"],
     ["src/symbol_body_probe.ts","Specialized Subsystems"],
     ["src/symbol_scan.ts","Specialized Subsystems"],
