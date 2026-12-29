@@ -12,6 +12,15 @@ export const DIRECT_PROBE_EXTENSIONS = ['','.ts', '.tsx', '.js', '.jsx', '.mts',
 /** Extensions probed for a directory specifier's `index.*` barrel file. */
 export const INDEX_PROBE_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'] as const
 
+/** The paths a relative JS/TS specifier written in `importer` can name, in probe order; empty for a package or alias specifier. A specifier that is `.`, `..` or ends in a slash names a folder, so only its `index.*` files count; a `.js`, `.mjs`, `.cjs` or `.jsx` output extension is stripped so it still probes its TypeScript source. */
+export function relativeSpecifierCandidates(importer: string, spec: string): string[] {
+  if (!spec.startsWith('.')) return []
+  const base = path.resolve(path.dirname(importer), spec.replace(/\.(m?js|cjs|jsx)$/, ''))
+  const index = INDEX_PROBE_EXTENSIONS.map((ext) => path.join(base, 'index') + ext)
+  const namesFolder = spec === '.' || spec === '..' || /[\\/]$/.test(spec) || /[\\/]\.\.?$/.test(spec)
+  return namesFolder ? index : [...DIRECT_PROBE_EXTENSIONS.map((ext) => base + ext), ...index]
+}
+
 /** Extensions whose relative specifiers are traced, or that Python resolution handles. */
 const TS_FAMILY_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '.astro'])
 
@@ -136,19 +145,8 @@ export function buildImportGraph(cwd: string): ImportGraph {
 
   const resolve = (fromFile: string, spec: string): string | null => {
     if (path.extname(fromFile).toLowerCase() === '.py') return resolvePython(fromFile, spec)
-    if (!spec.startsWith('.')) return null
-    const dir = path.dirname(fromFile)
-    // Strip .js/.mjs/.cjs output extensions so a NodeNext/ESM specifier written against the compiled output ("./foo.js") still probes its TypeScript source ("./foo.ts").
-    const strippedSpec = spec.replace(/\.(m?js|cjs)$/, '')
-    const base = path.resolve(dir, strippedSpec)
-    for (const ext of DIRECT_PROBE_EXTENSIONS) {
-      const match = filesByFoldedPath.get(foldPath(base + ext))
-      if (match !== undefined) return match
-    }
-    // A specifier naming a directory (a barrel import) never matches the probes above, which only append an extension to the directory's own path and never look inside it.
-    const idx = path.join(base, 'index')
-    for (const ext of INDEX_PROBE_EXTENSIONS) {
-      const match = filesByFoldedPath.get(foldPath(idx + ext))
+    for (const candidate of relativeSpecifierCandidates(fromFile, spec)) {
+      const match = filesByFoldedPath.get(foldPath(candidate))
       if (match !== undefined) return match
     }
     return null
