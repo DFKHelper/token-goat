@@ -388,7 +388,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
       name: enclosing?.name ?? null,
       kind: enclosing?.kind ?? null,
       distance: h.distance,
-      ...semanticHitWindowFields(h.text, h.startLine, query, enclosing?.name ?? null, 1 / (RRF_K + denseRank), 'dense'),
+      ...semanticHitWindowFields(h.bestChunk?.text ?? h.text, h.bestChunk?.startLine ?? h.startLine, query, enclosing?.name ?? null, 1 / (RRF_K + denseRank), 'dense'),
       inDense: true,
       inLexical: false,
     })
