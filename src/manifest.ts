@@ -1,7 +1,7 @@
 /** The compaction manifest: what this session touched, rendered for whoever reads it next. Ports the intent of `hooks_compact.py` / `build_manifest`: a concise summary of the files read, the files edited and the web URLs fetched, so a compaction preserves that context instead of dropping it. The manifest is intentionally compact -- aim well under 2000 chars. Two things the discarded builder did are deliberately not here. It inferred a session goal from the file names it saw and put that sentence at the top of the injected text: an inference stated as fact to the one reader who cannot check it, and wrong exactly when a session changed direction, which is when a manifest matters most. It also grouped rows by directory, which collapses the per-file read counts the rows exist to carry. Its noise-path filtering was worth keeping and is here, through {@link isNoisePath}. Reopen either decision by measuring against a real compaction, not by preference. It lives apart from the hook that emits it because it has two callers with different jobs. `hooks_compact.ts` builds it at `pre_compact` and hands it to the summarizing model; `cache_session_commands.ts` builds it for `compact-hint`, which reports what the next compaction will carry. Those two used to build different text from different code, so the command sized a manifest the hook would never produce and a reader checking one learned nothing about the other. One builder, two callers, and the module holds no `registerHook` call of its own -- importing it from a command must not install a hook as a side effect. */
 
 import { existsSync, realpathSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { WEB_FETCH_KEY_SEP, epochReadCounts, getEarlierWebFetches, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import { mergedWholeReadFlag } from './session.js'
@@ -14,6 +14,8 @@ import type { GitResult } from './types.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { hasWebOutput } from './web_cache.js'
 import { loadConfig } from './config.js'
+import { isInsideRoot } from './path_containment.js'
+import { findProject } from './project.js'
 import { computeAdaptiveBudget, getContextPressure, isNoisePath, loadSessionCache } from './compact.js'
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers, UNTRUSTED_FILE_TAG } from './injection_scan.js'
@@ -95,17 +97,37 @@ export function renderWebFetchRows(entries: ReadonlyArray<readonly [string, stri
   return entries.map(([key, cacheId], n) => renderWebFetchRow(key, cacheId, live[n]))
 }
 
+/** Noise is judged on the part of a path below the project root, as the shell-write recorder does: the folders above the root say where the user keeps the project, not what the file is. A project under `.cache` would otherwise list none of its reads. A file outside the project, or one the root cannot be resolved for, keeps the whole-path rule. A path spelled through a link is read through its real location, so the linked and the real spelling agree. */
+function manifestNoiseJudge(cwd: string | undefined): (filePath: string) => boolean {
+  const root = cwd === undefined ? undefined : findProject(cwd)?.root
+  return (filePath) => {
+    // Cheap first: a path that is not noise whole has no noisier part below the root, so the filesystem is asked only about the rest.
+    if (!isNoisePath(filePath)) return false
+    if (root === undefined || !isAbsolute(filePath)) return true
+    try {
+      if (!isInsideRoot(filePath, root)) return true
+      let rel = relative(root, filePath)
+      if (rel.startsWith('..') || isAbsolute(rel)) rel = relative(realpathSync.native(root), realpathSync.native(filePath))
+      if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return true
+      return isNoisePath(`/${rel}`)
+    } catch {
+      return true
+    }
+  }
+}
+
 /** Build the session manifest string. Counts reads and edits, then lists read files, an edited-files section (only when edits exist), and any fetched web URLs with their cache ids. Rows are capped at {@link MAX_ROWS} per section with a truncation note. `sessionId`, when provided, is the *unsalted* parent session id (relay.ts only salts `sessionStateKey` when `agentId` is set, which is never true on the main thread that runs pre_compact). Every subagent spawned during this session persisted its reads/edits into its own agent-salted blob (see relay.ts's `sessionStateKey`), separate from the parent's plain-keyed blob that {@link getSessionFiles} was just hydrated from — so without this, a subagent's edits are invisible to the compaction manifest that is supposed to preserve exactly that context across compaction. Sibling blobs are read straight off disk and merged in; nothing is written back. `cwd`, when provided, is passed through to {@link capManifestChars} so its {@link adaptiveCharBonus} can check real git dirty state for this project before capping -- omitted (e.g. a harness that doesn't send `cwd` on `pre_compact`), the cap falls back to the fixed configured value unchanged. */
 /* Paths and symbol names below go through displaySafePath/displaySafeText rather than being interpolated raw. They are file-derived and a repository names its own files, while this manifest is emitted under a preamble instructing the summarizing model to reproduce these rows exactly as written -- the most persistent place in the tool where an unescaped `[tg]` marker could sit, since it survives compaction into the next context. */
-function selectManifestFiles(siblings: readonly SerializedSession[]): { files: FileEntry[]; readFiles: FileEntry[]; editedFiles: FileEntry[]; symbolOnlyFiles: FileEntry[] } {
+function selectManifestFiles(siblings: readonly SerializedSession[], cwd?: string): { files: FileEntry[]; readFiles: FileEntry[]; editedFiles: FileEntry[]; symbolOnlyFiles: FileEntry[] } {
   const ownFiles = [...getSessionFiles().values()]
   const siblingFiles = siblings.flatMap((s) => s.files)
   const files = siblingFiles.length > 0 ? mergeManifestFiles(ownFiles, siblingFiles) : ownFiles
   // Newest edit first, so the row cap and the byte budget drop the oldest edits; an entry with no stamp predates the field and sorts last, in stored order (the sort is stable).
   const editedFiles = files.filter((f) => f.wasEdited && !isEphemeralScratchPath(f.path)).sort((a, b) => (b.lastEditedAt ?? 0) - (a.lastEditedAt ?? 0))
   // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic. Newest read first, like the edits above: stored order is oldest first, so the row cap and the byte budget would drop the files read last, the ones the next turn is most likely to need. Reversed first so reads stamped in the same millisecond keep the later-stored one ahead (the sort is stable).
+  const isNoise = manifestNoiseJudge(cwd)
   const byNewestRead = (a: FileEntry, b: FileEntry): number => b.lastReadAt - a.lastReadAt
-  const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path)).reverse().sort(byNewestRead)
+  const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoise(f.path)).reverse().sort(byNewestRead)
   // A file reached only through `token-goat read "file::symbol"` gets a readCount: 0, wasEdited: false entry carrying symbols_read (see recordSymbolRead in session.ts), so it falls through BOTH filters above and used to vanish from the manifest entirely -- while computeAdaptiveBudget was still granting it a symbolsBonus for content that was never emitted, and postCompactHandler's survival canary was sampling a path the manifest never printed. Give it its own bucket.
   const symbolOnlyFiles = files.filter((f) => f.readCount === 0 && !f.wasEdited && (f.symbols_read?.length ?? 0) > 0).reverse().sort(byNewestRead)
   return { files, readFiles, editedFiles, symbolOnlyFiles }
@@ -146,7 +168,7 @@ function buildManifestParts(
 ): { text: string; printed: string[] } {
   // Read once and shared by both selections below. Each sibling scan is a directory listing plus a JSON parse per blob, and the two sections have no reason to disagree about which subagents ran.
   const siblings = sessionId !== undefined && scope?.ownOnly !== true ? listSiblingSessionStates(sessionId) : []
-  const { files, readFiles, editedFiles, symbolOnlyFiles } = selectManifestFiles(siblings)
+  const { files, readFiles, editedFiles, symbolOnlyFiles } = selectManifestFiles(siblings, cwd)
   const webFetches = selectManifestWebFetches(siblings)
 
   // Fill priority is edits, notes, surgical reads, reads, web: the budget drops whole rows from the low end first, and a display-order cut used to take the tail whichever section it held. Edits outrank reads because the two sections are not worth the same. The budget is 1600 chars by default and a read row runs about 55, so roughly 28 read rows consume all of it -- MAX_ROWS (40) is not even reachable. With reads rendered first, any session past that many reads had its entire edited-files section truncated away, and the summarizing model was told what the session had looked at but not what it had changed. Measured: 45 reads and one edit printed no edited row at all. Reads are also the recoverable half, since a dropped read row costs a re-read while a dropped edit is a fact about the session that nothing else records. Notes sit behind the edits and ahead of the reads for the reason the edits lead: the cap cuts the tail, and a note is a finding the session recorded on purpose that nothing else holds, while a dropped read row costs a re-read. It is also the only way a note gets back into a Codex session, whose SessionStart is unwired and whose manifest arrives after the compaction. Unmarked: this builder is synchronous and the anchor resolver is loaded lazily to keep the index reader off the hook eager path. On Claude Code the SessionStart that follows a compaction re-injects the notes with their markers, so there the notes are filled and shown after the reads (see notesAfterReads below).
