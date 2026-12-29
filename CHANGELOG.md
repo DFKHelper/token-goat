@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A private key kept as base64 (`client-key-data:` in `kubectl config view --raw`, `tls.key:` in a secret, wrapped or on one line) is now hidden as `[REDACTED:private_key_base64]` in filtered output and in the stored copy, found by the encoded start of its PEM header and not by the field name; certificates, CA data and public keys stay readable. Upgrading reindexes, because stored text is redacted as it is indexed.
 - `helm list -o yaml` and `-o json` (also `--output=yaml` and `-oyaml`) now come back whole, where the output was cut after ten rows as if it were a table, so a release and its status stay together; the plain table form is still shortened.
 - `docker compose exec` and `docker compose run` (also `docker-compose`, with or without options such as `-f FILE`, `-p NAME` or `--profile X` before the subcommand) are no longer read as service logs, so rows such as `open|1` from an inner program come back in their order and in full; `compose logs`, `up` and `build` are still filtered.
 - `kubectl logs` now shows the text the command wrote to stderr when the log is 50 lines or fewer, as it already did for a longer log, where that text was dropped.
