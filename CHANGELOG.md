@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The VS Code extension now sends the id form, not an empty message, when token-goat returns only blanks for the stored short text.
 - A session start after `/clear` (Claude Code `clear`, Copilot CLI `new`) now moves the compaction epoch like a compaction does, so token-goat no longer refuses or diffs a re-read of text the cleared conversation no longer holds.
 - The pi bridge now gives a session without a session file a fresh random id at each start, instead of the process id shared by every such session.
 - `recent` now lists the files of the saved session (the one named by `CLAUDE_CODE_SESSION_ID`, with its subagents' reads, or the newest saved session when no id is set, which the header then says), where it used to always report that no files were read; with no saved session it says so.
