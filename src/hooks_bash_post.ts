@@ -2,7 +2,7 @@
 
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
-import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
+import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd, isBackgroundCall } from './hooks_common.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
 import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
@@ -834,7 +834,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd, postCallShell(event) === 'ps')
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
-      const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
+      const background = isBackgroundCall(event.toolInput) || movedToBackground(event.raw)
       verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, runDir ?? cwd ?? undefined)
     }
     await noteShellForStoredMcpResults(event.sessionId, cmd, shellOfEvent(event))

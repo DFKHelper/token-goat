@@ -78,6 +78,11 @@ export function getFilePaths(event: HookEvent): string[] {
   return out
 }
 
+/** Whether a Bash tool input asks for a background run: Claude Code sends `run_in_background`, Qwen Code and Gemini CLI send `is_background` (their shell tool's argument). Only a literal `true` counts; the keys are read, never renamed, as the whole input goes back to the host. */
+export function isBackgroundCall(toolInput: Record<string, unknown>): boolean {
+  return toolInput['run_in_background'] === true || toolInput['is_background'] === true
+}
+
 /** Extract the working directory a hook event's wire payload carries, validated as a string. Replaces six unchecked `event.raw['cwd']` cast sites across hooks_bash.ts/hooks_session.ts/hooks_read.ts (two used `as string | undefined` with no runtime check, so a non-string cwd would throw inside runGit() and be silently swallowed by the caller's try/catch). Returns `undefined` (never a baked-in fallback) so each caller keeps its own default -- hooks_bash.ts wants `null`, hooks_read.ts wants `process.cwd()`. */
 export function getCwd(event: HookEvent): string | undefined {
   const value = event.raw && typeof event.raw === 'object' ? event.raw['cwd'] : undefined
