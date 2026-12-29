@@ -623,6 +623,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
       // Hunk-level diff unavailable — fall back to file-level scoping below.
     }
 
+    const endSide = rangeNewSide(ref)
     const allSymbols: SymbolEntry[] = []
     for (const f of changedFiles) {
       if (hunklessFiles.has(f)) continue
@@ -631,10 +632,15 @@ export function runChanged(opts: ChangedOptions = {}): number {
       healStaleIndex(indexPath)
       const fileSymbols = querySymbols({ filePath: indexPath, limit: FIND_SCAN_LIMIT })
       const hunks = hunksByFile.get(f)
+      // The hunks' new-side lines are the range end's lines, so a range ending at a revision matches them against the symbols as that revision parses, not the working tree's.
+      const atEnd = hunks === undefined || endSide === undefined ? undefined : parseSymbolsAtRevision(f, endSide, projectRoot)
       const scoped =
         hunks === undefined || isVirtualIndexedPath(f)
           ? fileSymbols
-          : fileSymbols.filter((s: SymbolEntry) => hunks.some((h) => h.start <= s.lineEnd && h.end >= s.lineStart))
+          : fileSymbols.filter((s: SymbolEntry) => {
+              const span = atEnd === undefined ? s : nearestSameSymbol(atEnd, s)
+              return span !== undefined && hunks.some((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
+            })
       pushAll(allSymbols, scoped)
     }
     if (allSymbols.length === 0) {
@@ -668,7 +674,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
     return 0
   }
   for (const f of changedFiles) {
-    emit(f)
+    emit(displaySafeText(f))
   }
   recordReadStat('changed_lookup', fullBytes, changedFiles.join('\n'), ref)
   return 0
@@ -980,6 +986,21 @@ function parseLogDashLOutput(stdout: string): LogEntry[] {
   return entries
 }
 
+// The symbol in `symbols` (one revision's parse) that is `match`: same name and parent, nearest to where the index places it.
+function nearestSameSymbol(symbols: readonly SymbolEntry[], match: SymbolEntry): SymbolEntry | undefined {
+  const candidates = symbols.filter((s) => s.name === match.name && s.parent === match.parent)
+  return candidates.reduce<SymbolEntry | undefined>((a, b) => (a === undefined || Math.abs(b.lineStart - match.lineStart) < Math.abs(a.lineStart - match.lineStart) ? b : a), undefined)
+}
+
+// The symbols of repo-relative `file` as `revision` holds it, or undefined when the revision has no such file or no symbols parse (the caller then keeps the index's lines).
+function parseSymbolsAtRevision(file: string, revision: string, cwd: string): SymbolEntry[] | undefined {
+  const abs = path.resolve(cwd, file)
+  const show = runGit(['show', `${revision}:${file}`], { cwd })
+  if (show.exitCode !== 0) return undefined
+  const symbols = parseSymbolsAsIndexed(show.stdout, abs, detectLanguage(abs))
+  return symbols.length === 0 ? undefined : symbols
+}
+
 // The line range `match` had at `ref`, read from that revision's own text. `log -L` traces history from `ref`, so the range must be where the symbol sat there, not where the index places it now.
 function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string, command: 'log' | 'diff'): { lineStart: number; lineEnd: number } | { error: string } {
   const rel = path.relative(realSpelling(cwd), realSpelling(match.filePath)).split(path.sep).join('/')
@@ -993,8 +1014,7 @@ function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string, com
     emitErr(`Could not read the symbols of ${echoedValue(match.name)} at ${echoedValue(ref)}; showing the index's lines ${match.lineStart}-${match.lineEnd}.`)
     return { lineStart: match.lineStart, lineEnd: match.lineEnd }
   }
-  const candidates = symbols.filter((s) => s.name === match.name && s.parent === match.parent)
-  const best = candidates.reduce<SymbolEntry | undefined>((a, b) => (a === undefined || Math.abs(b.lineStart - match.lineStart) < Math.abs(a.lineStart - match.lineStart) ? b : a), undefined)
+  const best = nearestSameSymbol(symbols, match)
   if (best === undefined) return { error: `Symbol ${shown} is not in ${echoedValue(match.filePath)} at ${echoedValue(ref)}` }
   return { lineStart: best.lineStart, lineEnd: best.lineEnd }
 }
