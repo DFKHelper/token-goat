@@ -3,6 +3,7 @@
 import { canQuoteArg, quotedArgs } from './hint_suggestion_guard.js'
 import { isSecretFileName } from './secret_file_names.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
+import { UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { fenceFileText } from './untrusted_fence.js'
 
 /** The three ladders, in the order they are tried. A later rung is only reached when every earlier one found nothing. */
@@ -14,6 +15,10 @@ export interface NearMissHit {
   endLine: number
   start: number
   end: number
+  /** Set only when the first file line holds text (or indentation) before what `old_string` matched. */
+  moreBefore?: true
+  /** Set only when the last file line holds text after what `old_string` matched. */
+  moreAfter?: true
 }
 
 export interface NearMiss {
@@ -122,7 +127,13 @@ export function findNearMiss(fileText: string, oldString: string): NearMiss | nu
       }
       const first = lines[at] as FileLine
       const final = lines[at + oldLines.length - 1] as FileLine
-      hits.push({ startLine: at + 1, endLine: at + oldLines.length, start: first.start, end: final.end })
+      const last = oldLines.length - 1
+      const head = normalized[at] as string
+      const indentOf = (text: string): number => text.length - text.trimStart().length
+      // A one-line `old_string` may sit anywhere in its line; a longer one starts at the end of its first line and stops at the start of its last (see matchesAt). Indentation counts as text before the match only when old_string spells none; one that spells a different indentation is addressing the whole line.
+      const moreBefore = (last === 0 ? head.indexOf(oldLines[0] as string) > 0 : head.length > (oldLines[0] as string).length) || (indentOf(first.text) > 0 && indentOf(rawOld[0] as string) === 0)
+      const moreAfter = last === 0 ? head.indexOf(oldLines[0] as string) + (oldLines[0] as string).length < head.length : (normalized[at + last] as string).length > (oldLines[last] as string).length
+      hits.push({ startLine: at + 1, endLine: at + oldLines.length, start: first.start, end: final.end, ...(moreBefore ? { moreBefore: true as const } : {}), ...(moreAfter ? { moreAfter: true as const } : {}) })
     }
     if (hits.length > 0) return { rung, hits, truncated }
   }
@@ -177,8 +188,23 @@ function planSpans(ranges: readonly LineRange[], context: number, lineCount: num
   return plan
 }
 
+/** Whether fencing changed `text`: the body inside the fence is not the text, because a marker or an invisible character in it was escaped, so copying the fence would not give the file's bytes. */
+function fencingChanged(text: string, fenced: string): boolean {
+  const open = `<${UNTRUSTED_FILE_TAG}>\n`
+  const from = fenced.indexOf(open)
+  const to = fenced.lastIndexOf(`\n</${UNTRUSTED_FILE_TAG}>`)
+  if (from === -1 || to === -1) return fenced !== text
+  return fenced.slice(from + open.length, Math.max(to, from + open.length)) !== text
+}
+
+/** The sentence that replaces "copy exactly" when fencing changed a span: it names the lines and sends the model to the file, since the fenced text is not what the file holds. */
+function readInstead(changed: readonly string[]): string {
+  const where = changed.join(', ')
+  return `fencing escaped characters in ${where}, so that text is not the file's own: read ${where} of the file to copy it`
+}
+
 /** The on-disk text of up to {@link MAX_SPANS} of `ranges`, each widened by one of `contexts` (the widest that fits is used) and fenced as third-party file text, with its line numbers outside the fence; null when nothing may or can be printed: a file whose name marks it as holding credentials, or a first range that does not fit. The caps bound all spans together and are measured on the redacted text that would be printed; redaction runs before them so a secret cut by a cap cannot survive as a prefix. More spans are kept before a wider context is, since the point of a span is telling the candidates apart. */
-export function fencedSpans(fileText: string, display: string, ranges: readonly LineRange[], contexts: readonly number[]): { text: string; count: number } | null {
+export function fencedSpans(fileText: string, display: string, ranges: readonly LineRange[], contexts: readonly number[]): { text: string; count: number; changed: string[] } | null {
   if (isSecretFileName(display)) return null
   const lines = splitLines(fileText)
   const final = lines[lines.length - 1]
@@ -194,12 +220,15 @@ export function fencedSpans(fileText: string, display: string, ranges: readonly 
       if (raw.reduce((sum, text) => sum + text.length, 0) > MAX_SPAN_BYTES * 4) continue
       const texts = raw.map((text) => redactOrWithhold(text, true))
       if (texts.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0) > MAX_SPAN_BYTES) continue
+      const changed: string[] = []
       const blocks = plan.map((span, i) => {
         const exact = span.matches.length === 1 && (span.matches[0] as LineRange).startLine === span.startLine && (span.matches[0] as LineRange).endLine === span.endLine
         const label = exact ? rangeWords(span) : `${rangeWords(span)} (match${span.matches.length > 1 ? 'es' : ''} at ${span.matches.map(rangeWords).join(', ')})`
-        return `${label}:\n${fenceFileText(texts[i] as string)}`
+        const fenced = fenceFileText(texts[i] as string)
+        if (fencingChanged(texts[i] as string, fenced)) changed.push(rangeWords(span))
+        return `${label}:\n${fenced}`
       })
-      return { text: blocks.join('\n'), count: take }
+      return { text: blocks.join('\n'), count: take, changed }
     }
   }
   return null
@@ -209,14 +238,16 @@ export function fencedSpans(fileText: string, display: string, ranges: readonly 
 export function describeDuplicateSpans(fileText: string, display: string, matches: readonly LineRange[]): string | null {
   const shown = fencedSpans(fileText, display, matches, [2, 1])
   if (shown === null) return null
-  return `On-disk lines around the first ${shown.count} (copy the text inside the fences exactly; the line numbers are not part of it):\n${shown.text}`
+  const how = shown.changed.length === 0 ? 'copy the text inside the fences exactly' : readInstead(shown.changed)
+  return `On-disk lines around the first ${shown.count} (${how}; the line numbers are not part of it):\n${shown.text}`
 }
 
 /** What follows "a similar line was found" for an `old_string` whose first line is on disk but whose whole is not: the on-disk text from each similar line on, as many lines as `old_string` has, since the part that differs is usually after the first line. */
 export function describeSimilarSpans(fileText: string, display: string, startLines: readonly number[], oldLineCount: number): string | null {
   const shown = fencedSpans(fileText, display, startLines.map((startLine) => ({ startLine, endLine: startLine + Math.max(1, oldLineCount) - 1 })), [0])
   if (shown === null) return null
-  return `On-disk text from ${shown.count === 1 ? 'there' : `the first ${shown.count}`}, as many lines as old_string has (copy it exactly):\n${shown.text}`
+  const how = shown.changed.length === 0 ? 'copy it exactly' : readInstead(shown.changed)
+  return `On-disk text from ${shown.count === 1 ? 'there' : `the first ${shown.count}`}, as many lines as old_string has (${how}):\n${shown.text}`
 }
 
 /** How the harness's own read-before-write guard fired: the file was never read, or was written after it was. */
@@ -261,12 +292,25 @@ export function describeNearMiss(fileText: string, display: string, miss: NearMi
     const base = `${head}, but ${count} places match, ${note} (lines ${where.join(', ')}).`
     const shown = fencedSpans(fileText, display, miss.hits, [0])
     if (shown === null) return `${base} View one range and add surrounding context to old_string.`
-    return `${base} Add surrounding context to old_string to pick one. On-disk text of the first ${shown.count}, copy the one you mean exactly:\n${shown.text}`
+    const more = moreTextNote(miss.hits)
+    const how = shown.changed.length === 0 ? 'copy the one you mean exactly' : readInstead(shown.changed)
+    return `${base}${more} Add surrounding context to old_string to pick one. On-disk text of the first ${shown.count}, ${how}:\n${shown.text}`
   }
   const range = only.startLine === only.endLine ? `line ${only.startLine} matches` : `lines ${only.startLine}-${only.endLine} match`
   const span = redactOrWithhold(fileText.slice(only.start, only.end), true)
   if (isSecretFileName(display) || only.endLine - only.startLine + 1 > MAX_SPAN_LINES || Buffer.byteLength(span, 'utf8') > MAX_SPAN_BYTES) {
     return `${head}, but ${range}, ${note}. View that range to copy the exact text.`
   }
-  return `${head}, but ${range}, ${note}. Copy the on-disk text below into old_string exactly:\n${fenceFileText(span)}`
+  const fenced = fenceFileText(span)
+  const more = moreTextNote([only])
+  if (fencingChanged(span, fenced)) return `${head}, but ${range}, ${note}.${more} In the text below ${readInstead([rangeWords(only)])}.\n${fenced}`
+  return `${head}, but ${range}, ${note}.${more} Copy the on-disk text below into old_string exactly:\n${fenced}`
+}
+
+/** A leading space and a sentence saying the printed lines hold more than `old_string` matched, so a new string written from the match alone would drop it; empty when no hit does. */
+function moreTextNote(hits: readonly NearMissHit[]): string {
+  const before = hits.some((hit) => hit.moreBefore === true)
+  const after = hits.some((hit) => hit.moreAfter === true)
+  if (!before && !after) return ''
+  return ` The printed lines hold more text than old_string matched (${before && after ? 'before and after it' : before ? 'before it' : 'after it'}); new_string must keep it.`
 }

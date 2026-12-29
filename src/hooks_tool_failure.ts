@@ -414,6 +414,14 @@ function forgetBookedReads(event: HookEvent): void {
   if (filePath) forgetFileReads(filePath)
 }
 
+/** What tells one failed edit from another when there is edit advice to give: the error text can name no file (Copilot CLI's multiple-match error does not), so a second failed edit elsewhere shared the first one's signature and was answered with silence. A digest of the path and the old strings, joined to the signature; empty when there is no advice, so every other failure keeps its signature. */
+function editSignatureSuffix(event: HookEvent, editDiagnostic: string | null): string {
+  if (editDiagnostic === null) return ''
+  const fallbackPath = ['path', 'TargetFile'].map((key) => event.toolInput[key]).find((value): value is string => typeof value === 'string' && value !== '')
+  const filePath = getFilePath(event) ?? fallbackPath ?? ''
+  return ` :: edit ${createHash('sha256').update(JSON.stringify([filePath, editOldStrings(event)])).digest('hex').slice(0, 16)}`
+}
+
 function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookOutput {
   try {
     unbookFailedRead(event)
@@ -445,11 +453,11 @@ function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookO
     const missingPath = verdict.reason === 'path_not_found' ? getFilePath(event) : undefined
 
     // Redact before the signature is derived, not after: this signature is the object the ledger persists to disk (writeLedger below), and a tool failure's error text is externally sourced (shell stderr, an MCP tool's own error, a fetch failure) and can carry a credential the failing call happened to echo back. Then kept only as a digest: redaction knows credential shapes, not an argument the shell printed back, so the text itself never reaches the ledger.
-    const signature = createHash('sha256').update(failureSignature(toolName, redactSecrets(errorText).text, missingPath)).digest('hex')
+    const editDiagnostic = diagnoseEditFailure(event, errorText)
+    const signature = createHash('sha256').update(failureSignature(toolName, redactSecrets(errorText).text, missingPath) + editSignatureSuffix(event, editDiagnostic)).digest('hex')
     const ledger = readLedger(target)
     const priorState = ledger.seen[signature]
 
-    const editDiagnostic = diagnoseEditFailure(event, errorText)
     const sqlDiagnostic = diagnoseSqlFailure(event, errorText)
 
     if (priorState === undefined) {
