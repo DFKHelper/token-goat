@@ -13,7 +13,8 @@ import { resolveSpecPath } from './spec_path.js'
 import { fenceUntrusted } from './untrusted_fence.js'
 import { UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
-import { guardJsonRows } from './read_commands.js'
+import { createDefaultImportIndex, mergeDefaultImportRefs } from './default_import_refs.js'
+import { guardJsonRows, readFileText } from './read_commands.js'
 import { deniedFileFilter, resolveSymbolSpecOrEmitError } from './read_spec.js'
 import { buildImportGraph, formatUntraced } from './import_graph.js'
 import { detectModules, renderModules } from './modules.js'
@@ -239,13 +240,14 @@ export function runTestFor(opts: TestForOptions): number {
   const importVerdicts = new Map<string, boolean>()
   const cfgSpans = new Map<string, Array<[number, number]>>()
   const ownTestFns = new Set<string>()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
 
   // A reference is recorded by name alone, so it only points at this file when nothing else in the project defines that name. zip_bounds.ts declares interface members called `name`, `start` and `push`, and a constructor; every test file in the repository uses one of those, so all 605 of them were listed where five import the module. A name some other non-test file also defines is therefore evidence only in a test file that imports this one.
   for (const name of new Set(symbols.map((s) => s.name))) {
     const definedElsewhere = querySymbols({ name, rootDir, limit: ALL_SYMBOLS_IN_FILE_LIMIT }).some(
       (d) => foldPath(d.filePath) !== targetKey && !isTestFile(toDisplayPath(rootDir, d.filePath)),
     )
-    const refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
+    const refs = mergeDefaultImportRefs(queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(name, filePath))
     for (const ref of refs) {
       const isTestPath = isTestFile(toDisplayPath(rootDir, ref.filePath))
       // A reference inside a Rust `#[cfg(test)]` item of the target's own file is a test of it, whatever else defines the name.
@@ -322,6 +324,7 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
   // A language whose indexer records no references (outside REF_LANGUAGES) cannot show a test calling anything, so its functions are left out rather than all reported as untested.
   const leftOut = new Set<string>()
   const cfgSpans = new Map<string, Array<[number, number]>>()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
 
   for (const sym of candidates) {
     if (!opts.includePrivate && sym.name.startsWith('_')) continue
@@ -330,7 +333,7 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
       leftOut.add(languageLabel(detectLanguage(sym.filePath)))
       continue
     }
-    const refs = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
+    const refs = mergeDefaultImportRefs(queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(sym.name, sym.filePath))
     const hasTestRef = refs.some((r) => isTestFile(toDisplayPath(rootDir, r.filePath)) || inCfgTest(r, cfgSpans))
     if (!hasTestRef) gaps.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
   }

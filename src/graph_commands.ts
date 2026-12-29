@@ -20,7 +20,8 @@ import {
   refBlindKindPartialNote,
 } from './ref_blindness.js'
 import { detectLanguageOfFile } from './parser_types.js'
-import { guardJsonRows, healStaleIndex, healStaleResultFiles, resolveBody, warnIfFilesStale } from './read_commands.js'
+import { createDefaultImportIndex, mergeDefaultImportRefs } from './default_import_refs.js'
+import { guardJsonRows, healStaleIndex, healStaleResultFiles, readFileText, resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
 import { dropDeniedRows, readDenial } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
@@ -307,6 +308,7 @@ export function runCallChain(opts: CallChainOptions): number {
   }
 
   const getSyms = buildFileSymCache()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
   let suppressedCount = 0
   const setAside: TypedSetAside = { rows: 0 }
 
@@ -323,7 +325,7 @@ export function runCallChain(opts: CallChainOptions): number {
       return [...names]
     }
 
-    const refs = queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })
+    const refs = mergeDefaultImportRefs(queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(n, fileHint))
     if (refs.length === 0) return []
     const scoped = scopeRefsToDefinition(refs, n, fileHint, getSyms, def, setAside)
     const names = new Set<string>()
@@ -437,6 +439,7 @@ export function runImpact(opts: ImpactOptions): number {
   const queue: Array<{ name: string; depth: number; def?: SymbolEntry }> = [{ name: rootName, depth: 0 }]
   const expandedDefs = new Set<string>()
   const refsByName = new Map<string, RefEntry[]>()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
   const sharedNames = new Map<string, boolean>()
   const refsOf = (name: string): RefEntry[] => {
     let refs = refsByName.get(name)
@@ -471,7 +474,8 @@ export function runImpact(opts: ImpactOptions): number {
         expandedDefs.add(key)
       }
       if (depth >= DEPTH_CAP) { depthCapped += 1; continue }
-      const refs = refsOf(name)
+      const defFile = def?.filePath ?? fileHint
+      const refs = defFile === undefined ? refsOf(name) : mergeDefaultImportRefs(refsOf(name), defaultImports.refsFor(name, defFile))
       const scope: ScopeRequest | undefined = def === undefined
         ? (fileHint !== undefined ? { refs, name, filePath: fileHint, def: rootDef } : undefined)
         : (isSharedName(name) ? { refs, name, filePath: def.filePath, def } : undefined)

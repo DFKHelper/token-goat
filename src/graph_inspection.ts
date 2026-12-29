@@ -9,7 +9,8 @@ import { redactReadJson, redactReadText } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { REF_BLIND_KIND_REASON, isRefIndexedFile } from './ref_blindness.js'
-import { guardJsonRows, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
+import { createDefaultImportIndex, mergeDefaultImportRefs } from './default_import_refs.js'
+import { guardJsonRows, healStaleResultFiles, readFileText, warnIfFilesStale } from './read_commands.js'
 import { symbolExtractorGap } from './read_meta.js'
 import { extractImports, importsAreRead, importsExtensionFor, unreadLanguageNotice } from './import_export_extract.js'
 import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
@@ -112,6 +113,8 @@ export function runDead(opts: DeadOptions): number {
   const deniedFiles = new Set(scannedFiles.filter((f) => readDenial(f) !== null))
   const syms = scanned.filter((s) => !deniedFiles.has(s.filePath))
   const getSyms = buildFileSymCache()
+  // A function reached only through a default import under another name is used: the marker rows are read once for the whole scan.
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
 
   const results: Array<{ name: string; kind: string; file: string; line: number }> = []
 
@@ -126,12 +129,13 @@ export function runDead(opts: DeadOptions): number {
       continue
     }
     if (opts.includePrivate !== true && sym.name.startsWith('_')) continue
-    let fetched = queryRefs({ name: sym.name, limit: DEFAULT_REF_QUERY_LIMIT, rootDir })
+    const viaDefaultImport = defaultImports.refsFor(sym.name, sym.filePath)
+    let fetched = mergeDefaultImportRefs(queryRefs({ name: sym.name, limit: DEFAULT_REF_QUERY_LIMIT, rootDir }), viaDefaultImport)
     let refs = fetched.filter((r) => isAllowed(r.filePath))
     let dropped: TypedSetAside = { rows: 0 }
     let scoped = filterRefsForSymbol(refs, sym.name, sym.filePath, getSyms, dropped)
     if (scoped.length === 0 && fetched.length >= DEFAULT_REF_QUERY_LIMIT) {
-      fetched = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
+      fetched = mergeDefaultImportRefs(queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir }), viaDefaultImport)
       refs = fetched.filter((r) => isAllowed(r.filePath))
       dropped = { rows: 0 }
       scoped = filterRefsForSymbol(refs, sym.name, sym.filePath, getSyms, dropped)
