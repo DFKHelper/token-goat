@@ -9,7 +9,7 @@ import { quotedArg } from './hint_suggestion_guard.js'
 import { resolveProjectRoot } from './project.js'
 import { foldPath, runGitAsyncLazy, safeSlice } from './util.js'
 import { getBashOutput } from './bash_output_cache.js'
-import { listSkills, extractChecklistSection } from './skill_cache.js'
+import { listSkills, listRefusedSkills, extractChecklistSection } from './skill_cache.js'
 import { redactSecrets } from './secret_redact.js'
 import { closeCutFence, renderWebFetchRows } from './manifest.js'
 import { fenceFileText, injectionFencingEnabled } from './untrusted_fence.js'
@@ -55,7 +55,11 @@ const SKILL_MAX_CHARS_EACH = 400
 
 /** Build the `## Skills` section: for each of the most recently loaded skills this session (per {@link listSkills}, already sorted newest-first), extract its checklist/DoD section (via {@link extractChecklistSection}) from the skill's on-disk body -- the same source `token-goat skill-body <name>` reads. Falls back to a bare pointer line when no checklist section is found (an unstructured skill, or the source file is no longer readable) so the skill's use this session is still visible even without extractable content, mirroring the Python original's identical fallback. Ports resume.py's "Section 1: Skill checklists" -- dropped entirely in the TS port even though every primitive it needs (listSkills, getSkillFilePath, extractChecklistSection) was already implemented and unit-tested here, just never wired to this call site. Without it, `token-goat resume` silently omitted every skill a session had loaded, unlike the Python predecessor whose resume packet led with exactly this section. */
 async function buildSkillsSection(sessionId: string): Promise<string[]> {
-  const skills = await listSkills(sessionId)
+  const loaded = await listSkills(sessionId)
+  // A skill refused at its first load left only a refusal record; one that was loaded since is already in `loaded`.
+  const listed = new Set(loaded.map((s) => s.name))
+  const refused = listRefusedSkills(sessionId).filter((r) => !listed.has(r.name)).map((r) => ({ name: r.name, sourcePath: r.sourcePath, refused: true }))
+  const skills: Array<{ name: string; sourcePath?: string | null; refused?: boolean }> = [...loaded, ...refused]
   if (skills.length === 0) return []
 
   const skillLines: string[] = ['## Skills']
@@ -80,6 +84,8 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
       // Both halves are repository-controlled -- a checked-in skill file names itself and writes its own DoD -- and this packet is emitted in token-goat's own voice. The name is one token, so it takes the full displaySafeText; the checklist is a multi-line block whose markdown is the point of reproducing it, so it takes the marker half only.
       skillLines.push(`**${displaySafeText(skill.name)}**:`)
       skillLines.push(injectionFencingEnabled() ? fenceFileText(trimmed) : neutralizeSpokenMarkers(trimmed))
+      // The model was handed a slice or the headings of this one, not the text: say how to get it.
+      if (skill.refused === true) skillLines.push(`Refused at first load; full text: \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))}\``)
     } else {
       skillLines.push(`**${displaySafeText(skill.name)}** — \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))} --section DoD\``)
     }

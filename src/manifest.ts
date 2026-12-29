@@ -23,6 +23,8 @@ import { getHarnessName } from './bridges/registry.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
 import { MAX_OPEN_TASK_ROWS, openTaskRows, taskState } from './task_list.js'
+import { listRefusedSkills } from './skill_cache.js'
+import { quotedArg } from './hint_suggestion_guard.js'
 
 /** Cap on read/edit/web rows so a huge session can't blow the token budget. */
 const MAX_ROWS = 40
@@ -161,6 +163,8 @@ function buildManifestParts(
   const webRows = renderWebFetchRows(webFetches)
   const forRecovery = options?.forRecovery === true
   const taskRows = openTaskRows(taskState.tasks, displaySafeText)
+  // A skill refused at its first load handed over only a slice or its headings; a compaction takes that away, so the recall command is named here.
+  const refusedSkillRows = sessionId === undefined ? [] : listRefusedSkills(sessionId).map((s) => `- ${displaySafeText(s.name)}: \`token-goat skill-body ${quotedArg(displaySafeText(s.name))}\``)
   const sections: FitSection[] = [
     { header: ['## Session context', `Files read: ${readFiles.length}`, `Files edited: ${editedFiles.length}`], priority: 0 },
     ...fileSection('### Edited files', editedFiles, (entry) => `- ${displaySafePath(entry.path)}`, 1),
@@ -168,6 +172,7 @@ function buildManifestParts(
     ...(taskRows.length === 0 ? [] : [{ header: ['', '### Open tasks (as this session last saw them; confirm with TaskList)'], rows: taskRows, priority: 2, reserved: true, maxRows: MAX_OPEN_TASK_ROWS }]),
     ...(notes === null || notesAfterReads ? [] : [notesSection(notes, 2)]),
     ...fileSection('### Surgically read files (symbol/section reads, never read whole)', symbolOnlyFiles, renderSymbolReadRow, 3),
+    ...(refusedSkillRows.length === 0 ? [] : [{ header: ['', '### Skills refused at first load (the full text is one command away)'], rows: refusedSkillRows, priority: 3.5, maxRows: MAX_ROWS }]),
     ...fileSection('### Read files', readFiles, renderReadRow, 4),
     ...(notes === null || !notesAfterReads ? [] : [notesSection(notes, 4.5)]),
     ...(webRows.length === 0 ? [] : [{ header: ['', '### Web URLs fetched'], rows: webRows, priority: 5, maxRows: MAX_ROWS }]),

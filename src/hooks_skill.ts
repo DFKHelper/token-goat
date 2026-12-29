@@ -17,6 +17,7 @@ import {
   sessionOutputBodyBytes,
   skillRecallPrintsLoaded,
   extractCompactFromMarker,
+  recordRefusedSkill,
 } from './skill_cache.js';
 import { recordSkillVersionSnapshot } from './skill_version_drift.js';
 import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js';
@@ -160,6 +161,7 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
             if (compactBytes * 2 <= bodyBytes && compactBytes <= COMPACT_INLINE_MAX_BYTES) {
               const savedBytes = bodyBytes - compactBytes;
               recordStat('skill_compact_inlined', savedBytes, savedTokensFromBytes(savedBytes));
+              await recordRefusedSkill(stateKey, skillName, sourcePath);
               return denyOutput(
                 skillSubject + ' is large (' + bodyBytes + ' bytes); its compact slice (' + compactBytes +
                   ' bytes) is inlined below instead of the full body. For a specific section, run `token-goat skill-section ' + nameArg +
@@ -175,6 +177,7 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
             const savedBytes = Math.max(0, replaced - tree.treeBytes);
             // `marker=` carries the authoring signal the merge would otherwise bury: an unusable slice is a fixable marker placement, a missing one is a skill that never opted in, and both now land under the same kind.
             recordStat('skill_heading_tree_inlined', savedBytes, savedTokensFromBytes(savedBytes), undefined, 'skill=' + skillName + ' marker=' + (compact !== null ? 'unusable' : 'none'));
+            await recordRefusedSkill(stateKey, skillName, sourcePath);
             return denyOutput(
               skillSubject + ' is large (' + bodyBytes + ' bytes)' +
                 (compact !== null ? ', and its compact slice is too large to inline; ' : ' with no compact slice; ') + tree.phrase +
@@ -187,6 +190,7 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
           if (compact !== null) {
             // Too little structure to map and a slice too large to inline: the pointer is all that is left, and it is still better than the whole body. Without a marker this falls through to the normal load instead, exactly as before -- there is nothing to point at.
             recordStat('skill_oversized_first_load');
+            await recordRefusedSkill(stateKey, skillName, sourcePath);
             return denyOutput(
               skillSubject + ' is large (' + bodyBytes +
                 ' bytes) and has a compact slice available. Use `token-goat skill-section ' + nameArg +

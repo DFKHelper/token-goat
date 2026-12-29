@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A skill whose first load was refused (its slice or headings handed over instead of the text) is now named by the restart packet and the pre-compact manifest with the `skill-body` command that loads it, where a compaction made the model ask for it again; the next load of it is still judged as a first load, a later successful load lists it once, a subagent's refusal stays out of its parent's packet, and a session keeps at most twelve such records.
+- The read hook that runs after a Read or view no longer checks whether the path is a folder before the read rules are asked, so a path those rules forbid is not touched by it; an allowed folder still books no read.
 - The session-start note about files queued for reindexing now counts the files a drain in progress is holding, where it said the index was current while they waited; a project with nothing queued still gets no note.
 - The one-time savings receipt is no longer used up by the doctor probe or the install self-test, so the first real Claude Code session start still shows it; a session start on another host still shows none.
 - After a worker start that failed, the next hook call after 30 seconds tries again, where it waited five minutes; calls inside those 30 seconds and after a start that worked still skip the check.

@@ -790,7 +790,7 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "skill_cache.ts": {
-    "reads": 9,
+    "reads": 10,
     "accessors": 0,
     "reason": "own state: cache and spool files in the token-goat data directory"
   },
