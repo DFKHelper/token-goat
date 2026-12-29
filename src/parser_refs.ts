@@ -488,6 +488,9 @@ function isMemberCall(call: TsNode, language: Language): boolean {
       if (fn?.type === 'generic_function') fn = fn.childForFieldName('function')
       return fn?.type === 'field_expression'
     }
+    case 'c':
+    case 'cpp':
+      return call.childForFieldName('function')?.type === 'field_expression'
     case 'java':
       return call.type === 'method_invocation' && call.childForFieldName('object') !== null
     case 'ruby':
@@ -843,6 +846,20 @@ function importAliases(root: TsNode, language: Language): Map<string, string> {
   return aliases
 }
 
+/** Every name the file's top-level imports bring in (a TypeScript or JavaScript import, a Python from-import, a Rust use), over-approximated by the identifiers of the import, minus a Python module path. */
+function importedNames(root: TsNode, language: Language): Set<string> {
+  const names = new Set<string>()
+  const importType = language === 'python' ? 'import_from_statement' : language === 'rust' ? 'use_declaration' : language === 'typescript' || language === 'javascript' ? 'import_statement' : ''
+  if (importType === '') return names
+  const stack: TsNode[] = root.namedChildren.filter((child) => child.type === importType)
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.parent?.type === 'import_from_statement' && node.parent.childForFieldName('module_name')?.startIndex === node.startIndex) continue
+    if (node.type === 'identifier') names.add(node.text)
+    for (const child of node.namedChildren) stack.push(child)
+  }
+  return names
+}
+
 /** Walk a tree-sitter tree collecting call-site and value-position references. Maintains a stack of enclosing scope names (functions / methods / classes) so each reference records its innermost enclosing symbol in `context` -- the data `refs --callers` groups on. References are deduplicated per (name, line) and single-character / builtin callees are dropped to keep the index focused. */
 export function extractRefs(root: TsNode, filePath: string, language: Language): RefEntry[] {
   const out: RefEntry[] = []
@@ -856,8 +873,10 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   const rubyScopes: RubyScope[] = []
   // Local name -> imported name, so a use of the local alias also records the symbol it imports.
   const aliases = importAliases(root, language)
+  const definedNames = new Set<string>()
+  const deferredNoise: Array<Omit<RefEntry, 'filePath'>> = []
 
-  const record = (name: string, node: TsNode, member = false): void => {
+  const record =(name: string, node: TsNode, member = false): void => {
     recordName(name, node, member)
     const imported = aliases.get(name)
     if (imported !== undefined) recordName(imported, node, member)
@@ -865,7 +884,15 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
 
   // The noise list names bare builtins; a member call (`cache.set(k)`, `b.delete(k)`) is a call to someone's method, so only its one-character names are dropped.
   const recordName = (name: string, node: TsNode, member = false): void => {
-    if (name.length <= 1 || (!member && noise.has(name))) return
+    if (name.length <= 1) return
+    if (!member && noise.has(name)) {
+      // Rust's list names macros, so only a macro invocation is noise; in any other language a bare call of a listed name is kept for the pass after the walk, which records it when the file defines or imports that name.
+      if (language !== 'rust') {
+        deferredNoise.push({ name, line: node.startPosition.row + 1, col: node.startPosition.column, context: stack.length > 0 ? (stack[stack.length - 1] ?? '') : '' })
+        return
+      }
+      if (node.type === 'macro_invocation') return
+    }
     pushRow(name, node.startPosition.row + 1, node.startPosition.column, stack.length > 0 ? (stack[stack.length - 1] ?? '') : '')
   }
 
@@ -888,7 +915,10 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
 
   const visit = (node: TsNode): void => {
     const enclosing = scopeName(node, language)
-    if (enclosing !== null && enclosing !== '') stack.push(enclosing)
+    if (enclosing !== null && enclosing !== '') {
+      stack.push(enclosing)
+      definedNames.add(enclosing)
+    }
 
     let rubyScoped = false
     if (language === 'ruby') {
@@ -952,6 +982,12 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
       }
       if (item.enclosing !== null && item.enclosing !== '') stack.pop()
     } else visit(item.node)
+  }
+  if (deferredNoise.length > 0) {
+    const imported = importedNames(root, language)
+    for (const row of deferredNoise) {
+      if (definedNames.has(row.name) || imported.has(row.name)) pushRow(row.name, row.line, row.col, row.context)
+    }
   }
   if (lateAliases.length > 0) {
     const importedByLocal = new Map(lateAliases)
