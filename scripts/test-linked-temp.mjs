@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs test files with the temp folder reached through a link (a junction on Windows, a symlink elsewhere), the way a macOS /var alias, a linked home or a short Windows name reaches it on a user's machine. Usage: node scripts/test-linked-temp.mjs [FILE...] [--max-workers N] [--print-env]. With no file it runs the test files changed since origin/main. --print-env makes the link, prints the temp folder a test would see and whether it differs from its real path, removes the link, and runs no test. The exit code is vitest's.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,12 +56,12 @@ export function makeLinkedTemp() {
       } catch {
         // already gone
       }
-      for (const dir of [real, holder]) {
-        try {
-          rmdirSync(dir)
-        } catch {
-          // not empty or gone: left for the OS temp cleanup, never removed recursively
-        }
+      // The link is gone by now, so the real folder is a plain folder this script made and holds only what the run wrote into it.
+      try {
+        if (!existsSync(link)) rmSync(real, { recursive: true, force: true })
+        rmdirSync(holder)
+      } catch {
+        // in use or gone: left for the OS temp cleanup
       }
     },
   }
