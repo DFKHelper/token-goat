@@ -392,6 +392,25 @@ describe('formatBytes', () => {
     expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MB')
     expect(formatBytes(3 * 1024 * 1024 * 1024)).toBe('3.00 GB')
   })
+
+  // HAND-DERIVED: the neighboring byte counts straddle the one-decimal carry.
+  it('carries rounded sizes without changing the remaining formats', () => {
+    expect(formatBytes(0)).toBe('0 B')
+    expect(formatBytes(1023)).toBe('1023 B')
+    expect(formatBytes(1024)).toBe('1.0 KB')
+    expect(formatBytes(1536)).toBe('1.5 KB')
+    expect(formatBytes(1048524)).toBe('1023.9 KB')
+    expect(formatBytes(1048525)).toBe('1.0 MB')
+    expect(formatBytes(1048570)).toBe('1.0 MB')
+    expect(formatBytes(1048575)).toBe('1.0 MB')
+    expect(formatBytes(1048576)).toBe('1.0 MB')
+    expect(formatBytes(1073689395)).toBe('1023.9 MB')
+    expect(formatBytes(1073689396)).toBe('1.00 GB')
+    expect(formatBytes(1073741000)).toBe('1.00 GB')
+    expect(formatBytes(1073741823)).toBe('1.00 GB')
+    expect(formatBytes(1099511627776)).toBe('1024.00 GB')
+    expect(formatBytes(-1048575)).toBe('-1048575 B')
+  })
 })
 
 // The CLI half. The delete logic above is unit-tested; what a runbook actually depends on is that `uninstall --purge` reaches it, and that it refuses while the worker is alive rather than deleting files the worker is about to rewrite. The roots come from purgeRoots() rather than a hardcoded layout, because the data directory sits somewhere different on every platform.
@@ -415,6 +434,16 @@ describe('uninstall --purge through the built bundle', () => {
     expect(status).toBe(0)
     expect(output).toContain('reclaimed')
     for (const dir of roots) expect(fs.existsSync(path.join(dir, 'global.db'))).toBe(false)
+  })
+
+  it('reports a real directory size rounded across the MB boundary', () => {
+    const dataRoot = purgeRoots()[0] as string
+    seed(dataRoot, 'global.db', 1048575)
+
+    const { status, output } = run()
+
+    expect(status).toBe(0)
+    expect(output).toContain('1.0 MB reclaimed')
   })
 
   it('does not take a live pid that is not a worker for a running worker, and purges', () => {
