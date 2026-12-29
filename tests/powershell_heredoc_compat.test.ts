@@ -597,7 +597,8 @@ describe('PowerShell Heredoc and Inline Script Adaptation', () => {
       })
 
       it.skipIf(!hasPython)(`keeps a failing pipe's $? and $LASTEXITCODE and leaves $OutputEncoding as it was, ASCII body or not${pythonSkip}`, () => {
-        const before = spawnSync(shellPath, ['-NoProfile', '-NonInteractive', '-Command', '$OutputEncoding.WebName'], { encoding: 'utf8' }).stdout.trim()
+        // The wrapper itself now sets a UTF-8 $OutputEncoding as the host does, so "as it was" is what a command without a heredoc sees.
+        const before = runIn('Write-Output $OutputEncoding.WebName').stdout.trim()
         for (const word of [TEXT, 'plain']) {
           const r = runIn(`cat <<'EOF' | python -\nimport sys; print('${word}'); sys.exit(3)\nEOF\nWrite-Output "q=$? code=$LASTEXITCODE oe=$($OutputEncoding.WebName)"`)
           expect(r.stdout.split(/\r?\n/).filter(Boolean)).toEqual([word, `q=False code=3 oe=${before}`])

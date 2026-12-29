@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A wrapped PowerShell command writes files as Claude Code would: the wrapper now sets the two defaults the host sets (`Out-File` encoding `utf8` and a UTF-8 `$OutputEncoding`), so under Windows PowerShell 5.1 `>` and `>>` no longer write UTF-16 and non-ASCII text piped to a program arrives as UTF-8; output and exit code are unchanged, and a Bash command is untouched.
+- PowerShell 7 installed from the Store is found: its app-execution alias `pwsh.exe` under a `WindowsApps` folder is accepted, while a folder named `pwsh.exe`, a file that cannot be read elsewhere, a missing file and the alias of any other program are still refused.
 - A web search that failed can be run again: Claude Code reports a failure as an ordinary result whose `results` hold only a string starting `Web search error:`, and that result, or one with a non-empty `error`, is no longer stored and answered back inside the window. A search that returned hits, including one that only mentions the phrase in a sentence or beside a hit list, is still answered from the store; MCP results are unchanged because their format has only `isError`.
 - A page fetched again with `curl` is cleaned again: the HTML fold now runs before the changed-output hint, so two different copies of one page in one home, or a copy first seen in another session, no longer reach the model as raw markup.
 - A text is no longer taken for a web page because a tag sits somewhere in its first 512 characters: the page must open with `<html`, `<body` or a doctype, after white space, a byte order mark, comments or an XML declaration. A source file, markdown or a note that mentions a tag is left as it was.
