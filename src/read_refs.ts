@@ -1,7 +1,7 @@
 /** The `refs` command: every call site of a symbol, found by name in the index, narrowed by the TypeScript checker when the definition is a single TypeScript symbol, and printed per line, grouped by caller, or ranked by file with `--top`. */
 
 import { globalDbPath } from './constants.js'
-import { defaultImportRefsFor } from './default_import_refs.js'
+import { defaultImportRefsFor, mergeDefaultImportRefs } from './default_import_refs.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { emit, emitErr } from './emit.js'
 import { refBlindKindVerdict } from './graph_commands.js'
@@ -183,7 +183,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const fetchRows = (): RefEntry[] => {
     const rows = queryRefs(queryOpts)
     if (!followsDefaultImport) return rows
-    return [...rows, ...defaultImportRows()].sort((a, b) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : a.line - b.line))
+    return mergeDefaultImportRefs(rows, defaultImportRows()).sort((a, b) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : a.line - b.line))
   }
   let scanned = fetchRows()
   // The other files are found only by querying, so heal what the query hit and ask once more: answering from the rows already fetched would print pre-edit line numbers (or a call that is gone) under a note saying a repeat would be current. A file whose reparse failed stays stale and warnIfFilesStale still warns about it.

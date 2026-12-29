@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
+import { runCallers } from '../src/graph_commands.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { resetReadDenyCache } from '../src/read_deny.js'
@@ -138,6 +139,65 @@ describe('every spelling of a specifier that reaches the exporting file', () => 
     seed('lib/use.ts', USER('remark'))
     const r = refs(`${def}::remark`)
     expect(linesIn(r.out, 'use.ts')).toEqual([])
+  })
+})
+
+describe('a default import under the exporting name', () => {
+  const same = (): string => {
+    const def = seed('remark.ts', BODY)
+    seed('app.ts', "import remark from './remark'\nexport function render(): number {\n  return remark(1)\n}\n")
+    return def
+  }
+
+  it('prints each use once in text and counts it once', () => {
+    const def = same()
+    const r = refs(`${def}::remark`)
+    expect(r.code, r.out).toBe(0)
+    expect(linesIn(r.out, 'app.ts')).toEqual([1, 3])
+  })
+
+  it('holds each file, line and column once in json, with the total', () => {
+    const def = same()
+    const r = refs(`${def}::remark`, { json: true })
+    const parsed = JSON.parse(r.out) as { items: Array<{ line: number }>; truncated: boolean; totalCount: number }
+    expect(parsed.items.map((i) => i.line)).toEqual([1, 3])
+    expect(parsed.totalCount).toBe(2)
+    expect(parsed.truncated).toBe(false)
+  })
+
+  it('says it cut the rows only when --limit is below the real count', () => {
+    const def = same()
+    const cut = JSON.parse(refs(`${def}::remark`, { json: true, limit: 1 }).out) as { items: unknown[]; truncated: boolean; totalCount: number }
+    expect(cut.items.length).toBe(1)
+    expect(cut.truncated).toBe(true)
+    expect(cut.totalCount).toBe(2)
+    const whole = JSON.parse(refs(`${def}::remark`, { json: true, limit: 2 }).out) as { items: unknown[]; truncated: boolean; totalCount: number }
+    expect(whole.items.length).toBe(2)
+    expect(whole.truncated).toBe(false)
+  })
+
+  it('lists the calling function once under callers and refs --callers', () => {
+    const def = same()
+    let code = -1
+    const callers = captureStdout(() => {
+      code = runCallers({ symbol: `${def}::remark`, json: true })
+    })
+    expect(code, callers).toBe(0)
+    expect((callers.match(/"render"/g) ?? []).length).toBe(1)
+    const grouped = refs(`${def}::remark`, { callers: true, json: true })
+    expect((grouped.out.match(/"render"/g) ?? []).length).toBe(1)
+  })
+
+  it('does not call the callers list cut when it holds every row', () => {
+    const def = same()
+    let code = -1
+    const out = captureStdout(() => {
+      code = runCallers({ symbol: `${def}::remark`, json: true, limit: 5 })
+    })
+    expect(code, out).toBe(0)
+    const parsed = JSON.parse(out) as { items: unknown[]; truncated: boolean; totalCount: number }
+    expect(parsed.truncated).toBe(false)
+    expect(parsed.totalCount).toBe(parsed.items.length)
   })
 })
 

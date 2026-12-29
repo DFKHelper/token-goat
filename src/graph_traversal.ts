@@ -2,7 +2,7 @@
 
 import { globalDbPath } from './constants.js'
 import { getReadDb } from './db.js'
-import { defaultImportRefsFor } from './default_import_refs.js'
+import { defaultImportRefsFor, mergeDefaultImportRefs } from './default_import_refs.js'
 import { querySymbols, queryRefs, queryRefsByContext } from './index_reader.js'
 import { ownProjectScope } from './nested_worktrees.js'
 import { normalizePath } from './paths.js'
@@ -497,10 +497,10 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
     if (report !== undefined) report.deniedRows = rows.length - kept.length
     return kept
   }
-  const refs = queryRefs({ name, limit: queryLimit, rootDir: resolvedRootDir })
-  // Uses through a default import under another name are rows of another name; the defining file is known here, so they join the rows.
+  const queried = queryRefs({ name, limit: queryLimit, rootDir: resolvedRootDir })
+  // Uses through a default import under another name are rows of another name; the defining file is known here, so they join the rows, each spot once.
   const defFile = def?.filePath ?? filePath
-  if (defFile !== undefined) refs.push(...defaultImportRefsFor(name, defFile, readFileText, { rootDir: resolvedRootDir }))
+  const refs = defFile === undefined ? queried : mergeDefaultImportRefs(queried, defaultImportRefsFor(name, defFile, readFileText, { rootDir: resolvedRootDir }))
   const getSyms = buildFileSymCache()
   const setAside = { rows: 0 }
   const scoped = filePath === undefined ? narrowRefsToDef(refs, def, setAside) : scopeRefsToDefinition(refs, name, filePath, getSyms, def, setAside)
