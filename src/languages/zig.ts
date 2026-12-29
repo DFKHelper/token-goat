@@ -31,6 +31,9 @@ const CONST_RE = new RegExp(String.raw`^${VAR_PREFIX}const\s+${NAME}`)
 const TEST_RE = /^test\s+(?:"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_]*))\s*\{/
 const VAR_RE = new RegExp(String.raw`^${VAR_PREFIX}var\s+${NAME}`)
 
+// `return struct {`, `return packed struct(u32) {`, `return union(enum) {`, `return enum(u8) {`, `return opaque {`: the container a generic function hands back (Zig Language Reference, "Generic Data Structures"). `\b` keeps `return structural;` out.
+const RETURN_CONTAINER_RE = /^return\s+(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b/
+
 export function extractZig(
   content: string,
   filePath: string,
@@ -41,6 +44,8 @@ export function extractZig(
 
   const scopeStack: ScopeFrame[] = []
   let braceDepth = 0
+  // The function listed last, while its body is open: a `return struct {` directly in that body makes it a generic container named after the function. `entered` flips once its `{` is seen; a header that ends in `;` first is a prototype with no body.
+  let lastFn: { name: string; depth: number; entered: boolean } | null = null
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
@@ -82,13 +87,20 @@ export function extractZig(
       }
     }
 
+    // A generic function's returned container: the frame carries the function's name, so the methods inside list under it.
+    if (!matched && lastFn !== null && lastFn.entered && braceDepth === lastFn.depth + 1 && RETURN_CONTAINER_RE.test(stripped)) {
+      scopeStack.push({ name: lastFn.name, startDepth: braceDepth, bodyEntered: false })
+      matched = true
+    }
+
     // fn / pub fn — functions
-    const frame = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1]! : null
+    const frame =scopeStack.length > 0 ? scopeStack[scopeStack.length - 1]! : null
     if (!matched && !isIndented && frame === null) {
       const fm = FUNC_RE.exec(stripped)
       if (fm) {
         const fname = fm[1] ?? ''
         symbols.push(makeLineSymbol(filePath, fname, 'function', lineNum, stripped.slice(0, 200), undefined, lines, 'c'))
+        lastFn = { name: fname, depth: braceDepth, entered: false }
         matched = true
       }
     } else if (!matched && frame !== null) {
@@ -99,6 +111,7 @@ export function extractZig(
         if (fm) {
           const fname = fm[1] ?? ''
           symbols.push(makeLineSymbol(filePath, fname, 'function', lineNum, stripped.slice(0, 200), frame.name, lines, 'c'))
+          lastFn = { name: fname, depth: braceDepth, entered: false }
           matched = true
         }
       }
@@ -135,6 +148,7 @@ export function extractZig(
     for (const ch of braceLine) {
       if (ch === '{') {
         braceDepth++
+        if (lastFn !== null && braceDepth > lastFn.depth) lastFn.entered = true
         if (scopeStack.length > 0) {
           const frame = scopeStack[scopeStack.length - 1]!
           if (braceDepth > frame.startDepth) {
@@ -145,6 +159,8 @@ export function extractZig(
         braceDepth--
       }
     }
+
+    if (lastFn !== null && (lastFn.entered ? braceDepth <= lastFn.depth : line.endsWith(';'))) lastFn = null
 
     // Pop finished scope frames
     while (scopeStack.length > 0) {

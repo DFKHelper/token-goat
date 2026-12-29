@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A Zig function that returns a container (`return struct {`, `enum`, `union` or `opaque`, with an optional `packed` or `extern`) now lists the methods inside it under the function's name, so `read "file::push"` finds a method of a generic `List`; a `return` inside a nested block, a function that returns a plain value, and a container that opens and closes on the function's own line still list no members.
 - A Solidity event, error or user-defined value type, a WGSL `const`, `override`, `alias` or `var`, and a Thrift service method or constant written over several lines now span all their lines (a Thrift method up to the line where its brackets close, a following `throws (...)` list included) instead of only the first; a one-line declaration keeps its one line, the declaration after a wrapped one keeps its own range, and a Thrift typedef wrapped over several lines is still listed as one line.
 - A Metal or HLSL function whose header line starts with an attribute (`[[vertex]] VertexOut f(...`, `[numthreads(8, 8, 1)] void f(...`) is now listed under its own name, and a parameter line such as `constant U &u [[buffer(0)]]) {` is no longer listed as a function named `buffer`.
 - A Salesforce metadata file (a global value set, a workflow, an object) is now named by its own top-level `fullName`, or by its file name when it has none, instead of by the first `fullName` nested inside it, so `Colors.globalValueSet-meta.xml` is no longer listed as `Red`.

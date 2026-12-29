@@ -56,5 +56,5 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['thrift', 'b36b01b79473e5b1'],
   ['vb', '138fb95e16a0953b'],
   ['vhdl', 'e345c5fd609d49f1'],
-  ['zig', 'c435b6f2c7c7b299'],
+  ['zig', '18895fd56292ca67'],
 ])
