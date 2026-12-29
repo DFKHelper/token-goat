@@ -139,10 +139,51 @@ function sweepKey(dir: string, root: string): string {
   return `${dir}\u0000${foldPath(path.resolve(root))}`
 }
 
+// A project whose sweeps keep finding nothing is swept less often: each empty sweep doubles its window up to SWEEP_MAX_QUIET_INTERVAL_MS. Nothing but the sweep's own result lengthens it, and a named edit, a branch change or a sweep that queued something shortens it back. A user command (`index`, `reconcile`) never reaches this window: it runs its own sweep. Commands that read the index heal the files they show (healStaleIndex and the stale-read repair queue the file they just found stale, whether or not a hook named it), so none relies on the short window to find a change no hook named. limit: a project quiet for 2 minutes waits 2 minutes between sweeps; revisit-when: a reader is found that depends on a sweep inside that window.
+export const SWEEP_MAX_QUIET_INTERVAL_MS = 120_000
+
+interface QuietWindow {
+  windowMs: number
+  mark: string | null
+}
+
+const quietWindows = new Map<string, QuietWindow>()
+
+function windowMsFor(key: string): number {
+  return quietWindows.get(key)?.windowMs ?? SWEEP_MIN_INTERVAL_MS
+}
+
+/** Ends a project's longer window, for a named edit: the next sweep is spaced by the base window again. */
+export function resetSweepWindow(dir: string, root: string): void {
+  const key = sweepKey(dir, root)
+  if (!quietWindows.delete(key)) return
+  const deferred = deferredRequests.get(key)
+  const last = lastSweptMs.get(key)
+  if (deferred !== undefined && last !== undefined) deferred.dueMs = Math.min(deferred.dueMs, last + SWEEP_MIN_INTERVAL_MS)
+}
+
+function noteSweepResult(dir: string, root: string, queuedFiles: number): void {
+  const key = sweepKey(dir, root)
+  if (queuedFiles > 0) {
+    quietWindows.delete(key)
+    return
+  }
+  const mark = readGitMark(path.resolve(root))
+  quietWindows.set(key, { windowMs: Math.min(windowMsFor(key) * 2, SWEEP_MAX_QUIET_INTERVAL_MS), mark })
+}
+
 function sweptWithinWindow(dir: string, root: string, nowMs: number = Date.now()): boolean {
-  const last = lastSweptMs.get(sweepKey(dir, root))
+  const key = sweepKey(dir, root)
+  const last = lastSweptMs.get(key)
   // A clock stepped backward makes the gap negative; that is an expired window, not a held one.
-  return last !== undefined && nowMs >= last && nowMs - last < SWEEP_MIN_INTERVAL_MS
+  if (last === undefined || nowMs < last) return false
+  const quiet = quietWindows.get(key)
+  // A branch change (or a mark git could not give) ends the longer window; the base window still bounds a burst.
+  if (quiet !== undefined && readGitMark(path.resolve(root)) !== quiet.mark) {
+    quietWindows.delete(key)
+    return nowMs - last < SWEEP_MIN_INTERVAL_MS
+  }
+  return nowMs - last < windowMsFor(key)
 }
 
 function markSwept(dir: string, root: string, nowMs: number = Date.now()): void {
@@ -152,7 +193,7 @@ function markSwept(dir: string, root: string, nowMs: number = Date.now()): void 
 // Held until the window the root's last sweep opened has passed; one entry per root, so a burst leaves one pending sweep.
 function deferSweep(dir: string, root: string, projectDir: string): void {
   const last = lastSweptMs.get(sweepKey(dir, root)) ?? Date.now()
-  deferredRequests.set(sweepKey(dir, root), { dir, projectDir, dueMs: last + SWEEP_MIN_INTERVAL_MS })
+  deferredRequests.set(sweepKey(dir, root), { dir, projectDir, dueMs: last + windowMsFor(sweepKey(dir, root)) })
 }
 
 function takeDueDeferredRequests(dir: string, nowMs: number = Date.now()): string[] {
@@ -220,7 +261,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     try {
       // A repository this worker already resolved and swept inside the window needs no git call to know it is held back.
       const known = rootOfRequest.get(requestKey(dir, projectDir))
-      if (known !== undefined && sweptWithinWindow(dir, known)) {
+      if (known !== undefined && sweptWithinWindow(dir, known, nowMs)) {
         deferSweep(dir, known, projectDir)
         requeue.push(projectDir)
         continue
@@ -294,7 +335,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       if (targets.length === 1) rootOfRequest.set(requestKey(dir, projectDir), targets[0] as string)
       else rootOfRequest.delete(requestKey(dir, projectDir))
       for (const root of targets) {
-        if (sweptWithinWindow(dir, root)) {
+        if (sweptWithinWindow(dir, root, nowMs)) {
           // A package comes back as its own request, so one still in its window never holds back the rest of the top level's.
           const again = perPackage ? root : projectDir
           deferSweep(dir, root, again)
@@ -329,7 +370,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         if (timeouts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
         if (dropped) {
           // The window still bounds how often a hung repository is listed again.
-          markSwept(dir, root)
+          markSwept(dir, root, nowMs)
           if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
           continue
         }
@@ -346,7 +387,10 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         if (result.budgetExhausted || result.gitTimedOut) busy++
         // A budget-cut sweep continues next cycle; a git timeout retries only once the window has passed.
         if (result.budgetExhausted || result.gitTimedOut) requeue.push(root)
-        if (!result.budgetExhausted) markSwept(dir, root)
+        if (!result.budgetExhausted) {
+          markSwept(dir, root, nowMs)
+          if (!result.gitTimedOut) noteSweepResult(dir, root, result.enqueued)
+        }
         logOutcome(dir, projectDir, `swept ${root}: ${result.scanned} scanned, ${result.enqueued} queued${result.gitTimedOut ? ', git did not answer in time listing the files, retrying after the sweep window' : result.budgetExhausted ? ', budget spent, continuing next cycle' : ''}`)
       }
     } catch (e) {

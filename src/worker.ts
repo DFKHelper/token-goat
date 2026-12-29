@@ -34,7 +34,7 @@ import { findProject, isUnderSystemTemp } from './project.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { indexVerdict } from './read_deny.js'
 import { EMBED_BACKLOG_BATCH, type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
-import { drainReconcileRequestsAsync } from './reconcile_requests.js'
+import { drainReconcileRequestsAsync, resetSweepWindow } from './reconcile_requests.js'
 import { servePendingProjectMapRequests } from './project_map_refresh.js'
 import { registerReset } from './reset.js'
 import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
@@ -891,7 +891,10 @@ export function processDirtyBatch(
         root = project?.root ?? null
         projectRootCache.set(dirname, root)
       }
-      if (root) lastKnownProjectRoots.set(dir, root)
+      if (root) {
+        lastKnownProjectRoots.set(dir, root)
+        resetSweepWindow(dir, root)
+      }
     } catch {
       // best-effort signal only -- never let project-root discovery abort a real index.
     }
