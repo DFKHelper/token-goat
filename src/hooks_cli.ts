@@ -31,7 +31,6 @@ export const CANONICAL_TG_TOOLS = [
   'Glob',
   'Skill',
   'NotebookEdit',
-  'ExitPlanMode',
 ] as const
 
 import { foldToolName } from './tool_name_fold.js'

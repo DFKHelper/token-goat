@@ -85,12 +85,6 @@ const UNFENCED_BY_DESIGN: ReadonlyMap<string, string> = new Map([
       'words are entirely the tool\'s -- no marker, no notice, no pointer -- so there is no second ' +
       'voice in the block to tell apart from the first.',
   ],
-  [
-    'hooks_exitplanmode.ts::postExitPlanModeHandler',
-    "Keeps the harness's own fixed approval line and replaces the plan echo below it with a " +
-      'pointer. The plan was written by this session, not by a third party, and the retained ' +
-      'prefix is a constant the harness emits -- neither is content an attacker can author.',
-  ],
   // (b) interleaved, open -- see the class note above
   [
     'hooks_agent_spawn.ts::postAgentHandler',

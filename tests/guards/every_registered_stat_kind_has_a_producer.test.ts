@@ -50,7 +50,8 @@ const NO_PRODUCER_ALLOWLIST: Record<string, string> = {
   gdrive_image: 'no Drive image-shrink path exists; reserved classification only',
   // Hint auto-suppression is live (hint_stats.ts), but suppressing a hint withholds the hint's own bytes rather than saving a read, and that overhead is already accounted by the live session_hint_overhead kind. Event-only counter, never wired.
   session_hint_suppressed: 'suppression overhead is already accounted by session_hint_overhead',
-  // Vestigial from the Python port: neither names a mechanism that exists in this tree. Kept registered so that wiring either one later cannot silently misfile under "other".
+  // Vestigial from the Python port: neither names a mechanism that exists in this tree. Kept registered so that wiring either one later cannot silently misfile under "other". The plan echo collapse hook that recorded this kind was removed after it never acted (0 of 916,061 stats rows); the kind stays registered so old rows still read.
+  plan_echo_collapse: 'the hook that recorded it was removed; kept so old stats rows still read',
   structured_file_hint: 'vestigial Python-port name; no such hint exists in this tree',
   predictive_prefetch_hit: 'vestigial Python-port name; no such prefetch exists in this tree',
   // The live Drive kind is the explicit gdrive_sections entry, which does not carry a colon. Nothing produces a colon-suffixed Drive kind.

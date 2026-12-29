@@ -92,7 +92,6 @@
     ["src/hooks_common.ts","Hook Subsystem"],
     ["src/hooks_compact.ts","Hook Subsystem"],
     ["src/hooks_edit.ts","Hook Subsystem"],
-    ["src/hooks_exitplanmode.ts","Hook Subsystem"],
     ["src/hooks_fetch.ts","Hook Subsystem"],
     ["src/hooks_glob.ts","Hook Subsystem"],
     ["src/hooks_grep.ts","Hook Subsystem"],
