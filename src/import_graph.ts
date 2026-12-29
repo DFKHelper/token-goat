@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { extractImports, importsExtensionFor, importsMayBeRead } from './import_export_extract.js'
 import { requireTrackedFiles } from './repomap.js'
 import { foldPath } from './util.js'
-import { buildWorkspaceResolver } from './workspace_imports.js'
+import { buildWorkspaceResolver, MAX_CONFIG_FILES } from './workspace_imports.js'
 
 /** Extensions probed when a relative specifier does not name an existing file outright. `.cjs`/`.cts` are present deliberately: an earlier version of this list omitted them, so a relative import landing on a `.cjs`/`.cts` source resolved to nothing here while `runDeps` resolved it fine. */
 export const DIRECT_PROBE_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs', '.cts', '.py'] as const
@@ -51,6 +51,9 @@ const WORKSPACE_LABEL = 'TypeScript/JavaScript workspace-package'
 /** The label for a relative specifier in TypeScript/JavaScript that names no tracked file. */
 const UNRESOLVED_LABEL = 'TypeScript/JavaScript unresolved-relative'
 
+/** The label under which the count of package.json and tsconfig files left unread at the read cap is kept; its count is files, and it prints as its own phrase. */
+const CONFIG_CAP_LABEL = 'config files past the read cap'
+
 /** The declaration-file endings that sit beside a script a relative specifier names. */
 const DECLARATION_EXTENSIONS = ['.d.ts', '.d.mts', '.d.cts'] as const
 
@@ -67,7 +70,9 @@ export function untracedLanguageOf(file: string): string | null {
 /** One sentence naming what the graph did not trace, from the label -> file-count map; null when nothing was skipped. The same sentence is printed and put in JSON. */
 export function formatUntraced(untraced: ReadonlyMap<string, number>): string | null {
   if (untraced.size === 0) return null
-  const parts = [...untraced.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, n]) => `${label} imports (${n} ${n === 1 ? 'file' : 'files'})`)
+  const parts = [...untraced.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, n]) => label === CONFIG_CAP_LABEL
+    ? `config files past the ${MAX_CONFIG_FILES}th were not read (${n} skipped), so some package names and path aliases may not resolve`
+    : `${label} imports (${n} ${n === 1 ? 'file' : 'files'})`)
   return `not traced: ${parts.join(', ')}; a file reached only that way can look as if nothing imports it`
 }
 
@@ -77,7 +82,7 @@ export function untracedNoticeFor(graph: ImportGraph, file: string): string | nu
   if (lang !== null) return `not traced: ${lang} imports are not traced, so the importers of this file cannot be listed`
   if (!TS_FAMILY_EXTENSIONS.has(path.extname(file).toLowerCase())) return null
   const seen = new Map<string, number>()
-  for (const label of [ALIAS_LABEL, WORKSPACE_LABEL, UNRESOLVED_LABEL]) {
+  for (const label of [ALIAS_LABEL, WORKSPACE_LABEL, UNRESOLVED_LABEL, CONFIG_CAP_LABEL]) {
     const n = graph.untraced.get(label)
     if (n !== undefined) seen.set(label, n)
   }
@@ -219,5 +224,7 @@ export function buildImportGraph(cwd: string): ImportGraph {
     graph.set(file, internal)
   }
 
+  const unreadConfigs = workspace.unreadConfigFiles()
+  if (unreadConfigs > 0) untraced.set(CONFIG_CAP_LABEL, unreadConfigs)
   return { files, graph, importedBy, resolve, untraced }
 }

@@ -13,10 +13,12 @@ export interface WorkspaceResolver {
   resolveAll: (fromFile: string, spec: string) => string[]
   /** True when `spec` starts with the name of a package in this repository. */
   namesWorkspacePackage: (spec: string) => boolean
+  /** How many config files were left unread because the read cap was reached. */
+  unreadConfigFiles: () => number
 }
 
 // limit: 300 config files read and 256 KiB each; a repository with more leaves the rest unread revisit-when: a monorepo reports a workspace package it holds past the cap
-const MAX_CONFIG_FILES = 300
+export const MAX_CONFIG_FILES = 300
 const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_EXTENDS_DEPTH = 10
 
@@ -127,12 +129,12 @@ export function buildWorkspaceResolver(files: readonly string[], rootDir: string
   const configFiles = new Map<string, string[]>()
   const trackedByFolded = new Map<string, string>()
   const configCache = new Map<string, TsConfig | null>()
-  const spent = { reads: 0 }
+  const spent = { reads: 0, unread: 0 }
   let denies: ((file: string) => boolean) | null = null
   let realRoot: string | null = null
 
   const readJson = (file: string): unknown => {
-    if (spent.reads >= MAX_CONFIG_FILES) return null
+    if (spent.reads >= MAX_CONFIG_FILES) { spent.unread++; return null }
     spent.reads++
     try {
       denies ??= mapDenies(rootDir)
@@ -168,21 +170,21 @@ export function buildWorkspaceResolver(files: readonly string[], rootDir: string
     for (const list of configFiles.values()) list.sort((a, b) => (path.basename(a).toLowerCase() === 'tsconfig.json' ? -1 : path.basename(b).toLowerCase() === 'tsconfig.json' ? 1 : a.localeCompare(b)))
   }
 
-  /** The tracked files an entry path written relative to the package folder can lead to: the entry itself, and for a build-folder entry the source file it was built from, which counts only when exactly one candidate exists. */
+  /** The tracked files an entry path written relative to the package folder can lead to: the entry itself when it is tracked, and for a build-folder entry the source file it was built from, which counts only when exactly one candidate exists. */
   const entryFiles = (pkg: PackageInfo, entry: string): string[] => {
     const clean = entry.replace(/^\.\//, '').replace(/\.d\.(m|c)?ts$/, '').replace(/^\/+/, '')
     if (clean === '' || clean.startsWith('..')) return []
-    const found = new Set<string>()
     const first = clean.split('/')[0] ?? ''
-    const variants = BUILD_FOLDERS.has(first) && clean.includes('/')
-      ? [clean, `src/${clean.slice(first.length + 1)}`, clean.slice(first.length + 1)]
-      : [clean]
-    for (const v of variants) {
+    const direct = resolveRelative(pkg.file, `./${clean}`)
+    if (!(BUILD_FOLDERS.has(first) && clean.includes('/'))) return direct === null ? [] : [direct]
+    const sources = new Set<string>()
+    for (const v of [`src/${clean.slice(first.length + 1)}`, clean.slice(first.length + 1)]) {
       const hit = resolveRelative(pkg.file, `./${v}`)
-      if (hit !== null) found.add(hit)
+      if (hit !== null && hit !== direct) sources.add(hit)
     }
-    if (variants.length > 1) return found.size === 1 ? [...found] : []
-    return [...found]
+    const out = direct === null ? [] : [direct]
+    if (sources.size === 1) out.push(...sources)
+    return out
   }
 
   const rootFiles = (pkg: PackageInfo): string[] => {
@@ -293,5 +295,5 @@ export function buildWorkspaceResolver(files: readonly string[], rootDir: string
     return packages.has(packageNameOf(spec))
   }
 
-  return { resolveAll, namesWorkspacePackage }
+  return { resolveAll, namesWorkspacePackage, unreadConfigFiles: () => spent.unread }
 }
