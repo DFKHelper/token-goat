@@ -27,7 +27,12 @@ const _GH_RUN_FAIL_STEP_RE = /^\s*[X✗❌]\s|^\s*FAIL(:|ED|URE)\b|^\s*Error:\s/
 
 // GitHub API URL-field stripping
 const _GH_API_URL_SUFFIX = '_url'
-const _GH_API_URL_KEEP = new Set(['html_url', 'avatar_url', 'clone_url', 'ssh_url'])
+// Kept: addresses on a host outside the API, or a file or log the id does not give. Dropped: API addresses that the repository path and the id give.
+const _GH_API_URL_KEEP = new Set([
+  'html_url', 'avatar_url', 'clone_url', 'ssh_url',
+  'browser_download_url', 'archive_download_url', 'target_url', 'details_url',
+  'upload_url', 'download_url', 'raw_url', 'log_url', 'environment_url', 'external_url',
+])
 
 const _GH_API_NOISE_KEYS = new Set(['gravatar_id', 'site_admin'])
 
@@ -150,7 +155,7 @@ const _SEMGREP_ANNOTATION_RE = /^\s*(?:run|fix|autofix|rule):\s*https?:\/\//i
 
 // --------------------------------------------------------------------------- Shared helpers ---------------------------------------------------------------------------
 
-/** Recursively strip boilerplate *_url and noise fields from a GitHub API JSON object. Returns [cleaned, removedCount]. Preserves html_url, avatar_url, clone_url, ssh_url. */
+/** Recursively strip boilerplate *_url and noise fields from a GitHub API JSON object. Returns [cleaned, removedCount]. Preserves the fields in _GH_API_URL_KEEP. */
 function stripGhApiUrlFields(obj: unknown): [unknown, number] {
   if (obj !== null && typeof obj === 'object' && !Array.isArray(obj)) {
     const record = obj as Record<string, unknown>

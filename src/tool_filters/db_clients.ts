@@ -292,7 +292,8 @@ export const mySQLFilter = new MySQLFilter()
 
 // =========================================================================== Sqlite3Filter ===========================================================================
 
-const SQLITE3_ERROR_RE = /^(Error:|Parse error:|Runtime error:)/i
+// A script or pipe adds the line: `Parse error near line 12: ...` (sqlite shell.c.in, "%s near line %d:").
+const SQLITE3_ERROR_RE = /^(?:Error|Parse error|Runtime error)(?: near line \d+)?:/i
 const SQLITE3_SCHEMA_RE = /^(CREATE TABLE|CREATE INDEX|CREATE UNIQUE INDEX|CREATE VIEW|CREATE TRIGGER)\b/i
 
 /** Count the non-blank lines inside statements that start with a schema keyword and end on a line ending `;` before the next such start; a row that merely begins with or mentions the keyword closes no statement and counts nothing. */
