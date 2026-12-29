@@ -40,6 +40,25 @@ const _TF_PLAN_ACTION_HDR_RE =
 // Any `# <address> ...` header, whatever words follow the address ("is tainted, so must be replaced", "(deposed object x) will be destroyed"): a fixed verb list loses the wordings it does not list.
 const _TF_PLAN_ADDRESS_HDR_RE = /^\s*#\s+[A-Za-z_]\S*\.\S/
 
+// A line that says what a destroy, test or run-all plan will do to a resource, or a module's plan total: cut from the middle of a long output these are the lines the run was made to show.
+const _TF_ACTION_LINE_RE = /will be destroyed|must be replaced|will be replaced|\bPlan: \d+ to (?:add|change|destroy|import)/
+
+// `terraform state list` shows this many addresses: the first HEAD and the last TAIL.
+const TF_STATE_LIST_HEAD = 80
+const TF_STATE_LIST_TAIL = 20
+
+/** headTailCompress that also keeps, in order, the lines of the cut middle that match `keep`; the note counts only the lines really left out. */
+function headTailKeepingLines(lines: string[], head: number, tail: number, keep: RegExp): string {
+  const total = lines.length
+  if (total <= head + tail) return lines.join('\n')
+  const middle = lines.slice(head, total - tail)
+  const kept = middle.filter((ln) => keep.test(ln))
+  const elided = middle.length - kept.length
+  const out = [...lines.slice(0, head), ...kept]
+  if (elided > 0) out.push(`... [${elided} more line${elided === 1 ? '' : 's'} elided by token-goat]`)
+  return [...out, ...lines.slice(total - tail)].join('\n')
+}
+
 const _TF_KNOWN_AFTER_APPLY_RE = /\(known after apply\)/
 
 const _TF_INIT_PROVIDER_RE =
@@ -74,6 +93,11 @@ export class TerraformFilter extends ToolFilter {
       return this._compressApply(text, stderr)
     } else if (subcommand === 'init') {
       text = this._compressInit(text)
+    } else if (subcommand === 'state' && positionals[1] === 'show') {
+      // One address asked for: every attribute is the answer, so only the general size limit applies.
+    } else if (subcommand === 'state' && positionals[1] === 'list') {
+      const nonEmpty = text.split('\n').filter((ln) => ln.trim())
+      text = headTailCompress(nonEmpty, TF_STATE_LIST_HEAD, TF_STATE_LIST_TAIL, 'line')
     } else if (subcommand === 'show' || subcommand === 'state') {
       text = this._compressShow(text)
     } else if (
@@ -91,7 +115,7 @@ export class TerraformFilter extends ToolFilter {
       const filtered = lines.filter((ln) => !_TF_REFRESH_RE.test(ln))
       if (filtered.length > 30) {
         const nonEmpty = filtered.filter((ln) => ln.trim())
-        text = headTailCompress(nonEmpty, 10, 20, 'line')
+        text = headTailKeepingLines(nonEmpty, 10, 20, _TF_ACTION_LINE_RE)
       } else if (filtered.length < lines.length) {
         text = filtered.join('\n')
       }
@@ -361,6 +385,8 @@ export const terraformFilter = new TerraformFilter()
 
 // --------------------------------------------------------------------------- AnsibleFilter ---------------------------------------------------------------------------
 
+// Longest body of an `ok: [host] => {` payload that is kept whole; a longer one is counted and left out.
+const ANSIBLE_PAYLOAD_KEEP_LINES = 10
 const _ANSIBLE_STATUS_RE = /^(ok|changed|skipping|skipped|included):\s*\[/
 const _ANSIBLE_HEADER_RE = /^(PLAY|TASK|HANDLER|RUNNING HANDLER|META)(?:\s*\[|\s*RECAP)/
 const _ANSIBLE_RECAP_RE = /^PLAY RECAP/
@@ -403,6 +429,14 @@ export class AnsibleFilter extends ToolFilter {
     let inSuccessPayload = false
     let braceDepth = 0
     let payloadElided = 0
+    // The `ok: [host] => {` line and what follows it up to the closing brace; kept when its body is at most ANSIBLE_PAYLOAD_KEEP_LINES long, so the message of a debug task survives.
+    let payloadBuf: string[] = []
+    const endPayload = (): void => {
+      if (payloadBuf.length === 0) return
+      if (payloadBuf.length <= ANSIBLE_PAYLOAD_KEEP_LINES + 2) kept.push(...payloadBuf)
+      else payloadElided++
+      payloadBuf = []
+    }
 
     const flushStatus = (): void => {
       if (statusCounts.size === 0) return
@@ -427,6 +461,7 @@ export class AnsibleFilter extends ToolFilter {
 
     for (const line of lines) {
       if (_ANSIBLE_RECAP_RE.test(line)) {
+        endPayload()
         flushStatus()
         inRecap = true
         inFailPayload = false
@@ -440,6 +475,7 @@ export class AnsibleFilter extends ToolFilter {
         continue
       }
       if (_ANSIBLE_FAIL_RE.test(line)) {
+        endPayload()
         flushStatus()
         inFailPayload = true
         inSuccessPayload = false
@@ -463,16 +499,20 @@ export class AnsibleFilter extends ToolFilter {
         ) {
           inSuccessPayload = false
           braceDepth = 0
+          endPayload()
         } else {
+          payloadBuf.push(line)
           braceDepth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length
           if (braceDepth <= 0) {
             inSuccessPayload = false
             braceDepth = 0
+            endPayload()
           }
           continue
         }
       }
       if (_ANSIBLE_HEADER_RE.test(line)) {
+        endPayload()
         flushStatus()
         inSuccessPayload = false
         kept.push(line)
@@ -484,12 +524,13 @@ export class AnsibleFilter extends ToolFilter {
         if (line.trimEnd().endsWith('{')) {
           inSuccessPayload = true
           braceDepth = 1
-          payloadElided++
+          payloadBuf = [line]
         }
         continue
       }
       kept.push(line)
     }
+    endPayload()
     flushStatus()
     return this.finalize(kept)
   }
