@@ -1,7 +1,8 @@
 /** post_tool_use hook for the Bash tool: caches a finished command's output for recall, records the files it read and the paths it rewrote, and replaces a result with a smaller rendering of the same bytes where one pays (served-line elision, identical-read collapse, structural and body folds, compound-command compression, curl HTML cleanup, ANSI stripping), plus the `gh api`, failing-test and large-output advisories. The pre_tool_use half is hooks_bash.ts. Neither module imports the other: each registers its handlers at module scope. */
 
 import type { HookEvent } from './hook_registry.js'
-import { registerHook } from './hook_registry.js'
+import { registerHook, sessionStateKey } from './hook_registry.js'
+import { noteBackgroundRun } from './hooks_bashoutput.js'
 import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd, isBackgroundCall } from './hooks_common.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
@@ -613,9 +614,14 @@ export function runnerRecallId(output: string, cmd: string, rawCmd: string): str
 
 /** True when Claude Code moved a foreground command that ran past its limit to the background: the answer holds `backgroundTaskId` and the command has not finished. Copilot CLI sends no such field, so nothing changes there. */
 export function movedToBackground(raw: Record<string, unknown>): boolean {
+  return backgroundTaskIdOf(raw) !== undefined
+}
+
+/** The id Claude Code gave a background command, which a later BashOutput or TaskOutput poll names; undefined when the answer holds none. */
+function backgroundTaskIdOf(raw: Record<string, unknown>): string | undefined {
   const resp = raw['tool_response']
   const id = resp !== null && typeof resp === 'object' ? (resp as Record<string, unknown>)['backgroundTaskId'] : undefined
-  return typeof id === 'string' && id !== ''
+  return typeof id === 'string' && id !== '' ? id : undefined
 }
 
 // `gh api` endpoints that require an elevated token scope the default lacks.
@@ -892,6 +898,12 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), exitCode, shell)
     // A command moved to the background has not finished: nothing below books an outcome it does not have yet, and the lines the pre hook booked for it never reached the model.
     if (movedToBackground(event.raw)) {
+      // The sweep above ran before the command wrote anything, so the poll that shows it ended asks again (hooks_bashoutput.ts::reconcileEndedRun), when the command may write files.
+      const backgroundId = backgroundTaskIdOf(event.raw)
+      if (backgroundId !== undefined && event.sessionId) {
+        const writes = await import('./shell_writes.js')
+        if (splitShellSegments(cmd, shell).some((segment) => writes.segmentMayChangeFiles(segment))) noteBackgroundRun(sessionStateKey(event), backgroundId, runDir ?? cwd ?? process.cwd())
+      }
       forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
       return passOutput()
     }
