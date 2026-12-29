@@ -6,7 +6,7 @@ import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings 
 import { recordCreatedBy, removeCreatedBackups, removeCreatedBackupsKeepingUserText, removeCreatedIfEmpty, removeCreatedTree } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 import { isDeepStrictEqual } from 'node:util';
-import { bundledCliPath, managedServerEntry, mergeUserKeys } from './mcp_servers_json.js';
+import { bundledCliPath, managedServerEntry, mergeUserKeys, noteLeftServer } from './mcp_servers_json.js';
 import { installNodePath } from '../process_util.js';
 import { stripBom } from '../jsonc_text.js';
 import { echoedValue } from '../hint_suggestion_guard.js'
@@ -246,7 +246,9 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw refuse('does not contain a JSON object at the top level');
     const servers = (parsed as Record<string, unknown>)['mcpServers'] as Record<string, unknown> | undefined;
-    if (servers && typeof servers === 'object' && !Array.isArray(servers) && isJetbrainsManagedServer(servers['token-goat'])) {
+    const isMap = servers !== undefined && servers !== null && typeof servers === 'object' && !Array.isArray(servers);
+    if (isMap && !isJetbrainsManagedServer(servers['token-goat'])) noteLeftServer(mcpPath, servers['token-goat']);
+    if (servers && isMap && isJetbrainsManagedServer(servers['token-goat'])) {
       delete servers['token-goat'];
       writeJsonSettings(mcpPath, parsed);
       // A file install created that now holds only the empty mcpServers stub is removed; the ledger, not emptiness, decides.

@@ -10,7 +10,7 @@ import { canonicalProjectRoot, copilotHooksFilePaths, installCopilotHooksFile, r
 import { assertProjectScopeTarget, projectPathIsConsultable, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { hasCreatedConfig, recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty, takeTurnedOffSetting, turnedOffSettingEntry } from './created_configs.js'
 import { claudeHooksInstalledAnyScope } from '../install.js'
-import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setManagedServer, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
+import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteLeftServer, noteRootKeyCreation, readServersJson, setManagedServer, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
@@ -359,7 +359,9 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
     if (servers !== undefined && (servers === null || typeof servers !== 'object' || Array.isArray(servers))) {
       throw new Error(`malformed VS Code MCP JSON at ${mcpPath}: servers must be an object`)
     }
-    if (servers && isManagedServer((servers as Record<string, unknown>)['token-goat'])) {
+    const entry = servers ? (servers as Record<string, unknown>)['token-goat'] : undefined
+    if (servers && !isManagedServer(entry)) noteLeftServer(mcpPath, entry)
+    if (servers && isManagedServer(entry)) {
       // Walking back the entry used to leave an empty `servers` object behind as a residue file. The sibling Visual Studio bridge already dropped the empty key and deleted what it had created; this is the same rule, including the part that matters most: a file left empty is only deleted when this install is the one that made it.
       const next = dropEmptyServers(updateConfig(config.text, undefined), mcpPath)
       if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(mcpPath)) {

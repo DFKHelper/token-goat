@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat uninstall --vscode`, `--visualstudio`, `--jetbrains` and `--cursor` now print one line naming the file when its `token-goat` MCP entry was edited (an added argument, a missing `type`) and so was left, say it can be deleted by hand, and no longer report that entry as removed or as absent; an entry token-goat wrote is removed as before.
 - `token-goat uninstall` now names a Codex, Gemini, Qwen, Kimi, OpenClaw, Copilot or Grok integration that is still wired even when one of its hooks was edited or removed: it asks whether any hook, shim or block of token-goat is there, not whether every hook is current, and a host that holds only hooks of someone else, or nothing, is still not named. `install` and `doctor` judge up to date as before.
 - `token-goat uninstall --zed` no longer deletes the shim script while leaving the `context_servers.token-goat` entry that starts it: an entry whose command is that shim is removed whatever its `timeout` or other keys, and an entry of that name that runs another command is still left alone.
 - `token-goat uninstall --purge` no longer fails on Windows with "could not purge" for the database file it had just used to record the hook removal: it closes its open database connections first, so the purge removes the whole folder and exits 0.

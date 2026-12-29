@@ -41,6 +41,20 @@ export function isManagedServer(value: unknown): boolean {
   )
 }
 
+const leftServerFiles = new Set<string>()
+
+/** Records that uninstall found a `token-goat` entry in `filePath` that it does not take as its own and so left; an absent entry records nothing. */
+export function noteLeftServer(filePath: string, entry: unknown): void {
+  if (entry !== undefined) leftServerFiles.add(filePath)
+}
+
+/** The files {@link noteLeftServer} recorded since the last call, each once; the list is emptied. */
+export function takeLeftServerFiles(): string[] {
+  const files = [...leftServerFiles]
+  leftServerFiles.clear()
+  return files
+}
+
 export interface ServersJsonConfig {
   text: string
   value: Record<string, unknown>

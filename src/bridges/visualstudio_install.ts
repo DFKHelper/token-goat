@@ -11,7 +11,7 @@ import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
 import { commandsForEntry } from '../entry_command.js'
 import { sameDirectory } from '../path_containment.js'
-import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
+import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteLeftServer, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
 import { fencedCommand } from '../hint_suggestion_guard.js'
 
 const LABEL = 'Visual Studio'
@@ -202,7 +202,9 @@ function uninstallVisualStudioScoped(opts: VisualStudioScopeOptions): boolean {
   let removed = false
   if (fs.existsSync(mcpPath)) {
     const config = readServersJson(mcpPath, LABEL)
-    if (isManagedServer(serversOf(config, mcpPath, LABEL)['token-goat'])) {
+    const entry = serversOf(config, mcpPath, LABEL)['token-goat']
+    if (!isManagedServer(entry)) noteLeftServer(mcpPath, entry)
+    else {
       const next = dropEmptyServers(setTokenGoatServer(config.text, undefined), mcpPath)
       // Empty is not evidence the file is ours: a user's pre-existing `{"mcpServers": {}}` project stub walks back to exactly the same bytes. Only a file this install created is deleted; anything else is left holding its empty stub.
       if (/^\s*\{\s*\}\s*$/.test(dropLoneEmptyMcpServers(next)) && hasCreatedConfig(mcpPath)) removeCreatedFile(mcpPath)

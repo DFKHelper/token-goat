@@ -24,6 +24,7 @@ import { installCursor, isCursorInstalled, uninstallCursor } from './bridges/cur
 import { installZed, isZedInstalled, uninstallZed } from './bridges/zed_install.js'
 import { installVisualStudio, isVisualStudioInstalled, uninstallVisualStudio, visualStudioDuplicateNote, visualStudioMcpStatus, visualStudioOtherScopeHasManagedServer } from './bridges/visualstudio_install.js'
 import { isJetbrainsInstalled, JETBRAINS_NOT_WIRED_MESSAGE, uninstallJetbrains } from './bridges/jetbrains_install.js'
+import { takeLeftServerFiles } from './bridges/mcp_servers_json.js'
 import { installNeovim, isNeovimInstalled, uninstallNeovim } from './bridges/neovim_install.js'
 import { installAider, isAiderInstalled, uninstallAider } from './bridges/aider_install.js'
 import { detectEcosystems } from './bridges/detect_ecosystems.js'
@@ -781,6 +782,8 @@ export async function cmdUninstall(opts: {
     { flag: opts.aider === true, run: () => uninstallAider(scopeForRemoval(opts)), label: 'Aider coding conventions' },
   ]
   // Hermes, OpenClaw, Grok, JetBrains and Neovim are reported, not aborted: a refused rewrite must not stop the rest of the uninstall. Other removals still throw.
+  takeLeftServerFiles()
+  const namedLeftFiles = new Set<string>()
   for (const removal of removals) {
     if (!removal.flag) continue
     let removed = false
@@ -796,7 +799,18 @@ export async function cmdUninstall(opts: {
     if (refused !== undefined || leftBehind) {
       err(formatCommandError(refused ?? `Could not remove all of the token-goat ${removal.label}.`))
       removalFailed = true
-    } else out(removed ? `Removed token-goat ${removal.label}.` : `No token-goat ${removal.label} to remove.`)
+    } else {
+      // An MCP entry the user edited is not ours to delete, so it is named rather than reported as absent.
+      const left = takeLeftServerFiles()
+      const leftFiles = left.filter((file) => !namedLeftFiles.has(file))
+      if (left.length > 0) {
+        if (removed) out(`Removed the rest of the token-goat ${removal.label}, but not its edited MCP entry.`)
+      } else out(removed ? `Removed token-goat ${removal.label}.` : `No token-goat ${removal.label} to remove.`)
+      for (const file of leftFiles) {
+        namedLeftFiles.add(file)
+        out(`NOTE: ${displaySafeText(file)} holds a token-goat entry that was edited, so it was left as it is. Delete that entry by hand if you no longer want it.`)
+      }
+    }
   }
   if (removalFailed) process.exitCode = 1
   // Only a user-scope install turns chat.useClaudeHooks off, so it comes back once no user-scope VS Code hooks are left to duplicate; a project-scope uninstall with the user-scope hooks still in place keeps it off.
