@@ -21,6 +21,7 @@ import { terminateProcessTree } from '../src/resident_process.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import {
   PARALLEL_HELPER,
+  hookSelftestEnv,
   realShellRunner,
   runInHelper,
   selftestRegisteredCommands,
@@ -218,21 +219,32 @@ describe.runIf(HAS_SH)('the parallel helper ends a running job together with eve
 
 /** `exited`: the shell exited but a descendant holds its streams (no 'close'); `closed`: it also closed. */
 type ChildState = 'running' | 'exited' | 'closed'
-type StubRun = { calls: string[]; spawns: number; body: string }
+type StubRun = { calls: string[]; spawns: number; body: string; spawnEnvs: Array<NodeJS.ProcessEnv | undefined> }
 
 /** Runs the helper source under stub `require` and `process` values; resolves with its kills and spawns. */
 function runHelperStub(
   platform: string,
   state: ChildState,
-  opts: { jobs?: number; abort?: boolean } = {},
+  opts: {
+    jobs?: number
+    abort?: boolean
+    job?: {
+      program: string
+      args: string[]
+      verbatim: boolean
+      input: string
+      pathPatch?: { key: string; value: string }
+    }
+  } = {},
 ): Promise<StubRun> {
   const calls: string[] = []
+  const spawnEnvs: Array<NodeJS.ProcessEnv | undefined> = []
   let spawns = 0
   const quiet = { setEncoding: (): void => undefined }
   const stdin = Object.assign(new EventEmitter(), quiet)
   const stubProc = Object.assign(new EventEmitter(), {
     platform,
-    env: { SystemRoot: 'C:/Windows' },
+    env: { SystemRoot: 'C:/Windows', PATH: 'C:/Windows/System32' },
     stdin,
     stdout: { write: (_body: string): boolean => true },
     kill: (pid: number, sig: string): void => { calls.push(`process.kill ${pid} ${sig}`) },
@@ -252,19 +264,20 @@ function runHelperStub(
       if (name === 'node:path') return path
       if (name === 'node:fs') return { writeSync: (): void => undefined }
       return {
-        spawn: () => {
+        spawn: (_program: string, _args: string[], spawnOpts: { env?: NodeJS.ProcessEnv }) => {
           spawns++
+          spawnEnvs.push(spawnOpts.env)
           return child
         },
         spawnSync: (program: string, args: string[]): void => { calls.push(`${program} ${args.join(' ')}`) },
       }
     }
     stubProc.stdout.write = (body: string): boolean => {
-      resolve({ calls, spawns, body })
+      resolve({ calls, spawns, body, spawnEnvs })
       return true
     }
     new Function('require', 'process', PARALLEL_HELPER)(stubRequire, stubProc)
-    const job = { program: 'x', args: [], verbatim: false, input: '' }
+    const job = opts.job ?? { program: 'x', args: [], verbatim: false, input: '' }
     const jobs = Array.from({ length: opts.jobs ?? 1 }, () => job)
     const payload = { jobs, concurrency: 1, timeout: 1, cwd: '.' }
     stdin.emit('data', JSON.stringify(payload))
@@ -319,6 +332,57 @@ describe('the helper ends its jobs when it dies with them running', () => {
     } finally {
       killLeftovers(token)
     }
+  })
+})
+
+describe('the hook self-test gives Git Bash its usr/bin PATH', () => {
+  const inherited = { Path: 'C:\\Windows\\System32', FIXTURE: 'preserved' }
+
+  it.each([
+    ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin'],
+    ['C:\\Program Files\\Git\\usr\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin'],
+  ])('prepends usr/bin when the executable is %s', (program, usrBin) => {
+    const env = hookSelftestEnv(program, inherited)
+    expect(env.Path).toBe(`${usrBin};${inherited.Path}`)
+    expect(env.FIXTURE).toBe('preserved')
+  })
+
+  it('passes the adjusted PATH to the helper child without running Git Bash', () => {
+    const env = { Path: inherited.Path }
+    const program = 'C:\\Program Files\\Git\\bin\\bash.exe'
+    const result = [{ status: 0, stdout: 'ok', stderr: '' }]
+    let payload: { jobs: Array<{ pathPatch?: { key: string; value: string } }> } | undefined
+    vi.mocked(spawnSync).mockImplementationOnce((_program, _args, options) => {
+      payload = JSON.parse(String(options?.input)) as typeof payload
+      return {
+        pid: 123,
+        output: [],
+        stdout: JSON.stringify(result),
+        stderr: '',
+        status: 0,
+        signal: null,
+      }
+    })
+
+    expect(runInHelper([{ program, args: [], verbatim: false, input: '' }], 1, 1000, undefined, env))
+      .toEqual(result)
+    expect(payload?.jobs[0]?.pathPatch).toEqual({
+      key: 'Path',
+      value: `C:\\Program Files\\Git\\usr\\bin;${inherited.Path}`,
+    })
+  })
+
+  it('applies the per-job PATH patch in the helper', async () => {
+    const { spawnEnvs } = await runHelperStub('win32', 'closed', {
+      job: {
+        program: 'C:\\Program Files\\Git\\bin\\bash.exe',
+        args: [],
+        verbatim: false,
+        input: '',
+        pathPatch: { key: 'PATH', value: 'C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32' },
+      },
+    })
+    expect(spawnEnvs[0]?.PATH).toBe('C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32')
   })
 })
 

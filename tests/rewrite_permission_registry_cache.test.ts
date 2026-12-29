@@ -250,6 +250,8 @@ describe('exit 1 from reg means absent only when its message is the one for a ke
   it('a key reg may not read holds the hint back, because access denied also exits 1', () => {
     live({ [K_C]: { code: 1, err: DENIED } })
     expect(held()).toBe(true)
+    live({ [K_C]: { code: 1, err: DENIED } })
+    expect(() => loadPermissionSnapshotOrThrow(root, root)).toThrow(`unreadable ${K_C}`)
     live({ [K_L]: { code: 1, err: DENIED }, [K_C]: absent })
     expect(held()).toBe(true)
   })
@@ -296,6 +298,11 @@ describe('exit 1 from reg means absent only when its message is the one for a ke
     expect(held()).toBe(true)
     live({ [K_L]: { out: '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\ClaudeCode\r\n    Settings    REG_BINARY    00\r\n' } })
     expect(held()).toBe(true)
+  })
+
+  it('malformed Settings JSON is reported as an unreadable registry policy', () => {
+    live({ [K_L]: { out: settingsOut('{') } })
+    expect(() => loadPermissionSnapshotOrThrow(root, root)).toThrow(`unreadable ${K_L}`)
   })
 })
 

@@ -31,6 +31,13 @@ const withProbe = (cmd: string, probe: string): string => {
   return `${cmd.slice(0, at)}case $- in *C*) echo on >> '${probe}';; esac; ${cmd.slice(at)}`
 }
 
+const withHoldFilesProbe = (cmd: string): string => {
+  const at = execAt(cmd)
+  return `${cmd.slice(0, at)}if [ -n "$1" ] && [ -f "$1" ] && ` +
+    `[ -n "$2" ] && [ -f "$2" ]; then printf ready; else printf missing; fi; ` +
+    `exit 0; ${cmd.slice(at)}`
+}
+
 interface GuardRun {
   status: number | null
   stdout: string
@@ -43,7 +50,11 @@ interface Host {
   nounset?: boolean
   noclobber?: boolean
   mktemp?: 'fails' | 'hold-and-sibling'
+  omitFakeMktemp?: boolean
+  pathEnv?: string
+  probeHoldFiles?: boolean
   probeNoclobber?: boolean
+  tmpDir?: string
   event?: 'subagent_stop'
 }
 
@@ -52,11 +63,13 @@ function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
   const calls = path.join(dir, 'calls')
   const fails = host.mktemp === 'fails' ? 'exit 1\n' : ''
   const sibling = host.mktemp === 'hold-and-sibling' ? ': > "$f.o"\n' : ''
-  fs.writeFileSync(
-    path.join(dir, 'mktemp'),
-    `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\nchmod 600 "$f"\n${sibling}echo "$f"\n`,
-    { mode: 0o755 },
-  )
+  if (!host.omitFakeMktemp) {
+    fs.writeFileSync(
+      path.join(dir, 'mktemp'),
+      `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\nchmod 600 "$f"\n${sibling}echo "$f"\n`,
+      { mode: 0o755 },
+    )
+  }
   fs.writeFileSync(path.join(dir, 'hook.sh'), hookBody)
   const cmd = buildGuardedCommand({
     shell: 'sh',
@@ -64,11 +77,19 @@ function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
     safe: SAFE,
     marker: shPath(path.join(dir, 'notice')),
   })
-  const probed = host.probeNoclobber ? withProbe(cmd, shPath(path.join(dir, 'probe'))) : cmd
+  const probed = host.probeHoldFiles
+    ? withHoldFilesProbe(cmd)
+    : host.probeNoclobber
+      ? withProbe(cmd, shPath(path.join(dir, 'probe')))
+      : cmd
   const script = `${host.nounset ? 'set -u; ' : ''}${host.noclobber ? 'set -C; ' : ''}${probed}`
   const o = spawnSync(SH, ['-c', script], {
     cwd: dir,
-    env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env['PATH'] ?? ''}` },
+    env: {
+      ...process.env,
+      PATH: host.pathEnv ?? `${dir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+      ...(host.tmpDir ? { TMPDIR: shPath(host.tmpDir) } : {}),
+    },
     encoding: 'utf8',
     windowsHide: true,
   })
@@ -101,6 +122,22 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
       stdout: '{"ok":1}',
       stderr: '',
       mktempCalls: 1,
+    })
+  })
+
+  runIf('the prelude creates hold files when PATH omits usr/bin', () => {
+    const dir = scratch()
+    const o = runGuard(dir, '', {
+      omitFakeMktemp: true,
+      pathEnv: dir,
+      probeHoldFiles: true,
+      tmpDir: dir,
+    })
+    expect(o, 'both capture files exist although PATH cannot resolve mktemp').toEqual({
+      status: 0,
+      stdout: 'ready',
+      stderr: '',
+      mktempCalls: 0,
     })
   })
 
