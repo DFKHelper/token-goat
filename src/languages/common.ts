@@ -518,21 +518,23 @@ export function stripNestedBlockCommentSpan(line: string, depth: number, opts: S
   let code = ''
   let j = 0
   let d = depth
+  let open = -2
+  let close = -2
   while (j < line.length) {
     if (d === 0) {
-      const open = nextBlockCommentOpen(line, j, opts)
-      if (open === -1) {
+      const opener = nextBlockCommentOpen(line, j, opts)
+      if (opener === -1) {
         code += line.slice(j)
         break
       }
-      code += line.slice(j, open)
+      code += line.slice(j, opener)
       code += '  '
-      j = open + 2
+      j = opener + 2
       d = 1
     } else {
-      // Whichever delimiter comes first decides: a nested opener deepens the span, a closer unwinds one level. Scanning for only one of the two is how the boolean version ends early.
-      const open = line.indexOf('/*', j)
-      const close = line.indexOf('*/', j)
+      // Whichever delimiter comes first decides: a nested opener deepens the span, a closer unwinds one level. Scanning for only one of the two is how the boolean version ends early. Each delimiter is looked up again only once the scan has passed its last known position (or never, once none is left), so a line of thousands of openers stays linear instead of rescanning its tail for every one.
+      if (open !== -1 && open < j) open = line.indexOf('/*', j)
+      if (close !== -1 && close < j) close = line.indexOf('*/', j)
       if (close === -1 && open === -1) {
         code += ' '.repeat(line.length - j)
         break
@@ -1711,3 +1713,19 @@ function nestedAnnotationArgs(depth: number): string {
 /** The annotation argument list shared by the Scala, Kotlin and Swift adapters, wrapped so a caller can put `?` after it. */
 export const ANNOTATION_ARGS = String.raw`(?:${nestedAnnotationArgs(3)})`
 export const GENERIC_CLAUSE = nestedAngleClause(4)
+
+const OPEN_END_RE = /(?:=>|&&|\|\||\?\?|[=,(?:.+\-*/%&|^<])$/
+const BARE_LABEL_RE = /^(?:default|[A-Za-z_]\w*)\s*:$/
+const CASE_LABEL_RE = /^case\b/
+const TYPE_HEADER_WORD_RE = /\b(?:class|struct|interface|record|enum)\b/
+
+/** Whether the previous code line (comments and blank lines already skipped, whitespace trimmed) leaves its expression or parameter list open, so the line after it is a wrapped part of the same statement and not a new member. True only when it ends in an arrow, an equals sign, an opening parenthesis, a comma, a question mark, a colon, a dot or a binary operator; an attribute or annotation line, a closing brace, a semicolon, a `++` or `--` and a label or type header ending in a colon (`default:`, `class A :`) do not continue, so the member after them is kept. Linear in the line length: one anchored suffix test. */
+export function previousLineContinues(prev: string | undefined): boolean {
+  if (prev === undefined || prev === '') return false
+  if (prev.endsWith('++') || prev.endsWith('--')) return false
+  if (!OPEN_END_RE.test(prev)) return false
+  if (prev.endsWith(':')) {
+    if (BARE_LABEL_RE.test(prev) || (CASE_LABEL_RE.test(prev) && !prev.includes('?')) || TYPE_HEADER_WORD_RE.test(prev)) return false
+  }
+  return true
+}

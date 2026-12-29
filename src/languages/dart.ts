@@ -3,7 +3,6 @@
 import type { SymbolEntry } from '../parser_types.js'
 import {
   GENERIC_CLAUSE,
-  stripBlockCommentSpan,
   stripLineComment,
   stripMultilineStringSpan,
   stripStringLiterals,
@@ -11,6 +10,8 @@ import {
   type AdapterImport,
   type MultilineStringState,
   makeLineSymbol,
+  previousLineContinues,
+  stripNestedBlockCommentSpan,
 } from './common.js'
 
 const DART_STRIP: StripStringOpts = { tripleQuotes: true, singleQuoteHoles: true, dollarBraceHoles: true }
@@ -37,7 +38,7 @@ const EXTENSION_RE = new RegExp('^extension\\s+(?:([A-Za-z_][A-Za-z0-9_]*)\\s*(?
 const EXTENSION_TYPE_RE = /^extension\s+type\s+([A-Za-z_][A-Za-z0-9_]*)/
 
 // `void foo()`, `int bar()`, `String baz()` — requires either `void` keyword or an explicit return type. This guards against matching function calls like `print("text")` as function declarations. The return-type class admits `?` so a nullable type argument, `Future<Invoice?> find()`, `List<String?> names()`, `Map<String, int?> counts()`, still reads as a type: with `?` left out the class stopped at the `?`, the trailing-`?` group consumed it, and the whitespace the name needs was a `>` instead, so every method returning a nullable-argument generic was dropped from the index. The lookahead refuses an expression word standing where the return type goes: `home: const HomePage(),` and `await first()` are calls, and a phantom function there cut the real member above it.
-const FUNC_RE = new RegExp('(?:^|\\s)(?:static\\s+)?(?!(?:const|new|await|return|throw|in|is|as|yield)\\s)(?:(?:void|Future|Stream|async|external)\\s+|[A-Za-z_][A-Za-z0-9_<>?]*(?:\\s*\\?)?\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*(?:' + GENERIC_CLAUSE + ')?\\s*\\(')
+const FUNC_RE = new RegExp('(?:^|\\s)(?:static\\s+)?(?!(?:const|new|await|return|throw|in|is|as|yield)\\s)(?:(?:void|Future|Stream|async|external)\\s+|[A-Za-z_][A-Za-z0-9_<>?]*(?:\\s*\\?)?\\s+)(?!Function\\b)([A-Za-z_][A-Za-z0-9_]*)\\s*(?:' + GENERIC_CLAUSE + ')?\\s*\\(')
 // A function that returns a record, `(int, int) minMax(` or `({int a, String b}) pair(`: FUNC_RE needs a word before the name. Only a line start may open the record type, so `if (x) go(` is never taken for one.
 const RECORD_FUNC_RE = new RegExp('^\\s*(?:static\\s+)?\\((?=[^()]*[,{])(?:[^()]|\\([^()]*\\))*\\)\\??\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?:' + GENERIC_CLAUSE + ')?\\s*\\(')
 
@@ -77,8 +78,9 @@ export function extractDart(
 
   const typeStack: TypeFrame[] = []
   let braceDepth = 0
-  let inComment = false
+  let commentDepth = 0
   let mlState: MultilineStringState | null = null
+  let prevCode: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
@@ -86,15 +88,15 @@ export function extractDart(
 
     // Mask multi-line Dart `'''...'''` / `"""..."""` string spans first, state carried across lines, so braces inside one can never desync braceDepth and its content can never be read as a declaration. Skipped on lines that start already inside a block comment (mlState null) to avoid misreading comment prose that happens to contain opener-shaped text.
     let mlLine = rawLine
-    if (mlState !== null || !inComment) {
+    if (mlState !== null || commentDepth === 0) {
       const masked = stripMultilineStringSpan(rawLine, mlState, 'dart')
       mlLine = masked.code
       mlState = masked.state
     }
 
-    // Strip /* */ block-comment spans
-    const { code: blockStripped, inComment: nextInComment } = stripBlockCommentSpan(mlLine, inComment)
-    inComment = nextInComment
+    // Strip /* */ block-comment spans, depth-aware because Dart block comments nest.
+    const { code: blockStripped, depth: nextCommentDepth } = stripNestedBlockCommentSpan(mlLine, commentDepth, DART_STRIP)
+    commentDepth = nextCommentDepth
 
     // Strip a trailing `//` line comment
     const line = stripLineComment(blockStripped).trimEnd()
@@ -105,6 +107,10 @@ export function extractDart(
       braceDepth += (braceLine.match(/\{/g) ?? []).length - (braceLine.match(/\}/g) ?? []).length
       continue
     }
+
+    // A line that continues the previous code line (an open parenthesis, comma, arrow or operator at its end) is a wrapped parameter or expression, never a new member.
+    const wrapsPrevious = previousLineContinues(prevCode)
+    prevCode = stripped
 
     // The line with string literals blanked to spaces, for matchers that must read structure rather than text. Every other declaration matcher here is `^`-anchored, so a literal cannot reach one; FUNC_RE is the exception, and it has to be, because a Dart method declaration carries no keyword and is only recognisable as `Type name(`. That shape occurs in ordinary prose, so `String a = ' Foo baz(';` filed a phantom method named `baz`. Blanking preserves offsets and cannot touch a real declaration, which never has a literal before its own `(`.
     const structural = stripStringLiterals(stripped, DART_STRIP)
@@ -216,7 +222,7 @@ export function extractDart(
           member = true
         }
 
-        const fm = !member ? (FUNC_RE.exec(structural) ?? RECORD_FUNC_RE.exec(structural)) : null
+        const fm = !member && !wrapsPrevious ? (FUNC_RE.exec(structural) ?? RECORD_FUNC_RE.exec(structural)) : null
         if (fm) {
           let fname = fm[1] ?? ''
           // Normalize `operator +` to `+`
@@ -233,7 +239,7 @@ export function extractDart(
         symbols.push(makeLineSymbol(filePath, gm[1] ?? '', 'function', lineNum, stripped.slice(0, 200), undefined, lines, 'c'))
       }
 
-      const fm = !gm ? (FUNC_RE.exec(structural) ?? RECORD_FUNC_RE.exec(structural)) : null
+      const fm = !gm && !wrapsPrevious ? (FUNC_RE.exec(structural) ?? RECORD_FUNC_RE.exec(structural)) : null
       if (fm) {
         let fname = fm[1] ?? ''
         fname = fname.replace(/^operator\s+/, '')

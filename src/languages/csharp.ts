@@ -12,6 +12,7 @@ import {
   type MultilineStringState,
   type AdapterImport,
   makeLineSymbol,
+  previousLineContinues,
 } from './common.js'
 
 interface ClassFrame {
@@ -332,6 +333,7 @@ export function extractCsharp(
   // Members found on a line after its first declaration already carry their real span, so the brace-span pass leaves them alone (see spanUnsettled).
   const settled = new Set<SymbolEntry>()
   let openMembers: OpenMember[] = []
+  let prevCode: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
@@ -381,6 +383,10 @@ export function extractCsharp(
       continue
     }
     if (inFalseBlock) continue
+
+    // The previous code line, comments, blanks and directives skipped: a member line that continues it is a wrapped part of one statement.
+    const wrapsPrevious = previousLineContinues(prevCode)
+    prevCode = stripped
 
     // using import
     const usingM = USING_RE.exec(stripped)
@@ -473,7 +479,7 @@ export function extractCsharp(
             }
           } else {
             // Expression-bodied property (`Name => expr;`) - neither PROPERTY_RE nor the Allman header match, since there is no `{` on this line or the next.
-            arrowM = PROPERTY_ARROW_RE.exec(lineNoAttr)
+            arrowM = wrapsPrevious ? null : PROPERTY_ARROW_RE.exec(lineNoAttr)
             if (arrowM) {
               isPropertyLine = true
               const propName = stripVerbatim(arrowM[1] ?? '')
@@ -505,7 +511,7 @@ export function extractCsharp(
           memberBodyEntered = line.includes('{')
         }
         // method - skipped when the property detection above already matched this line, so a property/auto-property declaration is never double-processed as a phantom method too.
-        methM = isPropertyLine ? null : matchMethod(lineNoAttr)
+        methM = isPropertyLine || wrapsPrevious ? null : matchMethod(lineNoAttr)
         if (methM) {
           const mname = stripVerbatim(methM[1] ?? '')
           if (mname && mname !== frame.name) {
