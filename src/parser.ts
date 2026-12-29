@@ -784,9 +784,10 @@ function writeParseResult(
   // ...unless this reparse MOVED the boundaries those chunks were cut on. buildEmbeddingBoundaries draws a non-markdown file's chunk cuts straight from its symbol rows, and this write is about to replace them, so a reparse that extracts a different symbol set leaves the stored chunks (and their vectors) drawn on cuts that no longer exist. That is what a language adapter edit produces: it moves the language's PARSER_FINGERPRINT and reparses the file, while EMBED_FINGERPRINT deliberately stays put -- the global digest cannot be the answer here, because moving it re-embeds every already-embedded file on the machine for what is a per-language, often per-file change. Comparing the file's own boundary list across the reparse is that per-file answer, and it is exact in both directions: identical boundaries still carry the stamp, moved boundaries drop it so the file is re-embedded exactly once. Markdown is excluded because its boundaries come from headings in the content, which the sha match above has already established is unchanged. Only a bare-sha stamp is examined: every marker stamp (disabled:/unavailable:/oversize:/asset:/...) describes a file that has no boundary-cut chunks at all, so a boundary move says nothing about it, and dropping it would only re-enter indexFileEmbeddings to re-derive the same marker.
   const writeAll = db.transaction(() => {
     const priorRow = db
-      .prepare(`SELECT sha, embed_sha FROM files WHERE ${pathEqClause('path')}`)
-      .get(foldPath(filePath)) as { sha: string | null; embed_sha: string | null } | undefined
-    const carriedEmbedSha = priorRow !== undefined && priorRow.sha === sha ? priorRow.embed_sha : null
+      .prepare(`SELECT path, sha, embed_sha FROM files WHERE ${pathEqClause('path')}`)
+      .get(foldPath(filePath)) as { path: string; sha: string | null; embed_sha: string | null } | undefined
+    // A row stored under another spelling of this path (a case-only rename) has its chunks keyed by that spelling, so its stamp does not describe the chunks of the new one.
+    const carriedEmbedSha = priorRow !== undefined && priorRow.sha === sha && priorRow.path === filePath ? priorRow.embed_sha : null
     const embedShaToCarry =
       carriedEmbedSha !== null &&
       carriedEmbedSha === sha &&

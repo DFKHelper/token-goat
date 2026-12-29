@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A file renamed only in letter case is now embedded again under its new spelling, even when the worker indexed it while embedding was held back, so semantic search no longer lists chunks under a name the file no longer has; a file whose path and content did not change keeps its embedding.
 - `index` now puts the files it has parsed but not embedded on the worker's queue every 300 files while it walks, so a run that is stopped keeps them queued instead of losing the list; each owed file is still queued once, and a batch whose write failed is tried again with the next one.
 - The worker now indexes the newest queued edits first, so a file you just edited is indexed in the next cycle even behind a long backlog; a quarter of each batch is kept for the oldest queued paths so the backlog still drains, and a path that failed is tried again behind the rest.
 - `index_status`, `doctor` and the status line now show the same pending-file count, which includes the batch the worker has claimed and counts a path queued twice once; `index_status` also says how many of the project's files are indexed.
