@@ -238,7 +238,7 @@ export function queryCsv(source: string, options: CsvQueryOptions): CsvQueryResu
 
   for (const c of columns) {
     if (!realHeader.includes(c)) {
-      throw new Error(`unknown column: ${c} (available: ${realHeader.join(', ')})`)
+      throw new Error(`unknown column: ${c} (available: ${listColumnNames(realHeader)})`)
     }
   }
   // Cells are trimmed by the parser, so an equal or not-equal value is trimmed too; the value is cut after the column is resolved because the raw spec text feeds that resolution.
@@ -246,7 +246,7 @@ export function queryCsv(source: string, options: CsvQueryOptions): CsvQueryResu
 
   for (const w of wheres) {
     if (!realHeader.includes(w.column)) {
-      throw new Error(`unknown column: ${w.column} (available: ${realHeader.join(', ')})`)
+      throw new Error(`unknown column: ${w.column} (available: ${listColumnNames(realHeader)})`)
     }
   }
 
@@ -280,6 +280,23 @@ export function quoteCsvCell(cell: string): string {
     return `"${cell.replace(/"/g, '""')}"`
   }
   return cell
+}
+
+/** A `--columns` value read as one CSV line, so a name holding a comma is quoted as `"last, first"`; an unquoted list splits at commas as before, and a value the CSV parser refuses falls back to that plain split. */
+export function parseColumnList(text: string): string[] {
+  let names: string[]
+  try {
+    const rows = parse(text, { columns: false, skip_empty_lines: true, trim: true, relax_quotes: true, relax_column_count: true }) as string[][]
+    names = rows[0] ?? []
+  } catch {
+    names = text.split(',')
+  }
+  return names.map((c) => c.trim()).filter(Boolean)
+}
+
+/** Column names for an "available" list, each quoted when it holds a comma or quote so the list can be copied into `--columns`. */
+export function listColumnNames(names: string[]): string {
+  return names.map(quoteCsvCell).join(', ')
 }
 
 export function formatCsvTable(result: CsvQueryResult, activeFilters: string[] = []): string {

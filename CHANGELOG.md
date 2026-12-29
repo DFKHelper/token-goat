@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `csv-query`, `xlsx-head` and `xlsx-query` now read `--columns` as one CSV line, so a column named `last, first` is selected as `"last, first"` instead of being cut at its comma, and the "available" list in an unknown-column error quotes such a name so it can be pasted back; a plain list such as `a, b` means what it did. Upgrading reindexes, because the embedding fingerprint changed.
 - A workbook cell holding a whole number too big for a JavaScript number (such as `1234567890123456789`) now shows the digits the file wrote in `xlsx-head`, `xlsx-query` and the other workbook readers, so two ids that differ in the last digit stay two ids and an `=` or `>` filter on them answers exactly; a date, a decimal and an exponent such as `1E+20` read as before.
 - `csv-query --where` with `>`, `<`, `>=` or `<=` now compares two whole numbers as whole numbers, so ids around `9007199254740993` no longer round onto each other; a decimal, a currency amount or a text value is compared as before. Upgrading reindexes, because the embedding fingerprint changed.
 - `config-get` now prints an integer too big for a JavaScript number (such as `1234567890123456789`) as the digits the file wrote, whether it is a scalar, or inside a table or list, in JSON, JSONC, YAML, Markdown frontmatter and TOML; it used to print a rounded number. A YAML table or list now prints numbers as `yaml-query` does, so `2.0` stays `2.0`.

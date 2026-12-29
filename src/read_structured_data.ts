@@ -3,7 +3,7 @@ import { loadConfig, withSettingsRead } from './config.js'
 import * as fs from 'fs'
 import { CORE_SCHEMA, FAILSAFE_SCHEMA, Schema, defineScalarTag, loadAll as loadAllYaml, mapTag, seqTag, type LoadOptions } from 'js-yaml'
 
-import { formatCsvProfile, formatCsvTable, parseWhereSpecs, profileCsv, queryCsv } from './csv_query.js'
+import { formatCsvProfile, formatCsvTable, parseColumnList, parseWhereSpecs, profileCsv, queryCsv } from './csv_query.js'
 import { displaySafeJson, displaySafeText } from './paths.js'
 import {
   extractNodeText,
@@ -77,12 +77,7 @@ function runCsvQueryPinned(opts: CsvQueryCliOptions): number {
     return 1
   }
 
-  const columns = opts.columns
-    ? opts.columns
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean)
-    : undefined
+  const columns = opts.columns ? parseColumnList(opts.columns) : undefined
 
   let head: number | undefined
   try {

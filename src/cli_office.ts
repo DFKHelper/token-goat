@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 
 import { CliError, out, requireNonNegativeInt, requirePositiveInt } from './cli.js'
 import { _applyFiltersAndPrint } from './cli_cached_output.js'
-import { formatCsvTable, parseWhereSpecs, quoteCsvCell } from './csv_query.js'
+import { formatCsvTable, parseColumnList, parseWhereSpecs, quoteCsvCell } from './csv_query.js'
 import { parse as parseCsv } from 'csv-parse/sync'
 import { docxOutline, docxTables, docxText, formatDocxTables } from './docx_extract.js'
 import { emitErr } from './emit.js'
@@ -258,9 +258,7 @@ function maskCsvTextByColumn(text: string): string {
 export async function cmdXlsxHead(file: string, opts: { sheet?: string; rows?: string; columns?: string }): Promise<void> {
   assertReadAllowed(file)
   const rows = opts.rows !== undefined ? requireNonNegativeInt('--rows', opts.rows) : 20
-  const columns = opts.columns
-    ? opts.columns.split(',').map((c) => c.trim()).filter(Boolean)
-    : undefined
+  const columns = opts.columns ? parseColumnList(opts.columns) : undefined
   const head = await xlsxHeadSheet(file, opts.sheet, rows, columns)
   const text = withSettingsRead(() => guardAndFenceFileText(maskCsvTextByColumn(head), 'xlsx-head'))
   out(text)
@@ -302,12 +300,7 @@ export async function cmdXlsxRange(file: string, opts: { sheet?: string; range: 
 
 export async function cmdXlsxQuery(file: string, opts: { sheet?: string; columns?: string; where?: string[]; head?: string; json?: boolean; header?: boolean }): Promise<void> {
   assertReadAllowed(file)
-  const columns = opts.columns
-    ? opts.columns
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean)
-    : undefined
+  const columns = opts.columns ? parseColumnList(opts.columns) : undefined
   const wheres = parseWhereSpecs(opts.where)
   const sheet = await xlsxQuerySheet(file, opts.sheet, {
     ...(columns !== undefined ? { columns } : {}),
