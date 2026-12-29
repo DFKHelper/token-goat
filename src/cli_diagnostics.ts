@@ -62,14 +62,21 @@ export async function cmdScreenshot(
 
 /** The folded path segments of a glob pattern, for telling a skip folder the pattern names from one it only sweeps over. */
 function patternSegments(pattern: string): Set<string> {
-  return new Set(pattern.split(/[\\/]/).map((seg) => foldPath(seg)))
+  return new Set(pattern.split(/[\\/{},]/).map((seg) => foldPath(seg)))
 }
 
-/** True when a glob hit runs through a folder the indexer skips (installed packages, build output, version-control metadata) that the pattern did not name itself. */
-function hitsSkippedTree(hit: string, named: ReadonlySet<string>): boolean {
-  for (const seg of hit.split(/[\\/]/)) {
-    const folded = foldPath(seg)
-    if (SKIP_DIRS.has(folded) && !named.has(folded)) return true
+/** True when a glob hit runs through a folder the indexer skips (installed packages, build output, version-control metadata) that the pattern did not name itself. The last segment counts only when it is a folder on disk, so a plain file called `build` is kept. */
+function hitsSkippedTree(root: string, hit: string, named: ReadonlySet<string>): boolean {
+  const segs = hit.split(/[\\/]/)
+  for (let i = 0; i < segs.length; i++) {
+    const folded = foldPath(segs[i] ?? '')
+    if (!SKIP_DIRS.has(folded) || named.has(folded)) continue
+    if (i < segs.length - 1) return true
+    try {
+      if (fs.statSync(path.resolve(root, hit)).isDirectory()) return true
+    } catch {
+      return true
+    }
   }
   return false
 }
@@ -93,7 +100,7 @@ export function expandGlobs(
         // Plain loop instead of out.push(...array): spreading a large glob match set (e.g. `**/*` on a big project) as call arguments blows the engine's call-stack limit well within realistic file counts (RangeError: Maximum call stack size exceeded), which this function's own try/catch then silently swallows as "not a valid glob, fall through to literal path" -- turning a huge, legitimate match set into zero matched files instead of throwing or reporting the real count.
         const named = patternSegments(p)
         for (const h of hits) {
-          if (hitsSkippedTree(h, named)) continue
+          if (hitsSkippedTree(root, h, named)) continue
           out.push(path.isAbsolute(h) ? h : path.join(root, h))
         }
         continue
