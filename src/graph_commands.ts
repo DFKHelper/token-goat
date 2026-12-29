@@ -20,7 +20,7 @@ import {
   refBlindKindPartialNote,
 } from './ref_blindness.js'
 import { detectLanguageOfFile } from './parser_types.js'
-import { guardJsonRows, healStaleResultFiles, resolveBody, warnIfFilesStale } from './read_commands.js'
+import { guardJsonRows, healStaleIndex, healStaleResultFiles, resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
 import { dropDeniedRows, readDenial } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
@@ -49,6 +49,7 @@ import {
   type CallersOfFn,
   bfsCallChains,
   resolveGraphSpec,
+  parseGraphSymbolSpec,
   scopeRefsToDefinition,
   scopeRefsToDefinitions,
   type ScopeRequest,
@@ -70,6 +71,12 @@ export * from './graph_traversal.js'
 export * from './graph_inspection.js'
 export * from './graph_analysis.js'
 export { isTestFile }
+
+/** Reindexes the file a `file::name` spec names when it changed since it was indexed, as resolveSymbolSpec does, so a function added since is found rather than reported as not in its file. */
+function healNamedFile(spec: string, cwdRoot: string): void {
+  const { file } = parseGraphSymbolSpec(spec)
+  if (file !== undefined) healStaleIndex(resolveSpecPath(file, cwdRoot))
+}
 
 /** Prints the pick-one list `read` prints for an overloaded `file::Class.method` and returns the exit code. */
 function refuseAmbiguousSpec(command: string, ambiguous: NonNullable<ReturnType<typeof resolveGraphSpec>['ambiguous']>, rootDir: string): number {
@@ -108,6 +115,7 @@ export function runCallers(opts: CallersOptions): number {
     return 1
   }
   const rootDir = scope.root
+  healNamedFile(opts.symbol, cwdRoot)
   const { name, file, def, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('callers', ambiguous, rootDir)
   const fallbackNotice = file !== undefined ? fallbackNoticeForSpec(opts.symbol, cwdRoot) : null
@@ -269,6 +277,7 @@ export function runCallChain(opts: CallChainOptions): number {
     return 1
   }
   const rootDir = scope.root
+  healNamedFile(opts.symbol, cwdRoot)
   const { name, file, def, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('call-chain', ambiguous, rootDir)
   const fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
@@ -410,6 +419,7 @@ export function runImpact(opts: ImpactOptions): number {
     return 1
   }
   const rootDir = scope.root
+  healNamedFile(opts.symbol, cwdRoot)
   const { name: rootName, file, def: rootDef, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('impact', ambiguous, rootDir)
   const fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
@@ -568,8 +578,7 @@ export function runImpact(opts: ImpactOptions): number {
   warnIfFilesStale(sorted.map(([, , file]) => file), 'impact')
   if (opts.json === true) {
     const items = sorted.map(([symbol, h]) => ({ symbol, hops: h }))
-    const aside = setAsideJson(setAside)
-    emit(redactReadJson(Object.keys(aside).length > 0 ? { items, ...aside } : items))
+    emit(redactReadJson(items))
     return 0
   }
 

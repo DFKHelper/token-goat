@@ -84,12 +84,11 @@ describe('callchain, impact and dead carry the set-aside and name-only fields in
     expect(parsed.setAside).toEqual({ rows: 1, typed: 0, sameFile: 1, language: 0 })
   })
 
-  it('impact --json names the rows set aside, and keeps its array shape when nothing was', () => {
+  it('impact --json prints the same array with and without rows set aside, and names them on stderr', () => {
     write(dupFiles)
     const withRows = run(() => runImpact({ symbol: `${normalizePath(join(root, 'one.js'))}::wbDup491`, json: true }))
-    const parsed = JSON.parse(withRows.stdout) as { items: Array<{ symbol: string }>; setAside?: unknown }
-    expect(parsed.items.map((i) => i.symbol)).toEqual(['remoteUse491'])
-    expect(parsed.setAside).toEqual({ rows: 1, typed: 0, sameFile: 1, language: 0 })
+    expect(JSON.parse(withRows.stdout)).toEqual([{ symbol: 'remoteUse491', hops: 1 }])
+    expect(withRows.stderr).toMatch(/1 reference row set aside/)
     write({ 'solo.js': 'function wbSolo491() { return 1 }\nfunction soloUse491() { wbSolo491() }\n' })
     const clean = run(() => runImpact({ symbol: `${normalizePath(join(root, 'solo.js'))}::wbSolo491`, json: true }))
     expect(JSON.parse(clean.stdout)).toEqual([{ symbol: 'soloUse491', hops: 1 }])
