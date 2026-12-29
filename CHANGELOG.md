@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `lockdeps --package` on an npm lock now lists the dependencies of the copy whose version it prints, where it took them from the first copy in the file (an older copy nested under another package); the list of direct dependencies that need the package still covers every copy.
+- `lockdeps` now names a requirements line that is only an address (`git+https://host/MyProject.git@v1.0`, a wheel or source archive URL) by its last path segment instead of `git` or `https`, splits a pnpm key whose version is a tarball address at the `@` before the address, and no longer lets a Cargo `[[patch.unused]]` entry replace the last package; a requirements line with a `#egg=` fragment is still named by it.
 - `trace` on an uncaught Node error now names the error (`TypeError: boom`) and no longer the `file:///`, drive-path or `node:internal` location line Node prints above it, takes the error line below a log line such as `INFO: starting`, and keeps a Java stack that sits just above a Node stack; a line that is not an error name or a location is still taken as the header when no error line follows it.
 - `trace` on a Java stack now drops library frames and keeps the frames of files in the index, matched by the package and file of each frame (an inner class counts as its outer file); when no frame matches an indexed file, all frames are still kept.
 - A very large Zig, R, Lightning Web Component, Aura, Vue, Svelte or Astro file no longer returns more than 10,000 symbol or reference rows from one file; Swift, Scala and the template dialects already stopped there.
