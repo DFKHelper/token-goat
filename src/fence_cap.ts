@@ -3,7 +3,7 @@ import { scanForInjectionPatterns, UNTRUSTED_FILE_TAG } from './injection_scan.j
 import { estimateTokens, trimToBudget } from './overflow_guard.js'
 import { GUARD_UNITS_PER_TOKEN, guardUnits } from './token_estimate.js'
 import { LargeInteger, parseJsonKeepingLargeIntegers } from './jsonc_text.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 import { redactOrWithhold, WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
 import { keyMarkerState, redactSecrets } from './secret_redact.js'
 import { fenceFileFieldIfMatched, fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
@@ -202,22 +202,29 @@ export function guardAndFenceFileText(text: string, command: string): string {
 }
 
 /** The text a `--json` listing prints, with its `key` list held to the cap by dropping trailing whole items, so it stays valid JSON. `render` is the caller's own serializer (fence, escape, indent), and the cap is measured on what it returns, so the printed text is what is held to the budget, not an estimate of it; a cut result carries `truncated` and `totalCount`, and an uncut one is rendered unchanged. */
-export function capListField<K extends string, T extends Record<K, unknown[]>>(obj: T, key: K, render: (o: T & { truncated?: true; totalCount?: number }) => string): string {
-  const full = render(obj)
+export function capListField<K extends string, T extends Record<K, unknown[]>>(obj: T, key: K, render: (o: T & { truncated?: true; totalCount?: number }, field: (text: string) => string) => string): string {
   const cfg = loadConfig()
-  if (!cfg.overflow_guard.enabled) return full
+  if (!cfg.overflow_guard.enabled) return render(obj, fenceFileFieldIfMatched)
   const budget = cfg.overflow_guard.max_tokens * GUARD_UNITS_PER_TOKEN
   const items = obj[key]
-  if (guardUnits(full) <= budget || items.length <= 1) return full
-  const cut = (kept: number): string => render({ ...obj, [key]: items.slice(0, kept), truncated: true, totalCount: items.length })
+  // Every render that only sizes a candidate scans without booking the injection_detected stat; the one returned is rendered again with the booking field, so a flagged name counts once.
+  if (guardUnits(render(obj, measureFileField)) <= budget || items.length <= 1) return render(obj, fenceFileFieldIfMatched)
+  const cut = (kept: number, field: (text: string) => string): string => render({ ...obj, [key]: items.slice(0, kept), truncated: true, totalCount: items.length }, field)
   let lo = 1
   let hi = items.length - 1
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1
-    if (guardUnits(cut(mid)) <= budget) lo = mid
+    if (guardUnits(cut(mid, measureFileField)) <= budget) lo = mid
     else hi = mid - 1
   }
-  return cut(lo)
+  return cut(lo, fenceFileFieldIfMatched)
+}
+
+/** {@link fenceFileFieldIfMatched} without the `injection_detected` stat, for sizing a candidate output that is not the one printed. */
+function measureFileField(text: string): string {
+  const redacted = redactOrWithhold(text, false, true)
+  const fenced = fenceWithMatches(redacted, scanUnrecorded(redacted), UNTRUSTED_FILE_TAG)
+  return fenced === redacted ? displaySafeText(redacted) : fenced
 }
 
 /** `result` with each cell hidden by the column it sits under, so a plain value in a `password` column is hidden as the key-anchored patterns hide it for json-query; the header and the counts are unchanged. */

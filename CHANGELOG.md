@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A failed edit's advice no longer tells the model to copy text exactly when a secret in it was replaced by a placeholder: it names those lines and says they cannot be copied from the message, so the model reads them from the file; a credential value is still never printed.
+- A `--json` schema or table listing of a SQLite database (`describe`, `sqlite-schema`, `sqlite-tables`) that the output cap cuts now counts a flagged name once in the injection statistics, not once per size check.
+- The resume packet's "Recent bash commands" now cuts a command at 300 characters with a visible mark and adds `token-goat bash-output <id>` to recall it; the command is masked before the cut, so a secret across the cut is still hidden.
 - `index --walk` now goes on in a folder when no git program exists, and without `--walk` the message says git could not be started and names that flag, instead of saying git was slow.
 - The note that files "could not be queued" no longer counts files that were already waiting in the queue.
 - `log` and `diff` of a symbol now report a git that failed or was killed while reading the file at a revision, and say a file does not exist there only when git says so.

@@ -83,3 +83,41 @@ describe('the fenced text may differ from the file, and the advice then says so'
     expect(out).toMatch(/read lines? 1/i)
   })
 })
+
+// PROVENANCE: HAND-DERIVED. AKIAIOSFODNN7EXAMPLE is AWS's documented example access key id, the value tests/edit_near_miss.test.ts already treats as a credential; the file texts are written out by hand.
+const KEY = 'AKIAIOSFODNN7EXAMPLE'
+
+describe('a line masked by redaction is not offered for copying', () => {
+  it('one near miss: names the masked line, says it cannot be copied, never says "exactly"', () => {
+    const out = advice(`KEY = "${KEY}"  \nnext\n`, `KEY = "${KEY}"\nnext`)
+    expect(out).not.toContain(KEY)
+    expect(out).not.toContain('exactly')
+    expect(out).toMatch(/lines 1-2[^\n]*cannot be copied/i)
+  })
+
+  it('duplicate spans: names the masked lines and drops "exactly"', () => {
+    const out = describeDuplicateSpans(`k = "${KEY}"\nb\nk = "${KEY}"\nb\n`, 'f.ts', [{ startLine: 1, endLine: 1 }, { startLine: 3, endLine: 3 }]) as string
+    expect(out).not.toContain(KEY)
+    expect(out).not.toContain('exactly')
+    expect(out).toMatch(/cannot be copied/i)
+    expect(out).toMatch(/lines 1-3|line 1/)
+  })
+
+  it('similar spans: names the masked line and drops "exactly"', () => {
+    const out = describeSimilarSpans(`const k = "${KEY}";\nnext\n`, 'f.ts', [1], 1) as string
+    expect(out).not.toContain(KEY)
+    expect(out).not.toContain('exactly')
+    expect(out).toMatch(/line 1[^\n]*cannot be copied/i)
+  })
+
+  it('several near-miss places: a masked place drops "exactly"', () => {
+    const out = advice(`k = "${KEY}"  \n--\nk = "${KEY}"  \n`, `k = "${KEY}"\n`)
+    expect(out).not.toContain(KEY)
+    expect(out).not.toContain('exactly')
+    expect(out).toMatch(/cannot be copied/i)
+  })
+
+  it('an unmasked line keeps the present wording', () => {
+    expect(advice('k = 1  \nnext\n', 'k = 1\nnext')).toContain('exactly')
+  })
+})

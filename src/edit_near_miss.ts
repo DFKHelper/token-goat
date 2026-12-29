@@ -199,9 +199,14 @@ function fencingChanged(text: string, fenced: string): boolean {
 }
 
 /** The sentence that replaces "copy exactly" when fencing changed a span: it names the lines and sends the model to the file, since the fenced text is not what the file holds. */
-function readInstead(changed: readonly string[]): string {
-  const where = changed.join(', ')
-  return `fencing escaped characters in ${where}, so that text is not the file's own: read ${where} of the file to copy it`
+function readInstead(changed: readonly string[], masked: readonly string[] = []): string {
+  const both = [...changed, ...masked.filter((m) => !changed.includes(m))]
+  const where = both.join(', ')
+  const why = [
+    ...(masked.length > 0 ? [`a value in ${masked.join(', ')} is masked by a placeholder`] : []),
+    ...(changed.length > 0 ? [`fencing escaped characters in ${changed.join(', ')}`] : []),
+  ].join(' and ')
+  return `${why}, so that text cannot be copied from this message: read ${where} of the file to copy it`
 }
 
 /** Whether the file's name says it holds credentials or env values: the credential names and every name `isDotenvPath` reads as an env file (`.envrc`, `prod.env`), so no function here prints text from it. */
@@ -210,7 +215,7 @@ function holdsNoPrintableText(display: string): boolean {
 }
 
 /** The on-disk text of up to {@link MAX_SPANS} of `ranges`, each widened by one of `contexts` (the widest that fits is used) and fenced as third-party file text, with its line numbers outside the fence; null when nothing may or can be printed: a file whose name marks it as holding credentials, or a first range that does not fit. The caps bound all spans together and are measured on the redacted text that would be printed; redaction runs before them so a secret cut by a cap cannot survive as a prefix. More spans are kept before a wider context is, since the point of a span is telling the candidates apart. */
-export function fencedSpans(fileText: string, display: string, ranges: readonly LineRange[], contexts: readonly number[]): { text: string; count: number; changed: string[] } | null {
+export function fencedSpans(fileText: string, display: string, ranges: readonly LineRange[], contexts: readonly number[]): { text: string; count: number; changed: string[]; masked: string[] } | null {
   if (holdsNoPrintableText(display)) return null
   const lines = splitLines(fileText)
   const final = lines[lines.length - 1]
@@ -227,14 +232,16 @@ export function fencedSpans(fileText: string, display: string, ranges: readonly 
       const texts = raw.map((text) => redactOrWithhold(text, true))
       if (texts.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0) > MAX_SPAN_BYTES) continue
       const changed: string[] = []
+      const masked: string[] = []
       const blocks = plan.map((span, i) => {
+        if (texts[i] !== raw[i]) masked.push(rangeWords(span))
         const exact = span.matches.length === 1 && (span.matches[0] as LineRange).startLine === span.startLine && (span.matches[0] as LineRange).endLine === span.endLine
         const label = exact ? rangeWords(span) : `${rangeWords(span)} (match${span.matches.length > 1 ? 'es' : ''} at ${span.matches.map(rangeWords).join(', ')})`
         const fenced = fenceFileText(texts[i] as string)
         if (fencingChanged(texts[i] as string, fenced)) changed.push(rangeWords(span))
         return `${label}:\n${fenced}`
       })
-      return { text: blocks.join('\n'), count: take, changed }
+      return { text: blocks.join('\n'), count: take, changed, masked }
     }
   }
   return null
@@ -244,7 +251,7 @@ export function fencedSpans(fileText: string, display: string, ranges: readonly 
 export function describeDuplicateSpans(fileText: string, display: string, matches: readonly LineRange[]): string | null {
   const shown = fencedSpans(fileText, display, matches, [2, 1])
   if (shown === null) return null
-  const how = shown.changed.length === 0 ? 'copy the text inside the fences exactly' : readInstead(shown.changed)
+  const how = shown.changed.length + shown.masked.length === 0 ? 'copy the text inside the fences exactly' : readInstead(shown.changed, shown.masked)
   return `On-disk lines around the first ${shown.count} (${how}; the line numbers are not part of it):\n${shown.text}`
 }
 
@@ -252,7 +259,7 @@ export function describeDuplicateSpans(fileText: string, display: string, matche
 export function describeSimilarSpans(fileText: string, display: string, startLines: readonly number[], oldLineCount: number): string | null {
   const shown = fencedSpans(fileText, display, startLines.map((startLine) => ({ startLine, endLine: startLine + Math.max(1, oldLineCount) - 1 })), [0])
   if (shown === null) return null
-  const how = shown.changed.length === 0 ? 'copy it exactly' : readInstead(shown.changed)
+  const how = shown.changed.length + shown.masked.length === 0 ? 'copy it exactly' : readInstead(shown.changed, shown.masked)
   return `On-disk text from ${shown.count === 1 ? 'there' : `the first ${shown.count}`}, as many lines as old_string has (${how}):\n${shown.text}`
 }
 
@@ -299,17 +306,20 @@ export function describeNearMiss(fileText: string, display: string, miss: NearMi
     const shown = fencedSpans(fileText, display, miss.hits, [0])
     if (shown === null) return `${base} View one range and add surrounding context to old_string.`
     const more = moreTextNote(miss.hits)
-    const how = shown.changed.length === 0 ? 'copy the one you mean exactly' : readInstead(shown.changed)
+    const how = shown.changed.length + shown.masked.length === 0 ? 'copy the one you mean exactly' : readInstead(shown.changed, shown.masked)
     return `${base}${more} Add surrounding context to old_string to pick one. On-disk text of the first ${shown.count}, ${how}:\n${shown.text}`
   }
   const range = only.startLine === only.endLine ? `line ${only.startLine} matches` : `lines ${only.startLine}-${only.endLine} match`
-  const span = redactOrWithhold(fileText.slice(only.start, only.end), true)
+  const rawSpan = fileText.slice(only.start, only.end)
+  const span = redactOrWithhold(rawSpan, true)
   if (holdsNoPrintableText(display) || only.endLine - only.startLine + 1 > MAX_SPAN_LINES || Buffer.byteLength(span, 'utf8') > MAX_SPAN_BYTES) {
     return `${head}, but ${range}, ${note}. View that range to copy the exact text.`
   }
   const fenced = fenceFileText(span)
   const more = moreTextNote([only])
-  if (fencingChanged(span, fenced)) return `${head}, but ${range}, ${note}.${more} In the text below ${readInstead([rangeWords(only)])}.\n${fenced}`
+  const fencedChanged = fencingChanged(span, fenced)
+  const maskedHere = span !== rawSpan
+  if (fencedChanged || maskedHere) return `${head}, but ${range}, ${note}.${more} In the text below ${readInstead(fencedChanged ? [rangeWords(only)] : [], maskedHere ? [rangeWords(only)] : [])}.\n${fenced}`
   return `${head}, but ${range}, ${note}.${more} Copy the on-disk text below into old_string exactly:\n${fenced}`
 }
 
