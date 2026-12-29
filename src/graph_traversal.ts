@@ -205,7 +205,7 @@ export function setAsideJson(setAside: TypedSetAside): { setAside?: { rows: numb
 export function nameOnlyNotice(detail: TypedSetAside | undefined, subject: string): string {
   const files = detail?.nameOnly ?? 0
   if (files <= 0) return ''
-  return `The callers of ${subject} are name matches only: the name occurs in ${files} files, more than the type check covers, so a call of another symbol of that name may be listed. Narrow it with the same command and --exclude-tests or --grep <text>.`
+  return `The callers of ${subject} are name matches only: the name occurs in ${files} files and the type check did not cover them, so a call of another symbol of that name may be listed. Narrow it with the same command and --exclude-tests or --grep <text>.`
 }
 
 export function buildFileSymCache(): (fp: string) => SymbolEntry[] {
@@ -408,8 +408,9 @@ export function scopeRefsToDefinition(
   def?: SymbolEntry,
   setAside?: TypedSetAside,
 ): RefEntry[] {
-  const target = def ?? soleDefinitionIn(name, filePath)
-  return typedRefsForDef(refs, target, setAside) ?? filterRefsForSymbol(refs, name, filePath, getSyms, setAside)
+  const defs = def === undefined ? definitionsIn(name, filePath) : [def]
+  const typed = defs.length > 1 ? unionTypedRefs(refs, defs, typedRefsForDef, setAside) : typedRefsForDef(refs, defs[0], setAside)
+  return typed ?? filterRefsForSymbol(refs, name, filePath, getSyms, setAside)
 }
 
 export interface ScopeRequest {
@@ -422,9 +423,15 @@ export interface ScopeRequest {
 /** {@link scopeRefsToDefinition} for many requests at once, resolving every typed lookup through `session`, so a traversal that scopes many nodes (`impact`, one hop at a time) grows one compiler program instead of building one per node. Returns one list per request, in order. */
 export function scopeRefsToDefinitions(session: TypedRefsSession, requests: readonly ScopeRequest[], getSyms: (fp: string) => SymbolEntry[], setAside?: TypedSetAside): RefEntry[][] {
   const typedAt: number[] = []
+  const multi = new Map<number, SymbolEntry[]>()
   const inputs: ResolveTypedRefsInput[] = []
   requests.forEach((r, i) => {
-    const target = r.def ?? soleDefinitionIn(r.name, r.filePath)
+    const defs = r.def === undefined ? definitionsIn(r.name, r.filePath) : [r.def]
+    if (defs.length > 1) {
+      multi.set(i, defs)
+      return
+    }
+    const target = defs[0]
     if (target === undefined || r.refs.length === 0 || !isTsPath(target.filePath)) return
     typedAt.push(i)
     inputs.push(typedInput(r.refs, target))
@@ -436,13 +443,46 @@ export function scopeRefsToDefinitions(session: TypedRefsSession, requests: read
     typed = inputs.map(() => null)
   }
   const typedByRequest = new Map(typedAt.map((i, k) => [i, typed[k] ?? null]))
-  return requests.map((r, i) => typedByRequest.get(i) ?? filterRefsForSymbol(r.refs, r.name, r.filePath, getSyms, setAside))
+  const resolveOne = (refs: RefEntry[], d: SymbolEntry, acc?: TypedSetAside): RefEntry[] | null => {
+    if (refs.length === 0 || !isTsPath(d.filePath)) return null
+    try {
+      return session.resolve([typedInput(refs, d)], acc)[0] ?? null
+    } catch {
+      return null
+    }
+  }
+  return requests.map((r, i) => {
+    const defs = multi.get(i)
+    const unioned = defs === undefined ? undefined : unionTypedRefs(r.refs, defs, resolveOne, setAside)
+    return unioned ?? typedByRequest.get(i) ?? filterRefsForSymbol(r.refs, r.name, r.filePath, getSyms, setAside)
+  })
 }
 
-/** The one symbol named `name` in `filePath`, or undefined when there are none or several. */
-function soleDefinitionIn(name: string, filePath: string): SymbolEntry | undefined {
-  const defs = querySymbols({ name, filePath, limit: 2 })
-  return defs.length === 1 ? defs[0] : undefined
+const MAX_SAME_FILE_DEFINITIONS = 8
+
+/** The symbols named `name` in `filePath`; empty when the file holds more than {@link MAX_SAME_FILE_DEFINITIONS}, since the type check per definition is then not worth it and the name rules apply. */
+function definitionsIn(name: string, filePath: string): SymbolEntry[] {
+  const defs = querySymbols({ name, filePath, limit: MAX_SAME_FILE_DEFINITIONS + 1 })
+  return defs.length > MAX_SAME_FILE_DEFINITIONS ? [] : defs
+}
+
+const refKey = (r: RefEntry): string => `${r.line}:${r.col}:${r.filePath}`
+
+/** The rows that bind to any one of several same-named definitions in one file: each definition's typed result, merged. Null when any definition's check cannot run, so the caller falls back to the name rules rather than trusting half an answer. Rows no definition keeps count as set aside once. */
+function unionTypedRefs(refs: RefEntry[], defs: readonly SymbolEntry[], resolve: (refs: RefEntry[], def: SymbolEntry, acc?: TypedSetAside) => RefEntry[] | null, setAside?: TypedSetAside): RefEntry[] | null {
+  const keep = new Set<string>()
+  const acc: TypedSetAside = { rows: 0 }
+  for (const d of defs) {
+    const kept = resolve(refs, d, acc)
+    if (kept === null) return null
+    for (const r of kept) keep.add(refKey(r))
+  }
+  const union = refs.filter((r) => keep.has(refKey(r)))
+  if (setAside !== undefined) {
+    setAside.rows += refs.length - union.length
+    if (acc.nameOnly !== undefined) setAside.nameOnly = Math.max(setAside.nameOnly ?? 0, acc.nameOnly)
+  }
+  return union
 }
 
 /** Resolves callers of a symbol. */

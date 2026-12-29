@@ -19,7 +19,7 @@ import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { buildImportGraph, untracedLanguageOf, untracedNoticeFor } from './import_graph.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
 import { globalDbPath } from './constants.js'
-import type { TypedSetAside } from './ts_refs.js'
+import { isTsPath, type TypedSetAside } from './ts_refs.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import {
@@ -33,6 +33,7 @@ import {
   filterRefsForSymbol,
   typedRefsForDefs,
   setAsideNotice,
+  nameOnlyNotice,
   setAsideJson,
   hasAncestorDispatchRef,
   REF_BLIND_KINDS,
@@ -138,6 +139,7 @@ export function runDead(opts: DeadOptions): number {
   const typedInputs = suspects.filter((s) => s.refs.length > 0).map((s) => ({ refs: s.refs, def: s.sym }))
   const setAside: TypedSetAside = { rows: 0 }
   const typedRefs = typedInputs.length > 0 ? typedRefsForDefs(typedInputs, setAside) : []
+  const refsBySuspect = new Map(suspects.map((s) => [s.sym, s.refs] as const))
   const typed = new Map(typedInputs.map((t, i) => [t.def, typedRefs[i]] as const))
   for (const { sym } of suspects) {
     if (!isDeadSymbol(sym.name, typed.get(sym)?.length ?? 0)) continue
@@ -150,11 +152,15 @@ export function runDead(opts: DeadOptions): number {
       continue
     }
     results.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
+    const symRefs = refsBySuspect.get(sym) ?? []
+    if (symRefs.length > 0 && isTsPath(sym.filePath) && typed.get(sym) === null) setAside.nameOnly = Math.max(setAside.nameOnly ?? 0, new Set(symRefs.map((r) => r.filePath)).size)
     const byName = droppedByName.get(sym) ?? 0
     setAside.rows += byName
     setAside.sameFile = (setAside.sameFile ?? 0) + byName
   }
   if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, 'the dead-code check', setAside))
+  const nameOnly = nameOnlyNotice(setAside, 'the dead-code check')
+  if (nameOnly !== '') emitErr(nameOnly)
 
   if (refBlindByLanguage > 0 && opts.json !== true) {
     emitErr(`Note: ${countNoun(refBlindByLanguage, 'symbol')} skipped -- defined in a language whose call sites token-goat does not index, so deadness cannot be determined for them.`)

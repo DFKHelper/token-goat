@@ -348,6 +348,7 @@ export function runCallChain(opts: CallChainOptions): number {
       ...(hiddenByExcludeTests > 0 ? { hiddenByExcludeTests } : {}),
       ...(refBlindKinds.length > 0 ? { refBlindKinds } : {}),
       ...(refBlindLanguage !== undefined ? { refBlindLanguage } : {}),
+      ...setAsideJson(setAside),
     }))
     return 0
   }
@@ -566,7 +567,9 @@ export function runImpact(opts: ImpactOptions): number {
 
   warnIfFilesStale(sorted.map(([, , file]) => file), 'impact')
   if (opts.json === true) {
-    emit(redactReadJson(sorted.map(([symbol, h]) => ({ symbol, hops: h }))))
+    const items = sorted.map(([symbol, h]) => ({ symbol, hops: h }))
+    const aside = setAsideJson(setAside)
+    emit(redactReadJson(Object.keys(aside).length > 0 ? { items, ...aside } : items))
     return 0
   }
 

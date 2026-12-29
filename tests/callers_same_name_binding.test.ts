@@ -105,6 +105,19 @@ describe('callers keep a file that only binds the name', () => {
     expect(run.stderr).toMatch(/1 reference row set aside for .*wbDup426/)
   })
 
+  // HAND-DERIVED: three classes each with a method run; the callers bind by their receiver type, which the source text states.
+  it('checks the rows against each of two same-named definitions in the named file and keeps the union', () => {
+    index({
+      'two.ts': 'export class WbOne491 { run(): number { return 1 } }\nexport class WbTwo491 { run(): number { return 2 } }\n',
+      'three.ts': 'export class WbThree491 { run(): number { return 3 } }\n',
+      'use.ts': "import { WbOne491, WbTwo491 } from './two'\nimport { WbThree491 } from './three'\nexport function useOne491() { return new WbOne491().run() }\nexport function useTwo491() { return new WbTwo491().run() }\nexport function useThree491() { return new WbThree491().run() }\n",
+    })
+    const { run, parsed } = callersJson('two.ts', 'run')
+    expect(parsed.items.map((i) => i.caller).sort()).toEqual(['useOne491', 'useTwo491'])
+    expect(parsed.setAside).toEqual({ rows: 1, typed: 1, sameFile: 0, language: 0 })
+    expect(run.stderr).toMatch(/1 reference row set aside/)
+  })
+
   it('finishes on a Rust file with many same-named methods and many calls', () => {
     const impls = Array.from({ length: 300 }, (_, i) => `struct S${i};\nimpl S${i} {\n    fn wbHostile426(&self) {}\n    fn go${i}(&self) { wbHostile426() }\n}\n`).join('')
     index({ 'free.rs': 'pub fn wbHostile426() {}\n', 'many.rs': impls })
