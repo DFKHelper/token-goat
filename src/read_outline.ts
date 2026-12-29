@@ -109,7 +109,7 @@ function firstSentenceEnd(line: string): number | null {
 /** The line count the skeleton header names: the lines of the document the stored ranges address (a final newline ends the last line rather than starting another), never less than the last line any symbol reaches. The file's own tail after the last symbol (a closing comment, a trailing block of top-level statements) counts, which the last symbol's end does not. An unreadable file falls back to the symbol extent. */
 function fileLineCount(resolved: string, symbolExtent: number): number {
   try {
-    const text = indexedSourceText(resolved, fs.readFileSync(resolved, 'utf8'))
+    const text = indexedSourceText(resolved, decodeSource(fs.readFileSync(resolved)))
     if (text === '') return symbolExtent
     return Math.max(symbolExtent, countContentLines(text))
   } catch {
