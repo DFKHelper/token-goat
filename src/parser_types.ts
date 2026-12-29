@@ -3,7 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { isAblSource, isLatexClassFile, isMatlabSource, isObjcHeader, isObjcSource, isPascalSource, isPerlSource, isPrologSource } from './languages/sniff.js'
+import { isAblSource, isLatexClassFile, isMatlabSource, isNginxSource, isObjcHeader, isObjcSource, isPascalSource, isPerlSource, isPrologSource } from './languages/sniff.js'
 import { EXACT_FILENAME_LANGUAGE, EXTENSION_LANGUAGE, FILENAME_LANGUAGE, LANGUAGE_SPECS, type Language } from './language_specs.js'
 import { sourceLines } from './source_lines.js'
 
@@ -97,6 +97,7 @@ const CONTENT_SNIFFS: ReadonlyMap<string, { readonly from: Language; readonly re
   ['.h', { from: 'c', refine: (c: string) => (isObjcHeader(sniffHead(c)) ? 'objc' : undefined) }],
   ['.pl', { from: 'perl', refine: (c: string) => (isPrologSource(sniffHead(c)) ? 'unknown' : undefined) }],
   ['.t', { from: 'unknown', refine: (c: string) => (isPerlSource(sniffHead(c)) ? 'perl' : undefined) }],
+  ['.conf', { from: 'ini', refine: (c: string) => (isNginxSource(sniffHead(c)) ? 'nginx' : undefined) }],
 ] as const)
 
 /** True when {@link refineLanguageByContent} could change the path language of `filePath`, so its head is worth reading. */

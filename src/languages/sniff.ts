@@ -89,6 +89,12 @@ export function isPerlSource(content: string): boolean {
   return PERL_MARKER_RE.test(head) && !/^[ \t]*use[ \t]+v6\b/m.test(head)
 }
 
+/** True when a `.conf` file is an nginx config: a `server` block opener at the start of a line, with a directive ending in `;` somewhere inside it. An INI, Apache or systemd file has no `server {` line. */
+export function isNginxSource(content: string): boolean {
+  const head = content.slice(0, SNIFF_CHARS)
+  return /^[ \t]*server[ \t]*\{/m.test(head) && /;[ \t]*(?:#.*)?$/m.test(head)
+}
+
 /** True when a `.pl` file is Prolog: a `:-` directive or clause and no Perl marker. */
 export function isPrologSource(content: string): boolean {
   const head = content.slice(0, SNIFF_CHARS)

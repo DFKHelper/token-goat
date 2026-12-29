@@ -23,7 +23,8 @@ const NAME = String.raw`[A-Za-z#&@$_][A-Za-z0-9#&@$_-]*`
 const DEFINE_SUBROUTINE_RE = new RegExp(String.raw`^DEFINE\s+(?:SUBROUTINE\s+)?(${NAME})\s*$|^DEFINE\s+SUBROUTINE\s+(${NAME})\b`, 'i')
 const NOT_A_SUBROUTINE = /^(?:DATA|WINDOW|PRINTER|WORK|CLASS|PROTOTYPE|FUNCTION|SUBROUTINE)$/i
 const DEFINE_DATA_RE = /^DEFINE\s+DATA\b/i
-const END_DEFINE_RE = /^END-DEFINE\b/i
+// END-DEFINE as a whole word anywhere on a line: a name character (letters, digits, `#&@$_-`) on either side makes it part of a longer name.
+const END_DEFINE_ANYWHERE_RE = /(?<![A-Za-z0-9#&@$_-])END-DEFINE(?![A-Za-z0-9#&@$_-])/i
 const END_SUBROUTINE_RE = /^END-SUBROUTINE\b/i
 const LEVEL_ONE_RE = new RegExp(String.raw`^0?1\s+(${NAME})(?:\s+VIEW\s+(?:OF\s+)?(${NAME}))?`, 'i')
 const USING_RE = new RegExp(String.raw`\b(?:LOCAL|PARAMETER|GLOBAL|CONTEXT|OBJECT)\s+USING\s+(${NAME})`, 'gi')
@@ -133,8 +134,17 @@ export function extractNatural(
     if (DEFINE_DATA_RE.test(code)) {
       inData = true
       dataBlock = emit('DEFINE DATA', 'data', l.line, objectName)
-    } else if (inData && END_DEFINE_RE.test(code)) {
+      if (END_DEFINE_ANYWHERE_RE.test(code)) {
+        close(dataBlock, l.line)
+        dataBlock = undefined
+        inData = false
+      }
+    } else if (inData && END_DEFINE_ANYWHERE_RE.test(code)) {
+      // A field that shares the closing line (`1 #B (I4) END-DEFINE`) is still a field.
+      const m = LEVEL_ONE_RE.exec(code)
       close(field, previous)
+      field = m ? emit(m[1]!, m[2] !== undefined ? 'view' : 'variable', l.line, objectName) : undefined
+      close(field, l.line)
       field = undefined
       close(dataBlock, l.line)
       dataBlock = undefined

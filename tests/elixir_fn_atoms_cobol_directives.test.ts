@@ -8,6 +8,24 @@ function elixir(src: string): string[] {
   return extractElixir(src, 'm.ex').symbols.map((s) => `${s.name} ${s.lineStart}-${s.lineEnd}`)
 }
 
+describe('Elixir wrapped do: body', () => {
+  // HAND-DERIVED: line numbers counted by hand; `do: %{` wrapped over several lines is the shape `mix format` emits for a long one-liner.
+  it('ends a def whose do: value is a multi-line map at the closing bracket', () => {
+    const src = ['defmodule M do', '  def spec(opts),', '    do: %{', '      a: 1,', '      b: 2', '    }', '', '  def next, do: 1', 'end'].join('\n')
+    expect(elixir(src)).toEqual(['M 1-9', 'spec 2-6', 'next 8-8'])
+  })
+
+  it('ends a one-line do: def on its own line, as before', () => {
+    const src = ['defmodule M do', '  def a(x),', '    do: x + 1', '  def b, do: 2', 'end'].join('\n')
+    expect(elixir(src)).toEqual(['M 1-5', 'a 2-3', 'b 4-4'])
+  })
+
+  it('stops an unclosed do: bracket at the next line that is not indented deeper', () => {
+    const src = ['defmodule M do', '  def a(x),', '    do: foo(', '  def b, do: 2', 'end'].join('\n')
+    expect(elixir(src)).toEqual(['M 1-5', 'a 2-3', 'b 4-4'])
+  })
+})
+
 function cobol(lines: string[]): string[] {
   return extractCobol(lines.join('\n'), 'p.cbl').symbols.map((s) => `${s.kind} ${s.name} ${s.lineStart}-${s.lineEnd}`)
 }

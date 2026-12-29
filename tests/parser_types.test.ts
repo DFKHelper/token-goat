@@ -3,6 +3,25 @@ import { describe, expect, it } from 'vitest'
 import { detectLanguage, isVb6ClassModule, refineLanguageByContent, unsupportedLanguageName } from '../src/parser_types.js'
 import { isLatexClassFile } from '../src/languages/sniff.js'
 
+describe('.conf content sniff for nginx', () => {
+  // HAND-DERIVED: nginx.org config syntax (`server { listen 80; }`); the other texts are typical INI, Apache and systemd files.
+  const nginx = 'http {\n  server {\n    listen 80;\n    server_name a.example;\n  }\n}\n'
+  it('reads a .conf with a server block as nginx', () => {
+    expect(refineLanguageByContent('site.conf', 'ini', nginx)).toBe('nginx')
+  })
+
+  it('keeps INI, Apache and systemd style .conf files as they were', () => {
+    const ini = '[server]\nhost = a\nport = 80\n'
+    const apache = '<VirtualHost *:80>\n  ServerName a.example\n  DocumentRoot /var/www\n</VirtualHost>\n'
+    const systemd = '[Service]\nExecStart=/bin/server --port 80\n'
+    for (const text of [ini, apache, systemd, 'server = a;\n']) expect(refineLanguageByContent('x.conf', 'ini', text)).toBe('ini')
+  })
+
+  it('is linear on a 200000-character line', () => {
+    expect(refineLanguageByContent('x.conf', 'ini', ' '.repeat(200000))).toBe('ini')
+  })
+})
+
 describe('COBOL and Natural language routing', () => {
   it('maps COBOL and Natural source extensions in any case, and names Natural maps and DDMs as unsupported', () => {
     for (const p of ['src/PAYROLL.CBL', 'lib/pay.cob', 'copy/CUST.CPY', 'x/y.cobol']) expect(detectLanguage(p), p).toBe('cobol')

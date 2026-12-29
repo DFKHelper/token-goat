@@ -267,3 +267,30 @@ describe('Clojure reader metadata before a definition name (clojure.org/referenc
     expect(names(extractClojure(src, 'meta.clj')).filter((x) => x.startsWith('^') || x === '')).toEqual([])
   })
 })
+
+// HAND-DERIVED: the definers named in the Emacs Lisp manual ("Inline Functions", "Defining Global Minor Modes", "Defining Keymaps") and in the ERT and EIEIO manuals, one fixture line each.
+describe('Emacs Lisp definers beyond defun and defvar', () => {
+  it('lists defsubst, cl-defsubst, defclass, ert-deftest, define-globalized-minor-mode and defvar-keymap with their kinds', () => {
+    const src = [
+      '(defsubst fast-add (a b) (+ a b))',
+      '(cl-defsubst fast-sub (a b) (- a b))',
+      '(defclass my-class () ((slot :initarg :slot)))',
+      '(ert-deftest my-test () (should t))',
+      '(define-globalized-minor-mode global-my-mode my-mode turn-on-my-mode)',
+      '(defvar-keymap my-map "C-c a" #\'ignore)',
+    ].join('\n')
+    expect(extractEmacsLisp(src, 'x.el').symbols.map((s) => [s.name, s.kind, s.lineStart])).toEqual([
+      ['fast-add', 'function', 1],
+      ['fast-sub', 'function', 2],
+      ['my-class', 'class', 3],
+      ['my-test', 'test', 4],
+      ['global-my-mode', 'mode', 5],
+      ['my-map', 'variable', 6],
+    ])
+  })
+
+  it('lists none of them for a longer head that merely starts with one, a bare head, or the word inside a string or comment', () => {
+    const src = ['(defsubst-helper x)', '(ert-deftest)', '(defclass-ish a)', '; (defsubst commented (x) x)', '(message "(defclass in-string ())")'].join('\n')
+    expect(names(extractEmacsLisp(src, 'x.el'))).toEqual([])
+  })
+})

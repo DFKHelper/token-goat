@@ -59,6 +59,27 @@ const REQUIRE_RE = /^(?:require|include)(?:_once)?\s+['"]([^'"]+)['"]/i
 // An enum case declaration (PHP Manual, "Language Reference" > "Enumerations" > "Basics" and "Backed Enumerations"): `case Hearts;` in a pure enum, `case Hearts = 'H';` in a backed one. Requiring `=` or `;` immediately after the name is what separates this from a `switch` arm, which is `case <expr>:` and so never reaches the terminator this pattern demands; the enum-kind and body-depth gates at the call site cover the `case <expr>;` spelling a switch also accepts.
 const ENUM_CASE_RE = /^case\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;)/i
 
+/** The names after the first in a property list, `public $id, $total = 0;`: each `$name` that starts after a comma outside any bracket or string. One linear scan. */
+function extraPropertyNames(text: string, from: number): string[] {
+  const names: string[] = []
+  let depth = 0
+  let quote = ''
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i] ?? ''
+    if (quote !== '') {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if (ch === ')' || ch === ']' || ch === '}') depth--
+    else if (ch === ',' && depth === 0) {
+      const next = /^\s*\$([A-Za-z_][A-Za-z0-9_]*)/.exec(text.slice(i + 1, i + 130))
+      if (next) names.push(next[1] ?? '')
+    }
+  }
+  return names
+}
+
 /** The member one {@link bodySegments} slice declares directly in the body of the `kind` named `parent`, or null. Runs the matchers of extractPhp's line branches, which only ever see the first declaration on a line, so a member written after a class header's `{` or after another member on the same line was dropped. The body is the slice itself, which is the whole member when it closes on this line. */
 function inlinePhpMember(text: string, kind: string, parent: string | undefined, filePath: string, lineNum: number): SymbolEntry | null {
   const enumCaseM = kind === 'enum' && parent !== undefined ? ENUM_CASE_RE.exec(text) : null
@@ -574,6 +595,9 @@ function extractPhpInternal(
       // A line that starts inside an open parenthesis is a parameter, never a property: see the parenDepth comment above.
       if (topFrame !== undefined && preLineDepth === topFrame[1] + 1 && preLineParenDepth === 0) {
         symbols.push(makeLineSymbol(filePath, name, 'var', lineNum, stripped.slice(0, 200), topFrame[0], lines, 'c'))
+        for (const more of extraPropertyNames(stripped, propM[0].length)) {
+          symbols.push(makeLineSymbol(filePath, more, 'var', lineNum, stripped.slice(0, 200), topFrame[0], lines, 'c'))
+        }
       }
       continue
     }

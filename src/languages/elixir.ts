@@ -47,6 +47,10 @@ const DO_KEYWORD_AT_EOL_RE = /(?:^|[\s,)])do:$/
 interface KeywordBody {
   symbolIndex: number
   headIndent: number
+  // Net unclosed brackets of the body so far: while positive, the lines up to the closer belong to it.
+  depth: number
+  // The do: ended its line, so the body also runs over the more-indented lines that follow.
+  byIndent: boolean
 }
 
 /** Leading whitespace width of a line. */
@@ -115,9 +119,11 @@ export function extractElixir(
   // A `do:` that ends its line leaves the body on the next lines: track it so they extend the def's span.
   const trackKeywordBody = (symbolIndex: number, stripped: string): void => {
     const open = symbols[symbolIndex]
-    if (open !== undefined && DO_KEYWORD_AT_EOL_RE.test(stripped)) {
-      keywordBody = { symbolIndex, headIndent: indentOf(lines[open.lineStart - 1] ?? '') }
-    }
+    if (open === undefined) return
+    const byIndent = DO_KEYWORD_AT_EOL_RE.test(stripped)
+    const at = stripped.search(DO_KEYWORD_RE)
+    const depth = at < 0 ? 0 : Math.max(0, bracketDelta(stripped.slice(at)))
+    if (byIndent || depth > 0) keywordBody = { symbolIndex, headIndent: indentOf(lines[open.lineStart - 1] ?? ''), depth, byIndent }
   }
 
   // Open the def's block frame when its own line ends in `do`, keep it pending when the head is unfinished, and leave a `, do: expr` one-liner frameless.
@@ -146,7 +152,18 @@ export function extractElixir(
 
     // A `do:` keyword body ends at a blank line or the first line that is not indented deeper than its def; deeper lines belong to the body, so they extend the def's span and are never read as new constructs.
     if (keywordBody !== undefined) {
-      if (rawLine.trim() === '') {
+      if (keywordBody.depth > 0 && (!stripped || indentOf(masked) > keywordBody.headIndent)) {
+        if (stripped) {
+          extendDefSpan(keywordBody.symbolIndex, lineNum)
+          keywordBody.depth += bracketDelta(stripped)
+          if (keywordBody.depth <= 0 && !keywordBody.byIndent) keywordBody = undefined
+        }
+        continue
+      }
+      if (keywordBody.depth > 0) keywordBody.depth = 0
+      if (!keywordBody.byIndent) {
+        keywordBody = undefined
+      } else if (rawLine.trim() === '') {
         keywordBody = undefined
       } else if (stripped && indentOf(masked) <= keywordBody.headIndent) {
         keywordBody = undefined
@@ -175,6 +192,12 @@ export function extractElixir(
       const startsContinuation = /^(?:when\b|do\b|,|\|)/.test(stripped)
       if (pending.depth <= 0 && !pending.dangling && !startsContinuation) {
         pending = undefined
+      } else if (pending.depth <= 0 && DO_KEYWORD_RE.test(stripped) && !/\bdo\s*$/.test(stripped)) {
+        // The do: line of a wrapped head: its value may open brackets that close lines later, and those lines belong to the def.
+        extendDefSpan(pending.symbolIndex, lineNum)
+        trackKeywordBody(pending.symbolIndex, stripped)
+        pending = undefined
+        continue
       } else {
         pending.depth += bracketDelta(stripped)
         pending.dangling = DANGLING_RE.test(stripped)
