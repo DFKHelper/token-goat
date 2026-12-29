@@ -4,6 +4,23 @@ import type { SymbolEntry } from '../parser_types.js'
 import type { MiniSection, AdapterImport } from './common.js'
 import { buildLineIndex, offsetToLine, assignFlatEndLines, maskHtmlNoise, findHtmlHeadingMatches } from './common.js'
 import { countContentLines } from '../util.js'
+import { findElements } from './markup_scan.js'
+import { extractTopLevelDeclarations } from './sfc_idx.js'
+
+const INLINE_SCRIPT_OPEN_RE = /<script(?=[\s>])/gi
+const INLINE_SCRIPT_CLOSE_RE = /<\/script\s*>/gi
+const SCRIPT_SRC_ATTR_RE = /(?<![\w-])src\s*=/i
+const SCRIPT_TYPE_ATTR_RE = /(?<![\w-])type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i
+// The values the HTML Standard gives a classic or module script; anything else (JSON, an import map, a template) is data.
+const JAVASCRIPT_SCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript'])
+
+/** True when the open-tag attributes of a script element make it inline code of the page: no `src`, and a type that is absent or one of the JavaScript types. An unrecognised type is data, so it is skipped. */
+function isInlineJavaScript(attrs: string): boolean {
+  if (SCRIPT_SRC_ATTR_RE.test(attrs)) return false
+  const m = SCRIPT_TYPE_ATTR_RE.exec(attrs)
+  if (m === null) return true
+  return JAVASCRIPT_SCRIPT_TYPES.has((m[1] ?? m[2] ?? m[3] ?? '').trim().toLowerCase())
+}
 
 function htmlTagEnd(text: string, start: number): number {
   let quote = ''
@@ -381,6 +398,18 @@ export function extractHtml(
     if (src) {
       const line = offsetToLine(lineIndex, m.index ?? 0)
       imports.push({ kind: 'html_script', target: src, line })
+    }
+  }
+
+  // Functions of inline scripts. `code` keeps each script tag and blanks its body (and any comment around it), so the elements come from `code` and the body text from `content` at the same offsets.
+  for (const el of findElements(code, INLINE_SCRIPT_OPEN_RE, INLINE_SCRIPT_CLOSE_RE)) {
+    if (symbols.length >= MAX_SYMBOLS) break
+    if (!isInlineJavaScript(el.attrs)) continue
+    const bodyStart = el.bodyEnd - el.body.length
+    const found = extractTopLevelDeclarations(content.slice(bodyStart, el.bodyEnd), filePath, offsetToLine(lineIndex, bodyStart))
+    for (const sym of found) {
+      if (symbols.length >= MAX_SYMBOLS) break
+      symbols.push(sym)
     }
   }
 

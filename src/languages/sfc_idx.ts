@@ -109,7 +109,7 @@ function declarationEndIdx(blanked: readonly string[], startIdx: number): number
   return startIdx
 }
 
-function extractTopLevelDeclarations(
+export function extractTopLevelDeclarations(
   scriptContent: string,
   filePath: string,
   startLine: number,
