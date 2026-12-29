@@ -35,6 +35,7 @@ import { atomicWriteText, ensureDirSync, extractErrorMessage, takeFailedRemovals
 import { contentHash, extractCompactFromMarker, storeCompact, skillOutputsDir } from './skill_cache.js'
 import { formatBytes, purgeDataDirectories } from './purge.js'
 import { recordStat } from './stats.js'
+import { closeAllDbs } from './db.js'
 import { CLAUDE_HOOKS_UNINSTALLED_KIND } from './hook_latency.js'
 import { err, formatCommandError, out } from './cli.js'
 import { installEntryPath, UnquotablePathError } from './process_util.js'
@@ -957,6 +958,8 @@ export async function runPurge(): Promise<number> {
   } catch {
     restoreRecord = undefined
   }
+  // The hook removal above books a stat, which leaves a cached connection on the shared database open; Windows refuses to delete an open file, so the folder was half gone and the run exited 1.
+  closeAllDbs()
   const result = purgeDataDirectories(undefined, restoreRecord === undefined ? [] : [restoreRecord])
   for (const root of result.absent) out(`Nothing to purge at ${displaySafePath(root)}.`)
   for (const removed of result.removed) {
