@@ -5,11 +5,11 @@ import * as path from 'node:path'
 
 import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor } from './dirty_queue.js'
 import { getDb } from './db.js'
-import { isIndexedRoot, nearestIndexedRoot } from './indexed_roots.js'
+import { indexedRootsUnder, isIndexedRoot, nearestIndexedRoot } from './indexed_roots.js'
 import { commonGitDir } from './nested_worktrees.js'
 import { reconcileProjectWith } from './reconcile.js'
 import { readGitMark } from './reconcile_stamp.js'
-import { listTrackedFilesAsync } from './repomap.js'
+import { listTrackedFilesAsync, type TrackedFilesResult } from './repomap.js'
 import { projectScopeClause } from './sql_path.js'
 import { foldPath, runGitAsyncLazy } from './util.js'
 import { appendWorkerErrorLog, writeDrainHeartbeat } from './worker_lifecycle.js'
@@ -75,6 +75,8 @@ const listingStreaks = new Map<string, { timeouts: number; dropLogged: boolean }
 const GIT_TIMEOUT_TRACKED_REPOS = 256
 // limit: six budget cuts in a row with no saved cursor drop a request; revisit-when: resume needs no cursor
 const NO_PROGRESS_CUT_DROP_AFTER = 6
+/** limit: indexed folders swept for one request below an unindexed top level; revisit-when: a monorepo reports more indexed packages than this left unswept. */
+const MAX_SWEEPS_PER_REQUEST = 4
 // Per listing key: consecutive budget cuts that saved no resume point.
 const cutsWithoutProgress = new Map<string, number>()
 
@@ -250,60 +252,90 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       }
       // An answer, even a refusal, ends the streak; only a git that did not answer keeps it.
       if (!top.unfinished) gitTimeoutRetry.delete(requestKey(dir, projectDir))
-      const root = top.exitCode === 0 ? top.stdout.trim() : ''
-      if (root === '') {
-        logOutcome(dir, projectDir, 'dropped, git names no repository there')
-        continue
+      const repoRoot = top.exitCode === 0 ? top.stdout.trim() : ''
+      // Outside git, a folder indexed with `index --walk` is swept by the same bounded walk; any other folder git does not know is dropped.
+      const walk = repoRoot === ''
+      let targets: string[]
+      if (walk) {
+        const walked = fs.existsSync(dbPath) ? nearestIndexedRoot(projectDir, dbPath) : undefined
+        if (walked === undefined || fs.existsSync(path.join(walked, '.git'))) {
+          logOutcome(dir, projectDir, 'dropped, git names no repository there')
+          continue
+        }
+        targets = [walked]
+      } else {
+        targets = [repoRoot]
       }
       // Several requested directories can sit in one repository (a subdirectory and its top-level); one sweep covers them all.
-      const rootKey = foldPath(path.resolve(root))
+      const rootKey = foldPath(path.resolve(targets[0] as string))
       if (seenRoots.has(rootKey)) continue
       seenRoots.add(rootKey)
-      rootOfRequest.set(requestKey(dir, projectDir), root)
-      if (sweptWithinWindow(dir, root)) {
-        deferSweep(dir, root, projectDir)
-        requeue.push(projectDir)
-        continue
+      if (!walk && !isIndexedRoot(repoRoot, dbPath) && !isIndexedSubmodule(repoRoot, dbPath)) {
+        // `index` run inside a package records the package, and the request may name the top level or the package: every indexed root at or below the top level is swept, the one holding the request first, up to a bound.
+        const own = nearestIndexedRoot(projectDir, dbPath)
+        const below = indexedRootsUnder(repoRoot, dbPath).sort((a, b) => Number(own !== undefined && foldPath(b) === foldPath(own)) - Number(own !== undefined && foldPath(a) === foldPath(own)))
+        if (below.length === 0) {
+          logOutcome(dir, projectDir, `dropped, ${repoRoot} was not indexed on purpose`)
+          continue
+        }
+        targets = below.slice(0, MAX_SWEEPS_PER_REQUEST)
+        if (below.length > targets.length) logOutcome(dir, projectDir, `${below.length} indexed folders under ${repoRoot}, ${targets.length} swept, left for a later request: ${below.slice(targets.length).join(', ')}`)
       }
-      if (!isIndexedRoot(root, dbPath) && !isIndexedSubmodule(root, dbPath)) {
-        logOutcome(dir, projectDir, `dropped, ${root} was not indexed on purpose`)
-        continue
+      rootOfRequest.set(requestKey(dir, projectDir), targets[0] as string)
+      for (const root of targets) {
+        if (sweptWithinWindow(dir, root)) {
+          deferSweep(dir, root, projectDir)
+          requeue.push(projectDir)
+          continue
+        }
+        // Read before the listing, so a switch during it leaves a stamp the next start does not trust.
+        const gitMark = walk ? null : readGitMark(path.resolve(root))
+        let listing: TrackedFilesResult
+        try {
+          listing = walk ? { files: (await import('./walk_index.js')).collectWalkIndexFiles(root), timedOut: false } : await listTrackedFilesAsync(root, { includeUntracked: true })
+        } catch (e) {
+          // A git listing that threw goes to the retry below; only a walk refused as `index --walk` refuses it is dropped, since retrying would refuse it again.
+          if (!walk) throw e
+          logOutcome(dir, projectDir, `dropped, ${root} cannot be walked: ${e instanceof Error ? e.message : String(e)}`)
+          continue
+        }
+        if (walk && listing.files.length === 0) {
+          logOutcome(dir, projectDir, `dropped, ${root} holds no files to walk`)
+          continue
+        }
+        progressed()
+        const result = reconcileProjectWith({ cwd: root, dbPath, queueDir: dir, gitMark }, listing)
+        progressed()
+        swept++
+        queued += result.enqueued
+        const listingKey = requestKey(dir, root)
+        const prior = listingStreaks.get(listingKey)
+        const timeouts = result.gitTimedOut ? (prior?.timeouts ?? 0) + 1 : 0
+        if (timeouts === 0) listingStreaks.delete(listingKey)
+        const dropped = timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted
+        if (timeouts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
+        if (dropped) {
+          // The window still bounds how often a hung repository is listed again.
+          markSwept(dir, root)
+          if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
+          continue
+        }
+        // A budget cut that saved no resume point is no progress; the sixth in a row drops the request.
+        const cuts = result.budgetExhausted && !result.cursorSaved ? (cutsWithoutProgress.get(listingKey) ?? 0) + 1 : 0
+        if (cuts > 0) cutsWithoutProgress.set(listingKey, cuts)
+        else cutsWithoutProgress.delete(listingKey)
+        if (cuts >= NO_PROGRESS_CUT_DROP_AFTER) {
+          cutsWithoutProgress.delete(listingKey)
+          logOutcome(dir, projectDir, `dropped after ${NO_PROGRESS_CUT_DROP_AFTER} consecutive budget cuts that saved no progress, sweeping ${root}`)
+          continue
+        }
+        // A listing git did not finish found no new files, so the request is not spent: it is retried later.
+        if (result.budgetExhausted || result.gitTimedOut) busy++
+        // A budget-cut sweep continues next cycle; a git timeout retries only once the window has passed.
+        if (result.budgetExhausted || result.gitTimedOut) requeue.push(root)
+        if (!result.budgetExhausted) markSwept(dir, root)
+        logOutcome(dir, projectDir, `swept ${root}: ${result.scanned} scanned, ${result.enqueued} queued${result.gitTimedOut ? ', git did not answer in time listing the files, retrying after the sweep window' : result.budgetExhausted ? ', budget spent, continuing next cycle' : ''}`)
       }
-      // Read before the listing, so a switch during it leaves a stamp the next start does not trust.
-      const gitMark = readGitMark(path.resolve(root))
-      const listing = await listTrackedFilesAsync(root, { includeUntracked: true })
-      progressed()
-      const result = reconcileProjectWith({ cwd: root, dbPath, queueDir: dir, gitMark }, listing)
-      progressed()
-      swept++
-      queued += result.enqueued
-      const listingKey = requestKey(dir, root)
-      const prior = listingStreaks.get(listingKey)
-      const timeouts = result.gitTimedOut ? (prior?.timeouts ?? 0) + 1 : 0
-      if (timeouts === 0) listingStreaks.delete(listingKey)
-      const dropped = timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted
-      if (timeouts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
-      if (dropped) {
-        // The window still bounds how often a hung repository is listed again.
-        markSwept(dir, root)
-        if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
-        continue
-      }
-      // A budget cut that saved no resume point is no progress; the sixth in a row drops the request.
-      const cuts = result.budgetExhausted && !result.cursorSaved ? (cutsWithoutProgress.get(listingKey) ?? 0) + 1 : 0
-      if (cuts > 0) cutsWithoutProgress.set(listingKey, cuts)
-      else cutsWithoutProgress.delete(listingKey)
-      if (cuts >= NO_PROGRESS_CUT_DROP_AFTER) {
-        cutsWithoutProgress.delete(listingKey)
-        logOutcome(dir, projectDir, `dropped after ${NO_PROGRESS_CUT_DROP_AFTER} consecutive budget cuts that saved no progress, sweeping ${root}`)
-        continue
-      }
-      // A listing git did not finish found no new files, so the request is not spent: it is retried later.
-      if (result.budgetExhausted || result.gitTimedOut) busy++
-      // A budget-cut sweep continues next cycle; a git timeout retries only once the window has passed.
-      if (result.budgetExhausted || result.gitTimedOut) requeue.push(root)
-      if (!result.budgetExhausted) markSwept(dir, root)
-      logOutcome(dir, projectDir, `swept ${root}: ${result.scanned} scanned, ${result.enqueued} queued${result.gitTimedOut ? ', git did not answer in time listing the files, retrying after the sweep window' : result.budgetExhausted ? ', budget spent, continuing next cycle' : ''}`)
     } catch (e) {
       logOutcome(dir, projectDir, `failed: ${e instanceof Error ? e.message : String(e)}`)
       // A sweep that threw (lock held, disk full) is not spent: the request goes back, up to a count that survives a restart.

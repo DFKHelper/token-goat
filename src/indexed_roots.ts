@@ -38,6 +38,18 @@ export function nearestIndexedRoot(filePath: string, dbPath: string = globalDbPa
   return best
 }
 
+/** The indexed roots at or below `dir`, shortest first: an index run inside a package of a repository records the package, not the repository's top level. Compared the way {@link nearestIndexedRoot} does. */
+export function indexedRootsUnder(dir: string, dbPath: string = globalDbPath()): string[] {
+  const top = foldPath(normalizePath(dir)).replace(/\/+$/, '')
+  const found: string[] = []
+  for (const { root } of getDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
+    if (isTooShallowToPrune(root)) continue
+    const folded = foldPath(normalizePath(root)).replace(/\/+$/, '')
+    if (folded === top || folded.startsWith(`${top}/`)) found.push(root)
+  }
+  return found.sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
+}
+
 /** Record that the project containing `dir` was indexed on purpose. Never throws: the indexing it records has already happened, and a marker that failed to write costs only the indexed reminder. */
 export function recordIndexedRoot(dir: string, dbPath: string = globalDbPath()): void {
   try {
