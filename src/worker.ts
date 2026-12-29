@@ -1271,10 +1271,10 @@ export function staleShmPathsToRemove(paths: readonly string[], dir: string, dro
   return paths.filter((filePath) => dropped(filePath, dir))
 }
 
-/** Whether an embed could be written now: the index exists, the configuration has not turned embeddings off, their dependencies load, and the model is on disk or may be downloaded. Both probes behind the dependency check are cached, so asking on every idle cycle costs two small config reads and a stat of the model files. */
+/** Whether an embed could be written now: the index exists, their dependencies load, and the model is on disk or may be downloaded. The setting is not read here: this process sees only the user config, and a project may turn embeddings on over it, so requeueStaleEmbeddings decides per project and loads no model for a project that has them off. Both probes behind the dependency check are cached, so asking on every idle cycle costs a stat of the model files. */
 function embeddingsReady(dir: string): boolean {
   const dbPath = path.join(dir, 'global.db')
-  return fs.existsSync(dbPath) && loadConfig().indexing?.embeddings_enabled !== false && embeddingsDepsAvailable(getDb(dbPath)) && !modelDownloadHeld()
+  return fs.existsSync(dbPath) && embeddingsDepsAvailable(getDb(dbPath)) && !modelDownloadHeld()
 }
 
 /** How long a daemon runs with an empty queue and nothing left to embed before it exits on its own; ensureWorkerAlive starts a new one on the next enqueue, so an unused data dir costs nothing but its hourly housekeeping. */
@@ -1757,8 +1757,9 @@ export async function runWorkerLoop(
       try {
         const ready = embeddingsReady(dir)
         const stamps = disabledStampCount()
-        // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile.
-        if (ready && (!embeddingsWereReady || stamps !== disabledStampsSeen)) embedBacklogCursor = ''
+        // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile. With embeddings off in the user config a new marker is the common case, not news, so it restarts nothing: the walk the start and a sweep owe is what reaches a project that turned them on.
+        const userConfigOn = loadConfig().indexing?.embeddings_enabled !== false
+        if (ready && (!embeddingsWereReady || (userConfigOn && stamps !== disabledStampsSeen))) embedBacklogCursor = ''
         embeddingsWereReady = ready
         // Once per sweep, and only between walks: a sweep that lands mid-walk waits for it to finish, since restarting it would keep the files late in path order out of reach when sweeps keep coming. A finished walk over an unchanged project does not start again on every idle cycle.
         if (ready && sweepOwesEmbedWalk && embedBacklogCursor === null) {
