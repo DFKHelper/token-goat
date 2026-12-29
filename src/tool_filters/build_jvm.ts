@@ -2,7 +2,7 @@
 
 import { countNoun } from '../util.js'
 import { ToolFilter } from './base.js'
-import { headTailCompress, maybeNote, pathStem, pathName, positionalArgs } from './helpers.js'
+import { headTailCompress, maybeNote, pathStem, pathName } from './helpers.js'
 
 // --------------------------------------------------------------------------- GradleFilter ---------------------------------------------------------------------------
 
@@ -10,6 +10,31 @@ const GRADLE_SUBCOMMANDS = new Set([
   'build', 'test', 'check', 'assemble', 'verify', 'clean', 'run',
   'jar', 'war', 'bootjar', 'bootrun', 'dependencies', 'deps', 'tasks',
 ])
+
+// Gradle's documented options that take a separate value token (https://docs.gradle.org/current/userguide/command_line_interface.html), so `-x test` or `--console plain` never puts a word in the task list.
+const GRADLE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-p', '--project-dir', '-c', '--settings-file', '-b', '--build-file', '-g', '--gradle-user-home', '-I', '--init-script', '--console', '--max-workers', '-x', '--exclude-task', '--tests', '--warning-mode', '--include-build', '--project-cache-dir', '-P', '--project-prop', '-D', '--system-prop', '--priority', '--configuration-cache-problems', '-F', '--dependency-verification',
+])
+
+/** The words of a command line that are goals or tasks: flags and the values of the flags in `valueFlags` are skipped, and nothing after `--` counts. */
+function commandWords(args: string[], valueFlags: ReadonlySet<string>): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string
+    if (a === '--') break
+    if (a.startsWith('-')) {
+      if (valueFlags.has(a)) i++
+      continue
+    }
+    out.push(a)
+  }
+  return out
+}
+
+/** Gradle task names (`:app:test` is `test`, `app:check` is `check`), lower-cased, in the order given. */
+function gradleTaskNames(argv: string[]): string[] {
+  return commandWords(argv.slice(1), GRADLE_VALUE_FLAGS).map((w) => (w.split(':').pop() ?? '').toLowerCase())
+}
 
 const GRADLE_TASK_PROGRESS_RE = /^> Task :/
 const GRADLE_TASK_FAILED_RE = /^> Task :.+ FAILED/
@@ -34,16 +59,16 @@ export class GradleFilter extends ToolFilter {
     if (!argv.length) return false
     const stem = pathStem(argv[0] ?? "").toLowerCase()
     if (!this.binaries.has(stem)) return false
-    const posArgs = positionalArgs(argv.slice(1))
-    if (!posArgs.length) return true
-    // case-insensitive subcommand match (Gradle uses camelCase like bootJar)
-    return GRADLE_SUBCOMMANDS.has(( posArgs[0] ?? "").toLowerCase())
+    const tasks = gradleTaskNames(argv)
+    if (!tasks.length) return true
+    // case-insensitive task match (Gradle uses camelCase like bootJar); any known task makes this a build run
+    return tasks.some((t) => GRADLE_SUBCOMMANDS.has(t))
   }
 
   override compressBody(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     const merged = this.combineOutput(stdout, stderr)
-    const posArgs = positionalArgs(argv.slice(1))
-    const sub = posArgs[0]?.toLowerCase() ?? ''
+    // The last known task decides: `clean dependencies` lists dependencies, `clean test` runs tests.
+    const sub = gradleTaskNames(argv).filter((t) => GRADLE_SUBCOMMANDS.has(t)).pop() ?? ''
 
     if (sub === 'dependencies' || sub === 'deps') {
       return headTailCompress(merged.split('\n'), 10, 10, 'line')
@@ -157,6 +182,19 @@ export class GradleFilter extends ToolFilter {
 
 // --------------------------------------------------------------------------- MavenFilter ---------------------------------------------------------------------------
 
+// Maven's documented options that take a separate value token (mvn --help), so `-P test` names a profile and `-pl core` a module, never a goal.
+const MAVEN_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-f', '--file', '-pl', '--projects', '-P', '--activate-profiles', '-rf', '--resume-from', '-s', '--settings', '-gs', '--global-settings', '-t', '--toolchains', '-gt', '--global-toolchains', '-T', '--threads', '-l', '--log-file', '-b', '--builder', '-D',
+])
+// Lifecycle phases that run the tests on their way (https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html): their totals and warnings are the answer.
+const MAVEN_TEST_RUNNING = new Set(['test', 'integration-test', 'post-integration-test', 'package', 'verify', 'install', 'deploy'])
+const MAVEN_TEST_PLUGIN_GOAL_RE = /(?:^|:)(?:maven-)?(?:surefire|failsafe)(?:-plugin)?(?::[\w.-]+)?:(?:test|integration-test|verify)$/
+
+/** True when a goal on the command line runs the tests: a lifecycle phase that reaches `test`, or a surefire or failsafe goal. Words held in a flag value or after `--` are not goals. */
+function mavenRunsTests(argv: string[]): boolean {
+  return commandWords(argv.slice(1), MAVEN_VALUE_FLAGS).some((word) => MAVEN_TEST_RUNNING.has(word) || MAVEN_TEST_PLUGIN_GOAL_RE.test(word))
+}
+
 const MAVEN_DOWNLOAD_RE = /^\[INFO\] Downloading(?:From)?:/
 const MAVEN_SEPARATOR_RE = /^\[INFO\] -[-]+/
 const MAVEN_INFO_BOILERPLATE_RE =
@@ -196,18 +234,8 @@ export class MavenFilter extends ToolFilter {
       return this.finalize(kept)
     }
 
-    const posArgs = positionalArgs(argv.slice(1))
-    const sub = posArgs[0] ?? ''
-
-    if (sub === 'dependency:tree') {
-      return headTailCompress(lines, 10, 10, 'line')
-    }
-    if (sub === 'install') {
-      return headTailCompress(lines, 5, 30, 'line')
-    }
-    if (sub === 'test' || sub === 'verify' || sub === 'package') {
-      return this._compressTest(lines)
-    }
+    // A goal that runs the tests anywhere on the line keeps the totals, whichever goal comes last; every other goal list, a dependency tree included, is cut to its ends.
+    if (mavenRunsTests(argv)) return this._compressTest(lines)
     return headTailCompress(lines, 10, 10, 'line')
   }
 

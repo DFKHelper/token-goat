@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Maven now routes by every goal on the line, skipping flag values (`-P test`, `-pl core`) and anything after `--`: `clean verify`, `clean install` and `clean test` keep their test totals and warnings, where only the first goal used to decide; `install` now keeps them too. Gradle finds its tasks the same way (`-p sub build`, `--console plain build`, `:app:test` and `clean dependencies` are all recognised, and the last known task decides). Cargo ignores a `+toolchain` word and a leading `--color`, `-Z`, `-C` or `--config` value when it looks for the subcommand, so `cargo +nightly test` folds its passing tests, and `Compiling`/`Finished` progress lines on standard output are folded like those on standard error; a failing test's block, its warnings and errors stay whole.
 - `gcloud logging read`, `logging tail` and `logs read` (app, functions, run services) now keep their log entries instead of folding them into one line that says a resource description was there; a repeated `list --format=yaml` of resources is still folded.
 - `terraform show` of a saved plan now keeps every `# address must be replaced` style header and the `Plan:` total like `terraform plan` does, instead of the first 20 and last 10 lines; showing a state file is cut as before.
 - An `aws` result is now cut as a table only when it draws a table border line, so a log line holding one pipe character no longer loses its newest lines; a real `--output table` result is still cut after 25 rows.

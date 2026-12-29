@@ -579,12 +579,22 @@ const CARGO_TEST_PASS_RE = /^test .+ \.\.\. ok$/
 const CARGO_TEST_FAIL_RE = /^test .+ \.\.\. FAILED$/
 const CARGO_TEST_RESULT_RE = /^test result:/
 
+const CARGO_FAILURE_OUTPUT_RE = /^---- .+ stdout ----$/
+
+function isCargoProgressLine(line: string): boolean {
+  return CARGO_COMPILING_RE.test(line) || CARGO_CHECKING_RE.test(line) || CARGO_PROGRESS_RE.test(line) || CARGO_FINISHED_RE.test(line)
+}
+
+// Options cargo accepts before the subcommand that take a separate value (cargo --help), so `--color never test` still finds `test`.
+const CARGO_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set(['-Z', '-C', '--config', '--color'])
+
 export class CargoFilter extends ToolFilter {
   name = 'cargo'
   override binaries = new Set(['cargo'])
 
   override compress(stdout: string, stderr: string, exitCode: number, argv: string[]): string {
-    const posArgs = positionalArgs(argv.slice(1))
+    // A `+toolchain` word is rustup's selection, never the subcommand (cargo +nightly test).
+    const posArgs = positionalArgs(argv.slice(1), CARGO_GLOBAL_VALUE_FLAGS).filter((w) => !w.startsWith('+'))
     const sub = posArgs[0]?.toLowerCase() ?? ''
 
     if (sub === 'test') return this._compressTest(stdout, stderr)
@@ -650,10 +660,19 @@ export class CargoFilter extends ToolFilter {
   }
 
   private _compressTest(stdout: string, stderr: string): string {
-    // Compiler/stderr part: treat as build (keep Compiling, errors, etc.)
-    const compilerText = this._compressBuild('', stderr, 0, false)
+    // Compiler/stderr part: treat as build (keep Compiling, errors, etc.) Progress verbs that reached standard output (a merged stream) join the compiler part; a failing test's captured output between its `---- name stdout ----` header and the next test block stays whole.
+    const lines: string[] = []
+    const progressOnStdout: string[] = []
+    let inFailureOutput = false
+    for (const line of stdout.split('\n')) {
+      if (CARGO_FAILURE_OUTPUT_RE.test(line)) inFailureOutput = true
+      else if (CARGO_TEST_RUNNING_RE.test(line) || CARGO_TEST_RESULT_RE.test(line)) inFailureOutput = false
+      if (!inFailureOutput && isCargoProgressLine(line)) progressOnStdout.push(line)
+      else lines.push(line)
+    }
+    const progressText = progressOnStdout.join('\n')
+    const compilerText = this._compressBuild('', stderr && progressText ? `${stderr.replace(/\s+$/, '')}\n${progressText}` : stderr || progressText, 0, false)
 
-    const lines = stdout.split('\n')
     const kept: string[] = []
     let passCount = 0
     let _currentSection = ''
