@@ -473,29 +473,41 @@ function localEolStyle(buf: Buffer, span: { start: number; end: number }, wholeF
   return crlf > lfOnly ? '\r\n' : '\n'
 }
 
-function writeReplacedBuffer(file: string, replacedBuf: Buffer, preWriteStat: fs.Stats | undefined): boolean {
-  if (preWriteStat !== undefined) {
-    const testDelayMs = Number(process.env['TOKEN_GOAT_TEST_REPLACE_DELAY_MS'] ?? '')
-    if (Number.isFinite(testDelayMs) && testDelayMs > 0) {
-      process.stderr.write('TOKEN_GOAT_TEST_REPLACE_DELAY_READY\n')
-      const until = process.env['TOKEN_GOAT_TEST_REPLACE_DELAY_UNTIL']
-      const deadline = Date.now() + testDelayMs
-      if (until !== undefined && until !== '') {
-        while (Date.now() < deadline && !fs.existsSync(until)) sleepSync(5)
-      } else {
-        sleepSync(testDelayMs)
-      }
-    }
-    let preRenameStat: fs.Stats | undefined
-    try {
-      preRenameStat = fs.statSync(file)
-    } catch {
-      // Vanished between the read and the write
-    }
-    if (preRenameStat !== undefined && (preRenameStat.mtimeMs !== preWriteStat.mtimeMs || preRenameStat.size !== preWriteStat.size)) {
-      throw new CliError(`${file} changed on disk while replace was running -- the file was modified concurrently, so the replace was NOT applied. Retry the replace.`)
-    }
+// Test-only seam: holds the window between a command's read and its write open until a sentinel file appears.
+function holdWriteWindowForTest(): void {
+  const testDelayMs = Number(process.env['TOKEN_GOAT_TEST_REPLACE_DELAY_MS'] ?? '')
+  if (!Number.isFinite(testDelayMs) || testDelayMs <= 0) return
+  process.stderr.write('TOKEN_GOAT_TEST_REPLACE_DELAY_READY\n')
+  const until = process.env['TOKEN_GOAT_TEST_REPLACE_DELAY_UNTIL']
+  const deadline = Date.now() + testDelayMs
+  if (until !== undefined && until !== '') {
+    while (Date.now() < deadline && !fs.existsSync(until)) sleepSync(5)
+  } else {
+    sleepSync(testDelayMs)
   }
+}
+
+/** The one check every command that reads a file and later writes it back makes just before the write: the file must still be the one that was read. A file that was renamed, deleted or lost its folder is refused, never written again at the old place, and a file whose time or size moved was modified concurrently. `verb` and `retry` only shape the message. */
+function refuseWriteIfFileChanged(file: string, preWriteStat: fs.Stats | undefined, verb: string, retry: string): void {
+  if (preWriteStat === undefined) return
+  holdWriteWindowForTest()
+  let preRenameStat: fs.Stats
+  try {
+    preRenameStat = fs.statSync(file)
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new CliError(`${file} was moved or deleted while ${verb} was running, so the edit was NOT applied and no file was written. ${retry}`)
+    }
+    throw new CliError(`${file} could not be checked again before the write while ${verb} was running (${code ?? 'unknown error'}), so the edit was NOT applied. ${retry}`)
+  }
+  if (preRenameStat.mtimeMs !== preWriteStat.mtimeMs || preRenameStat.size !== preWriteStat.size) {
+    throw new CliError(`${file} changed on disk while ${verb} was running -- the file was modified concurrently, so the ${verb === 'replace' ? 'replace' : 'insert'} was NOT applied. ${retry}`)
+  }
+}
+
+function writeReplacedBuffer(file: string, replacedBuf: Buffer, preWriteStat: fs.Stats | undefined): boolean {
+  refuseWriteIfFileChanged(file, preWriteStat, 'replace', 'Retry the replace.')
   try {
     atomicWriteBuffer(file, replacedBuf)
   } catch (e) {
@@ -882,17 +894,7 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
   const blankAfter = nextLine.trim() !== '' && (insertedLines[insertedLines.length - 1] ?? '').trim() !== '' ? eol : ''
   const mergedText = rawText.slice(0, offset + lead) + (endsUnterminated ? eol + blankBefore + insertedText : blankBefore + insertedText + eol + blankAfter) + rawText.slice(offset + lead)
 
-  if (preWriteStat !== undefined) {
-    let preRenameStat: fs.Stats | undefined
-    try {
-      preRenameStat = fs.statSync(file)
-    } catch {
-      // Vanished
-    }
-    if (preRenameStat !== undefined && (preRenameStat.mtimeMs !== preWriteStat.mtimeMs || preRenameStat.size !== preWriteStat.size)) {
-      throw new CliError(`${file} changed on disk while insert-section was running -- the file was modified concurrently, so the insert was NOT applied. Retry.`)
-    }
-  }
+  refuseWriteIfFileChanged(file, preWriteStat, 'insert-section', 'Retry.')
 
   try {
     atomicWriteBuffer(file, encodeSource(mergedText, sourceEncoding))
