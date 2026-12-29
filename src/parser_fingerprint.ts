@@ -40,7 +40,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['perl', '42210934e7fd771c'],
   ['php', '56ffed08e4cc61ed'],
   ['pli', '6e3cb96a86fb7c8d'],
-  ['powershell', '170c8b1f70161f21'],
+  ['powershell', '183961df089dad72'],
   ['proto', '49048ce9899da540'],
   ['r', '45cdbec1a828567d'],
   ['racket', 'cfddd607f0d5649a'],

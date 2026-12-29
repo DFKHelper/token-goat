@@ -199,6 +199,8 @@ export function extractPowershell(
     kind: 'function' | 'describe' | 'context' | 'test' | 'setup' | 'class' | 'method'
     braceDepth: number
     entered: boolean
+    // Open parentheses seen since the header began, so a brace inside them is not taken for the body.
+    parens: number
   }
   const openBlocks: OpenBlock[] = []
 
@@ -268,7 +270,7 @@ export function extractPowershell(
           const parentBlock = [...openBlocks].reverse().find((b) => b.kind === 'test' || b.kind === 'context' || b.kind === 'setup' || b.kind === 'describe')
           const parentName = parentBlock !== undefined ? symbols[parentBlock.symbolIndex]?.name : undefined
           symbols.push(makeLineSymbol(filePath, fname, 'function', lineNum, line.trimEnd().slice(0, 200), parentName, lines, 'hash'))
-          openBlocks.push({ symbolIndex: pushIdx, kind: 'function', braceDepth, entered: false })
+          openBlocks.push({ symbolIndex: pushIdx, kind: 'function', braceDepth, entered: false, parens: 0 })
         }
       }
     }
@@ -289,7 +291,7 @@ export function extractPowershell(
               const parentName = parentBlock !== undefined ? symbols[parentBlock.symbolIndex]?.name : undefined
               const pushIdx = symbols.length
               symbols.push(makeLineSymbol(filePath, testName, 'setup', lineNum, sourceLine.trimEnd().slice(0, 200), parentName, lines, 'hash'))
-              openBlocks.push({ symbolIndex: pushIdx, kind: 'setup', braceDepth, entered: false })
+              openBlocks.push({ symbolIndex: pushIdx, kind: 'setup', braceDepth, entered: false, parens: 0 })
             }
           }
         } else {
@@ -303,7 +305,7 @@ export function extractPowershell(
               const parentName = parentBlock !== undefined ? symbols[parentBlock.symbolIndex]?.name : undefined
               const pushIdx = symbols.length
               symbols.push(makeLineSymbol(filePath, testName, kind, lineNum, sourceLine.trimEnd().slice(0, 200), parentName, lines, 'hash'))
-              openBlocks.push({ symbolIndex: pushIdx, kind, braceDepth, entered: false })
+              openBlocks.push({ symbolIndex: pushIdx, kind, braceDepth, entered: false, parens: 0 })
             }
           }
         }
@@ -332,7 +334,7 @@ export function extractPowershell(
             currentClass = cname
             classBraceDepth = braceDepth
             classBodyEntered = false
-            openBlocks.push({ symbolIndex: symbols.length - 1, kind: 'class', braceDepth, entered: false })
+            openBlocks.push({ symbolIndex: symbols.length - 1, kind: 'class', braceDepth, entered: false, parens: 0 })
           }
         }
       }
@@ -346,7 +348,7 @@ export function extractPowershell(
         const sig = sigEnd >= 0 ? line.slice(0, sigEnd).trimEnd() : line.trimEnd()
         const pushIdx = symbols.length
         symbols.push(makeLineSymbol(filePath, mname, 'method', lineNum, sig.slice(0, 200), currentClass, lines, 'hash'))
-        openBlocks.push({ symbolIndex: pushIdx, kind: 'method', braceDepth, entered: false })
+        openBlocks.push({ symbolIndex: pushIdx, kind: 'method', braceDepth, entered: false, parens: 0 })
       }
     }
 
@@ -354,9 +356,17 @@ export function extractPowershell(
     const openBraces = (line.match(/\{/g) ?? []).length
     const closeBraces = (line.match(/\}/g) ?? []).length
 
+    const brackets = line.replace(/[^(){}]/g, '')
     for (const block of openBlocks) {
-      if (braceDepth + openBraces > block.braceDepth) {
-        block.entered = true
+      if (block.entered || brackets.length === 0) continue
+      // Only a brace outside the header's parentheses opens the body: a hash table or script block default, or a Pester data list, holds its own braces.
+      for (const ch of brackets) {
+        if (ch === '(') block.parens++
+        else if (ch === ')') block.parens = Math.max(0, block.parens - 1)
+        else if (ch === '{' && block.parens === 0) {
+          block.entered = true
+          break
+        }
       }
     }
 
