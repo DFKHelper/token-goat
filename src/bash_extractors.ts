@@ -387,6 +387,27 @@ export function extractPowerShellWrappedGetContent(cmd: string, event?: HookEven
   return { filePath, ...flags }
 }
 
+/** True when an operator in `operators` stands outside every quote, so more than the read follows (`| head`, `> out`, `; next`); a trailing `2>&1` is not one, and text inside the quotes is the program, not a tail. */
+function hasUnquotedTail(text: string, shell: 'posix' | 'powershell', operators: string): boolean {
+  const s = text.replace(/\s2>&1(?=\s|$)/g, ' ')
+  let quote: string | null = null
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i] as string
+    if (quote !== null) {
+      if (ch === '\\' && quote === '"' && shell === 'posix') i++
+      else if (ch === '`' && quote === '"' && shell === 'powershell') i++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if ((ch === '\\' && shell === 'posix') || (ch === '`' && shell === 'powershell')) i++
+    else if (ch === '"' || ch === "'") quote = ch
+    else if (operators.includes(ch)) return true
+  }
+  return false
+}
+
+const TAIL_OPERATORS = '|;&<>\n'
+
 /** Extracts file path from PowerShell .NET static file read calls: `[System.IO.File]::ReadAllText(...)`, `[IO.File]::ReadAllLines(...)`, `[IO.File]::ReadAllBytes(...)`, `[IO.File]::ReadLines(...)`, etc. */
 export function extractPowerShellFileMethodRead(cmd: string, event?: HookEvent): { filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean } | null {
   let inner = cmd.trim()
@@ -396,6 +417,8 @@ export function extractPowerShellFileMethodRead(cmd: string, event?: HookEvent):
   }
   const m = PS_FILE_METHOD_RE.exec(inner)
   if (!m?.[1]) return null
+  // Inside the wrapper's quotes a `;` still leaves the file printed whole; a pipe or redirect narrows or hides it. Outside them any operator does.
+  if (hasUnquotedTail(inner, 'powershell', w ? '|<>' : TAIL_OPERATORS)) return null
   const filePath = m[1]
   if (isOrchestratorStateFile(filePath)) return null
   if (psWritesBackSamePath(inner, filePath)) return null
@@ -707,6 +730,8 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
     pythonBody = (psHereMatch[1] ?? '').trim()
   } else if (/^(?:python3?|py)(?:\.exe)?\b/i.test(inner)) {
     pythonBody = inner
+    // A heredoc program has its own `<<` and newlines; any other form ends at its closing quote.
+    if (!/<<-?\s*['"]?\w/.test(inner) && hasUnquotedTail(inner, w ? 'powershell' : 'posix', w ? '|<>' : TAIL_OPERATORS)) return null
   }
 
   if (pythonBody === null) return null
@@ -981,6 +1006,7 @@ export function sedOverlapHint(filePath: string, prior: readonly [number, number
 /** Extracts file path from `node -e "fs.readFileSync(...)"` or `node -e "require('....json')"` patterns. Returns null if not this pattern or if temp file. */
 export function extractNodeFileRead(cmd: string): { filePath: string; isDoc: boolean; isConfig: boolean; isSql: boolean } | null {
   if (!/^node\s+-e/.test(cmd)) return null
+  if (hasUnquotedTail(cmd, 'posix', TAIL_OPERATORS)) return null
   const readSync = /readFileSync\(['"]([^'"]+\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|xml|conf|cfg|ini|properties|sql))['"]/i.exec(cmd)
   if (readSync?.[1]) {
     const filePath = readSync[1]

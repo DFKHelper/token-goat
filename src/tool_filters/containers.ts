@@ -844,11 +844,12 @@ export class HelmFilter extends ToolFilter {
     const subcommand = pos[0] ?? ''
     let text = stdout
 
+    // `-o yaml` and `-o json` print a document, not a table or a report; cutting it by rows would split a release from its status.
+    const isDocument = _HELM_STRUCTURED_OUTPUT.test(kubectlOutputFormat(argv))
     if (subcommand === 'install' || subcommand === 'upgrade') {
-      text = _compressHelmInstall(text)
+      if (!isDocument) text = _compressHelmInstall(text)
     } else if (subcommand === 'list') {
-      // `-o yaml` and `-o json` print a document, not a table; cutting it by rows would split a release from its status.
-      if (!_HELM_STRUCTURED_OUTPUT.test(kubectlOutputFormat(argv))) text = _compressHelmList(text)
+      if (!isDocument) text = _compressHelmList(text)
     } else if (subcommand === 'template') {
       const lines = text.split('\n')
       if (lines.length > 200) text = _compressHelmTemplate(lines)

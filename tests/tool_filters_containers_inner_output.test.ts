@@ -49,6 +49,34 @@ describe('HelmFilter leaves structured output alone', () => {
   })
 })
 
+// HAND-DERIVED: helm 3 `install`/`upgrade`/`status -o json|yaml` print the release object (name, info.status, info.description, info.notes, chart, manifest, version, namespace) as one document, and `get values|manifest|notes|all` print the stored text; none of it is a table to cut.
+describe('HelmFilter lets a release document through whole', () => {
+  const f = new HelmFilter()
+  const releaseYaml = [
+    'apiVersion: v1', 'chart:', '  metadata:', '    name: app', '    version: 0.1.0', 'info:', '  description: Install complete', '  first_deployed: "2026-12-01T10:00:00Z"', '  last_deployed: "2026-12-01T10:00:00Z"',
+    '  notes: |', '    NOTES:', '    1. Get the application URL by running these commands:', '    export POD_NAME=app-0', '', '  status: deployed',
+    'manifest: |', '  ---', '  # Source: app/templates/service.yaml', '  apiVersion: v1', '  kind: Service', '  metadata:', '    name: app',
+    'name: app', 'namespace: default', 'version: 1',
+  ].join('\n') + '\n'
+  const releaseJson = JSON.stringify({ name: 'app', info: { status: 'deployed', description: 'Install complete', notes: 'NOTES:\n1. Get the URL\n' }, chart: { metadata: { name: 'app', version: '0.1.0' } }, manifest: '---\nkind: Service\n', version: 1, namespace: 'default' }, null, 2) + '\n'
+  const forms: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ['yaml', ['helm', 'install', 'app', './chart', '-o', 'yaml']],
+    ['yaml', ['helm', 'upgrade', '--install', 'app', './chart', '--output=yaml']],
+    ['yaml', ['helm', 'status', 'app', '-o', 'yaml']],
+    ['json', ['helm', 'install', 'app', './chart', '-o', 'json']],
+    ['json', ['helm', 'upgrade', 'app', './chart', '-ojson']],
+    ['json', ['helm', 'status', 'app', '--output', 'json']],
+    ['json', ['helm', 'get', 'all', 'app', '-o', 'json']],
+    ['yaml', ['helm', 'get', 'values', 'app', '-o', 'yaml']],
+  ]
+  for (const [kind, argv] of forms) {
+    it(`${argv.join(' ')}: the ${kind} document is returned byte for byte`, () => {
+      const doc = kind === 'yaml' ? releaseYaml : releaseJson
+      expect(f.apply(doc, '', 0, [...argv]).text).toBe(doc)
+    })
+  }
+})
+
 describe('docker compose exec and run are not service logs', () => {
   const rows = Array.from({ length: 60 }, (_, i) => `open|${i + 1}`).join('\n') + '\n'
   const compose = new DockerComposeFilter()

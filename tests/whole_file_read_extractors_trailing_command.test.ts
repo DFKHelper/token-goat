@@ -5,6 +5,9 @@ import {
   extractCatFilesMulti,
   extractWslCatFile,
   extractPowerShellWrappedGetContent,
+  extractPowerShellFileMethodRead,
+  extractNodeFileRead,
+  extractPythonFileRead,
 } from '../src/bash_extractors.js'
 
 // HAND-DERIVED: shell grammar. A command that pipes, redirects or chains after the read does not print the file whole into the conversation, so a whole-file judge must answer nothing for it.
@@ -23,8 +26,11 @@ const ROWS: readonly Row[] = [
   { name: 'extractWslCatFile', plain: 'wsl bash -c "cat /mnt/c/Projects/app/src/a.ts"', judge: extractWslCatFile },
   { name: 'extractWslCatFile -d', plain: 'wsl -d Ubuntu bash -c "cat -n /mnt/d/Projects/app/src/a.ts"', judge: extractWslCatFile },
   { name: 'extractPowerShellWrappedGetContent', plain: 'powershell -Command "Get-Content src/a.ts"', judge: (c) => extractPowerShellWrappedGetContent(c) },
+  { name: 'extractPowerShellFileMethodRead', plain: '[IO.File]::ReadAllText(\'src/a.ts\')', judge: (c) => extractPowerShellFileMethodRead(c) },
+  { name: 'extractPowerShellFileMethodRead wrapped', plain: 'powershell -Command "[IO.File]::ReadAllText(\'src/a.ts\')"', judge: (c) => extractPowerShellFileMethodRead(c) },
+  { name: 'extractNodeFileRead', plain: 'node -e "console.log(require(\'fs\').readFileSync(\'src/a.ts\',\'utf8\'))"', judge: extractNodeFileRead },
+  { name: 'extractPythonFileRead', plain: 'python -c "print(open(\'src/a.ts\').read())"', judge: extractPythonFileRead },
 ]
-// extractPowerShellFileMethodRead, extractNodeFileRead and extractPythonFileRead judge the interpreter's own text, which has no shell end; a tail after the closing quote still answers there and is reported, not pinned.
 
 describe('whole-file read extractors answer nothing when more follows the read', () => {
   for (const row of ROWS) {
@@ -37,6 +43,29 @@ describe('whole-file read extractors answer nothing when more follows the read',
       })
     }
   }
+})
+
+describe('interpreter readers: a trailing 2>&1 and text inside the quotes', () => {
+  // HAND-DERIVED: shell grammar. Only an operator outside the quotes ends the program text; one inside is part of the program, and the file is judged by whether it is still printed whole.
+  const WHOLE = [
+    { name: 'node', judge: extractNodeFileRead, cmd: 'node -e "console.log(require(\'fs\').readFileSync(\'src/a.ts\',\'utf8\'))" 2>&1' },
+    { name: 'node ; inside the program', judge: extractNodeFileRead, cmd: 'node -e "const fs=require(\'fs\'); console.log(fs.readFileSync(\'src/a.ts\',\'utf8\'))"' },
+    { name: 'python', judge: extractPythonFileRead, cmd: 'python -c "print(open(\'src/a.ts\').read())" 2>&1' },
+    { name: 'python ; inside the program', judge: extractPythonFileRead, cmd: 'python -c "import sys; print(open(\'src/a.ts\').read())"' },
+    { name: 'powershell method', judge: (c: string) => extractPowerShellFileMethodRead(c), cmd: '[IO.File]::ReadAllText(\'src/a.ts\') 2>&1' },
+    { name: 'powershell ; inside the program', judge: (c: string) => extractPowerShellFileMethodRead(c), cmd: 'powershell -Command "[IO.File]::ReadAllText(\'src/a.ts\'); Write-Host done"' },
+  ]
+  for (const row of WHOLE) {
+    it(`${row.name}: still judged a whole-file read`, () => {
+      expect(row.judge(row.cmd)).not.toBeNull()
+    })
+  }
+  it('a pipe inside the PowerShell program narrows the read', () => {
+    expect(extractPowerShellFileMethodRead('powershell -Command "[IO.File]::ReadAllText(\'src/a.ts\') | Select-Object -First 5"')).toBeNull()
+  })
+  it('a heredoc program is not mistaken for a trailing command', () => {
+    expect(extractPythonFileRead("python3 - << 'PYEOF'\nprint(open('src/a.ts').read())\nPYEOF")).not.toBeNull()
+  })
 })
 
 describe('extractWslCatFile keeps the whole line in view', () => {
