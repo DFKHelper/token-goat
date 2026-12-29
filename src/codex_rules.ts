@@ -94,6 +94,22 @@ function codexPrefixPatterns(text: string): string[][][] {
   return patterns
 }
 
+// The most a cloud-delivered admin file may hold and still be read: past it the file counts as unreadable.
+const CLOUD_FILE_MAX_BYTES = 1024 * 1024
+const CLOUD_FILE_NAME = /^(?:cloud-config-bundle-cache|managed-config-.+)\.json$/
+
+/** Whether command rules an administrator delivers from the cloud may apply: a `cloud-config-bundle-cache.json` or `managed-config-*.json` in the Codex home that names `prefix_rules`, or that is too large, unreadable or not JSON (so it may hold rules this check cannot see). One folder listing when none is there. Throws when the folder cannot be listed, which the caller reads as unreadable too. */
+function cloudRulesMayApply(codexHome: string, readIfExists: CodexRuleHelpers['readIfExists']): boolean {
+  return (readIfExists(codexHome, true) ?? []).filter((name) => CLOUD_FILE_NAME.test(name)).some((name) => {
+    const file = path.join(codexHome, name)
+    const info = fs.statSync(file)
+    if (!info.isFile() || info.size > CLOUD_FILE_MAX_BYTES) return true
+    const text = readIfExists(file) ?? ''
+    JSON.parse(text)
+    return text.includes('prefix_rules')
+  })
+}
+
 /** The prefix patterns of every Codex rules file that could apply to a command run in `cwd` (https://developers.openai.com/codex/rules: `rules/*.rules` beside each config layer, the system's, the user's and a trusted project's `.codex`), read whether or not Codex trusts the project. Null when one cannot be read or parsed, or an admin requirements source could add rules: a requirements.toml naming `prefix_rules`, or a macOS managed preference (https://developers.openai.com/codex/enterprise/managed-configuration). */
 function loadCodexRulePatterns(cwd: string, { readIfExists, selfAndAncestors, sourceAllowed }: CodexRuleHelpers): string[][][] | null {
   try {
@@ -101,7 +117,9 @@ function loadCodexRulePatterns(cwd: string, { readIfExists, selfAndAncestors, so
     if (/prefix_rules/.test(readIfExists(path.join(system, 'requirements.toml')) ?? '')) return null
     if (process.platform === 'darwin' && ['/Library/Managed Preferences/com.openai.codex.plist', path.join('/Library/Managed Preferences', os.userInfo().username, 'com.openai.codex.plist')].some((p) => sourceAllowed(p) && fs.existsSync(p))) return null
     const codexHome = process.env['CODEX_HOME']
-    const layers = [system, path.join(os.homedir(), '.codex'), ...(codexHome !== undefined && codexHome !== '' ? [path.resolve(codexHome)] : []), ...selfAndAncestors(path.resolve(cwd)).map((d) => path.join(d, '.codex'))]
+    const userCodex = path.join(os.homedir(), '.codex')
+    if (cloudRulesMayApply(codexHome !== undefined && codexHome !== '' ? path.resolve(codexHome) : userCodex, readIfExists)) return null
+    const layers = [system, userCodex, ...(codexHome !== undefined && codexHome !== '' ? [path.resolve(codexHome)] : []), ...selfAndAncestors(path.resolve(cwd)).map((d) => path.join(d, '.codex'))]
     const seen = new Set<string>()
     const patterns: string[][][] = []
     for (const layer of layers) {

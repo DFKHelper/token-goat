@@ -759,6 +759,34 @@ describe('permissionNeutralRewrite on Codex: rules files', () => {
     })
   })
 
+  // FORMAT-DERIVED: Codex keeps what an administrator delivers from the cloud in its home as `cloud-config-bundle-cache.json` and `managed-config-*.json`, and the command rules in them are the `[rules] prefix_rules` of developers.openai.com/codex/enterprise/managed-configuration; the exact JSON layout inside is not captured, so the rows use only the key name. File contents are HAND-DERIVED.
+  describe('administrator files the cloud delivers into the Codex home', () => {
+    const put = (name: string, text: string): void => fs.writeFileSync(path.join(codexHome, name), text)
+    it('with no such file every command is rewritten', () => {
+      expect(codex('go build ./...')).toEqual(shipped('go build ./...'))
+    })
+    it.each([['cloud-config-bundle-cache.json'], ['managed-config-7.json']])('%s with no command rules lets the rewrite ship', (name) => {
+      put(name, '{"version":1,"features":{"hooks":true}}')
+      expect(codex('go build ./...')).toEqual(shipped('go build ./...'))
+    })
+    it.each([['cloud-config-bundle-cache.json'], ['managed-config-7.json']])('%s naming a prefix rule stops every rewrite', (name) => {
+      put(name, '{"requirements":{"rules":{"prefix_rules":[{"pattern":[{"token":"git"},{"token":"push"}],"decision":"forbidden"}]}}}')
+      expect(codex('go build ./...')).toBeNull()
+    })
+    it.each([['cloud-config-bundle-cache.json'], ['managed-config-7.json']])('%s that is not valid JSON stops every rewrite', (name) => {
+      put(name, '{"requirements": ')
+      expect(codex('go build ./...')).toBeNull()
+    })
+    it('a file past the size bound stops every rewrite, unread', () => {
+      put('cloud-config-bundle-cache.json', `{"pad":"${'x'.repeat(2 * 1024 * 1024)}"}`)
+      expect(codex('go build ./...')).toBeNull()
+    })
+    it('a name that cannot be read as a file stops every rewrite', () => {
+      fs.mkdirSync(path.join(codexHome, 'managed-config-9.json'))
+      expect(codex('go build ./...')).toBeNull()
+    })
+  })
+
   it('a rule naming a shell stops every rewrite, since Codex matches an unsplittable script as the shell call', () => {
     rules('prefix_rule(pattern = ["bash", "-lc"], decision = "prompt")\n')
     expect(codex('go build ./...')).toBeNull()
