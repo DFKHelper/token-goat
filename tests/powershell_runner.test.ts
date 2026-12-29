@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { run, spawnTarget } from '../src/bash_runner.js'
 import { stripAnsiEscapes } from '../src/render/ansi.js'
 import { spawnCaptured } from './helpers/spawn_captured.js'
+import { directRuntimeCrash, runPastRuntimeCrash, wrappedRuntimeCrash } from './helpers/pwsh_runtime_crash.js'
 
 // Names a native (NTSTATUS-style) exit code in an assertion message so that a crash of the PowerShell child, such as an access violation, is diagnosable from the failure alone. Node reports a 32-bit status as a negative number on Windows; normalise before formatting.
 const NATIVE_EXIT_NAMES: Record<number, string> = {
@@ -146,8 +147,12 @@ describe('PowerShell runner integration and resolution', () => {
     ["using namespace System.Text\nnode -e 'process.exit(3)'", 1],
     ['Write-Output (', 1],
   ])('wrapped exit code matches direct pwsh for %s', async (cmd, expected) => {
-    const seen = { out: '', err: '' }
-    const exitCode = await run(cmd, { shellType: 'pwsh', writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } })
+    let seen = { out: '', err: '' }
+    // The wrapped side is run again only when its own captured output shows the runtime abort (see pwsh_runtime_crash.ts).
+    const exitCode = await runPastRuntimeCrash(async () => {
+      seen = { out: '', err: '' }
+      return run(cmd, { shellType: 'pwsh', writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } })
+    }, (code) => wrappedRuntimeCrash(code, seen.out))
     expect(exitCode, childReport(exitCode, seen)).toBe(expected)
   })
 
@@ -188,10 +193,14 @@ describe('PowerShell runner integration and resolution', () => {
     ['Write-Output "unterminated', 1, []],
   ])('wrapped exit code and output match direct pwsh for %s', async (cmd, expected, lines) => {
     const target = spawnTarget(cmd, undefined, 'pwsh')
-    const seen = { out: '', err: '' }
+    let seen = { out: '', err: '' }
+    // Each side is run again only when its own captured output shows the runtime abort (see pwsh_runtime_crash.ts); the wrapped side's evidence is its captured text.
     const [r, runCode] = await Promise.all([
-      spawnCaptured(target.file, target.args, { ...process.env, ...target.cmdEnv }),
-      run(cmd, { filterName: 'powershell', shellType: 'pwsh', writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } }),
+      runPastRuntimeCrash(() => spawnCaptured(target.file, target.args, { ...process.env, ...target.cmdEnv }), directRuntimeCrash),
+      runPastRuntimeCrash(async () => {
+        seen = { out: '', err: '' }
+        return run(cmd, { filterName: 'powershell', shellType: 'pwsh', writeStdout: (s) => { seen.out += s }, writeStderr: (s) => { seen.err += s } })
+      }, (code) => wrappedRuntimeCrash(code, seen.out)),
     ])
     expect(r.status, directReport(r)).toBe(expected)
     expect(r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)).toEqual(lines)
@@ -224,9 +233,9 @@ describe('PowerShell runner integration and resolution', () => {
   })
 
   // Provenance: CAPTURE, PowerShell 7.6.4 on Windows 11, 2026-10-02: a direct `pwsh -NoProfile -NonInteractive -Command 'Write-Output "unterminated'` spawned from node exits 1 with empty stdout and stderr, and the previous wrapper printed `MethodInvocationException: Exception calling "Create"`, which names neither the cause nor the line.
-  it('reports a parse error as a ParserError quoting the user line', () => {
+  it('reports a parse error as a ParserError quoting the user line', async () => {
     const target = spawnTarget('Write-Output "unterminated', undefined, 'pwsh')
-    const r = spawnSync(target.file, target.args, { encoding: 'utf8', env: { ...process.env, ...target.cmdEnv } })
+    const r = await runPastRuntimeCrash(() => spawnCaptured(target.file, target.args, { ...process.env, ...target.cmdEnv }), directRuntimeCrash)
     const stderr = stripAnsiEscapes(r.stderr)
     expect(r.status, directReport(r)).toBe(1)
     expect(stderr).toContain('ParserError')
