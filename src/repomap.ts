@@ -86,5 +86,10 @@ export function requireTrackedFiles(cwd: string = process.cwd(), opts: { include
   }
   const tracked = trackedFilesFrom(dir, answer)
   if (tracked.timedOut) throw new CliError(`git did not answer in time while listing the tracked files under ${cwd}. Try again once git responds.`)
+  // A git that ran and failed for any reason but "this is no repository" gave no list; reading that as "no tracked files" would tell the user the folder is not a repo. A single file asked with --error-unmatch exits 1 for an untracked one, which is an answer.
+  if (opts.walk !== true && answer.exitCode !== 0 && !answer.unfinished && !/not a git repository/i.test(answer.stderr) && !answer.stderr.trim().startsWith('error: pathspec')) {
+    const said = answer.stderr.trim().split('\n')[0] ?? ''
+    throw new CliError(`git could not list the tracked files under ${cwd} (exit ${answer.exitCode}${said === '' ? '' : `: ${said}`}). Try again once git responds, or pass --walk or --force-walk to index a folder without git.`)
+  }
   return tracked.files
 }

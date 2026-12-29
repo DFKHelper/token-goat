@@ -121,6 +121,25 @@ describe('callers that read the tracked-file list when git does not answer', () 
     await expect(cmdIndex(indexableDir())).rejects.toThrow(/no tracked files found/)
   })
 
+  // Provenance: HAND-DERIVED. `fatal: unable to read <hash>` is git's own wording for an object or index it cannot read, exit 128: a git that ran and gave no list, unlike REFUSED, which says the folder is no repository.
+  const UNREADABLE: GitResult = { stdout: '', stderr: 'fatal: unable to read index file', unfinished: false, exitCode: 128 }
+
+  it('index says git gave no list, not "no tracked files", when git failed for a reason other than "not a git repository"', async () => {
+    git.answer = () => UNREADABLE
+    const failure = await cmdIndex(indexableDir()).then(() => '', (e: unknown) => formatCommandError(e))
+    expect(failure).toMatch(/git could not list the tracked files under .* \(exit 128: fatal: unable to read index file\)/)
+    expect(failure).not.toMatch(/no tracked files found/)
+  })
+
+  it('a path that is one untracked file is still "no tracked files" when git answers that it matches nothing', () => {
+    // Provenance: HAND-DERIVED. `git ls-files --error-unmatch -- f` exits 1 with `error: pathspec 'f' did not match any file(s) known to git` for an untracked file: an answer, not a failure.
+    const dir = indexableDir()
+    const file = path.join(dir, 'untracked.ts')
+    fs.writeFileSync(file, 'export const x = 1\n')
+    git.answer = () => ({ stdout: '', stderr: "error: pathspec 'untracked.ts' did not match any file(s) known to git", unfinished: false, exitCode: 1 })
+    expect(requireTrackedFiles(file)).toEqual([])
+  })
+
   it('the import graph (arch, affected, deps) refuses instead of building an empty graph', () => {
     git.answer = () => KILLED
     expect(() => buildImportGraph(indexableDir())).toThrow(/git did not answer in time/)
