@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The read snapshot store now refuses a file, and drops any earlier copy, when it holds a line that names a password with its value (for example `DATABASE_PASSWORD=...` in a Markdown file), not only a token-shaped secret; a file that merely talks about passwords is still stored.
 - `mcp-output --file ... --json-query` no longer prints a password, token or other value that sits under a secret-named key in the queried JSON, as one value, a whole table, or a wildcard list, as text or `--json`; it masks the value the way `json-query` does, and a harmless key prints as before.
 - `replace`, when old_string is not found in an env file (`.env`, `.env.*`, `.envrc`, `prod.env`), no longer prints the file's real values in its closest-match text, including a value continued from an earlier line; an ordinary source file still shows its exact text.
 - The advice after a failed edit now prints no on-disk text of `.envrc` or `prod.env` either (it already printed none of `.env` and `.env.*`), only line numbers; a source file such as `environment.ts` still gets its lines.
