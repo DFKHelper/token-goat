@@ -3,7 +3,8 @@
 import { SpanCollector, type StatementAdapterResult } from './span_collector.js'
 import { buildLineIndex, offsetToLine, type AdapterImport } from './common.js'
 
-const HEADER_RE = /^\s*(?:(?:IMPURE|PURE)\s+)?(ENTITY|ARCHITECTURE|PACKAGE(?:\s+BODY)?|FUNCTION|PROCEDURE)\b/i
+// Sticky: tested once per statement at its first non-blank character, never against the text so far.
+const HEADER_AT_RE = /\s*(?:(?:IMPURE|PURE)\s+)?(?:ENTITY|ARCHITECTURE|PACKAGE(?:\s+BODY)?|FUNCTION|PROCEDURE)\b/iy
 const ENTITY_RE = /^\s*ENTITY\s+([A-Za-z_]\w*)\s+IS\s*$/i
 const ARCH_RE = /^\s*ARCHITECTURE\s+([A-Za-z_]\w*)\s+OF\s+([A-Za-z_]\w*)\s+IS\s*$/i
 const PKG_BODY_RE = /^\s*PACKAGE\s+BODY\s+([A-Za-z_]\w*)\s+IS\s*$/i
@@ -22,6 +23,9 @@ type FrameKind = 'entity' | 'architecture' | 'package' | 'package_body' | 'funct
 
 const NEW_AFTER_IS_RE = /\s+new\b/iy
 const SCOPE_OPENER_WORD_RE = /^(?:process|block|body)$/i
+const GENERATE_WORD_RE = /^generate$/i
+// Most tokens (words and punctuation marks) that can precede a scope opener in its statement: `begin label : postponed`, or `type name is protected`.
+const MAX_PREFIX_TOKENS = 4
 const SUBPROGRAM_WORD_RE = /^(?:function|procedure|pure|impure)$/i
 // What may precede `process`/`block` in its statement (an optional label, `postponed`), and what precedes `body` of a protected type body.
 const SCOPE_PREFIX_RE = /^\s*(?:begin\s+)?(?:[A-Za-z_]\w*\s*:\s*)?(?:postponed\s+)?$/i
@@ -123,8 +127,16 @@ function splitStatements(masked: string): Stmt[] {
   let stmtStart = 0
   let wordStart = -1
   let opener = false
+  // Tokens seen since `stmtStart`, and whether that statement starts with a header keyword (decided once, at its first `is`).
+  let tokens = 0
+  let headerStart: boolean | undefined
   let i = 0
   const isWordChar = (c: string): boolean => /[A-Za-z0-9_]/.test(c)
+  const startStatement = (at: number): void => {
+    stmtStart = at
+    tokens = 0
+    headerStart = undefined
+  }
   while (i <= n) {
     const ch = i < n ? masked[i]! : ' '
     if (isWordChar(ch)) {
@@ -134,33 +146,47 @@ function splitStatements(masked: string): Stmt[] {
     }
     if (wordStart >= 0) {
       const word = masked.slice(wordStart, i)
+      let wordBelongsHere = true
       if (depth === 0 && opener) {
         if (/^is$/i.test(word)) {
           // `process ... is` and `block ... is` open a scope that is no tracked frame: close that statement so a subprogram declared next starts its own header.
           const text = masked.slice(stmtStart, i)
           stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: i })
-          stmtStart = i
+          startStatement(i)
+          wordBelongsHere = false
           opener = false
         }
         if (SUBPROGRAM_WORD_RE.test(word)) {
           const text = masked.slice(stmtStart, wordStart)
           stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: wordStart })
-          stmtStart = wordStart
+          startStatement(wordStart)
+          wordBelongsHere = true
           opener = false
         }
       } else if (depth === 0 && SCOPE_OPENER_WORD_RE.test(word)) {
-        const before = masked.slice(stmtStart, wordStart)
-        opener = /^process$/i.test(word) || /^block$/i.test(word) ? SCOPE_PREFIX_RE.test(before) : PROTECTED_PREFIX_RE.test(before)
+        if (tokens <= MAX_PREFIX_TOKENS) {
+          const before = masked.slice(stmtStart, wordStart)
+          opener = /^process$/i.test(word) || /^block$/i.test(word) ? SCOPE_PREFIX_RE.test(before) : PROTECTED_PREFIX_RE.test(before)
+        }
+      } else if (depth === 0 && GENERATE_WORD_RE.test(word)) {
+        // A generate statement's declarative part may start with a subprogram right after the word.
+        opener = true
       }
-      if (depth === 0 && word.length === 2 && /^is$/i.test(word)) {
-        const headText = masked.slice(stmtStart, i)
+      if (wordBelongsHere && depth === 0 && word.length === 2 && /^is$/i.test(word)) {
         // `package p is new lib.gen ...;` instantiates a generic and has no body or `end`, so that `is` ends no header.
+        if (headerStart === undefined) {
+          HEADER_AT_RE.lastIndex = stmtStart
+          headerStart = HEADER_AT_RE.test(masked)
+        }
         NEW_AFTER_IS_RE.lastIndex = i
-        if (HEADER_RE.test(headText) && !NEW_AFTER_IS_RE.test(masked)) {
+        if (headerStart && !NEW_AFTER_IS_RE.test(masked)) {
+          const headText = masked.slice(stmtStart, i)
           stmts.push({ text: headText, startOffset: contentStart(stmtStart, headText), endOffset: i })
-          stmtStart = i
+          startStatement(i)
+          wordBelongsHere = false
         }
       }
+      if (wordBelongsHere) tokens++
       wordStart = -1
     }
     if (ch === '(') depth++
@@ -168,9 +194,10 @@ function splitStatements(masked: string): Stmt[] {
     else if (ch === ';' && depth === 0) {
       const text = masked.slice(stmtStart, i)
       stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: i })
-      stmtStart = i + 1
+      startStatement(i + 1)
       opener = false
     }
+    if (ch > ' ' && !(ch === ';' && depth === 0)) tokens++
     i++
   }
   return stmts

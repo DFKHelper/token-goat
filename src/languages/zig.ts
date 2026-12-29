@@ -94,7 +94,7 @@ export function extractZig(
     }
 
     // fn / pub fn — functions
-    const frame =scopeStack.length > 0 ? scopeStack[scopeStack.length - 1]! : null
+    const frame = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1]! : null
     if (!matched && !isIndented && frame === null) {
       const fm = FUNC_RE.exec(stripped)
       if (fm) {
