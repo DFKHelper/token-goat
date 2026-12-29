@@ -1,6 +1,6 @@
 /** Which declaration a project note's `--anchor file::Name` binds to, and which one its staleness marker then follows. Drives the built bundle against a really indexed fixture project (isolated home), so the symbols, the parent column and the re-resolution at `note list` time are all the production ones. Provenance: HAND-DERIVED. The fixture source is written out below and every expected outcome follows from which lines each edit touches and from `read "file::Name"`'s documented grammar (a bare name shared by unrelated definitions is refused, `Class.method` picks one), not from the resolver under test. */
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -87,6 +87,18 @@ describe('note anchors resolve the way read does', () => {
 
     edit('    return 2', '    return 200')
     expect(lineFor(run('note', 'list').stdout, 'beta-run')).toContain('(changed since note)')
+  })
+
+  it('records the index parser stamp beside the anchor, so a later parser build can tell its own re-cut from an edit', () => {
+    const set = run('note', 'set', 'stamped', 'Alpha.run returns one', '--anchor', 'probe.ts::Alpha.run')
+    expect(set.status, set.stderr).toBe(0)
+    const dir = env['TOKEN_GOAT_HOME'] as string
+    const files = readdirSync(dir, { recursive: true, encoding: 'utf-8' }).map((f) => join(dir, f)).filter((f) => f.endsWith('_memory.toml'))
+    const text = files.map((f) => readFileSync(f, 'utf-8')).find((t) => t.includes('stamped = ')) ?? ''
+    const lines = text.split('\n')
+    const at = lines.findIndex((l) => l.startsWith('# anchor: probe.ts::Alpha.run@'))
+    expect(at, text).toBeGreaterThan(-1)
+    expect(lines[at + 1]).toMatch(/^# parser: \S+$/)
   })
 
   it('anchors a qualified name written in the note text without an --anchor flag', () => {

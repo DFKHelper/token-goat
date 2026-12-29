@@ -12,6 +12,7 @@ import {
   upsertNote,
   WHOLE_FILE_NOTE_SYMBOL,
 } from './notes.js'
+import { getFileEntry } from './index_reader.js'
 import { isInsideRoot } from './path_containment.js'
 import { displaySafeText, resolveIndexPath } from './paths.js'
 import type { SymbolEntry } from './parser_types.js'
@@ -245,6 +246,8 @@ export function resolveNoteAnchor(spec: string, root: string, base: string = pro
   // The root is canonical and the cwd-resolved path may not be (a macOS temp dir is /var through a link to /private/var); isInsideRoot already followed the links, so the real paths agree.
   if (rel.startsWith('..') || path.isAbsolute(rel)) rel = path.relative(fs.realpathSync(root), fs.realpathSync(resolvedPath))
   const anchor: NoteAnchor = { file: rel.split(path.sep).join('/'), symbol, sha: fingerprintContent(match.body) }
+  const stamp = getFileEntry(resolvedPath)?.parserSha ?? ''
+  if (stamp !== '') anchor.stamp = stamp
   if (anchorLine(anchor) === null) throw new CliError(`Cannot anchor to ${echoedValue(spec)}: the symbol name holds a character the notes file cannot store (':', '@' or whitespace)`)
   return anchor
 }

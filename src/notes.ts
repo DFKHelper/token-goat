@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import { globalDbPath } from './constants.js'
 import { getDb } from './db.js'
 import { fingerprintContent } from './fingerprint.js'
-import { querySymbols } from './index_reader.js'
+import { getFileEntry, querySymbols } from './index_reader.js'
 import { indexedSourceText } from './indexed_source.js'
 import type { SymbolEntry } from './parser_types.js'
 import { FIND_SCAN_LIMIT } from './query_limits.js'
@@ -207,18 +207,19 @@ export function upsertNote(
 ): void {
   const db = getDb(dbPath)
   const now = Date.now() / 1000
+  const stored = stampFingerprint(fingerprint, currentParserStamp(filePath, dbPath))
   const safeContent = redactOrWithhold(content, true, true)
   // The UNIQUE(file_path, symbol) constraint compares raw bytes, so on a case-folding volume the update has to match the way getNote does or `Src/A.ts` and `src/a.ts` become two rows and the older one wins the read
   db.transaction(() => {
     const updated = db
       .prepare(`UPDATE notes SET content = ?, fingerprint = ?, updated_at = ? WHERE ${pathEq('file_path')} AND symbol = ?`)
-      .run(safeContent, fingerprint, now, foldPath(filePath), symbol)
+      .run(safeContent, stored, now, foldPath(filePath), symbol)
     if (updated.changes > 0) return
     db.prepare('INSERT INTO notes (file_path, symbol, content, fingerprint, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
       filePath,
       symbol,
       safeContent,
-      fingerprint,
+      stored,
       now,
       now,
     )
@@ -247,8 +248,45 @@ export function listNotes(dbPath: string = globalDbPath()): NoteRow[] {
   return rows.map(toNoteRow)
 }
 
-/** True when `note`'s stored fingerprint no longer matches the current indexed state of what it's attached to -- i.e. the underlying code changed (or, for a symbol note, the symbol itself vanished or was renamed) since the note was written. Purely a read: never mutates or deletes the note. */
+/** The parser stamp the index holds for `filePath` now, or '' when it has none or the index cannot say. */
+function currentParserStamp(filePath: string, dbPath: string): string {
+  try {
+    return getFileEntry(filePath, dbPath)?.parserSha ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** The stored fingerprint text: the hex digest alone when there is no stamp, else `<hex>@<stamp>`. A digest is pure hex, so a row written before stamps existed can never be read as stamped, and no schema version has to rise. */
+function stampFingerprint(hash: string, stamp: string): string {
+  return stamp === '' ? hash : `${hash}@${stamp}`
+}
+
+function splitFingerprint(stored: string): { hash: string; stamp: string } {
+  const at = stored.indexOf('@')
+  return at < 0 ? { hash: stored, stamp: '' } : { hash: stored.slice(0, at), stamp: stored.slice(at + 1) }
+}
+
+/** A hash that differs under a different parser stamp says nothing about the source: a newer parser may cut the same code into other spans. Only a note that carries a stamp, against an index that carries one, can be unsure. */
+function mismatchState(stored: { stamp: string }, filePath: string, dbPath: string): 'stale' | 'unknown' {
+  const now = currentParserStamp(filePath, dbPath)
+  return stored.stamp !== '' && now !== '' && now !== stored.stamp ? 'unknown' : 'stale'
+}
+
+type NoteState = 'fresh' | 'stale' | 'unknown'
+
+function noteState(note: NoteRow, dbPath: string): NoteState {
+  const stored = splitFingerprint(note.fingerprint)
+  if (note.symbol !== WHOLE_FILE_NOTE_SYMBOL) {
+    const now = computeSymbolFingerprints(note.filePath, note.symbol, dbPath)
+    if (now.includes(stored.hash)) return 'fresh'
+    return now.length === 0 ? 'stale' : mismatchState(stored, note.filePath, dbPath)
+  }
+  if (computeFileFingerprint(note.filePath, dbPath) === stored.hash) return 'fresh'
+  return mismatchState(stored, note.filePath, dbPath)
+}
+
+/** True when `note`'s stored fingerprint no longer matches the current indexed state of what it's attached to -- i.e. the underlying code changed (or, for a symbol note, the symbol itself vanished or was renamed) since the note was written. A mismatch that a different parser stamp could explain is not stale: it is unknown, and reads false here. Purely a read: never mutates or deletes the note. */
 export function isNoteStale(note: NoteRow, dbPath: string = globalDbPath()): boolean {
-  if (note.symbol !== WHOLE_FILE_NOTE_SYMBOL) return !computeSymbolFingerprints(note.filePath, note.symbol, dbPath).includes(note.fingerprint)
-  return computeFileFingerprint(note.filePath, dbPath) !== note.fingerprint
+  return noteState(note, dbPath) === 'stale'
 }

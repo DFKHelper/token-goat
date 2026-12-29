@@ -18,6 +18,7 @@ import {
   resolveSymbolMatch,
   symbolNamesInFile,
   upsertNote,
+  type NoteRow,
 } from '../src/notes.js'
 
 const tmpDirs: string[] = []
@@ -293,6 +294,55 @@ describe('upsertNote / getNote / listNotes', () => {
 
     const rows = listNotes(dbPath).map((n) => `${n.filePath}::${n.symbol}`)
     expect(rows).toEqual(['a.ts::', 'a.ts::zeta', 'b.ts::'])
+  })
+})
+
+// HAND-DERIVED: the stamps are arbitrary strings standing for two parser builds, written to the files.parser_sha column src/index_reader.ts reads.
+describe('isNoteStale across parser builds', () => {
+  function stampFile(dbPath: string, filePath: string, parserSha: string): void {
+    const db = getDb(dbPath)
+    db.prepare('DELETE FROM files WHERE path = ?').run(filePath)
+    db.prepare('INSERT INTO files (path, sha, mtime, language, indexed_at, embed_sha, parser_sha) VALUES (?, ?, ?, ?, ?, ?, ?)').run(filePath, 'f'.repeat(64), 1, 'typescript', 1, '', parserSha)
+  }
+
+  /** Both kinds of note, written while the file carries `stamp`. */
+  function writeBoth(dbPath: string, stamp: string | null): { symbolNote: NoteRow; fileNote: NoteRow } {
+    seedSymbol(dbPath, 'a.ts', 'login', 'function', 1, 3, 'function login() { return 1 }')
+    if (stamp !== null) stampFile(dbPath, 'a.ts', stamp)
+    upsertNote('a.ts', 'login', 'symbol note', computeSymbolFingerprint('a.ts', 'login', dbPath)!, dbPath)
+    upsertNote('a.ts', WHOLE_FILE_NOTE_SYMBOL, 'file note', computeFileFingerprint('a.ts', dbPath), dbPath)
+    return { symbolNote: getNote('a.ts', 'login', dbPath)!, fileNote: getNote('a.ts', WHOLE_FILE_NOTE_SYMBOL, dbPath)! }
+  }
+
+  /** The index after a newer build re-cut the symbol: a longer body and span. */
+  function recut(dbPath: string): void {
+    getDb(dbPath).prepare('UPDATE symbols SET line_end = 4, body = ? WHERE name = ?').run('function login() { return 1 }\n// recut', 'login')
+  }
+
+  it('does not call a note stale when only the parser stamp and the cut span changed', () => {
+    const dbPath = tmpDbPath()
+    const { symbolNote, fileNote } = writeBoth(dbPath, 'parser-old')
+    stampFile(dbPath, 'a.ts', 'parser-new')
+    recut(dbPath)
+    expect(isNoteStale(symbolNote, dbPath)).toBe(false)
+    expect(isNoteStale(fileNote, dbPath)).toBe(false)
+  })
+
+  it('calls a note stale when the source changed under the same parser stamp', () => {
+    const dbPath = tmpDbPath()
+    const { symbolNote, fileNote } = writeBoth(dbPath, 'parser-old')
+    recut(dbPath)
+    expect(isNoteStale(symbolNote, dbPath)).toBe(true)
+    expect(isNoteStale(fileNote, dbPath)).toBe(true)
+  })
+
+  it('calls an old note with no stamp stale when the source changed, as before', () => {
+    const dbPath = tmpDbPath()
+    const { symbolNote, fileNote } = writeBoth(dbPath, null)
+    stampFile(dbPath, 'a.ts', 'parser-new')
+    recut(dbPath)
+    expect(isNoteStale(symbolNote, dbPath)).toBe(true)
+    expect(isNoteStale(fileNote, dbPath)).toBe(true)
   })
 })
 

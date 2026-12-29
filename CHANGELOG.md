@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A new parser version no longer marks untouched notes as changed: a note now records the index's parser stamp beside its hash, and when the stamp differs and the hash differs the note is shown as unknown (no marker, not stale) instead of changed; the same source under the same stamp, an edited source under the same stamp, and a note written before stamps existed (which keeps the old answer) are all still marked as before.
 - Listing notes no longer waits 15 seconds per anchored note when the index cannot be written: `note-get`, `note-list` and `note list` or `note get` now read the index without writing, as `symbol` does, and after one failed open the rest of a listing, on the command and at session start, is marked unknown without opening it again. `note set`, `note unset`, `note clear` and `note-add` still fail on such an index with their present error.
 - The hook that collapsed the plan echo in an approved ExitPlanMode result is removed: it never acted, and no capture shows the host accepts a replaced plan result. An install that still carries its matcher gets an empty pass.
 - `token-goat stats --payloads` now counts and probes the same notes `note list` shows, so a linked worktree or nested package reports the main checkout's notes instead of none.

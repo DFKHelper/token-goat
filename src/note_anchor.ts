@@ -3,6 +3,7 @@
 import * as fs from 'node:fs';
 import { globalDbPath } from './constants.js';
 import { getReadDb } from './db.js';
+import { getFileEntry } from './index_reader.js';
 import { computeSymbolFingerprints, symbolNamesInFile } from './notes.js';
 import { resolveIndexPath } from './paths.js';
 import type { AnchorStatus, AnchorStatusOf, NoteAnchor } from './project_memory.js';
@@ -11,6 +12,13 @@ import type { AnchorStatus, AnchorStatusOf, NoteAnchor } from './project_memory.
 export function listingAnchorStatus(dbPath: string = globalDbPath()): AnchorStatusOf {
   let unreadable = false;
   return (root, anchor) => (unreadable ? 'unknown' : anchorStatus(root, anchor, dbPath, () => { unreadable = true; }));
+}
+
+/** A hash that no longer matches is a change only when the parser that cut the symbol is the one that cut it when the note was set: a newer parser may span the same source differently, which the hash cannot tell from an edit. A note with no stamp, or an index with none, keeps the old answer. */
+function changedOrUnknown(abs: string, anchor: NoteAnchor, dbPath: string): AnchorStatus {
+  if (anchor.stamp === undefined) return 'changed';
+  const now = getFileEntry(abs, dbPath)?.parserSha ?? '';
+  return now !== '' && now !== anchor.stamp ? 'unknown' : 'changed';
 }
 
 /** Compare the anchored symbol's indexed body under `root` against the hash recorded when the note was set. `onUnreadable` is told when the index could not be opened at all. */
@@ -25,7 +33,7 @@ export function anchorStatus(root: string, anchor: NoteAnchor, dbPath: string = 
       return 'unknown';
     }
     const now = computeSymbolFingerprints(abs, anchor.symbol, dbPath);
-    if (now.length === 1) return now[0] === anchor.sha ? 'current' : 'changed';
+    if (now.length === 1) return now[0] === anchor.sha ? 'current' : changedOrUnknown(abs, anchor, dbPath);
     // A name that has become ambiguous since the note was set is current while the declaration it was bound to is unchanged; otherwise which one it meant is unknowable.
     if (now.length > 1) return now.includes(anchor.sha) ? 'current' : 'unknown';
     // No row for the symbol. That means it is gone only when the file has rows at all; a file the index has not reached yet says nothing about it.

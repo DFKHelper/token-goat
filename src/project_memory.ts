@@ -19,6 +19,8 @@ const KEY_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const SET_AT_RE = /^#\s*set\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)$/;
 // An anchored note's symbol is a comment for the same reason. The file is matched greedily and the symbol cannot hold `:` or `@`, so a path containing either still splits on the last `::` and the last `@`.
 const ANCHOR_RE = /^#\s*anchor:\s*(\S.*)::([^:@\s]+)@([0-9a-f]{64})$/;
+// A separate comment line, so a build that predates it still reads the anchor and drops only the stamp.
+const PARSER_RE = /^#\s*parser:\s*(\S+)$/;
 /** The verdicts a note may carry on whether acting on its lesson helped. */
 export const NOTE_VERDICTS = ['helped', 'hurt', 'no effect', 'confounded'] as const;
 export type NoteVerdict = (typeof NOTE_VERDICTS)[number];
@@ -35,6 +37,8 @@ export interface NoteAnchor {
   file: string;
   symbol: string;
   sha: string;
+  /** The index's parser stamp for the file when the note was set; absent on a note older than stamps. */
+  stamp?: string;
 }
 
 /** What a note records beside its lesson: the situation that triggered it, the evidence behind it, and whether acting on it helped. A note with no evidence is shown as unverified. */
@@ -161,6 +165,8 @@ function parseTOML(content: string, unparsed: number[] = [], setAt = new Map<str
       if (time !== undefined && !Number.isNaN(Date.parse(time))) pendingSetAt = time;
       const anchor = ANCHOR_RE.exec(trimmed);
       if (anchor !== null) pendingAnchor = { file: anchor[1] as string, symbol: anchor[2] as string, sha: anchor[3] as string };
+      const stamp = PARSER_RE.exec(trimmed)?.[1];
+      if (stamp !== undefined && pendingAnchor !== undefined) pendingAnchor = { ...pendingAnchor, stamp };
       const cue = CUE_RE.exec(trimmed)?.[1];
       if (cue !== undefined) pendingDetails.cue = cue;
       const evidence = EVIDENCE_RE.exec(trimmed)?.[1];
@@ -244,6 +250,7 @@ function save(filePath: string, entries: Record<string, string>, setAt = new Map
     const anchor = anchors.get(k);
     const anchored = anchor === undefined ? null : anchorLine(anchor);
     if (anchored !== null) lines.push(anchored);
+    if (anchored !== null && anchor?.stamp !== undefined && PARSER_RE.test(`# parser: ${anchor.stamp}`)) lines.push(`# parser: ${anchor.stamp}`);
     const noteDetails = details.get(k);
     if (noteDetails !== undefined) lines.push(...detailLines(noteDetails));
     lines.push(`${k} = "${escaped}"`);
