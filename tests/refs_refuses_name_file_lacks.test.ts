@@ -63,6 +63,13 @@ describe('refs file::name when the named file holds no symbol of that name', () 
     expect(refs.stderr).toMatch(/not found in/)
   })
 
+  it('still refuses in a file whose only star import is a namespace import', () => {
+    const other = seed('other.ts', "import * as fs from 'node:fs'\nexport function closeWidgets(): boolean {\n  return fs.existsSync('.')\n}\n")
+    const refs = capture(() => runRefs({ spec: `${other}::closeWidget`, projectRoot: root }))
+    expect(refs.code).toBe(1)
+    expect(refs.stderr).toMatch(/not found in/)
+  })
+
   it('says the same under --json: nothing on stdout, the refusal on stderr, exit 1', () => {
     const other = seed('other.ts', 'export function closeWidgets(): number {\n  return 2\n}\n')
     const refs = capture(() => runRefs({ spec: `${other}::closeWidget`, projectRoot: root, json: true }))

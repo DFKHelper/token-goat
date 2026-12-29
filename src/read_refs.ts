@@ -442,8 +442,8 @@ function printFallbackNotice(spec: string, opts: RefsOptions, seen: Set<string>)
 // limit: a file over this size is never scanned for a re-export, so a name in it is never refused. revisit-when: a refused name turns out to be re-exported from a file this large.
 const NAME_SCAN_MAX_CHARS = 2_000_000
 
-// A wildcard import or re-export provides names the file never spells: TypeScript `export *` and `export * as ns`, Dart `export 'x'`, Python `import *`, Rust `::*`, Java and Kotlin `.*;`, Go `import .`. Each pattern is a literal word then a bounded class, so none backtracks on hostile text.
-const WILDCARD_REEXPORT = /\bexport\s*\*|\bexport\s+['"]|\bimport\s+\*|::\*|\.\*\s*;|\bimport\s+\.\s/
+// A wildcard import or re-export provides names the file never spells: TypeScript `export *` and `export * as ns`, Dart `export 'x'`, Python `import *`, Rust `::*`, Java and Kotlin `.*;`, Go `import .`. TypeScript `import * as ns` is left out: it provides only the name it spells. Each pattern is a literal word then a bounded class, so none backtracks on hostile text.
+const WILDCARD_REEXPORT = /\bexport\s*\*|\bexport\s+['"]|\bimport\s+\*(?!\s*as\b)|::\*|\.\*\s*;|\bimport\s+\.\s/
 
 const IDENTIFIER_CHAR = /[\p{L}\p{N}_$]/u
 
