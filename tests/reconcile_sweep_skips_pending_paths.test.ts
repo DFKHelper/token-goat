@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,12 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+/** Stages a one-line TypeScript file the sweep lists: the fixture's own `a.txt` has no language, which `index` skips, so the sweep leaves it out. */
+function trackSource(dir: string, file: string): void {
+  fs.writeFileSync(file, 'export const a = 1\n')
+  execFileSync('git', ['add', path.basename(file)], { cwd: dir, stdio: 'ignore' })
+}
+
 /** Raw lines in the live queue that name `file`, counting duplicates. */
 function liveQueueCount(file: string): number {
   const queue = dirtyQueuePathFor(dataDir())
@@ -29,7 +36,8 @@ describe('a repeated sweep does not append a path the queue already holds', () =
   it('keeps the live queue at one line for the file across repeated sweeps', () => {
     const dir = gitRepoWithCommit()
     recordIndexedRoot(dir, globalDbPath())
-    const file = path.join(dir, 'a.txt')
+    const file = path.join(dir, 'a.ts')
+    trackSource(dir, file)
 
     const first = reconcileProject({ cwd: dir })
     expect(first.enqueued, 'the first sweep did not queue the untracked file').toBe(1)
@@ -46,7 +54,8 @@ describe('a repeated sweep does not append a path the queue already holds', () =
   it('does not append a path that a .draining file still holds', () => {
     const dir = gitRepoWithCommit()
     recordIndexedRoot(dir, globalDbPath())
-    const file = path.join(dir, 'a.txt')
+    const file = path.join(dir, 'a.ts')
+    trackSource(dir, file)
     // A claim whose .draining file could not be cleared: the path is in it, and the live queue has no copy.
     const queue = dirtyQueuePathFor(dataDir())
     fs.mkdirSync(path.dirname(queue), { recursive: true })

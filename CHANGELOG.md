@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The background sweep no longer queues files `token-goat index` skips (a lock file such as `yarn.lock` or `go.sum`, an `.svg`, a `.snap`, a `.csv`, plain `.txt`), since `index` and the sweep now share one rule; a file that already has an index row stays tracked, and a document type whose text is embedded (PDF, DOCX, PPTX, XLSX) is still added.
 - `answer "tests for <name>"` on a name defined in several files now prints one command per file in the same `try: ...; or: ...` form as every other refusal, and a search ranks a definition under a top-level `test/` or `tests/` folder, or a root `test_` file, after the non-test ones.
 
 - The worker embeds the files a reconcile sweep left without vectors after a full dirty queue was turned into a sweep request, instead of waiting for a restart; a finished pass over an unchanged project still runs once.

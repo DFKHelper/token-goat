@@ -40,6 +40,7 @@
     ["src/stamp_authority.ts","Indexer and Worker (Critical Path)"],
     ["src/worker.ts","Indexer and Worker (Critical Path)"],
     ["src/project_map_refresh.ts","Indexer and Worker (Critical Path)"],
+    ["src/index_eligibility.ts","Indexer and Worker (Critical Path)"],
     ["src/constants.ts","Storage and Database"],
     ["src/db.ts","Storage and Database"],
     ["src/db_integrity.ts","Storage and Database"],

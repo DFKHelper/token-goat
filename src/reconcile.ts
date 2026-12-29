@@ -7,6 +7,7 @@ import { getDb } from './db.js'
 import { dirtyQueueKey, pendingDirtyPathKeys } from './dirty_queue.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 import { fileIsAbsent, fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
+import { indexSkipsFile } from './index_eligibility.js'
 import { getProjectFileEntries } from './index_reader.js'
 import { normalizePath, resolveIndexPath, toDisplayPath, displaySafeJson } from './paths.js'
 import { indexedPathSpellingIsStale, isParseSkipEligible, treeSitterCoreAvailable } from './parser.js'
@@ -395,6 +396,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     if (entry === undefined) {
       // A file the indexer refuses on purpose (skip_dirs, skip_files, skip_minified, large_file_skip_kb) keeps no row: the drain purges it and stops there. Reporting it as added queued it again on every sweep, so the same files were enqueued forever. A tracked file gone from disk is not an addition, and a file the drain gave up on is reported again once its retry time passes or its mtime moves.
       if (fileIsAbsent(file) || givenUpHeld(givenUp, folded, file, clockMs)) continue
+      // The language is read from the file's head, so this runs only for a file with no row: an unchanged project costs no extra reads. A file that already has a row stays in the scan below.
+      if (indexSkipsFile(file)) continue
       if (ixCfg === undefined || !isParseSkipEligible(file, ixCfg, projectRoot)) added.push(file)
       continue
     }

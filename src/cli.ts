@@ -32,8 +32,7 @@ import { fingerprintFile } from './fingerprint.js'
 import { readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
 import { getFileEntry } from './index_reader.js'
 import { claimAuthorityForIndex, parserStampCurrent } from './stamp_authority.js'
-import { detectLanguageOfFile } from './parser_types.js'
-import { isEmbeddableDocument } from './doc_embed_extract.js'
+import { indexSkipsFile } from './index_eligibility.js'
 import { displaySafeText, hostPathOfTypedPath, resolveIndexPath, displaySafeJson } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -410,7 +409,7 @@ export async function cmdIndex(
       continue
     }
     // PDF/DOCX/PPTX/XLSX have no Language entry (no code symbols) so they report 'unknown', but they must still reach indexFileEmbeddings below for extracted-text embedding. The language is read from the file's head, as the walk that listed it did: a path-only check skipped every `.p`, `.w`, `.m` and `.t` a content sniff admits, so it was never indexed or counted.
-    if (detectLanguageOfFile(key) === 'unknown' && !isEmbeddableDocument(key)) continue
+    if (indexSkipsFile(key)) continue
     // indexing.skip_dirs / large_file_skip_kb: filter here, before the sha/entry work below. Without this pre-filter, indexFileSync's internal purge would run and then the unconditional indexFileEmbeddings call below would immediately re-embed a file meant to be fully excluded (origin's indexFileEmbeddings has no skip_dirs/size-cap branch).
     if (isParseSkipEligible(key, ixCfg, walkRootKey)) {
       removeFileFromIndex(getDb(dbPath), key)
