@@ -289,6 +289,29 @@ export interface NeverTouchedFile {
   tokens: number
 }
 
+/** The spellings a later command may use for a read path: as recorded (JSON-escaped, since the input is searched as JSON text), with forward slashes, and relative to the folder the read ran in. */
+function pathSpellings(filePath: string, cwd: string | null): string[] {
+  const forms = new Set<string>([JSON.stringify(filePath).slice(1, -1), filePath.replace(/\\/g, '/')])
+  if (cwd !== null) {
+    const rel = path.relative(cwd, filePath).replace(/\\/g, '/')
+    if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) forms.add(rel)
+  }
+  return [...forms]
+}
+
+/** True when `form` appears in `text` as a whole path: not glued to a longer name before it (extra.ts, lib/src/a.ts) or after it (a.tsx). */
+function mentionsWholePath(text: string, form: string): boolean {
+  const word = /[A-Za-z0-9_./\\-]/
+  for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
+    const before = at === 0 ? '' : (text[at - 1] as string)
+    const after = text[at + form.length] ?? ''
+    if (before !== '' && word.test(before)) continue
+    if (after !== '' && /[A-Za-z0-9_-]/.test(after)) continue
+    return true
+  }
+  return false
+}
+
 /** Files read via Read whose path is never referenced again afterward: no later Read/Edit/Write/NotebookEdit of the same path, and no later tool_use whose input mentions the path anywhere (e.g. a Grep scoped to it, or a Bash command operating on it). Aggregated per file across all of that file's Read calls, anchored at the *first* Read of the file -- a second Read of the same path is itself a "referenced again" event, so it must count as touching the file rather than reset the window. */
 export function neverTouchedAgain(costs: ToolCallCost[]): NeverTouchedFile[] {
   const readsByFile = new Map<string, ToolCallCost[]>()
@@ -303,11 +326,12 @@ export function neverTouchedAgain(costs: ToolCallCost[]): NeverTouchedFile[] {
   for (const [filePath, reads] of readsByFile) {
     const firstSeq = Math.min(...reads.map((r) => r.seq))
     // The input is searched as JSON text, where a backslash of a Windows path is doubled and a quote escaped, so the path is searched in that form.
-    const jsonForm = JSON.stringify(filePath).slice(1, -1)
+    const forms = pathSpellings(filePath, reads[0]?.cwd ?? null)
     const touchedLater = costs.some((c) => {
       if (c.seq <= firstSeq) return false
       if (c.filePath === filePath) return true
-      return safeStringify(c.input).includes(jsonForm)
+      const text = safeStringify(c.input)
+      return forms.some((f) => mentionsWholePath(text, f))
     })
     if (!touchedLater) {
       out.push({ filePath, tokens: reads.reduce((n, r) => n + r.tokens, 0) })
