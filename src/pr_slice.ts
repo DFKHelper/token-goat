@@ -47,7 +47,7 @@ export function parseGithubRepoFromRemoteUrl(url: string): string | null {
   const trimmed = url.trim()
   const ssh = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(trimmed)
   if (ssh?.[1] !== undefined) return ssh[1]
-  const https = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(trimmed)
+  const https = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed)
   if (https?.[1] !== undefined) return https[1]
   return null
 }
@@ -56,9 +56,9 @@ export function parseGithubRepoFromRemoteUrl(url: string): string | null {
 export type PrUrlParse = { ok: true; repo: string; pr: string } | { ok: false; reason: 'host'; host: string } | { ok: false; reason: 'shape' }
 
 export function parsePrUrl(raw: string): PrUrlParse {
-  const m = /^https?:\/\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)\/pull\/([^/?#]+)(?:[/?#].*)?$/s.exec(raw.trim())
-  const authority = /^https?:\/\/([^/?#]*)/.exec(raw.trim())?.[1]
-  if (authority !== undefined && authority.toLowerCase() !== 'github.com') return { ok: false, reason: 'host', host: authority }
+  const m = /^https?:\/\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)\/pull\/([^/?#]+)(?:[/?#].*)?$/is.exec(raw.trim())
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(raw.trim())?.[1]
+  if (authority !== undefined && !['github.com', 'www.github.com'].includes(authority.toLowerCase())) return { ok: false, reason: 'host', host: authority }
   if (m === null) return { ok: false, reason: 'shape' }
   return { ok: true, repo: `${m[2]}/${m[3]}`, pr: m[4]! }
 }

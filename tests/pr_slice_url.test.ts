@@ -75,6 +75,25 @@ describe('pr-slice with a pull request URL', () => {
     expect(spawnSyncMock).not.toHaveBeenCalled()
   })
 
+  it('reads an upper-case scheme and a www host as the same site', async () => {
+    for (const url of ['HTTPS://github.com/o/r/pull/5', 'Http://GitHub.com/o/r/pull/5', 'https://www.github.com/o/r/pull/5']) {
+      spawnSyncMock.mockReset()
+      spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
+      const r = await runSlice(url)
+      expect(r.code, `${url}: ${r.stderr}`).toBe(0)
+      expect(viewArgv()?.slice(2, 5)).toEqual(['5', '--repo', 'o/r'])
+    }
+  })
+
+  it('still refuses a look-alike of www.github.com as another host', async () => {
+    for (const url of ['https://www.github.com.evil.test/o/r/pull/5', 'https://wwwgithub.com/o/r/pull/5', 'https://gitlab.com/o/r/pull/5']) {
+      const r = await runSlice(url)
+      expect(r.code, url).toBe(1)
+      expect(r.stderr).toContain(new URL(url).host)
+    }
+    expect(spawnSyncMock).not.toHaveBeenCalled()
+  })
+
   it('refuses a URL that disagrees with --repo, naming both', async () => {
     const r = await runSlice('https://github.com/acme/widgets/pull/9', 'other/thing')
     expect(r.code).toBe(1)
