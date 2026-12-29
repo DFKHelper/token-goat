@@ -528,6 +528,7 @@ export async function cmdInstall(opts: {
       } else {
         out(VSCODE_USER_SCOPE_MULTIROOT_NOTE)
       }
+      if (vscodeResult.restoredClaudeHooks) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
       if (vscodeResult.disabledClaudeHooks) {
         out(VSCODE_CLAUDE_HOOKS_TURNED_OFF_NOTE)
       } else if (vscodeRunsTokenGoatClaudeHooks()) {

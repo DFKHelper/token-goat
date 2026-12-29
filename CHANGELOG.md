@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `install --vscode` moving from user scope to project scope now turns `chat.useClaudeHooks` back on when token-goat had turned it off and it still reads off, and prints that it did; a value you changed since stays as you set it, and a project install that fails leaves the setting off with the user-scope install in place.
 - On pi, opencode and openclaw the compaction manifest now carries the project folder, so a stored project note appears in it, and on pi a hint that comes without a rewritten tool output is now added to the tool result as one more text block instead of being dropped.
 - A leading `~` in `worker.blocked_roots` and `mcp.allowed_roots` now means the home folder, expanded once when the settings load, so an excluded `~/private` matches and an allowed `~/work` lets that root in; `config set` keeps `~` entries as typed and refuses any other entry that is not an absolute path, while an absolute entry works as before; `config validate` and `doctor` name an entry in either list that is neither absolute nor a `~` path.
 - `config validate` now names an enum setting whose value is not allowed even when the loader holds the same text (`worker.priority = "high"`, `compact_assist.harness = "claude"`); every allowed value still passes.
