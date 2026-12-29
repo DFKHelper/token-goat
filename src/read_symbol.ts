@@ -310,7 +310,8 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   if (results.length === 0) {
     // The same empty payload every other zero-result branch of this command emits, so a miss parses: `symbol NAME --json | jq` used to receive the prose line below, on stderr, with exit 1. None of the text-mode diagnosis runs for it -- a JSON caller reads `totalCount`, not prose.
     if (opts.json === true) {
-      return { text: displaySafeJson({ items: [], truncated: false, totalCount: 0 }), code: 0 }
+      const jsonCoverage = indexCoverageLine(globalDbPath(), opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), true)
+      return { text: displaySafeJson({ items: [], truncated: false, totalCount: 0, ...(jsonCoverage !== undefined ? { indexCoverage: jsonCoverage } : {}) }), code: 0 }
     }
     let text = `No matches for ${echoedValue(opts.name ?? opts.grep ?? '*')}`
     // Kinds are matched exactly and stored lower-case, so `--kind Method` empties the scope on its own; name a kind no indexed symbol carries, as `dead --kind` does, instead of letting the miss read as an empty project. A recognized kind is skipped without a query: its absence is an ordinary miss.
@@ -359,6 +360,9 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
     }
     if (indexEmpty) {
       text += `\n${emptyIndexMessage(emptyIndexRoot)}`
+    } else {
+      const coverage = indexCoverageLine(globalDbPath(), emptyIndexRoot, true)
+      if (coverage !== undefined) text += `\n${coverage}`
     }
     return { text, code: 1 }
   }

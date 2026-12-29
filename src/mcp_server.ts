@@ -40,6 +40,7 @@ import {
 import { resolveProjectRoot } from './project.js'
 import { getProjectIndexCounts, getEmbeddingCoverage, indexCoverageLine, isIndexEmptyForProject } from './index_health.js'
 import { pendingDirtyPathKeys } from './dirty_queue.js'
+import { requestReconcileSafe } from './hooks_index.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
 import { getDb } from './db.js'
 import { embeddingsDepsAvailable } from './embeddings.js'
@@ -233,11 +234,28 @@ function rootHasIndexedFiles(root: string): boolean {
   }
 }
 
+const REFRESH_REQUEST_INTERVAL_MS = 10 * 60 * 1000
+const refreshRequestedAt = new Map<string, number>()
+
+// An editor that starts only this server runs no hook, so nothing else tells the worker the project changed after install. One request per root in ten minutes, recorded only when it was written, and never awaited: the answer is not slower for it.
+function askForRefreshOnce(root: string): void {
+  const key = forCompare(normalizePath(root))
+  const last = refreshRequestedAt.get(key)
+  const now = Date.now()
+  if (last !== undefined && now - last < REFRESH_REQUEST_INTERVAL_MS) return
+  try {
+    if (requestReconcileSafe(root)) refreshRequestedAt.set(key, now)
+  } catch {
+    // A refresh request is a courtesy to the index; the call it rides on still answers.
+  }
+}
+
 /** CONFINEMENT INVARIANT: the base the gate resolves a relative target against MUST be the exact base the execution layer resolves it against. Every tool handler resolves the root exactly ONCE, here, and then uses that single absolute value for BOTH the {@link confineTargets} check and the `projectRoot` option handed to the `run*` handler. Resolving a second time inside the gate (as this file used to) let the two bases diverge: the gate validated `<projectRoot>/x` while the read resolved `<server cwd>/x`, so confinement was only sound when the server process's cwd happened to equal the project root. `resolveProjectRoot` also walks up to the git toplevel, so even an explicitly supplied `projectRoot` pointing at a subdirectory of a repo resolves to a different base than the raw value -- one resolution site is the only way to guarantee the two agree. */
 function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: readonly string[]): string {
   if (projectRoot !== undefined) {
     const resolved = resolveProjectRoot({ project: projectRoot })
     assertRootAllowed(resolved)
+    askForRefreshOnce(resolved)
     return resolved
   }
 
@@ -249,6 +267,7 @@ function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: rea
         try {
           assertRootAllowed(inferred)
           process.stderr.write(inferredRootNote(target, inferred))
+          askForRefreshOnce(inferred)
           return inferred
         } catch {
           // If inferred root is not in allowed_roots, skip it
@@ -259,6 +278,7 @@ function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: rea
 
   const resolved = resolveProjectRoot({})
   assertRootAllowed(resolved)
+  askForRefreshOnce(resolved)
   return resolved
 }
 
