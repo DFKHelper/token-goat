@@ -354,6 +354,8 @@ function refMatchesDefinition(
       if (d === dd) return true
     }
   }
+  // A sibling package imported by name resolves to its built .d.ts, whose declaration is never the source declaration the definition is: that is a different file for the same function, so the row stays rather than being dropped.
+  if (declarations.length > 0 && declarations.every((d) => d.getSourceFile().isDeclarationFile) && !defDeclarations.some((d) => d.getSourceFile().isDeclarationFile)) return null
   const destructured = declarations.find((d): d is TsModule.BindingElement => ts.isBindingElement(d))
   if (destructured !== undefined) return destructuredMatchesDefinition(ts, checker, destructured, defSymbol)
   // A `super.` call runs the ancestor's own body, so it never reaches the override that replaces that body.
