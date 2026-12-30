@@ -381,16 +381,14 @@ const HEREDOC_OPENER = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/
 const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
-  pattern: RegExp
-  confirm?: (match: RegExpExecArray) => boolean
   token: string
   message: string
-}> = [
+} & ({ pattern: RegExp; confirm?: (match: RegExpExecArray) => boolean } | { find: (text: string) => number | null })> = [
   {
     rule: 'remote-shell-pipeline',
-    pattern: /\b(?:curl|wget|iwr|invoke-webrequest)\b[^\r\n;]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|iex|invoke-expression)\b/i,
+    find: remoteShellPipelineIndex,
     token: 'downloaded content | shell',
-    message: 'Piping downloaded content directly into a shell is blocked.',
+    message: 'Piping downloaded content directly into a shell, or reading it into one through a process substitution, is blocked. Download it to a file, read the file, then run it.',
   },
   {
     rule: 'root-recursive-delete',
@@ -412,6 +410,137 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
     message: 'git clean -fdx can permanently remove untracked files and is blocked.',
   },
 ]
+
+/** Downloaders: their quoted arguments are addresses, headers and bodies, never a script the line runs. */
+const DOWNLOAD_COMMANDS = new Set(['curl', 'wget', 'iwr', 'invoke-webrequest'])
+
+/** Shells a download must not reach. */
+const DOWNLOAD_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'pwsh', 'powershell', 'iex', 'invoke-expression'])
+
+const DOWNLOADER_WORD = /\b(?:curl|wget|iwr|invoke-webrequest)\b/i
+
+/** Words and wrapper steps the download scanners resolve in one call; {@link shellScanWork} reads it so a test can show the work grows with the line and no faster. */
+let scanWork = 0
+
+/** A command word as a name: its last path part, lower-cased, without `.exe`. */
+function commandName(text: string): string {
+  return (text.split(/[\\/]/).pop() ?? text).toLowerCase().replace(/\.exe$/, '')
+}
+
+/** A word without the quote marks, closing brackets and backticks that cling to its ends, as in `sh -c 'curl x | sh'` or `"$(curl x | sh)"`. */
+function bareWord(word: string): string {
+  const clings = (c: string): boolean => c === '"' || c === "'" || c === '`' || c === ')' || c === '}'
+  let start = 0
+  let end = word.length
+  while (start < end && clings(word[start]!)) start++
+  while (end > start && clings(word[end - 1]!)) end--
+  return word.slice(start, end)
+}
+
+function plainWords(text: string): ShellWord[] {
+  const words = text.split(/\s+/).map(bareWord).filter((word) => word !== '').map((word) => ({ text: word, quoted: false }))
+  scanWork += words.length
+  return words
+}
+
+/** The command word of plain words, past leading assignments and wrapper options (`sudo -u root`, `env`, `timeout 5`): its name and where the words after it start. A null name means a wrapper option is unknown, so the caller must fail closed. */
+function resolveCommandWord(words: ShellWord[]): { name: string | null; restFrom: number } {
+  let from = 0
+  for (;;) {
+    scanWork++
+    let i = from
+    while (i < words.length && ASSIGNMENT.test(words[i]!.text)) i++
+    const word = words[i]
+    if (word === undefined) return { name: '', restFrom: words.length }
+    const name = commandName(word.text)
+    const grammar = WRAPPER_GRAMMARS.get(name)
+    if (grammar === undefined) return { name, restFrom: i + 1 }
+    const next = skipWrapperArguments(words, i + 1, grammar)
+    if (next === null) return { name: null, restFrom: i + 1 }
+    from = next
+  }
+}
+
+/** True when the command a pipe feeds is a shell, directly or behind wrappers; an unknown wrapper option fails closed on any shell word after it. */
+function pipeFeedsShell(tail: string): boolean {
+  const words = plainWords(tail)
+  const { name, restFrom } = resolveCommandWord(words)
+  if (name !== null) return DOWNLOAD_SHELLS.has(name)
+  return words.slice(restFrom).some((word) => DOWNLOAD_SHELLS.has(commandName(word.text)))
+}
+
+/** A single bar after a downloader, within one `;` or newline segment, whose next command is a shell. `||` is the or operator, and `|&` is a pipe. Returns the downloader's offset. */
+function pipeIntoShellIn(text: string, from: number, to: number): number | null {
+  const found = DOWNLOADER_WORD.exec(text.slice(from, to))
+  if (found === null) return null
+  let i = from + found.index
+  while (i < to) {
+    if (text[i] === '|' && text[i - 1] !== '|' && text[i + 1] !== '|') {
+      const start = text[i + 1] === '&' ? i + 2 : i + 1
+      let end = start
+      while (end < to && text[end] !== '|' && text[end] !== '&') end++
+      if (pipeFeedsShell(text.slice(start, end))) return from + found.index
+      i = end
+    } else {
+      i++
+    }
+  }
+  return null
+}
+
+/** True when the words before a `<(` are a shell, or `source` / `.`, that reads its script from it: only options come between. */
+function shellTakesScript(prefix: string): boolean {
+  const words = plainWords(prefix)
+  while (words.length > 0 && words[words.length - 1]!.text === '<') words.pop()
+  const { name, restFrom } = resolveCommandWord(words)
+  const rest = words.slice(restFrom)
+  if (name === null) return rest.some((word) => DOWNLOAD_SHELLS.has(commandName(word.text)))
+  return (DOWNLOAD_SHELLS.has(name) || name === 'source' || name === '.') && rest.every((word) => word.text.startsWith('-'))
+}
+
+/** True when the process substitution that opens at `start` begins with a downloader. */
+function downloadStartsAt(text: string, start: number): boolean {
+  let end = start
+  while (end < text.length && ')(|;&\n\r'.indexOf(text[end]!) === -1) end++
+  const { name } = resolveCommandWord(plainWords(text.slice(start, end)))
+  return name !== null && DOWNLOAD_COMMANDS.has(name)
+}
+
+/** A shell that reads a download through a process substitution (`bash <(curl …)`, `source <(curl …)`, `bash < <(curl …)`): the words before each `<(` start at the last separator or the previous `<(`, so no character is scanned twice. Returns its offset. */
+function shellReadsDownloadIndex(text: string): number | null {
+  let segment = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '<' && text[i + 1] === '(') {
+      if (downloadStartsAt(text, i + 2) && shellTakesScript(text.slice(segment, i))) return i
+      segment = i + 2
+      i++
+    } else if (c === '(' || c === ')' || c === ';' || c === '|' || c === '\n' || c === '\r' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<')) {
+      segment = i + 1
+    }
+  }
+  return null
+}
+
+/** The offset of a download piped into a shell, or read by one through a process substitution; null when neither is there. */
+function remoteShellPipelineIndex(text: string): number | null {
+  let from = 0
+  while (from <= text.length) {
+    let to = from
+    while (to < text.length && text[to] !== ';' && text[to] !== '\r' && text[to] !== '\n') to++
+    const hit = pipeIntoShellIn(text, from, to)
+    if (hit !== null) return hit
+    from = to + 1
+  }
+  return shellReadsDownloadIndex(text)
+}
+
+/** How many words and wrapper steps the download scanners resolved for a line; test use only. */
+export function shellScanWork(command: string): number {
+  scanWork = 0
+  findShellSafetyViolation(command)
+  return scanWork
+}
 
 function safetyViolation(
   rule: string,
@@ -652,7 +781,7 @@ const SHELL_STATE_WORDS = new Set(['.', 'source', 'eval', 'exec'])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 /** How a simple command's effective command word runs: `shell` changes the shell or runs a variable or quoted word, `running` starts a child that runs its quoted arguments, `data` only prints or searches them. */
-type CommandKind = 'running' | 'shell' | 'data' | 'last-data' | 'other'
+type CommandKind = 'running' | 'shell' | 'data' | 'last-data' | 'download' | 'other'
 
 /** One word of a simple command: its unquoted text, and whether any part of it is quoted. */
 interface ShellWord {
@@ -775,6 +904,7 @@ function classifyCommand(words: ShellWord[]): CommandKind {
   if (name === 'token-goat') return rest[0]?.quoted === true ? 'other' : rest[0]?.text === 'grep' ? 'data' : rest[0]?.text === 'compress' ? 'running' : 'other'
   if (name === 'git') return gitSearchKind(rest)
   if (POWERSHELL_SEARCH_COMMANDS.has(name)) return 'last-data'
+  if (DOWNLOAD_COMMANDS.has(name)) return 'download'
   return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
 }
 
@@ -843,8 +973,9 @@ function commandWithDataQuotesBlanked(command: string): string {
   if (kinds.includes('shell')) return command
   const view = command.split('')
   for (const [k, simple] of commands.entries()) {
-    if (kinds[k] !== 'data' && kinds[k] !== 'last-data') continue
-    if (runsLater(commands, kinds, k) || (kinds[k] === 'last-data' && commands.some((later, j) => j > k && later.words.length > 0))) continue
+    if (kinds[k] !== 'data' && kinds[k] !== 'last-data' && kinds[k] !== 'download') continue
+    // A downloader's quoted arguments are never run by anything later: what a later shell reads is the download itself.
+    if (kinds[k] !== 'download' && (runsLater(commands, kinds, k) || (kinds[k] === 'last-data' && commands.some((later, j) => j > k && later.words.length > 0)))) continue
     for (const span of simple.spans) {
       if (span.substitutes) continue
       for (let p = span.start; p < span.end; p++) view[p] = ' '
@@ -864,8 +995,14 @@ function recursiveForceOptions(options: string): boolean {
 
 /** Return the first high-confidence shell or commit-message safety violation. */
 export function findShellSafetyViolation(command: string): SafetyViolation | null {
+  // Quoted text of a search, a print or a download is data for every rule; a script handed to a shell stays whole.
+  const text = commandWithDataQuotesBlanked(command)
   for (const rule of DANGEROUS_SHELL_PATTERNS) {
-    const text = rule.rule === 'destructive-git-reset' || rule.rule === 'root-recursive-delete' ? commandWithDataQuotesBlanked(command) : command
+    if ('find' in rule) {
+      const at = rule.find(text)
+      if (at !== null) return safetyViolation(rule.rule, rule.message, command, at, rule.token)
+      continue
+    }
     rule.pattern.lastIndex = 0
     let match = rule.pattern.exec(text)
     // A rule with a confirm check is global, so a later match is tried when the first one fails it.
