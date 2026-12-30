@@ -118,7 +118,9 @@ export async function searchWithNearRetry(options: SearchOptions): Promise<NearR
   const near = nearSymbolNames(first.query, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }));
   if (near.skipped) return { summary: first, answeredFrom: null, retries: 0 };
 
-  const candidates = near.candidates.filter((name) => name !== first.query).slice(0, NEAR_RETRY.max);
+  // A name that is one word of a several-word query is no near spelling of the query: it answers a different, shorter question. A name that joins the words, or any near name for a one-word query, is still retried.
+  const queryWords = new Set(first.query.toLowerCase().split(/\s+/).filter((w) => w !== ''));
+  const candidates = near.candidates.filter((name) => name !== first.query && !(queryWords.size > 1 && queryWords.has(name.toLowerCase()))).slice(0, NEAR_RETRY.max);
   const retryChannels = options.channels ?? NEAR_RETRY_CHANNELS;
   let retries = 0;
   for (const candidate of candidates) {

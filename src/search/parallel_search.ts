@@ -137,7 +137,7 @@ async function searchHeadingChannel(query: string, limit: number, rootDir?: stri
 }
 
 /** Searches textual file contents in parallel with resource bounding. */
-export async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache, scanBudgetBytes: number = MAX_TEXT_SCAN_BYTES): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
+export async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache, scanBudgetBytes: number = MAX_TEXT_SCAN_BYTES): Promise<{ hits: ChannelHit[]; degradedReason?: string; note?: string }> {
   await Promise.resolve();
   try {
     const fileEntries = getOwnProjectFileEntries(rootDir ?? process.cwd());
@@ -160,6 +160,9 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     // A byte budget, not a file count: a count of 300 stopped this repo's scan at src/ while its 1,874 indexed files came to 22.8 MB, read in under 200 ms.
     const PER_FILE_HITS = 3;
     const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string; copied: Set<string> }> = [];
+    // Several words: the files holding every word, noted in the same read and used only when no file holds the whole phrase. Empty for one word, which adds no work to its scan.
+    const queryWords = [...new Set(lowerQuery.split(/\s+/).filter((w) => w !== ''))];
+    const apartFiles: typeof matched = [];
 
     for (const file of keptFiles) {
       if (totalBytesScanned >= scanBudgetBytes) {
@@ -199,8 +202,16 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
         const found: { lines: Array<{ line: number; preview: string }>; count: number; filePath: string; copied: Set<string> } = { lines: [], count: 0, filePath: fullPath, copied: new Set() };
         // Matched on the text as stored, previewed from the text redacted whole, so the window cut around a match never splits a secret and a query naming one still finds its line.
         let shownLines: string[] | null = null;
+        const wordsSeen = new Set<string>();
+        const wordLines: Array<{ index: number; words: number }> = [];
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
+          if (line && queryWords.length > 1) {
+            const lower = line.toLowerCase();
+            const here = queryWords.filter((w) => lower.includes(w));
+            for (const w of here) wordsSeen.add(w);
+            if (here.length > 0) wordLines.push({ index: i, words: here.length });
+          }
           if (line && line.toLowerCase().includes(lowerQuery)) {
             found.count++;
             if (found.lines.length < PER_FILE_HITS) {
@@ -210,6 +221,13 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
           }
         }
         if (found.count > 0) matched.push(found);
+        else if (queryWords.length > 1 && wordsSeen.size === queryWords.length) {
+          // The lines with most words first, earlier lines first among equals.
+          const best = wordLines.sort((a, b) => b.words - a.words || a.index - b.index).slice(0, PER_FILE_HITS);
+          shownLines ??= sourceLines(redactReadText(content));
+          const apartLines = best.map((w) => ({ line: w.index + 1, preview: matchPreview(shownLines?.[w.index] ?? '', queryWords.find((q) => (lines[w.index] ?? '').toLowerCase().includes(q)) ?? lowerQuery) }));
+          apartFiles.push({ lines: apartLines, count: (best[0]?.words ?? 0) * 1_000_000 + wordLines.length, filePath: fullPath, copied: new Set<string>() });
+        }
       } catch (err: unknown) {
         // A denied file is left out and counted above; a refusal raised here is not a read error.
         if (!(err instanceof ReadDeniedError)) unreadableCount++;
@@ -217,6 +235,8 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     }
 
     // Every file is scanned before any hit is kept, then the files that mention the query most go first and each gives one line per round: stopping at the first `limit` matching lines handed every slot to whatever sorted first, so a changelog or a docs folder that mentions a name often could crowd out the file that defines it.
+    const apart = matched.length === 0 && apartFiles.length > 0;
+    if (apart) matched.push(...apartFiles);
     matched.sort((a, b) => b.count - a.count);
     // A line already taken from another file is a copy: it is counted on that row and takes no slot, so the page fills with different lines. At most `limit` previews and MAX_COPY_PATHS paths each are held, however many files match.
     const hits: ChannelHit[] = [];
@@ -263,6 +283,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     return {
       hits,
       ...(degradedParts.length > 0 ? { degradedReason: degradedParts.join('; ') } : {}),
+      ...(apart && hits.length > 0 ? { note: 'matched the words apart from each other, no line holds them as one phrase' } : {}),
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -409,6 +430,7 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
             channel: ch,
             hits: res.hits,
             ...(res.degradedReason !== undefined ? { degradedReason: res.degradedReason } : {}),
+            ...(res.note !== undefined ? { note: res.note } : {}),
           }))
           .catch((err: unknown) => ({ channel: ch, hits: [], degradedReason: String(err) })),
       );
