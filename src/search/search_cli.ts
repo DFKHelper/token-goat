@@ -8,6 +8,7 @@ import { resolveProjectConfinement } from '../read_spec.js';
 import { globalDbPath } from '../constants.js';
 import { indexCoverageLine } from '../index_health.js';
 import { resolveProjectRoot } from '../project.js';
+import { indexedFilesNamed } from '../indexed_file_names.js';
 import { canQuoteArg, echoedValue, fencedCommand, quotedArg, stripUnsafeSuggestions } from '../hint_suggestion_guard.js'
 
 /** The default `--limit` of `token-goat search`, as src/cli.ts applies it: a rerun prints `--limit` only when the page's search used another. */
@@ -127,6 +128,16 @@ export async function searchWithNearRetry(options: SearchOptions): Promise<NearR
   return { summary: first, answeredFrom: null, retries };
 }
 
+/** limit: three paths of files named like the one-word query are printed; revisit-when: a reported search for a file name shows its file only past the third path. */
+const MAX_NAMED_FILES = 3;
+
+/** The indexed files called like a one-word query (its basename or stem), up to {@link MAX_NAMED_FILES}; none for a query of several words. */
+function filesNamedLikeQuery(options: SearchOptions): string[] {
+  const word = options.query.trim();
+  if (word === '' || /\s/.test(word)) return [];
+  return indexedFilesNamed(word, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() })).slice(0, MAX_NAMED_FILES);
+}
+
 /** Runs the parallel search command and formats the output. */
 export async function runParallelSearch(options: SearchOptions): Promise<{ text: string; code: number }> {
   if (!options.query || options.query.trim().length === 0) {
@@ -144,9 +155,10 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
 
   const { summary, answeredFrom, retries } = await searchWithNearRetry(options);
   warnIfFilesStale(summary.results.map((r) => r.filePath), 'search');
+  const fileNames = filesNamedLikeQuery(options);
 
   if (options.json) {
-    const retryFields = { ...(answeredFrom !== null ? { answeredFrom } : {}), ...(retries > 0 ? { retries } : {}) };
+    const retryFields = { ...(answeredFrom !== null ? { answeredFrom } : {}), ...(retries > 0 ? { retries } : {}), ...(fileNames.length > 0 ? { fileNames } : {}) };
     return {
       text: redactReadJson(Object.keys(retryFields).length === 0 ? summary : { ...summary, ...retryFields }),
       code: 0,
@@ -158,5 +170,6 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
   // A miss says how much of the project it searched; hits say so only when part of it was never indexed, since the list may then be short.
   const coverageLine = indexCoverageLine(globalDbPath(), options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), summary.totalHits !== 0);
   const coverage = coverageLine === undefined ? '' : `\n${coverageLine}`;
-  return { text: redactReadText(note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage), code: 0 };
+  const namedFiles = fileNames.length === 0 ? '' : `files named ${echoedValue(options.query.trim())}: ${fileNames.map((p) => displaySafeText(p)).join(', ')}\n`;
+  return { text: redactReadText(namedFiles + note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage), code: 0 };
 }
