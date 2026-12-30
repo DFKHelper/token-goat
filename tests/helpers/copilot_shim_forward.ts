@@ -39,7 +39,8 @@ export function forwardCopilotPayload(event: string, copilotPayload: Record<stri
     timeout: 60000,
     env: { ...process.env, PATH: binDir + path.delimiter + (process.env['PATH'] ?? '') },
   })
-  expect(res.status, res.stderr).toBe(0)
+  // A null status means the shim never started or was ended by a signal, and stderr is then empty, so both are named.
+  expect(res.status, `the shim: error ${res.error?.message ?? 'none'}, signal ${res.signal ?? 'none'}, stderr ${res.stderr}`).toBe(0)
   expect(fs.existsSync(capturePath), 'the shim never ran token-goat').toBe(true)
   return JSON.parse(fs.readFileSync(capturePath, 'utf8')) as Record<string, unknown>
 }
