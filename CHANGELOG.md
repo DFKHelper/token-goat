@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `dead` now strips comments with the marks of the file's own language (`#` in Python, Ruby and shell, `--` in Lua and SQL, `//` in the C family and PHP), so a name used after `//` in Python, Ruby or Lua is a use and its function is no longer listed as dead; a name that only a comment of that language mentions still does not count, and a file in a language outside that table keeps all its text, so a name in its comments counts as a use.
 - `coverage-gaps` now asks the index about each distinct function name once instead of once per symbol, which cuts its run time on a large project; the list it prints is unchanged.
 - `scope --json` no longer carries each symbol's body (80 KB for a few functions where the text answer is 56 bytes); the name, kind, file, lines and the other fields stay, and the text output is unchanged. Use `read "file::symbol"` for the code.
 - `ask` with `TOKEN_GOAT_ASK_BACKEND=claude` now passes `--bare` to `claude` only when `ANTHROPIC_API_KEY` is set and not blank, because `--bare` never reads a subscription login; otherwise it passes `--safe-mode`, which keeps hooks, CLAUDE.md and plugins out of the call and leaves the login working.

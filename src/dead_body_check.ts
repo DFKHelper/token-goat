@@ -1,10 +1,11 @@
 /** Second look for `dead`: a name that no indexed reference points at may still appear in another symbol's body, and a Rust test function is run by the harness rather than called. */
+import { commentSyntaxFor } from './code_fold.js'
 import type { SymbolEntry } from './parser_types.js'
 
 /** Reads one file as lines, or null when it cannot be read; each file is asked for at most once per check. */
 export type ReadLines = (file: string) => readonly string[] | null
 
-const HASH_COMMENT_FILE = /\.(?:py|rb|sh|bash|pl|r|ex|exs)$/i
+const ELIXIR_FILE = /\.(?:ex|exs)$/i
 const RUST_TEST_ATTRIBUTE = /^#\[\s*(?:\w+::)*(?:test|rstest|test_case|wasm_bindgen_test)\b/
 const RUST_CFG_TEST_ATTRIBUTE = /^#\[\s*cfg\(\s*test\s*\)\s*\]/
 const IDENTIFIER = /[\p{L}_$][\p{L}\p{N}_$]*/gu
@@ -13,10 +14,17 @@ function contains(outer: SymbolEntry, inner: SymbolEntry): boolean {
   return outer.filePath === inner.filePath && outer.lineStart <= inner.lineStart && inner.lineEnd <= outer.lineEnd
 }
 
-/** The text of a body with block comments and line comments taken out, so a name that only a comment mentions is not a use. A `//` counts only at the start of a line or after whitespace, which keeps a URL in a string intact. */
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** The text of a body with the comments of the file's own language taken out (marks from the table `code_fold.ts` keeps), so a name that only a comment mentions is not a use. A line mark counts only at the start of a line or after whitespace, which keeps a URL in a string intact. A language the table does not list keeps all its text: `//` is a division in Python and Lua, so stripping on a guess would call a live function dead. */
 function withoutComments(text: string, file: string): string {
-  let out = text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[ \t])\/\/[^\n]*/g, '$1')
-  if (HASH_COMMENT_FILE.test(file)) out = out.replace(/(^|[ \t])#[^\n]*/g, '$1')
+  const syntax = commentSyntaxFor(file)
+  const lineMarks = syntax?.line ?? (ELIXIR_FILE.test(file) ? ['#'] : [])
+  let out = text
+  if (syntax?.open !== undefined && syntax.close !== undefined) out = out.replace(new RegExp(`${escapeRegex(syntax.open)}[\\s\\S]*?${escapeRegex(syntax.close)}`, 'g'), ' ')
+  for (const mark of lineMarks) out = out.replace(new RegExp(`(^|[ \\t])${escapeRegex(mark)}[^\\n]*`, 'g'), '$1')
   return out
 }
 
