@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A long-running process (the MCP server, the worker) now notices a git worktree moved with `git worktree move` and scopes queries to its new folder instead of the old one.
 - The unbounded-walk shell guard no longer slows down with the square of the depth of nested `$(...)` substitutions in a long command; its answers are unchanged.
 - The install status now reports Aider as installed when the token-goat block sits in either project conventions file (`CONVENTIONS.md` or `.aider.conventions.md`), as uninstall already looked in both, where it checked only the one a new install would write to.
 - Reading a file in a brace language (Groovy, Objective-C, Solidity, Thrift, WGSL and the other brace-scanned languages) with thousands of nested declarations now builds each symbol body within the existing body budget, where it joined the whole nested text again for every level and took time that grew with the square of the nesting; the symbols returned are unchanged, and upgrading reindexes.

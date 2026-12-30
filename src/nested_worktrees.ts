@@ -9,11 +9,22 @@ import { foldPath } from './util.js'
 
 interface CacheEntry {
   readonly listMtimeMs: number
+  /** The `gitdir` file of each entry with its mtime, which `git worktree move` rewrites without touching the folder holding the entries. */
+  readonly gitdirStamps: readonly { readonly file: string; readonly mtimeMs: number }[]
   readonly roots: readonly string[]
 }
 
-/** Keyed by the project root as given. The MCP server and the worker live for hours, so a list read once would miss a worktree added after startup; the entry is checked against the `worktrees` directory's mtime, which git changes whenever it adds or prunes one. */
+/** Keyed by the project root as given. The MCP server and the worker live for hours, so a list read once would miss a worktree added after startup; the entry is checked against the `worktrees` directory's mtime, which git changes whenever it adds or prunes one, and against each entry's `gitdir` mtime, which `git worktree move` changes. */
 const cache = new Map<string, CacheEntry>()
+
+/** The mtime of `file`, or null when it cannot be read. */
+function gitdirMtime(file: string): number | null {
+  try {
+    return fs.statSync(file).mtimeMs
+  } catch {
+    return null
+  }
+}
 
 /** The repository's common git directory for a checkout rooted at `root`, or null when `root` is not the top of a checkout. A `.git` directory is the common dir itself; a `.git` file (the root is a linked worktree) points at `.git/worktrees/<name>`, whose `commondir` names the shared directory, relative to it. */
 export function commonGitDir(root: string): string | null {
@@ -71,7 +82,7 @@ export function nestedWorktreeRoots(root: string): readonly string[] {
     return []
   }
   const hit = cache.get(root)
-  if (hit?.listMtimeMs === listMtimeMs) return hit.roots
+  if (hit?.listMtimeMs === listMtimeMs && hit.gitdirStamps.every((g) => gitdirMtime(g.file) === g.mtimeMs)) return hit.roots
 
   const rootPath = normalizePath(root)
   const rootKey = foldPath(rootPath)
@@ -83,6 +94,7 @@ export function nestedWorktreeRoots(root: string): readonly string[] {
     realPath = null
   }
   const roots: string[] = []
+  const gitdirStamps: { file: string; mtimeMs: number }[] = []
   let names: string[]
   try {
     names = fs.readdirSync(listDir)
@@ -91,19 +103,22 @@ export function nestedWorktreeRoots(root: string): readonly string[] {
   }
   for (const name of names) {
     const entryDir = path.join(listDir, name)
+    const gitdirFile = path.join(entryDir, 'gitdir')
+    const stamp = gitdirMtime(gitdirFile)
     let target: string
     try {
-      target = fs.readFileSync(path.join(entryDir, 'gitdir'), 'utf8').trim()
+      target = fs.readFileSync(gitdirFile, 'utf8').trim()
     } catch {
       continue
     }
+    if (stamp !== null) gitdirStamps.push({ file: gitdirFile, mtimeMs: stamp })
     if (target === '') continue
     const wtRoot = normalizePath(path.dirname(path.resolve(entryDir, target)))
     if (strictlyInside(foldPath(wtRoot), rootKey)) roots.push(wtRoot)
     else if (realPath !== null && strictlyInside(foldPath(wtRoot), foldPath(realPath))) roots.push(rootPath.replace(/\/+$/, '') + wtRoot.slice(realPath.replace(/\/+$/, '').length))
   }
   roots.sort()
-  cache.set(root, { listMtimeMs, roots })
+  cache.set(root, { listMtimeMs, gitdirStamps, roots })
   return roots
 }
 
