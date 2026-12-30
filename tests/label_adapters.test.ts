@@ -156,6 +156,12 @@ describe('Erlang adapter', () => {
     expect(shape(r)).toEqual(['function f 1-6', 'function g 7-7'])
   })
 
+  it('ends a form at a period followed directly by a comment', () => {
+    // HAND-DERIVED: Erlang's scanner ends a form at a dot followed by white space, a percent sign or the end of the file (erl_scan end token).
+    const r = extractErlang('-define(T, 5).% ms\n-define(U, 6).\nf() -> ok.% done\ng() -> ok.\n', 'a.erl')
+    expect(shape(r)).toEqual(['macro T 1-1', 'macro U 2-2', 'function f 3-3', 'function g 4-4'])
+  })
+
   it('takes no symbol out of an -export attribute or a comment', () => {
     const found = names(extractErlang(fixture('Sample.erl'), 'Sample.erl'))
     expect(found).not.toContain('export')

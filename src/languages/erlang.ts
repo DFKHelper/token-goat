@@ -21,7 +21,7 @@ interface Form {
   readonly endLine: number
 }
 
-/** Split `content` into forms at every period that ends one: a `.` at bracket depth zero, outside a comment, string, quoted atom and character literal, and followed by white space or the end of the file. Linear in the length of the file. */
+/** Split `content` into forms at every period that ends one: a `.` at bracket depth zero, outside a comment, string, quoted atom and character literal, and followed by white space, a `%` that starts a comment, or the end of the file. Linear in the length of the file. */
 function formsOf(content: string): Form[] {
   const out: Form[] = []
   let line = 1
@@ -76,7 +76,7 @@ function formsOf(content: string): Form[] {
     else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
     else if (ch === '.' && depth === 0) {
       const next = content[i + 1]
-      if (next === undefined || /\s/.test(next)) {
+      if (next === undefined || next === '%' || /\s/.test(next)) {
         if (startOffset >= 0) out.push({ head: content.slice(startOffset, startOffset + HEAD_CHARS), line: startLine, endLine: line })
         startOffset = -1
       }
