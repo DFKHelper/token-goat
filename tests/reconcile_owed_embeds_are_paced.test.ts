@@ -132,6 +132,12 @@ describe('a sweep queues the files that owe only an embed a few at a time', () =
     const failingNames = byListing.slice(0, EMBED_BACKLOG_BATCH)
     const failing = new Set(failingNames.map((name) => `owedFn${/owed(\d+)\.ts/.exec(name)![1]}x`))
     refused = failing
+    // A file whose text keeps its stored vectors needs no model call, so the files meant to fail start with none stored.
+    const owedDb = getDb(globalDbPath())
+    for (const file of files.filter((f) => failingNames.includes(path.basename(f)))) {
+      owedDb.prepare('DELETE FROM chunk_vectors WHERE rowid IN (SELECT id FROM chunks WHERE file_path = ?)').run(file)
+      owedDb.prepare('DELETE FROM chunks WHERE file_path = ?').run(file)
+    }
     const rounds = Math.ceil(FILES / EMBED_BACKLOG_BATCH)
     for (let round = 0; round < rounds; round++) {
       reconcileProject({ cwd: dir })
