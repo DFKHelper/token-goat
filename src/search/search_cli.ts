@@ -9,6 +9,7 @@ import { globalDbPath } from '../constants.js';
 import { indexCoverageLine } from '../index_health.js';
 import { resolveProjectRoot } from '../project.js';
 import { indexedFilesNamed } from '../indexed_file_names.js';
+import { keepAllowedRows } from '../read_deny.js';
 import { canQuoteArg, echoedValue, fencedCommand, quotedArg, stripUnsafeSuggestions } from '../hint_suggestion_guard.js'
 
 /** The default `--limit` of `token-goat search`, as src/cli.ts applies it: a rerun prints `--limit` only when the page's search used another. */
@@ -135,7 +136,8 @@ const MAX_NAMED_FILES = 3;
 function filesNamedLikeQuery(options: SearchOptions): string[] {
   const word = options.query.trim();
   if (word === '' || /\s/.test(word)) return [];
-  return indexedFilesNamed(word, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() })).slice(0, MAX_NAMED_FILES);
+  // A file the host denies is dropped before the cut, so it takes no place and its path is never printed.
+  return keepAllowedRows(indexedFilesNamed(word, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() })), (p) => p).slice(0, MAX_NAMED_FILES);
 }
 
 /** Runs the parallel search command and formats the output. */

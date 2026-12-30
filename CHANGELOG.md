@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `search <word>` no longer names a file the host's `Read(...)` deny rules cover, in text or in `--json`, and a denied file takes none of the three places; `answer` no longer offers such a file as a candidate in an ambiguity refusal. A file no rule covers is still named, and a check that cannot run still refuses.
 - `search <word>` now names up to three indexed files whose name or stem is that word on a first line before the results, and `search --json` carries the same paths in a new `fileNames` field; the ranking is unchanged and a query of several words, or a word no file is called, prints no such line.
 - `search` now counts every copy of a repeated line in the text channel, so `(+N copies)` is the true number and a page holds as many distinct rows as the limit asks; a copy no longer takes a row of its own, and `--json` carries `copyCount` when the paths listed are fewer than the copies.
 - `search` no longer folds two different functions that share one doc comment into one row; only copies of the same symbol (same name, same text, other file) are folded, and lines of text still fold on their text alone.

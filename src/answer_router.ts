@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { getFileEntry, querySymbols } from './index_reader.js'
 import { isIgnoredIndexPath } from './baseline.js'
 import { indexedFilesNamed } from './indexed_file_names.js'
+import { keepAllowedRows } from './read_deny.js'
 import { displaySafeText, toDisplayPath } from './paths.js'
 import { resolveSpecPath } from './spec_path.js'
 import { ambiguityPicks, isCDeclarationRow, resolveSymbolSpec } from './read_spec.js'
@@ -211,7 +212,8 @@ function resolveFileHit(subject: string, rootDir: string): ResolvedSubject | nul
   if (exact) return exact
   if (subject.includes('/') || subject.includes('\\')) return null
 
-  const paths = indexedFilesNamed(subject, rootDir)
+  // A denied file is not a candidate: an ambiguity refusal or a suggested command would print its path.
+  const paths = keepAllowedRows(indexedFilesNamed(subject, rootDir), (p) => p)
   if (paths.length === 0) return null
   if (paths.length === 1 && paths[0] !== undefined) return { kind: 'file', path: paths[0] }
   return { kind: 'ambiguous', candidates: paths }
