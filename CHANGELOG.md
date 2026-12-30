@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A folded read no longer treats the lines inside a multi-line string as comments when a comment line comes right before the line that opens the string: the string lines stay as they are, and a real comment block after the string is folded; a comment block is still folded only when every line of it is a comment.
 - `affected`, `--exclude-tests`, the `map` top-symbols list and the exact-name search order now agree on what a test file is: besides `tests/`, `test/`, `.test.`, `.spec.`, `_test.` and `test_` names they now take a `__tests__/` or `spec/` folder, `_spec.rb` and `tests.py`; `latest.ts`, `contest.py`, `testing/util.go` and `src/spec.ts` still are not test files, and the "defined only in test files" note of `answer` still counts `_test.` only for Go and Python and `test_` only for Python; upgrading reindexes every project once, because the parser fingerprint covers util.ts.
 - A wrapped Bash command off Windows now runs under your own bash or zsh (`$SHELL`), else the first bash found at `/bin/bash` or on PATH, so `pytest tests/test_{a,b}.py` and `time npm test` behave as in your terminal on Debian and Ubuntu, where `/bin/sh` is dash; `/bin/sh` is still used only when no bash or zsh exists, and Windows picks the same shell as before.
 - `token-goat run --cwd C:/x npm test` now runs the command after the `--cwd` value instead of taking that value for the program, so the wrapped command keeps its directory.

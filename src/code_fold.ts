@@ -236,6 +236,7 @@ export function planCommentFolds(
   let stringState: StringState = null
   while (i < rows.length) {
     const start = i
+    let consumeRow = false
     // Walk forward while rows stay comment. `inBlock` persists across the loop body so a `/* ... */` spanning many rows counts as one run rather than restarting at each line.
     while (i < rows.length) {
       const text = rows[i]?.text ?? ''
@@ -246,6 +247,8 @@ export function planCommentFolds(
         // A row that is string content cannot open, continue, or close a comment run. Breaking rather than skipping ends the current run here, which is right: the rows on either side of a multi-line string are not one contiguous comment block.
         if (wasInString || stringState !== null) {
           inBlock = false
+          // The row's string state is already advanced, so the outer loop must step past it rather than scan it again.
+          consumeRow = true
           break
         }
       }
@@ -293,7 +296,7 @@ export function planCommentFolds(
       }
     }
 
-    if (i === start) i++
+    if (i === start || consumeRow) i++
   }
 
   return folds
