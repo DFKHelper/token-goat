@@ -49,11 +49,11 @@ The failed commands token-goat learns fixes for are kept only as keyed digests, 
 
 ## Dependency advisories
 
-`npm audit` reports Token-Goat clean for anyone who installs it, and that has been true of a default install since the embedding library that carried every finding was removed. This repository's own production tree is clean, but its development dependencies are not: the repository audit currently reports 5 findings (3 high, 1 moderate and 1 low) across `domutils`, `hono`, `html-to-text`, `htmlparser2` and `semver`. Other development advisories were resolved to patched versions through the lock-file refresh, including `adm-zip`, `proxy-addr`, `source-map-js`, `fast-xml-parser` and `minimatch`, not bumped by hand the day a fix was published -- see [`.github/dependabot.yml`](.github/dependabot.yml) for why a plain `npm update` isn't the fix. All three numbers below are reproducible with the commands shown. The one place an advisory can still reach is the optional native runtime, which a default install does not carry, and it is described further down rather than folded into these rows.
+`npm audit` reports Token-Goat clean for anyone who installs it, and that has been true of a default install since the embedding library that carried every finding was removed. This repository's own production tree is clean, but its development dependencies are not: the repository audit currently reports 3 findings (all high) across `domutils`, `html-to-text` and `htmlparser2`. Other development advisories were resolved to patched versions through the lock-file refresh, including `adm-zip`, `proxy-addr`, `source-map-js`, `fast-xml-parser`, `minimatch`, `hono` and `semver`, not bumped by hand the day a fix was published -- see [`.github/dependabot.yml`](.github/dependabot.yml) for why a plain `npm update` isn't the fix. All three numbers below are reproducible with the commands shown. The one place an advisory can still reach is the optional native runtime, which a default install does not carry, and it is described further down rather than folded into these rows.
 
 | What you scan | Command | Result |
 | --- | --- | --- |
-| this repository | `npm audit` | 5 findings (3 high, 1 moderate, 1 low), all development-only, across domutils, hono, html-to-text, htmlparser2 and semver; production dependencies have no findings |
+| this repository | `npm audit` | 3 findings (all high), all development-only, across domutils, html-to-text and htmlparser2; production dependencies have no findings |
 | an install without optional packages | `npm install --omit=optional token-goat` then `npm audit --omit=dev --omit=optional` | clean, 2 packages |
 | a default install | `npm install token-goat` then `npm audit --omit=dev` | clean, 62 packages |
 
