@@ -629,7 +629,11 @@ export function enqueueShellWrites(cmd: string, runDir: string, handled: Readonl
 const READ_ONLY_HEADS: ReadonlySet<string> = new Set([
   'ls', 'dir', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'rg', 'fd', 'find', 'pwd', 'echo', 'cd', 'pushd', 'popd', 'which', 'where', 'whereis', 'tree', 'stat', 'file', 'du', 'df', 'diff', 'cmp', 'less', 'more', 'true', 'false', 'date', 'whoami', 'basename', 'dirname', 'realpath', 'readlink', 'test', 'cls', 'clear', 'sleep', 'printf',
   'get-content', 'gc', 'get-childitem', 'gci', 'get-item', 'gi', 'get-location', 'gl', 'select-string', 'sls', 'test-path', 'resolve-path', 'get-command', 'gcm', 'get-process', 'write-output', 'write-host', 'measure-object', 'select-object', 'select', 'where-object', 'foreach-object', '%', '?', 'sort-object', 'start-sleep', 'get-date', 'get-help', 'get-filehash',
+  'sort', 'uniq', 'cut', 'tr', 'jq', 'nl',
 ])
+
+/** The filters in {@link READ_ONLY_HEADS} that write a file only through an option, a second operand or a redirect, which {@link headMayWrite} checks. */
+const FILTER_HEADS: ReadonlySet<string> = new Set(['sort', 'uniq', 'cut', 'tr', 'jq', 'nl'])
 
 /** `git` subcommands that never change the working tree or the index's files. */
 const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'grep', 'blame', 'describe', 'shortlog', 'cat-file', 'name-rev', 'merge-base', 'rev-list', 'diff-tree', 'show-ref', 'for-each-ref'])
@@ -643,6 +647,8 @@ const WRITE_FLAG_BY_HEAD: ReadonlyMap<string, RegExp> = new Map([
   ['fd', /\s(?:-[A-Za-z]*[xX]|--exec|--exec-batch)(?=[\s=]|$)/],
   ['fdfind', /\s(?:-[A-Za-z]*[xX]|--exec|--exec-batch)(?=[\s=]|$)/],
   ['rg', /\s--pre(?=[\s=]|$)/],
+  // `sort -o FILE` (also in a cluster, `-uo FILE`, `-oFILE`) and `--output` in any abbreviation write FILE; `--compress-program` (`--co` and longer) runs another program.
+  ['sort', /\s(?:-[A-Za-z]*o|--o[a-z]*|--co[a-z-]*)/],
 ])
 
 /** The subcommand of a `git` invocation, past its global options. */
@@ -760,7 +766,13 @@ function headMayWrite(segment: string): boolean {
   if (head === '') return false
   if (WRITE_MARK_RE.test(segment) || WRITE_FLAG_BY_HEAD.get(head)?.test(segment) === true) return true
   if (head === 'git') return gitRunsCommand(segment) || gitVerbMayWrite(tokens)
+  if (FILTER_HEADS.has(head) && (scanShellSyntax(segment).redirects.length > 0 || (head === 'uniq' && uniqNamesOutputFile(tokens)))) return true
   return !READ_ONLY_HEADS.has(head)
+}
+
+/** True when `uniq` is given a second operand, which it writes (`uniq INPUT OUTPUT`). Any word that does not start with a dash counts, an option's value included, since a wrongly counted word only asks for a sweep. */
+function uniqNamesOutputFile(tokens: readonly string[]): boolean {
+  return tokens.slice(1).filter((t) => t === '-' || !t.startsWith('-')).length >= 2
 }
 
 /** True when the git command in `tokens` (from `git` on) is not one that only reads: a subcommand outside {@link READ_ONLY_GIT}, a `stash` form that can write, or none found. */

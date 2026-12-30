@@ -1437,8 +1437,8 @@ export function exportSessionState(): SerializedSession {
   }
 }
 
-/** Replace the in-memory session state with `s` (hydrate from a loaded snapshot). Called once per hook process after loading the on-disk state, before any handler runs. `FileEntry.path` is already the normalized map key, so entries re-key directly. Tolerant of a malformed `path` (skips that entry) but assumes the caller has otherwise validated the shape. */
-export function importSessionState(s: SerializedSession): void {
+/** Replace the in-memory session state with `s` (hydrate from a loaded snapshot). Called once per hook process after loading the on-disk state, before any handler runs. `FileEntry.path` is already the normalized map key, so entries re-key directly. Tolerant of a malformed `path` (skips that entry) but assumes the caller has otherwise validated the shape. `onDisk` is the state file as read, when `s` also carries entries kept in memory from a skipped save. The set-like baselines come from it, so an entry only the kept state holds is not mistaken for one already carried from disk; the read counts stay on `s`, since the save merges the kept state into them and a disk baseline would count a kept read twice. */
+export function importSessionState(s: SerializedSession, onDisk: SerializedSession = s): void {
   importReadRangeEvasion(s.readRangeEvasion ?? [])
   _files = new Map()
   for (const e of s.files) {
@@ -1454,24 +1454,24 @@ export function importSessionState(s: SerializedSession): void {
   _bashOutputs = new Map(s.bashOutputs)
   _bashReruns = new Set(s.bashReruns ?? [])
   _curlDownloads = new Map(s.curlDownloads)
-  _curlDownloadsAtLoad = new Map(_curlDownloads)
+  _curlDownloadsAtLoad = new Map(onDisk.curlDownloads)
   _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map(s.fileLineRanges ?? [])
-  _fileLineRangesAtLoad = new Map(Array.from(_fileLineRanges, ([key, ranges]): [string, Array<[number, number]>] => [key, ranges.map(([start, end]) => [start, end])]))
+  _fileLineRangesAtLoad = new Map(Array.from(onDisk.fileLineRanges ?? [], ([key, ranges]): [string, Array<[number, number]>] => [key, ranges.map(([start, end]) => [start, end])]))
   _fileLineRangesReset = new Set()
   _fileLineRangeIdentities = new Map(s.fileLineRangeIdentities ?? [])
-  _fileLineRangeIdentitiesAtLoad = new Map(_fileLineRangeIdentities)
+  _fileLineRangeIdentitiesAtLoad = new Map(onDisk.fileLineRangeIdentities ?? [])
   _fileServedOutputs = new Map(s.fileServedOutputs ?? [])
-  _fileServedOutputsAtLoad = new Map(_fileServedOutputs)
+  _fileServedOutputsAtLoad = new Map(onDisk.fileServedOutputs ?? [])
   _cliReads = new Set(s.cliReads ?? [])
   _pendingLargeFileHints = new Map(s.pendingLargeFileHints ?? [])
-  _pendingLargeFileHintsAtLoad = new Map(_pendingLargeFileHints)
+  _pendingLargeFileHintsAtLoad = new Map(onDisk.pendingLargeFileHints ?? [])
   _bashStartCwds = new Map(s.bashStartCwds ?? [])
-  _bashStartCwdsAtLoad = new Map(_bashStartCwds)
+  _bashStartCwdsAtLoad = new Map(onDisk.bashStartCwds ?? [])
   _grepQueries = new Map(s.grepQueries ?? [])
   _globQueries = new Map(s.globQueries ?? [])
   _outstandingAgentSpawns = (s.outstandingAgentSpawns ?? []).map(([prompt, ts]) => ({ prompt, ts }))
-  _outstandingAgentSpawnsAtLoad = [..._outstandingAgentSpawns]
+  _outstandingAgentSpawnsAtLoad = (onDisk.outstandingAgentSpawns ?? []).map(([prompt, ts]) => ({ prompt, ts }))
   _seenImageHashes = [...(s.seenImageHashes ?? [])]
   seenImageMark.recordedHere = false
   _verificationRuns = [...(s.verificationRuns ?? [])]

@@ -931,7 +931,8 @@ export function loadSessionState(sessionId: string): void {
   const disk = (p ? readDiskState(p) : null) ?? EMPTY_SESSION
   const pending = sessionId ? _pendingUnsavedBySession.get(sessionId) : undefined
   _pairsAtLoad = { webFetches: new Map(disk.webFetches), bashOutputs: new Map(disk.bashOutputs), grepQueries: new Map(disk.grepQueries ?? []), globQueries: new Map(disk.globQueries ?? []) }
-  importSessionState(pending ? capFiles(mergeSessionState(disk, pending), MAX_FILES) : disk)
+  // The set-like baselines are what is on disk, not the merged view: an entry kept in memory behind a held lock is this process's unsaved work, and taking it as already carried from disk made the next save drop it.
+  importSessionState(pending ? capFiles(mergeSessionState(disk, pending), MAX_FILES) : disk, disk)
   // A PreCompact that names an agent stamps that agent's key (`<sid>:agent:<id>`) and a PreCompact without one stamps the session's, which every agent reads too, so a subagent's compaction resets only that subagent. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context.
   const at = sessionId.indexOf(':agent:')
   for (const key of at < 0 ? [sessionId] : [sessionId.slice(0, at), sessionId]) {

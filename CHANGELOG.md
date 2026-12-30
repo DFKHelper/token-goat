@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A search piped into `sort`, `uniq`, `cut`, `tr`, `jq` or `nl`, such as `rg x | sort`, no longer makes the post-shell hook ask for a project sweep; `sort -o`, `sort --output`, `sort --compress-program`, `uniq` given an output file, any redirect and `tee` still ask for one.
+- Entries a hook kept in memory because another process held the session-state lock now reach disk with the next save, even when the process loaded the state again in between and another process saved in the meantime.
 - After a shell `mv`, `Move-Item` or `Rename-Item` whose destination is a folder on disk, such as `mv src/Acme.Core src/Acme.Domain`, the hook now asks the worker to reconcile the project, so the index no longer keeps the old paths because a dot in the folder name looked like a file extension; `mv -t DIR a b` and `cp -t DIR a b` now queue the files inside DIR, and an option that takes a separate value (`-S SUFFIX`) leaves the files unnamed, which asks for the reconcile as before; a plain file rename asks for none, as before.
 - `git restore .`, a formatter or patch sweep and a head-moving git command now queue the files they changed in one append to the dirty queue, not one append per file; past 2000 files the first 2000 are queued and the worker is asked to reconcile the project for the rest.
 - A SharePoint share link is read as a personal OneDrive link only when `personal` is its first path segment (after the `/:x:/r/` prefix, if any), so a team link with a folder called `personal` deep in its path now resolves as a team site; a link with `personal` anywhere else and no `/sites/` segment is refused as before.
