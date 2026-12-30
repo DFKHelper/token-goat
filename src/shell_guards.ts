@@ -331,7 +331,7 @@ const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 
 const POWERSHELL_SEARCH_COMMANDS = new Set(['select-string', 'sls'])
 
 /** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
-const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh', 'ash', 'mksh', 'busybox', 'csh', 'tcsh', 'nu', 'deno', 'bun', 'tclsh', 'osascript', 'wsl', 'su', 'sudo', 'doas', 'env', 'nohup', 'timeout', 'nice', 'docker', 'podman', 'kubectl'])
+const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh', 'ash', 'mksh', 'busybox', 'csh', 'tcsh', 'nu', 'deno', 'bun', 'tclsh', 'osascript', 'wsl', 'su', 'sudo', 'doas', 'env', 'nohup', 'timeout', 'nice', 'docker', 'podman', 'kubectl'])
 
 /** Words that may precede a command word without being one (`while read …; do $c; done`). */
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time', '!', 'exec', 'builtin', 'command'])
@@ -469,11 +469,14 @@ function classifyCommand(words: ShellWord[]): CommandKind {
   return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
 }
 
-/** `git grep` and `git log` search their pattern and never run it, unless an option names a program (`-O<pager>`, `--open-files-in-pager`) or an option before the subcommand (`-c alias.grep=!cmd`) changes what the subcommand is. */
+/** `git grep`, `git log` and `git commit` search or store their text and never run it, unless an option names a program (`-O<pager>`, `--open-files-in-pager`) or an option before the subcommand (`-c alias.grep=!cmd`) changes what the subcommand is; `-C <dir>` and an unquoted `-c <k=v>` may precede it, and `-c` keeps grep and log out. */
 function gitSearchKind(rest: ShellWord[]): CommandKind {
-  const sub = rest[0]
-  if (sub === undefined || sub.quoted || (sub.text !== 'grep' && sub.text !== 'log')) return 'other'
-  return rest.some((word) => word.text.startsWith('-O') || word.text.startsWith('--open')) ? 'other' : 'data'
+  let i = 0
+  let cfg = false
+  let sub = rest[0]
+  while (sub !== undefined && !sub.quoted && (sub.text === '-C' || (sub.text === '-c' && rest[i + 1]?.quoted === false && (cfg = true)))) sub = rest[(i += 2)]
+  if (sub === undefined || sub.quoted || !(cfg ? sub.text === 'commit' : /^(commit|grep|log)$/.test(sub.text))) return 'other'
+  return rest.some((word) => /^-(?:O|-open)/.test(word.text)) ? 'other' : 'data'
 }
 
 function extendWord(word: ShellWord | null, text: string, quoted: boolean): ShellWord {
@@ -524,8 +527,13 @@ function runsLater(commands: SimpleCommand[], kinds: CommandKind[], k: number): 
   return commands.some((simple, j) => j > k && (kinds[j] === 'running' || simple.spans.some((span) => span.substitutes)))
 }
 
+/** A whole command that is one `cat` or `tee` given a quoted heredoc and nothing else: groups are the opener line, the quote, the delimiter and the body. */
+const WRITTEN_HEREDOC = /^(\s*(?:sudo )?(?:cat|tee)\b[^\n;|&`$()<]*<<-?[ \t]*(['"])(\w+)\2[^\n;|&`$()<]*\n)((?:[^\n]*\n)*?)(?=\3\s*$)/
+
 /** Blanks quoted arguments of data-only commands to spaces (same length) so rules scan what the shell runs. */
-function commandWithDataQuotesBlanked(command: string): string {
+function commandWithDataQuotesBlanked(text: string): string {
+  // The body of a quoted heredoc that nothing else on the line reads is written, never run.
+  const command = text.replace(WRITTEN_HEREDOC, (_, a: string, _q, _d, b: string) => a + b.replace(/[^\n]/g, ' '))
   // --pre and --pager name a program to run, and a process substitution runs its inner text, so the command stays whole.
   if (command.includes('--pre') || command.includes('--pager') || /[<>]\(/.test(command)) return command
   const commands = simpleCommands(command)
