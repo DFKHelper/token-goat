@@ -8,7 +8,7 @@ import { loadTs } from './ts_compiler.js'
 import { splitLines } from './line_diff.js'
 import { displaySafePath } from './paths.js'
 import { echoedValue, fencedCommand, fileSubject, quotedArg } from './hint_suggestion_guard.js'
-import { runGit, safeSlice } from './util.js'
+import { isTestFile, runGit, safeSlice } from './util.js'
 import { jsonc } from './jsonc_text.js'
 import type { ParseError } from 'jsonc-parser'
 import { commitMentionIn, commitModelViolation, positionAtOffset } from './shell_guards.js'
@@ -379,9 +379,14 @@ const MOCK_SECRET_VALUE = /^(?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY|[Ss]ampl
 // eslint-disable-next-line regexp/no-super-linear-backtracking
 const MOCK_DATA_DECLARATION = /^\s*(?:export\s+)?(?:const|let|var)\s+((?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY)(?:[A-Z_\d][A-Za-z\d_]*)?)(?![A-Za-z\d_])(?:\s*:[^=\r\n]+)?\s*=/
 
+/** Test folders and setup files the shared list in util.ts does not name: `Foo.Tests`, `FooTests` (a capital T, so `Contests` is not one), `test-utils`, and the setup files of vitest and jest. */
+const MORE_TEST_PATHS = /(?:^|\/)(?:[^/]*\.tests|test-utils)(?:\/|$)|(?:^|\/)(?:vitest|jest)\.setup\.[cm]?[jt]sx?$|(?:^|\/)setupTests\.[jt]sx?$/i
+const CAPITAL_TESTS_FOLDER = /(?:^|\/)[^/]*[A-Za-z0-9]Tests\//
+
 function isTestOrFixturePath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/')
-  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$|_(?:test\.go|spec\.rb)$|(?:^|\/)conftest\.py$/i.test(normalized)
+  return isTestFile(normalized) || MORE_TEST_PATHS.test(normalized) || CAPITAL_TESTS_FOLDER.test(normalized) ||
+    /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$|_(?:test\.go|spec\.rb)$|(?:^|\/)conftest\.py$/i.test(normalized)
 }
 
 // Refs that name the default branch, in order; the first one that resolves wins.
@@ -468,7 +473,8 @@ export function findWriteSafetyViolation(filePath: string, content: string, know
         line: index + 1,
         column: (credential.index ?? 0) + 1,
         token,
-        message: 'Mock or placeholder credential values must not be written into production files.',
+        message: 'Mock or placeholder credential values must not be written into production files; an identical retry of this write passes.',
+        retryPasses: true,
       }
     }
     const declaration = MOCK_DATA_DECLARATION.exec(line)
@@ -482,7 +488,8 @@ export function findWriteSafetyViolation(filePath: string, content: string, know
         line: index + 1,
         column: (declaration.index ?? 0) + 1,
         token,
-        message: 'Mock data declarations must not be written into production files.',
+        message: 'Mock data declarations must not be written into production files; an identical retry of this write passes.',
+        retryPasses: true,
       }
     }
   }
