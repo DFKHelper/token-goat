@@ -51,6 +51,11 @@ function guardedFilter(filter: string): RegExp {
 }
 
 export function computeAffected(opts: AffectedOptions): AffectedResult {
+  return walkAffected(opts).result
+}
+
+/** The result plus how many import steps each affected test file sits from a changed file, keyed by the path the result prints. Kept beside the result, never in it, so `--json` stays exactly what it was. */
+function walkAffected(opts: AffectedOptions): { result: AffectedResult; hopsByTest: Map<string, number> } {
   const cwd = opts.cwd ?? process.cwd()
   const depth = opts.depth ?? DEFAULT_AFFECTED_DEPTH
   // Scoped to the project root, not cwd, so a tests/ importer is seen from src/ and paths stay stable.
@@ -68,6 +73,7 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
   const unknownSeeds: string[] = []
   let frontier: string[] = []
   const seen = new Set<string>()
+  const hopOf = new Map<string, number>()
 
   for (const raw of opts.files) {
     const abs = normalizePath(path.resolve(cwd, raw))
@@ -79,6 +85,7 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
     }
     if (seen.has(tracked)) continue
     seen.add(tracked)
+    hopOf.set(tracked, 0)
     frontier.push(tracked)
   }
 
@@ -90,6 +97,7 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
       for (const importer of importedBy.get(file) ?? []) {
         if (seen.has(importer)) continue
         seen.add(importer)
+        hopOf.set(importer, hops + 1)
         next.push(importer)
       }
     }
@@ -106,21 +114,26 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
     const rel = toDisplayPath(root, f)
     return matcher === null ? isTestFile(rel) : matcher.test(rel)
   }
-  const testFiles = [...seen]
-    .filter(isAffectedTest)
-    .map((f) => toDisplayPath(root, f))
-    .sort()
+  const hopsByTest = new Map<string, number>()
+  for (const f of [...seen].filter(isAffectedTest)) hopsByTest.set(toDisplayPath(root, f), hopOf.get(f) ?? 0)
+  const testFiles = [...hopsByTest.keys()].sort()
 
   return {
-    testFiles,
-    reachedCount: seen.size,
-    unknownSeeds,
-    depthLimited,
-    unexploredAtFrontier: frontier.length,
-    depth,
-    ...(notTraced !== null ? { notTraced } : {}),
+    result: {
+      testFiles,
+      reachedCount: seen.size,
+      unknownSeeds,
+      depthLimited,
+      unexploredAtFrontier: frontier.length,
+      depth,
+      ...(notTraced !== null ? { notTraced } : {}),
+    },
+    hopsByTest,
   }
 }
+
+/** How many tests the text form lists before it cuts the list and counts the rest. */
+export const AFFECTED_TEXT_LIST_LIMIT = 40
 
 /** CLI entrypoint. Returns the process exit code. */
 export function runAffected(opts: AffectedOptions): number {
@@ -140,7 +153,7 @@ export function runAffected(opts: AffectedOptions): number {
     }
   }
 
-  const result = computeAffected(opts)
+  const { result, hopsByTest } = walkAffected(opts)
 
   if (opts.json === true) {
     emit(displaySafeJson(result))
@@ -160,7 +173,12 @@ export function runAffected(opts: AffectedOptions): number {
     }
   } else {
     emit(`${countNoun(result.testFiles.length, 'affected test file')} (${countNoun(result.reachedCount, 'file')} reached within ${countNoun(result.depth, 'hop')}):`)
-    for (const f of result.testFiles) emit(`  ${displaySafeText(f)}`)
+    // Nearest first (fewest import steps, then name): the tests most likely to be broken by the change are the ones that survive the cut.
+    const nearestFirst = [...result.testFiles].sort((a, b) => (hopsByTest.get(a) ?? 0) - (hopsByTest.get(b) ?? 0) || (a < b ? -1 : a > b ? 1 : 0))
+    for (const f of nearestFirst.slice(0, AFFECTED_TEXT_LIST_LIMIT)) emit(`  ${displaySafeText(f)}`)
+    if (nearestFirst.length > AFFECTED_TEXT_LIST_LIMIT) {
+      emit(`  ... ${countNoun(nearestFirst.length - AFFECTED_TEXT_LIST_LIMIT, 'more test file')} not listed: the list shows the ${AFFECTED_TEXT_LIST_LIMIT} nearest to the change. Run with --quiet or --json to print all ${nearestFirst.length}.`)
+    }
   }
 
   if (result.unknownSeeds.length > 0) {
