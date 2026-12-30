@@ -12,6 +12,7 @@ import { preBashHandler } from '../src/hooks_bash.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { relayInProcess } from '../src/relay.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { getCurlDownloadPath } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 
 const URL = 'https://example.com/report.json'
@@ -49,6 +50,32 @@ async function secondIsRefused(first: string, second: string): Promise<boolean> 
     saveSessionState(sid)
   }
 }
+
+describe('a repeat download through the Copilot CLI hooks', () => {
+  // Provenance: CAPTURE shape from tests/fixtures/copilot_cli_1_0_88/C6-004-preToolUse-powershell.json and C6-006-postToolUse-powershell.json (numeric timestamp, toolArgs an object, a success result whose text ends with the shell exit line); the bash tool name is FORMAT-DERIVED from the same product's tool list.
+  async function captured(event: 'preToolUse' | 'postToolUse', tool: 'bash' | 'powershell', sid: string, command: string): Promise<string> {
+    // clearModuleCaches() in beforeEach empties the hook registry, so the relay needs the Bash handlers registered again; without them every answer is an empty object.
+    const { registerHook } = await import('../src/hook_registry.js')
+    registerHook('pre_tool_use', async (e: HookEvent) => preBashHandler(e), { toolName: 'Bash' })
+    registerHook('post_tool_use', postBashHandler, { toolName: 'Bash' })
+    const payload: Record<string, unknown> = { sessionId: sid, timestamp: 1790611017527, cwd: root, toolName: tool, toolArgs: { command, description: 'download a file' } }
+    if (event === 'postToolUse') payload['toolResult'] = { resultType: 'success', textResultForLlm: '<shellId: 0 completed with exit code 0>' }
+    const result = await runAdapter('copilot_cli', { event, input: JSON.stringify(payload) }, { early: () => 0, relay: (e, p, wait) => relayInProcess(e, p, wait) })
+    return result.stdout
+  }
+
+  it.each(['bash', 'powershell'] as const)('refuses the same line twice on the %s tool and frees the retry once the file is gone', async (tool) => {
+    const file = seedFile('out.json')
+    const sid = `s-curl-hdr-cap-${process.pid}-${Math.random().toString(36).slice(2)}`
+    const cmd = `curl -f -o ${file} ${URL}`
+    await captured('postToolUse', tool, sid, cmd)
+    expect(await captured('preToolUse', tool, sid, cmd)).toContain('already downloaded')
+    expect(await captured('preToolUse', tool, sid, `curl -f -H "Accept-Language: de" -o ${path.join(root, 'other.json')} ${URL}`)).not.toContain('already downloaded')
+    fs.rmSync(file)
+    expect(await captured('preToolUse', tool, sid, cmd)).not.toContain('already downloaded')
+    expect(await captured('preToolUse', tool, sid, cmd)).not.toContain('already downloaded')
+  })
+})
 
 describe('extractCurlDownload keys a download on its request headers', () => {
   it('gives two header sets two keys and the same set one key', () => {
@@ -96,6 +123,24 @@ describe('a repeat download through the Claude Code hooks', () => {
     expect(await secondIsRefused(cmd, cmd)).toBe(true)
   })
 
+  it('forgets a header download whose file is gone, by its keyed record', async () => {
+    const file = seedFile('out.json')
+    const cmd = `curl -f -H "Accept-Language: de" -o ${file} ${URL}`
+    const key = extractCurlDownload(cmd)?.key
+    expect(key).toBeDefined()
+    const sid = `s-curl-hdr-gone-${process.pid}-${Math.random().toString(36).slice(2)}`
+    loadSessionState(sid)
+    try {
+      await postBashHandler(bashEvent(sid, 'post_tool_use', cmd))
+      expect(getCurlDownloadPath(key!)).not.toBeNull()
+      fs.rmSync(file)
+      expect(preBashHandler(bashEvent(sid, 'pre_tool_use', cmd)).hookType).not.toBe('deny')
+      expect(getCurlDownloadPath(key!)).toBeNull()
+    } finally {
+      saveSessionState(sid)
+    }
+  })
+
   it('allows the same address again with a language header and another file', async () => {
     seedFile('out.json')
     const first = `curl -f -o ${path.join(root, 'out.json')} ${URL}`
@@ -108,23 +153,5 @@ describe('a repeat download through the Claude Code hooks', () => {
     const first = `curl -f -H "Accept-Language: de" -o ${path.join(root, 'out.json')} ${URL}`
     const second = `curl -f -H "Accept-Language: fr" -o ${path.join(root, 'other.json')} ${URL}`
     expect(await secondIsRefused(first, second)).toBe(false)
-  })
-})
-
-describe('a repeat download through the Copilot CLI hooks', () => {
-  async function copilot(event: 'preToolUse' | 'postToolUse', sid: string, command: string): Promise<string> {
-    const payload: Record<string, unknown> = { sessionId: sid, timestamp: '2026-08-23T00:00:00.000Z', workingDirectory: root, cwd: root, toolName: 'bash', toolArgs: JSON.stringify({ command }) }
-    if (event === 'postToolUse') payload['toolResult'] = { resultType: 'success', textResultForLlm: '' }
-    const result = await runAdapter('copilot_cli', { event, input: JSON.stringify(payload) }, { early: () => 0, relay: (e, p, wait) => relayInProcess(e, p, wait) })
-    return result.stdout
-  }
-
-  it('lets the line that asks for more run', async () => {
-    seedFile('out.json')
-    const sid = `s-curl-hdr-cp-${process.pid}-${Math.random().toString(36).slice(2)}`
-    const first = `curl -f -o ${path.join(root, 'out.json')} ${URL}`
-    await copilot('postToolUse', sid, first)
-    // limit: the Copilot CLI pre hook did not refuse a recorded repeat in this harness (stdout was an empty object), so only the allowed row is pinned for that host; revisit-when the Copilot recall path is traced.
-    expect(await copilot('preToolUse', sid, `curl -f -H "Accept-Language: de" -o ${path.join(root, 'other.json')} ${URL}`)).not.toContain('already downloaded')
   })
 })
