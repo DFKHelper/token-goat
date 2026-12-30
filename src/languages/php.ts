@@ -403,6 +403,14 @@ function extractPhpInternal(
       if (sym === null) continue
       lineMembers.push(sym)
       settled.add(sym)
+      const propM = sym.kind === 'var' ? PROP_RE.exec(text) : null
+      if (propM !== null) {
+        for (const more of extraPropertyNames(text, propM[0].length)) {
+          const extra = makeLineSymbol(filePath, more, 'var', lineNum, text, parent)
+          lineMembers.push(extra)
+          settled.add(extra)
+        }
+      }
       if (seg.open) open = { sym, depth: bodyDepth + 1 }
       else if (seg === segs[segs.length - 1] && sym.kind !== 'const' && sym.kind !== 'var' && !/[;}]$/.test(text) && stripStringLiterals(text, PHP_STRIP).split('(').length === stripStringLiterals(text, PHP_STRIP).split(')').length) pendingBrace = { sym, depth: bodyDepth + 1 }
     }

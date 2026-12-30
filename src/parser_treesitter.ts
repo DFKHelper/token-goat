@@ -573,6 +573,26 @@ function commonJsAssignmentSymbol(stmt: TsNode, filePath: string, lines: readonl
   return null
 }
 
+// The class rows of `module.exports = { Name: class {} }`: a function-valued property is already a method row from the object-literal path, so only a class-valued one is added here.
+function commonJsObjectClassSymbols(stmt: TsNode, filePath: string, lines: readonly string[]): SymbolEntry[] {
+  const assign = stmt.namedChildren[0]
+  if (assign === undefined || assign.type !== 'assignment_expression') return []
+  const left = assign.childForFieldName('left')
+  const right = assign.childForFieldName('right')
+  if (left === null || right === null || right.type !== 'object' || !isModuleExports(left)) return []
+  const out: SymbolEntry[] = []
+  for (const pair of right.namedChildren) {
+    if (pair.type !== 'pair') continue
+    const key = pair.childForFieldName('key')
+    const value = pair.childForFieldName('value')
+    if (key === null || value === null || value.type !== 'class') continue
+    if (key.type !== 'identifier' && key.type !== 'property_identifier' && key.type !== 'string') continue
+    const name = key.text.replace(/^['"]|['"]$/g, '')
+    if (name !== '') out.push(makeSymbol(filePath, name, 'class', pair, lines, 'c'))
+  }
+  return out
+}
+
 /** Walk a TS/JS tree collecting symbols. Descends into export statements (so `export function f` is captured) and class bodies (for methods), and unwraps `const`/`let`/`var` declarators whose initializer is a function/arrow. */
 export function extractTsJsSymbols(root: TsNode, filePath: string, lines: readonly string[]): SymbolEntry[] {
   const out: SymbolEntry[] = []
@@ -647,6 +667,7 @@ export function extractTsJsSymbols(root: TsNode, filePath: string, lines: readon
     if (!insideFunction && node.type === 'expression_statement') {
       const assigned = commonJsAssignmentSymbol(node, filePath, lines)
       if (assigned !== null) out.push(assigned)
+      out.push(...commonJsObjectClassSymbols(node, filePath, lines))
     }
     // `export default function () {}` and `export default class {}` define something with no name of its own, reachable only as the module's default export, so it is indexed as `default`: the name `symbol default` asks for. tree-sitter puts an expression on the `value` field only after `export default`; a named default export is a `declaration` and is indexed above under its own name.
     if (!insideFunction && node.type === 'export_statement') {

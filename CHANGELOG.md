@@ -15,6 +15,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A class-valued property of `module.exports = { Name: class {} }` now gets its own class row; function-valued and method properties of that object already had method rows and still have exactly one, and an object that is not `module.exports`, a nested object and an assignment inside a function get no class row.
+- A one-line PHP class such as `class A { public $a, $b; }` now lists every variable of the property declaration, each with that line as its span; the multi-line form is unchanged.
 - Indexing a stylesheet with tens of thousands of rules that are never closed, or nested that deep, finds each rule's end in one pass instead of rescanning to the end of the file from every opening brace (it took about a minute at 80,000 lines); the rows it stores are unchanged, and a stylesheet of many comments, one-line rules or comma lines was already linear.
 - After a failed Edit, the advice names the file by its short name again when the working folder is reached through a link or a Windows short name (`RUNNER~1`), instead of a long `../../..` path. A file outside the working folder is named by its full path.
 - `section` and `insert-section` now see a YAML key in single or double quotes (`'on':` in a workflow file) as a heading, stored without its quotes and found with or without them, so the block under it is no longer added to the key before it; a quoted list item or a quoted text value that holds a colon is still no key, and an unquoted key still ends at the next key of the same depth.
