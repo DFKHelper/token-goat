@@ -39,20 +39,25 @@ export class SpanCollector {
 
   /** The collected symbols, each with its body sliced from `rawLines`. A span past the per-symbol cap, or past what is left of the file's total budget, gets an empty body without the text being built: the index stores such a body empty anyway and a read re-derives it from the source. */
   finish(rawLines: readonly string[]): SymbolEntry[] {
-    // starts[k] is the character offset of line k in the whole text, each line followed by one newline.
-    const starts = new Array<number>(rawLines.length + 1)
-    starts[0] = 0
-    for (let k = 0; k < rawLines.length; k++) starts[k + 1] = starts[k]! + rawLines[k]!.length + 1
-    let budget = SPAN_BODY_TOTAL_CHARS
-    return this.items.map((s) => {
-      const first = Math.min(s.lineStart - 1, rawLines.length)
-      const last = Math.min(s.lineEnd, rawLines.length)
-      const chars = Math.max(0, starts[last]! - starts[first]! - 1)
-      if (chars > SYMBOL_BODY_CHAR_CAP || chars > budget) return { ...s, body: '' }
-      budget -= chars
-      return { ...s, body: rawLines.slice(first, last).join('\n') }
-    })
+    return withSpanBodies(this.items, rawLines)
   }
+}
+
+/** `symbols` with each body sliced from `rawLines` by its line span, under the per-symbol cap and the file-wide budget: a span past either gets an empty body, and its text is never built. */
+export function withSpanBodies(symbols: readonly SymbolEntry[], rawLines: readonly string[]): SymbolEntry[] {
+  // starts[k] is the character offset of line k in the whole text, each line followed by one newline.
+  const starts = new Array<number>(rawLines.length + 1)
+  starts[0] = 0
+  for (let k = 0; k < rawLines.length; k++) starts[k + 1] = starts[k]! + rawLines[k]!.length + 1
+  let budget = SPAN_BODY_TOTAL_CHARS
+  return symbols.map((s) => {
+    const first = Math.min(s.lineStart - 1, rawLines.length)
+    const last = Math.min(s.lineEnd, rawLines.length)
+    const chars = Math.max(0, starts[last]! - starts[first]! - 1)
+    if (chars > SYMBOL_BODY_CHAR_CAP || chars > budget) return { ...s, body: '' }
+    budget -= chars
+    return { ...s, body: rawLines.slice(first, last).join('\n') }
+  })
 }
 
 /** The identifiers of `text` outside parentheses, in order: `WHEN (a, b) DO` gives WHEN and DO. Linear, no regex. */
