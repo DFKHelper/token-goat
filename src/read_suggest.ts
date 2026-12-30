@@ -246,14 +246,14 @@ export function formatCrossFileLead(
   const specs: string[] = []
   for (const m of matches) {
     if (foldPath(m.filePath) === foldPath(excludeResolved)) continue
-    const spec = `${shownPath(m.filePath)}::${m.name}`
+    const spec = `${shownPath(m.filePath)}::${redactReadText(m.name)}`
     if (seen.has(spec)) continue
     seen.add(spec)
     specs.push(spec)
   }
   if (specs.length > 0) {
     const firstSpec = specs[0]
-    const lines = [`${echoedValue(name)} is defined in ${firstSpec !== undefined ? displaySafeText(firstSpec.split('::')[0] ?? '') : ''}`]
+    const lines = [`${echoedValue(redactReadText(name))} is defined in ${firstSpec !== undefined ? displaySafeText(firstSpec.split('::')[0] ?? '') : ''}`]
     for (const spec of specs.slice(0, DIDYOUMEAN_LIMIT)) {
       lines.push(`  - token-goat ${command} ${quotedArg(spec)}`)
     }
@@ -278,7 +278,7 @@ export function formatCrossFileLead(
     const fuzzySeen = new Set<string>()
     for (const s of nearSites) {
       if (foldPath(s.filePath) === foldPath(excludeResolved)) continue
-      const spec = `${shownPath(s.filePath)}::${s.name}`
+      const spec = `${shownPath(s.filePath)}::${redactReadText(s.name)}`
       if (fuzzySeen.has(spec)) continue
       fuzzySeen.add(spec)
       fuzzySpecs.push(spec)

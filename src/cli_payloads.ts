@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { loadConfig } from './config.js'
+import { redactReadText } from './fence_cap.js'
 import { buildDeltaCapsule } from './evidence_cache.js'
 import { installedClaudeMdBlock, installedSkillDescription, skillPath } from './install.js'
 import { displaySafeJson, normalizePath } from './paths.js'
@@ -175,7 +176,7 @@ function row(b: PayloadBlock): string {
 }
 
 export function renderPayloads(report: PayloadReport): string {
-  const lines = ['# token-goat context payloads', '', `project: ${report.projectRoot ?? '(not in a project)'}`, '', 'Every session start:']
+  const lines = ['# token-goat context payloads', '', `project: ${report.projectRoot === null ? '(not in a project)' : redactReadText(report.projectRoot)}`, '', 'Every session start:']
   lines.push(...report.sessionStart.map(row))
   lines.push(`  ${'total'.padEnd(22)} ${report.sessionStartTotal.chars.toLocaleString('en-US')} chars, ~${report.sessionStartTotal.tokens.toLocaleString('en-US')} tok`)
   lines.push('', 'Installed instructions:', ...report.installed.map(row))
@@ -186,7 +187,7 @@ export function renderPayloads(report: PayloadReport): string {
     lines.push('', `Notes that name files: ${report.notes.length}. Named files read after their note was set: ${read} of ${named}.`)
     for (const n of report.notes) {
       const when = n.setAt === null ? 'undated' : `set ${n.setAt}`
-      lines.push(`  ${n.key}: ${n.readAfter.length} of ${n.named.length} named file${n.named.length === 1 ? '' : 's'} read since (${when})`)
+      lines.push(`  ${redactReadText(n.key)}: ${n.readAfter.length} of ${n.named.length} named file${n.named.length === 1 ? '' : 's'} read since (${when})`)
     }
   }
   lines.push('', 'Tokens are bytes / 4, the same estimate as the rest of stats. Two more lines appear at session start only when they apply and are not counted: the drift notice, which comes from a sweep that queues files for reindexing, and the index-size warning.')
