@@ -24,6 +24,7 @@ export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutp
       const guards = await loadGuards()
       const verdict = guards.preEditPlaceholderGuard(event)
       if (verdict.hookType !== 'pass') return verdict
+      guards.armStampForOwnEdit(event)
       const hint = await import('./edit_callers_hint.js')
       const notes = [hint.editCallersHint(event), hint.archOwnerPointer(event)]
       const present = notes.filter((note): note is string => note !== null)

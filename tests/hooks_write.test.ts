@@ -35,6 +35,7 @@ const { runBundle, tgIsolatedEnv } = await import('./helpers/bundle.js')
 const { recordReadShape } = await import('../src/read_shape.js')
 const { recordFileRead, recordFileLineRange, markCompacted } = await import('../src/session.js')
 const { postEditHandler } = await import('../src/hooks_edit.js')
+const { postReadHandler } = await import('../src/hooks_read_post.js')
 const { postBashHandler } = await import('../src/hooks_bash_post.js')
 
 const FILES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-write-files-'))
@@ -474,6 +475,108 @@ describe('write_blind_drop guard', () => {
         const event = makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Write', toolInput: { file_path: target, content: lines.slice(0, 40).join('\n') + '\nnew tail\n' }, sessionId: 'test', agentId: 'sub' })
         expect((await preWriteRewriteHandler(event)).hookType).toBe('deny')
       })
+    })
+
+    // HAND-DERIVED sequences; the Read envelope is CAPTURE-shaped as in tests/bash_cd_prefixed_cli_read_key.test.ts and the Copilot CLI argument keys {path, old_str, new_str, file_text} are those hooks_cli.ts documents. The guard counts the model's copy of a file as current only while the size and mtime stamp taken at its last whole Read or own Write still match.
+    describe('our copy of the file is old', () => {
+      const wholeRead = async (name: string): Promise<{ target: string; lines: string[] }> => {
+        const target = path.join(FILES_DIR, name)
+        const lines = makeLines(100).trimEnd().split('\n')
+        fs.writeFileSync(target, lines.join('\n') + '\n')
+        recordFileRead(target, true)
+        const file = { filePath: target, content: lines.join('\n'), numLines: 100, startLine: 1, totalLines: 100 }
+        await postReadHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: target }, sessionId: 'test', raw: { tool_response: { type: 'text', file } } }))
+        return { target, lines }
+      }
+      const rangedRead = (target: string): void => {
+        recordFileLineRange(target, 1, 40)
+        recordReadShape('test', normalizePath(target), 'partial')
+      }
+      const anotherAgentChanges = (target: string, text: string): void => {
+        const before = fs.statSync(target)
+        fs.writeFileSync(target, text)
+        const later = new Date(before.mtimeMs + 5000)
+        fs.utimesSync(target, later, later)
+      }
+      const wholeWrite = (target: string, lines: string[]): HookEvent => writeEvent(target, lines.slice(0, 40).join('\n') + '\nnew tail\n')
+      const copilotEdit = (target: string): HookEvent => {
+        const wire = { tool_name: 'edit', tool_input: { path: target, old_str: 'line 5\n', new_str: 'line 5 edited\n' } }
+        const n = normalizePayload(wire, 'copilot_cli') as { tool_name: string; tool_input: Record<string, unknown> }
+        return makeHookEvent({ eventName: 'pre_tool_use', toolName: n.tool_name, toolInput: n.tool_input, sessionId: 'test' })
+      }
+      const claudeEdit = (target: string): HookEvent => makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput: { file_path: target, old_string: 'line 5\n', new_string: 'line 5 edited\n' }, sessionId: 'test' })
+      const ownEdit = async (pre: HookEvent, target: string): Promise<void> => {
+        await preWriteRewriteHandler(pre)
+        const text = fs.readFileSync(target, 'utf8').replace('line 5\n', 'line 5 edited\n')
+        const before = fs.statSync(target)
+        fs.writeFileSync(target, text)
+        const later = new Date(before.mtimeMs + 5000)
+        fs.utimesSync(target, later, later)
+        await postEditHandler({ ...pre, eventName: 'post_tool_use' })
+      }
+
+      it('refuses a whole Write when another agent added lines after the whole Read', async () => {
+        const { target, lines } = await wholeRead('stamp-added.txt')
+        anotherAgentChanges(target, lines.join('\n') + '\n' + makeLines(6, 'theirs'))
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('deny')
+      })
+
+      it('still passes a whole Write when nothing changed since the whole Read', async () => {
+        const { target, lines } = await wholeRead('stamp-same.txt')
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('pass')
+      })
+
+      it('counts a change to the same size as a change', async () => {
+        const { target, lines } = await wholeRead('stamp-samesize.txt')
+        anotherAgentChanges(target, lines.map((l) => l.toUpperCase()).join('\n') + '\n')
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('deny')
+      })
+
+      it('passes a whole Write after our own Edit moved the file on, Claude Code payload', async () => {
+        const { target, lines } = await wroteWholeFile('stamp-edit-cc.txt')
+        await ownEdit(claudeEdit(target), target)
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('pass')
+      })
+
+      it('passes a whole Write after our own Edit moved the file on, Copilot CLI payload', async () => {
+        const { target, lines } = await wroteWholeFile('stamp-edit-cp.txt')
+        await ownEdit(copilotEdit(target), target)
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('pass')
+      })
+
+      it('does not carry the stamp past an Edit when another agent had changed the file before it', async () => {
+        const { target, lines } = await wroteWholeFile('stamp-edit-after-outside.txt')
+        anotherAgentChanges(target, lines.join('\n') + '\n' + makeLines(6, 'theirs'))
+        await ownEdit(claudeEdit(target), target)
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('deny')
+      })
+
+      it('keeps the present answer when the stamp is missing', async () => {
+        const { target, lines } = seedPartialRead('stamp-none.txt', 'partial', [[1, 40]])
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('deny')
+      })
+
+      it.skipIf(process.platform !== 'win32')('finds the same stamp for a path spelled in another case', async () => {
+        const { target, lines } = await wroteWholeFile('Stamp-Case.txt')
+        const upper = path.join(path.dirname(target), 'STAMP-CASE.TXT')
+        await ownEdit(claudeEdit(upper), target)
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(wholeWrite(target, lines))).hookType).toBe('pass')
+      })
+
+      const wroteWholeFile = async (name: string): Promise<{ target: string; lines: string[] }> => {
+        const target = path.join(FILES_DIR, name)
+        const lines = makeLines(100).trimEnd().split('\n')
+        fs.writeFileSync(target, lines.join('\n') + '\n')
+        await postEditHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Write', toolInput: { file_path: target, content: 'x' }, sessionId: 'test' }))
+        return { target, lines }
+      }
     })
 
     it('passes when fewer than five unseen lines are dropped', async () => {

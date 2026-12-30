@@ -11,7 +11,7 @@ import { lcsLength, splitLines } from './line_diff.js'
 import { canonicalize } from './path_containment.js'
 import { displaySafePath, normalizePath } from './paths.js'
 import { resolveProjectRoot } from './project.js'
-import { readShapeOf } from './read_shape.js'
+import { armStampForEdit, ownStampVerdict, readShapeOf } from './read_shape.js'
 import { dropFileLineRangesIfChanged, getCompactedAt, getFileLineRanges, wasFileFullyReadThisSession, markHintShown, wasHintShown } from './session.js'
 import { siblingCandidates, siblingCopyExcluded, siblingCopyMessage } from './sibling_copy.js'
 import { isWithinQuietHours } from './util.js'
@@ -71,13 +71,21 @@ export function blindDropGuard(event: HookEvent, filePath: string, newContent: s
   const normalized = normalizePath(filePath)
   const shape = readShapeOf(sessionStateKey(event), normalized, getCompactedAt())
   if (shape === null || shape === 'fold' || shape === 'truncated') return passOutput()
-  if (wasFileFullyReadThisSession(normalized)) return passOutput()
+  // A whole Read is no proof the model still holds the file once the stamp taken then stops matching: the lines another agent added since were never shown. A missing or unreadable stamp keeps the answer the Read alone gave.
+  if (wasFileFullyReadThisSession(normalized) && ownStampVerdict(sessionStateKey(event), normalized, getCompactedAt()) !== 'moved') return passOutput()
   dropFileLineRangesIfChanged(normalized)
   const served = getFileLineRanges(normalized)
   if (shape === 'partial' && served.length === 0) return passOutput()
   const runs = unseenRemovedRuns(oldLines, newLines, served)
   if (countRunLines(runs) < BLIND_DROP_MIN_LINES) return passOutput()
   return guardVerdict(guardKey('blind', filePath, newContent), blindDropMessage(filePath, runs), 'kind=blind_drop last_read=' + shape + ' lines=' + countRunLines(runs))
+}
+
+/** Before an own Edit of the event's file: note whether our copy of it is current, so the post hook can move the stamp past the edit (read_shape.ts). Best-effort. */
+export function armStampForOwnEdit(event: HookEvent): void {
+  const filePath = getFilePath(event)
+  if (filePath === undefined) return
+  armStampForEdit(sessionStateKey(event), normalizePath(filePath), getCompactedAt())
 }
 
 /** Advice for a Write that creates a new file named like a copy of an existing sibling (`solver_v2.py` beside `solver.py`) and repeats at least `hints.write_rewrite_unchanged_pct` of its lines: edit the original instead. Advice only, once per original per session; the sibling must have at least `hints.write_rewrite_min_lines` lines and both files stay under the diff caps. */
