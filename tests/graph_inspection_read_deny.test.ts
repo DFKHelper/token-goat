@@ -9,13 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Every resolveCallers scan ends in one dropDeniedRows call on either path, so its call count is the scan count.
 vi.mock('../src/read_deny.js', async (importOriginal) => {
   const real = await importOriginal<typeof ReadDeny>()
-  return { ...real, dropDeniedRows: vi.fn(real.dropDeniedRows), readDenial: vi.fn(real.readDenial) }
+  return { ...real, dropDeniedRows: vi.fn(real.dropDeniedRows), readDenial: vi.fn(real.readDenial), keepAllowedRows: vi.fn(real.keepAllowedRows) }
 })
 
 import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
 import type * as ReadDeny from '../src/read_deny.js'
-import { dropDeniedRows, readDenial } from '../src/read_deny.js'
+import { dropDeniedRows, keepAllowedRows } from '../src/read_deny.js'
 import { runCallers } from '../src/graph_commands.js'
 import { normalizePath } from '../src/paths.js'
 import { runDead, runScope, runTypes } from '../src/graph_inspection.js'
@@ -253,11 +253,13 @@ describe('callers cut at the limit with a denied row in the probe window', () =>
     addRef('a/1.ts', 5)
     addRef('a/2.ts', 2)
     addRef('a/3.ts', 3)
-    vi.mocked(readDenial).mockClear()
+    vi.mocked(keepAllowedRows).mockClear()
     const r = capture(() => runCallers({ symbol: 'target', limit: 2 }))
     expect(r.err).toContain('Showing the first 2 of 7 callers')
     expect(r.err).not.toContain('of 8')
-    expect(vi.mocked(readDenial).mock.calls).toHaveLength(7)
+    const judged = vi.mocked(keepAllowedRows).mock.calls
+    expect(judged).toHaveLength(1)
+    expect(judged[0]?.[0]).toHaveLength(7)
     const j = capture(() => runCallers({ symbol: 'target', limit: 2, json: true }))
     expect(JSON.parse(j.out).totalCount).toBe(7)
     expect(j.out).not.toContain('secret')

@@ -19,6 +19,8 @@ const DENY_HELPERS: ReadonlySet<string> = new Set([
   // filters rows through readDenial for each file (read_deny.ts:keepAllowedRows)
   'keepAllowedRows',
   'readDenial',
+  // builds one readDenial check for a sweep (read_deny.ts:readDenialJudge)
+  'readDenialJudge',
   'assertReadAllowed',
   'indexVerdict',
   // the hook wrapper: its own body (hooks_read_slice.ts:hookReadDenied) is pinned to call readDenial

@@ -47,7 +47,7 @@ import { emit, emitErr } from './emit.js'
 import { formatCommandError } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { couldNotReadError } from './could_not_read.js'
-import { readDenial } from './read_deny.js'
+import { keepAllowedRows, readDenial } from './read_deny.js'
 import { isIgnoredIndexPath } from './baseline.js'
 
 // ---- dead -------------------------------------------------------------------
@@ -113,8 +113,8 @@ export function runDead(opts: DeadOptions): number {
     if (present.length > 0) emitErr(`Note: the index holds no symbol of kind ${assessableKinds.join(', ')}, so nothing was checked. Kinds present: ${present.join(', ')}.${tryKind !== undefined ? ` Run dead again with --kind set to one of them.` : ''}`)
   }
   const scannedFiles = [...new Set(scanned.map((s) => s.filePath))]
-  const deniedFiles = new Set(scannedFiles.filter((f) => readDenial(f) !== null))
-  const allowedRows = scanned.filter((s) => !deniedFiles.has(s.filePath))
+  const allowedFiles = new Set(keepAllowedRows(scannedFiles, (f) => f))
+  const allowedRows = scanned.filter((s) => allowedFiles.has(s.filePath))
   // A row the index holds out of band (a hook indexed a file under node_modules or dist) is not the project's own function, so it is counted, never listed.
   const syms = allowedRows.filter((s) => !isIgnoredIndexPath(s.filePath, rootDir))
   const ignoredRows = allowedRows.length - syms.length

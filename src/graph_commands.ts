@@ -23,7 +23,7 @@ import { detectLanguageOfFile } from './parser_types.js'
 import { createDefaultImportIndex, mergeDefaultImportRefs } from './default_import_refs.js'
 import { guardJsonRows, healStaleIndex, healStaleResultFiles, readFileText, resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
-import { dropDeniedRows, readDenial } from './read_deny.js'
+import { dropDeniedRows, keepAllowedRows } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import {
@@ -99,7 +99,8 @@ export interface CallersOptions {
 /** The name's ref total without the denied files: one count per file, one Read verdict per file. A denied file is not named here. */
 function allowedRefTotal(name: string, rootDir: string): number {
   let total = 0
-  for (const { file, count } of countRefsByFile({ name, rootDir })) if (readDenial(file) === null) total += count
+  const perFile = new Map(countRefsByFile({ name, rootDir }).map((r) => [r.file, r.count] as const))
+  for (const file of keepAllowedRows([...perFile.keys()], (f) => f)) total += perFile.get(file) ?? 0
   return total
 }
 

@@ -762,7 +762,7 @@
   "search/parallel_search.ts": {
     "reads": 0,
     "accessors": 3,
-    "reason": "in-process: readDenial skips a denied file before its text is read, so no denied text is printed or cached"
+    "reason": "in-process: readDenialJudge skips a denied file before its text is read, so no denied text is printed or cached"
   },
   "search/symbol_fts.ts": {
     "reads": 0,
@@ -852,7 +852,7 @@
   "text_todo.ts": {
     "reads": 1,
     "accessors": 0,
-    "reason": "guarded at text_todo.ts:scanFileForTodos: readDenial runs first and a denied file is skipped"
+    "reason": "guarded at text_todo.ts:cmdTodo: readDenialJudge builds the check and scanFileForTodos skips a denied file with it"
   },
   "text_trace.ts": {
     "reads": 2,
