@@ -15,7 +15,7 @@ import { formatSymbolLocation } from './indexed_source.js'
 import { isIndexEmptyForProject, suggestedIndexCommand } from './index_health.js'
 import { projectScopeClause } from './sql_path.js'
 import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
-import { foldPath, isCaseInsensitiveFs, isTestFile } from './util.js'
+import { foldPath, isCaseInsensitiveFs, isTestFile, testPathSqlCondition } from './util.js'
 import { displaySafeText, normalizePath, toDisplayPath, displaySafePath } from './paths.js'
 import { redactReadText } from './fence_cap.js'
 import { quotedArg, fencedCommand } from './hint_suggestion_guard.js'
@@ -202,12 +202,7 @@ export function buildTopSymbolsSql(rootDir: string, excluded: readonly ExcludedS
                  FROM symbols s INDEXED BY ${symbolsPathIndex}
                  WHERE s.kind IN ('class', 'function', 'interface') AND ${clause}
                    AND LENGTH(s.name) >= 4
-                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/tests/%' ESCAPE '\\'
-                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/test/%' ESCAPE '\\'
-                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/__tests__/%' ESCAPE '\\'
-                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/spec/%' ESCAPE '\\'
-                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%.test.%'
-                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%.spec.%'
+                   AND NOT ${testPathSqlCondition(`('/' || SUBSTR(s.file_path, ${relStart}))`)}
                    AND (s.file_path, s.name) NOT IN (SELECT file_path, name FROM excluded)
                ) d
                LEFT JOIN (

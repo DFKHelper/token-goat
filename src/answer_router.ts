@@ -17,7 +17,7 @@ import { runSymbol } from './read_symbol.js'
 import { runBrief } from './read_brief.js'
 import { runSection } from './read_section.js'
 import { estimateBudget } from './pack.js'
-import { extractErrorMessage } from './util.js'
+import { extractErrorMessage, isTestOnlyPathRule } from './util.js'
 import { formatTerminalHit, searchWithNearRetry } from './search/search_cli.js'
 import type { SearchChannel } from './search/types.js'
 import { emit, emitErr } from './emit.js'
@@ -306,10 +306,9 @@ function soleNonTestDef(picks: DefinitionPick[], rootDir: string): DefinitionPic
   return kept.length === 1 ? (kept[0] ?? null) : null
 }
 
-// Only Go and Python suffixes count as _test, so go_test.ts is product code; test_ counts only in Python.
-/** Test-only path: tests?/ dir, .test./.spec. basename, _test.go/_test.py basename, or test_*.py basename. */
-function isTestOnlyPath(p: string): boolean {
-  return /(^|[/\\])tests?[/\\]/i.test(p) || /(^|[/\\])[^/\\]*[.](test|spec)[.][^/\\]*$/i.test(p) || /(^|[/\\])[^/\\]*_test[.](go|py)$/i.test(p) || /(^|[/\\])test_[^/\\]*[.]py$/i.test(p)
+/** Test-only path by the shared list of what a test file is (util.ts), read narrowly: only Go and Python suffixes count as _test, so go_test.ts is product code, and test_ counts only in Python. */
+export function isTestOnlyPath(p: string): boolean {
+  return isTestOnlyPathRule(p)
 }
 
 /** Test-only by the project-relative path; a path outside rootDir is never test-only, by any ancestor. */
