@@ -962,3 +962,66 @@ describe('Write safety preflight', () => {
     })
   })
 })
+
+// The credential check on a patch. Patch grammar is FORMAT-DERIVED from the V4A apply_patch description the guard's parser reads (src/write_guards.ts::patchAddedLines). Codex carries the patch under `command` (CAPTURE: tests/install_codex.test.ts), Copilot CLI and VS Code under `input` (FORMAT-DERIVED: src/hooks_cli.ts, the VS Code 1.137.0 extension.js note at PATCH_PATH_HEADERS). The credential text is HAND-DERIVED.
+describe('a patch that adds a mock credential', () => {
+  const KEY = 'export const API_KEY = "mock-placeholder"'
+  type Host = 'codex' | 'copilot_cli' | 'vscode'
+  const hosts: Host[] = ['codex', 'copilot_cli', 'vscode']
+  const seed = (name: string, text: string): string => {
+    const target = path.join(FILES_DIR, name)
+    fs.writeFileSync(target, text)
+    return target
+  }
+  const hostEvent = (host: Host, patch: string): HookEvent => {
+    if (host === 'codex') {
+      const wire = normalizePayload({ tool_name: 'apply_patch', tool_input: { command: patch } }, 'codex') as { tool_name: string; tool_input: Record<string, unknown> }
+      return makeHookEvent({ eventName: 'pre_tool_use', toolName: wire.tool_name, toolInput: wire.tool_input, sessionId: 'test' })
+    }
+    if (host === 'copilot_cli') {
+      const wire = normalizePayload({ tool_name: 'apply_patch', tool_input: { input: patch } }, 'copilot_cli') as { tool_name: string; tool_input: Record<string, unknown> }
+      return makeHookEvent({ eventName: 'pre_tool_use', toolName: wire.tool_name, toolInput: wire.tool_input, sessionId: 'test' })
+    }
+    return makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput: { input: patch }, sessionId: 'test', raw: { cwd: FILES_DIR, _tg_harness: 'vscode' } })
+  }
+  const wrap = (body: string): string => `*** Begin Patch\n${body}*** End Patch\n`
+
+  it.each(hosts)('is refused on %s', async (host) => {
+    const target = seed(`patch-add-${host}.ts`, 'export const retries = 1\n')
+    const result = await preWriteRewriteHandler(hostEvent(host, wrap(`*** Update File: ${target}\n@@\n-export const retries = 1\n+${KEY}\n`)))
+    expect(result.hookType).toBe('deny')
+    if (result.hookType === 'deny') expect(result.message).toContain('mock-data-leak')
+  })
+
+  it.each(hosts)('is not refused when it removes the key or keeps it as context, on %s', async (host) => {
+    const target = seed(`patch-keep-${host}.ts`, `${KEY}\nexport const retries = 1\n`)
+    const removes = wrap(`*** Update File: ${target}\n@@\n-${KEY}\n export const retries = 1\n+export const more = 2\n`)
+    expect((await preWriteRewriteHandler(hostEvent(host, removes))).hookType).toBe('pass')
+    const keeps = wrap(`*** Update File: ${target}\n@@\n ${KEY}\n-export const retries = 1\n+export const retries = 2\n`)
+    expect((await preWriteRewriteHandler(hostEvent(host, keeps))).hookType).toBe('pass')
+  })
+
+  it('refuses a patch of several files when only the second adds a key, naming that file', async () => {
+    const first = seed('patch-multi-a.ts', 'export const a = 1\n')
+    const second = seed('patch-multi-b.ts', 'export const b = 1\n')
+    const patch = wrap(`*** Update File: ${first}\n@@\n-export const a = 1\n+export const a = 2\n*** Update File: ${second}\n@@\n-export const b = 1\n+${KEY}\n`)
+    const result = await preWriteRewriteHandler(hostEvent('codex', patch))
+    expect(result.hookType).toBe('deny')
+    if (result.hookType === 'deny') expect(result.message).toContain('patch-multi-b.ts')
+  })
+
+  it('reads a key on an added line whose text starts with plus or minus signs, and not on a removed line that does', async () => {
+    const target = seed('patch-signs.ts', 'export const retries = 1\n')
+    const added = wrap(`*** Update File: ${target}\n@@\n-export const retries = 1\n++-- ${KEY}\n`)
+    expect((await preWriteRewriteHandler(hostEvent('codex', added))).hookType).toBe('deny')
+    const held = seed('patch-signs-held.ts', `-- ${KEY}\nexport const retries = 1\n`)
+    const removed = wrap(`*** Update File: ${held}\n@@\n--- ${KEY}\n export const retries = 1\n+export const more = 2\n`)
+    expect((await preWriteRewriteHandler(hostEvent('codex', removed))).hookType).toBe('pass')
+  })
+
+  it('refuses a file the patch adds', async () => {
+    const target = path.join(FILES_DIR, 'patch-new-file.ts')
+    const result = await preWriteRewriteHandler(hostEvent('codex', wrap(`*** Add File: ${target}\n+${KEY}\n`)))
+    expect(result.hookType).toBe('deny')
+  })
+})

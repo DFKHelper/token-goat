@@ -12,6 +12,7 @@ import {
   upsertNote,
   WHOLE_FILE_NOTE_SYMBOL,
 } from './notes.js'
+import { dataDir } from './constants.js'
 import { isInsideRoot } from './path_containment.js'
 import { displaySafeText, resolveIndexPath } from './paths.js'
 import type { SymbolEntry } from './parser_types.js'
@@ -54,7 +55,25 @@ function atomicWriteBuffer(dest: string, data: Buffer): void {
   if (!fs.existsSync(path.dirname(resolveSymlinkChain(dest)))) {
     throw Object.assign(new Error(`ENOENT: no such file or directory, open ${echoedValue(dest)}`), { code: 'ENOENT', path: dest })
   }
+  const target = resolveSymlinkChain(dest)
+  const isNew = !fs.existsSync(target)
   atomicWriteBytes(dest, data)
+  if (isNew && !isWindows && !isInsideRoot(target, dataDir())) giveNewFileOrdinaryMode(target)
+}
+
+/** The shared writer creates every file at 0600, right for a file token-goat keeps; a project file it creates for the user takes the mode open(2) would give any editor, 0666 less the umask. An existing file keeps its own mode in the writer. */
+function giveNewFileOrdinaryMode(file: string): void {
+  let mask = 0o022
+  try {
+    mask = process.umask()
+  } catch {
+    // a worker thread cannot read the umask: the usual 022 stands
+  }
+  try {
+    fs.chmodSync(file, 0o666 & ~mask)
+  } catch {
+    // the file was written; a refused mode change leaves it at 0600, which is the old behavior
+  }
 }
 
 function mapFsError(e: unknown, src?: string, dest?: string, srcLabel = 'source'): never {

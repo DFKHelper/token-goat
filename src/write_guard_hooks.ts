@@ -149,8 +149,30 @@ type ContentReplacement = {
   replaceAll: boolean
 }
 
+/** The apply_patch text of an edit's input (Codex `command`, Copilot CLI and VS Code `input`), or undefined when the input is any other edit shape. */
+function patchTextOf(input: Record<string, unknown>): string | undefined {
+  const patch = typeof input['command'] === 'string' ? input['command'] : input['input']
+  return typeof patch === 'string' && input['new_string'] === undefined && input['edits'] === undefined && input['replacements'] === undefined ? patch : undefined
+}
+
 function preEditContentGuard(event: HookEvent): HookOutput {
   const input = getToolInput(event)
+  const patch = patchTextOf(input)
+  if (patch !== undefined) {
+    // Only the added lines are checked, per file: a key on a removed or an unchanged line is not this patch's to answer for.
+    const seen = new Set<string>()
+    for (const file of patchAddedLines(patch)) {
+      const target = resolveEventPath(event, file.path)
+      if (preToolPathDeclined(event, target)) continue
+      if (!seen.has(target)) {
+        if (seen.size >= MAX_EDIT_FILES_CHECKED) continue
+        seen.add(target)
+      }
+      const violation = findWriteSafetyViolation(target, file.added.join('\n'), () => readKnownText(target))
+      if (violation !== null) return safetyViolationOutput(target, violation)
+    }
+    return passOutput()
+  }
   const replacements: Array<{ path: string | undefined; replacement: ContentReplacement }> = []
   if (Array.isArray(input['replacements'])) {
     for (const raw of input['replacements'] as unknown[]) {
@@ -229,8 +251,8 @@ export function preEditPlaceholderGuard(event: HookEvent): HookOutput {
   if (contentGuard.hookType !== 'pass') return contentGuard
   if (loadConfig().hints.write_blind_drop === 'off') return passOutput()
   const input = getToolInput(event)
-  const patch = typeof input['command'] === 'string' ? input['command'] : input['input']
-  if (typeof patch === 'string' && input['new_string'] === undefined && input['edits'] === undefined && input['replacements'] === undefined) {
+  const patch = patchTextOf(input)
+  if (patch !== undefined) {
     for (const file of patchAddedLines(patch)) {
       const target = resolveEventPath(event, file.path)
       if (preToolPathDeclined(event, target)) continue
