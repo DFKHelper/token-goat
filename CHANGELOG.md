@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `xlsx-range` now reads the workbook once when the range does not start at row 1 (the column names come from the same read), where it read it twice; the output is the same, and because the xlsx reader source changed, upgrading re-embeds `.xlsx` files once.
 - A JSON path filter now compares a long decimal read from YAML or TOML by its exact digits, so `[v=1234567890123456789.25]` no longer matches `1234567890123456789.5`, and `!=`, `<`, `<=`, `>` and `>=` agree with `=`; an exponent past 400 is still compared as a double.
 - With automatic captions, a line equal to one of the cue before is now kept when it has word times of its own (a "Yes." said twice in a row keeps both); the plain copy a cue carries over from the cue before is still dropped.
 - `pack` and `budget` now pack and count a UTF-16 or UTF-32 text file that starts with its byte order mark (a Windows `.reg` or `.ps1` file) as readable text instead of skipping it as a binary file; an image, a zip, a file with a binary extension and a file with NUL bytes and no such mark are still skipped.

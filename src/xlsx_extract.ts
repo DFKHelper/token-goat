@@ -274,7 +274,18 @@ function pastUsedRangeNote(range: { s: { r: number; c: number }; e: { r: number;
 
 export async function rangeSheet(filePath: string, sheetName: string | undefined, rangeSpec: string, showFormulas: boolean): Promise<XlsxRangeResult> {
   const wb = await loadWorkbook(filePath)
+  return rangeOfWorksheet(requireSheet(wb, sheetName), rangeSpec, showFormulas)
+}
+
+/** A range and the cells of a second, header range from one read of the workbook; the header range is read as plain text over the same sheet. */
+export async function rangeSheetWithHeader(filePath: string, sheetName: string | undefined, rangeSpec: string, showFormulas: boolean, headerSpec: string): Promise<{ read: XlsxRangeResult; headerRow: string[] }> {
+  const wb = await loadWorkbook(filePath)
   const ws = requireSheet(wb, sheetName)
+  const read = rangeOfWorksheet(ws, rangeSpec, showFormulas)
+  return { read, headerRow: rangeOfWorksheet(ws, headerSpec, false).rows[0] ?? [] }
+}
+
+function rangeOfWorksheet(ws: ExcelWorksheet, rangeSpec: string, showFormulas: boolean): XlsxRangeResult {
   const range = decodeRange(rangeSpec)
   const rangeRows = range.e.r - range.s.r + 1
   const rangeCols = range.e.c - range.s.c + 1

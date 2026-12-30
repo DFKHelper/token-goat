@@ -40,6 +40,7 @@ import {
   listSheets as xlsxListSheets,
   querySheet as xlsxQuerySheet,
   rangeSheet as xlsxRangeSheet,
+  rangeSheetWithHeader as xlsxRangeSheetWithHeader,
   xlsxColumns,
 } from './xlsx_extract.js'
 
@@ -288,10 +289,14 @@ export async function cmdXlsxColumns(file: string, opts: { sheet?: string; head?
 
 export async function cmdXlsxRange(file: string, opts: { sheet?: string; range: string; formulas?: boolean }): Promise<void> {
   assertReadAllowed(file)
-  const read = await xlsxRangeSheet(file, opts.sheet, opts.range, opts.formulas === true)
-  // The names are the sheet's own first row: the range's first row when it starts there, else that row read over the same columns.
+  // The names are the sheet's own first row: the range's first row when it starts there, else that row read over the same columns, from the same read of the workbook.
   const ends = /^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?\d+)?$/.exec(opts.range.trim())
-  const names = ends === null ? [] : ends[2] === '1' ? (read.rows[0] ?? []) : (await xlsxRangeSheet(file, opts.sheet, `${ends[1]}1:${ends[3] ?? ends[1]}1`, false)).rows[0] ?? []
+  const formulas = opts.formulas === true
+  const headerSpec = ends !== null && ends[2] !== '1' ? `${ends[1]}1:${ends[3] ?? ends[1]}1` : null
+  const { read, headerRow } = headerSpec === null
+    ? { read: await xlsxRangeSheet(file, opts.sheet, opts.range, formulas), headerRow: null }
+    : await xlsxRangeSheetWithHeader(file, opts.sheet, opts.range, formulas, headerSpec)
+  const names = ends === null ? [] : headerRow ?? read.rows[0] ?? []
   const result = withSettingsRead(() => ({ ...read, rows: read.rows.map((row, r) => row.map((cell, i) => (r === 0 && ends?.[2] === '1' ? cell : redactKeyedValue(names[i] ?? '', cell)))) }))
   const text = guardAndFenceFileText(formatXlsxRange(result), 'xlsx-range')
   out(text)
