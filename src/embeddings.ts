@@ -13,7 +13,7 @@ import {
 } from './embed_model.js'
 import { activeRuntime, isRuntimeAvailable, runtimeLoadError, runtimeVersion } from './embed_runtime.js'
 import { pathEqClause } from './sql_path.js'
-import { chunkVectorsTableExists, deleteFileEmbeddings } from './chunk_vectors.js'
+import { chunkVectorsTableExists, deleteFileEmbeddings, vectorOriginTableExists } from './chunk_vectors.js'
 import { foldPath, pushAll } from './util.js'
 import { normalizeSourceText } from './source_text.js'
 import { registerReset } from './reset.js'
@@ -552,8 +552,7 @@ function readStoredVectors(db: SqliteDatabase, filePath: string): { stamp: strin
   const vectors = new Map<string, Buffer>()
   const current = embeddingProvenance()
   if (stamp !== current) return { stamp, vectors }
-  const originTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_vector_origin'").pluck().get()
-  if (originTable === undefined) return { stamp, vectors }
+  if (!vectorOriginTableExists(db)) return { stamp, vectors }
   const origin = db.prepare('SELECT stamp FROM embedding_vector_origin WHERE file_path = ?').pluck().get(foldPath(filePath)) as string | undefined
   if (origin !== current) return { stamp, vectors }
   const rows = db.prepare(`SELECT id, text FROM chunks WHERE ${pathEqClause('file_path')}`).all(foldPath(filePath)) as { id: number; text: string }[]
@@ -818,7 +817,7 @@ function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DE
     .transaction(() => {
       const count = stored !== undefined && keepVectors ? resetStaleChunking(db, stored, current) : resetAllEmbeddings(db, false)
       // Whatever vectors stay serving after a stamp move were made by the older stack, so no file's vectors may be reused for new text until its next upsert records the present stack again.
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_vector_origin'").pluck().get() !== undefined) db.prepare('DELETE FROM embedding_vector_origin').run()
+      if (vectorOriginTableExists(db)) db.prepare('DELETE FROM embedding_vector_origin').run()
       db.prepare(
         'INSERT INTO embedding_provenance (id, provenance) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET provenance = excluded.provenance',
       ).run(current)

@@ -14,7 +14,7 @@ vi.mock('../src/embed_runtime.js', async (importOriginal) => ({
 }))
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import { DEFAULT_DIM, embeddingProvenance, ensureEmbeddingProvenance, setPipelineFnForTesting, upsertChunks } from '../src/embeddings.js'
+import { DEFAULT_DIM, deleteFileEmbeddings, embeddingProvenance, ensureEmbeddingProvenance, setPipelineFnForTesting, upsertChunks } from '../src/embeddings.js'
 import type { Chunk } from '../src/embeddings.js'
 import Database from '../src/sqlite_driver.js'
 
@@ -90,6 +90,19 @@ function setup(): ReturnType<typeof getDb> {
 }
 
 describe('upsertChunks keeps the vectors of text it already holds', () => {
+  it.skipIf(!vec0Working())('forgets where the vectors of a removed file came from, and keeps the record of the other file', async () => {
+    const db = setup()
+    db.prepare('INSERT INTO files (path, sha, mtime) VALUES (?, ?, 0)').run('src/b.ts', 'sha-b')
+    expect(await upsertChunks(db, [chunk(1, 3, T(1))], 'sha-1')).toBe('embedded')
+    expect(await upsertChunks(db, [{ ...chunk(1, 3, T(2)), filePath: 'src/b.ts' }], 'sha-b')).toBe('embedded')
+    const origins = (): unknown[] => db.prepare('SELECT file_path FROM embedding_vector_origin ORDER BY file_path').pluck().all()
+    expect(origins()).toEqual([FILE, 'src/b.ts'])
+
+    deleteFileEmbeddings(db, FILE)
+
+    expect(origins()).toEqual(['src/b.ts'])
+  })
+
   it.skipIf(!vec0Working())('embeds only the changed text after a one-line edit, and every row still carries its own text vector', async () => {
     const db = setup()
     const before = [chunk(1, 3, T(1)), chunk(4, 6, T(2)), chunk(7, 9, T(3)), chunk(10, 12, T(4))]
