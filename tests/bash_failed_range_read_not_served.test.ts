@@ -69,6 +69,18 @@ describe('a sed range that failed or printed nothing is not recorded as served',
     expect(await sedRange(sid, file, 1, 20, 0, printed)).not.toMatch(ALREADY_READ)
   })
 
+  // FORMAT-DERIVED: Claude Code's PowerShell tool takes the same `command` input and sends the same PostToolUseFailure envelope as Bash, and src/hooks_bash.ts registers the booking pre hook for both tool names.
+  it('a PowerShell range the host reports as a failure does not make the same range overlap on the next read', async () => {
+    const sid = newSessionId()
+    const file = makeFile()
+    const command = `sed -n '1,20p' ${file.split(/[\\/]/).pop()}`
+    const base = { session_id: sid, cwd: project, permission_mode: 'default', tool_name: 'PowerShell', tool_input: { command }, tool_use_id: `toolu_failed_ps_${seq}` }
+    await relayInProcess('pre_tool_use', { ...base, hook_event_name: 'PreToolUse' })
+    await relayInProcess('post_tool_use_failure', { ...base, hook_event_name: 'PostToolUseFailure', error: 'Exit code 1' })
+    const retry = { ...base, tool_use_id: `toolu_failed_ps_retry_${seq}` }
+    expect(await relayInProcess('pre_tool_use', { ...retry, hook_event_name: 'PreToolUse' })).not.toMatch(ALREADY_READ)
+  })
+
   it('a range that printed nothing does not make the same range overlap on the next read', async () => {
     const sid = newSessionId()
     const file = makeFile()

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A line-range read run through Claude Code's PowerShell tool that failed is now forgotten the way a failed Bash one is, so the good read that follows is no longer refused as a repeat; a range that was not booked by a failed shell call is untouched.
 - A whole-file Write over a file another agent changed after your whole Read is now refused as a blind drop when you had only read part of it since and the write drops five or more lines you were never shown, and a whole Write after your own Edit of a file you had written or read whole is now allowed; the file is told apart by its size and modification time, so a change that keeps the size still counts, and a file with no record of either keeps the answer it had before.
 - An `apply_patch` (Codex, Copilot CLI, VS Code) now gets the same mock-credential check as a Write or an Edit: each file's added lines are checked against that file's own path, so a patch that adds a mock value to an API key is refused, while a key on a removed or an unchanged line, or already held by the file, still passes.
 - `write-file` now gives a file it creates the mode an editor would (0666 less the umask) instead of 0600; an existing file keeps its own mode and a file in the token-goat data folder stays 0600. The mode is not applied on Windows.
