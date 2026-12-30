@@ -13,6 +13,7 @@ import { assertWalkableRoot } from './walk_index.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { ENV_KEYS, VERSION, dataDir, globalDbPath } from './constants.js'
 import { envStrList } from './env.js'
+import { rememberStartedBuild } from './own_chunk_missing.js'
 import { runRead, runGrep, ABSENT_PIN, ConfinementIdentityError, fileIdentity, pinKey, withPinnedReads } from './read_commands.js'
 import { runSymbol } from './read_symbol.js'
 import { runSection } from './read_section.js'
@@ -676,6 +677,7 @@ export function mcpToolAllowlist(): Set<string> {
 export async function createMcpServer(): Promise<McpServer> {
   const [{ McpServer }, { z }] = await Promise.all([import('./mcp_jsonrpc.js'), import('zod')])
   const server = new McpServer({ name: 'token-goat', version: VERSION })
+  rememberStartedBuild()
   // Every call here names its own project root, so no printed path is looked up above it.
   disableProjectRootFallback()
 
