@@ -96,7 +96,9 @@ describe('a name that holds two colons', () => {
 
   it('section reports it as a miss, not as a missing file', () => {
     const r = runSection({ spec: 'names.rb::Api::V1::UsersController', projectRoot: root })
-    expect(r.text).not.toContain('names.rb::Api')
+    expect(r.text).toContain('Section "Api::V1::UsersController" not found')
+    // The one place the joined spelling may appear is the whole read command that serves the symbol; a file cut at the wrong colons would leave `names.rb::Api` on its own.
+    expect(r.text).not.toMatch(/names\.rb::Api(?!::V1::UsersController")/)
   })
 })
 

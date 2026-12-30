@@ -787,8 +787,10 @@ export interface ReadOptions {
 
 // limit: a body handed over under a miss is at most 80 lines; revisit-when: misses show a longer lone body would have saved the next call.
 const MISS_BODY_MAX_LINES = 80
+// limit: and at most 8,000 characters, about twice what 80 ordinary lines hold, so a few minified or data lines do not fill the answer nobody asked for; revisit-when: misses show ordinary bodies over it.
+const MISS_BODY_MAX_CHARS = 8_000
 
-/** The lines that put the one other definition of `name` under a miss in the file `asked`: its own path and line, then its redacted body. Empty unless the project of the asked file has exactly one other row of that name, in that project's checkout, allowed to be read, fresh on disk, and at most 80 lines. */
+/** The lines that put the one other definition of `name` under a miss in the file `asked`: its own path and line, then its redacted body. Empty unless the project of the asked file has exactly one other row of that name, in that project's checkout, allowed to be read, fresh on disk, and at most 80 lines and 8,000 characters. */
 function otherHomeBodyLines(name: string, asked: string, opts: ReadOptions): string[] {
   const homeRoot = opts.projectRoot ?? process.cwd()
   const foreignRoot = foreignProjectRoot(asked, homeRoot)
@@ -811,7 +813,7 @@ function otherHomeBodyLines(name: string, asked: string, opts: ReadOptions): str
     if (e instanceof ReadDeniedError) return []
     throw e
   }
-  if (body.trim() === '') return []
+  if (body.trim() === '' || body.length > MISS_BODY_MAX_CHARS) return []
   return [`# ${rowSpec(foreignRoot, rootDir, row)} (${countNoun(row.lineEnd - row.lineStart + 1, 'line')})`, guardText(body, 'symbol')]
 }
 
@@ -823,7 +825,7 @@ function rowSpec(foreignRoot: string | null, rootDir: string, row: { filePath: s
 
 type AmbiguousResolution = Extract<SymbolResolution, { kind: 'ambiguous' }>
 
-/** What `read` answers in place of the ambiguity refusal when the name is not really ambiguous: the one definition when the other candidates are body-less C or C++ declarations (with a note naming them), or every body when together they are at most 80 lines. Null keeps the refusal: a denied, stale or deleted file, a row outside the project of the asked file, a spec already anchored to a line, `--json` with several bodies, or more lines than that. */
+/** What `read` answers in place of the ambiguity refusal when the name is not really ambiguous: the one definition when the other candidates are body-less C or C++ declarations (with a note naming them), or every body when together they are at most 80 lines and 8,000 characters. Null keeps the refusal: a denied, stale or deleted file, a row outside the project of the asked file, a spec already anchored to a line, `--json` with several bodies, or more text than that. */
 function answerAmbiguity(res: AmbiguousResolution, opts: ReadOptions): { text: string; code: number } | null {
   if (/@\d+$/.test(opts.spec)) return null
   const allowed = deniedFileFilter()
@@ -848,6 +850,7 @@ function answerAmbiguity(res: AmbiguousResolution, opts: ReadOptions): { text: s
     return { text: `# ${note}\n${served.text}`, code: 0 }
   }
   if (opts.json === true || defs.reduce((n, c) => n + c.lineEnd - c.lineStart + 1, 0) > MISS_BODY_MAX_LINES) return null
+  let chars = 0
   const lines = [`# ${countNoun(defs.length, 'definition')} of ${echoedValue(res.symbol)} in ${echoedValue(res.file)}, all printed${note === null ? '' : `; ${note}`}`]
   for (const c of defs) {
     let body: string
@@ -857,6 +860,8 @@ function answerAmbiguity(res: AmbiguousResolution, opts: ReadOptions): { text: s
       if (e instanceof ReadDeniedError) return null
       throw e
     }
+    chars += body.length
+    if (chars > MISS_BODY_MAX_CHARS) return null
     lines.push(`# ${rowSpec(foreignRoot, rootDir, c)} (${countNoun(c.lineEnd - c.lineStart + 1, 'line')})`, body)
   }
   return { text: guardText(lines.join('\n'), 'symbol'), code: 0 }

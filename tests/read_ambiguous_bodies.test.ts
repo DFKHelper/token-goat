@@ -17,6 +17,7 @@ const FAKE_TOKEN = 'ghp_' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2'
 const bigClass = (cls: string, name: string): string => `class ${cls} {\n  ${name}(): number {\n${'    const x = 1\n'.repeat(45)}    return 1\n  }\n}\n`
 
 const FILES: Record<string, string> = {
+  'src/wide.ts': `export class W {\n  dupWide(): string {\n    return '${'y'.repeat(4500)}'\n  }\n}\nexport function dupWide(): string {\n  return '${'y'.repeat(4500)}'\n}\n`,
   'src/m.c': 'int calc(int a);\nint calc(int a) {\n  return a * 2;\n}\n',
   'src/small.ts': 'class A {\n  dupSmall(): number {\n    return 11\n  }\n}\nclass B {\n  dupSmall(): number {\n    return 22\n  }\n}\n',
   'src/big.ts': bigClass('A', 'dupBig') + bigClass('B', 'dupBig'),
@@ -68,6 +69,13 @@ describe('read of an ambiguous name', () => {
     expect(r.code).toBe(1)
     expect(r.text).toContain('Ambiguous symbol "dupBig"')
     expect(r.text).not.toContain('const x = 1')
+  })
+
+  it('refuses when a few very long lines make the bodies more than 8,000 characters', () => {
+    const r = read('src/wide.ts::dupWide')
+    expect(r.code).toBe(1)
+    expect(r.text).toContain('Ambiguous symbol "dupWide"')
+    expect(r.text).not.toContain('yyyy')
   })
 
   it('redacts a credential inside one of the printed bodies', () => {

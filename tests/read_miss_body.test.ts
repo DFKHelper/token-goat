@@ -67,6 +67,14 @@ describe('a name missing from the asked file', () => {
     expect(r.text).not.toContain('return 72')
   })
 
+  it('names but does not print a short body over 8,000 characters', () => {
+    put(root, 'src/wide.ts', `export function wideName(): string {\n  return '${'y'.repeat(9000)}'\n}\n`)
+    const r = read('src/asked.ts::wideName')
+    expect(r.code).toBe(1)
+    expect(r.text).toContain('src/wide.ts::wideName')
+    expect(r.text).not.toContain('yyyy')
+  })
+
   it('names but does not print a body over 80 lines', () => {
     put(root, 'src/big.ts', longBody('bigName', 85))
     const r = read('src/asked.ts::bigName')
