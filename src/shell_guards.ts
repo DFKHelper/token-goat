@@ -627,6 +627,87 @@ interface DeleteWord {
   at: number
 }
 
+const BRACE_OPEN = '\u0001'
+const BRACE_COMMA = '\u0002'
+const BRACE_CLOSE = '\u0003'
+const MAX_BRACE_WORDS = 64
+const BRACE_BREAKS = new Set([' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '`', '<', '>', '"', "'", '\\', '$'])
+
+/** Pairs each `{` with its `}` in one pass; a blank, a quote, a separator or a `$` between them breaks the pair, so a pair spans one word of plain text. */
+function bracePairs(text: string): Map<number, number> {
+  const pairs = new Map<number, number>()
+  let open: number[] = []
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '{') open.push(i)
+    else if (c === '}') {
+      const from = open.pop()
+      if (from !== undefined) pairs.set(from, i)
+    } else if (BRACE_BREAKS.has(c)) open = []
+  }
+  return pairs
+}
+
+/** The items of a `{x..y}` range, an empty list when the text is no range, or null when it holds more than the cap; a character range lists every character between its ends. */
+function braceRange(inner: string): string[] | null | undefined {
+  const m = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(inner) ?? /^([^.])\.\.([^.])(?:\.\.(-?\d+))?$/u.exec(inner)
+  if (m === null) return undefined
+  const numeric = /^-?\d/.test(m[1]!) && /^-?\d/.test(m[2]!)
+  const from = numeric ? Number(m[1]) : m[1]!.codePointAt(0)!
+  const to = numeric ? Number(m[2]) : m[2]!.codePointAt(0)!
+  const step = Math.abs(Number(m[3] ?? 1)) || 1
+  if (Math.abs(to - from) / step + 1 > MAX_BRACE_WORDS) return null
+  const items: string[] = []
+  for (let v = from; from <= to ? v <= to : v >= to; v += from <= to ? step : -step) items.push(numeric ? String(v) : String.fromCodePoint(v))
+  return items
+}
+
+/** The words a word with brace lists stands for (lists are marked with control characters), or null when it stands for more than the cap; a list of one item stands for that item. */
+function expandBraceWord(text: string): string[] | null {
+  if (text.split(BRACE_OPEN).length - 1 > MAX_BRACE_WORDS) return null
+  const out: string[] = []
+  const walk = (t: string): boolean => {
+    const open = t.indexOf(BRACE_OPEN)
+    if (open < 0) {
+      out.push(t)
+      return out.length <= MAX_BRACE_WORDS
+    }
+    let depth = 0
+    let close = -1
+    const alts: string[] = []
+    let from = open + 1
+    for (let i = open; i < t.length && close < 0; i++) {
+      const c = t[i]
+      if (c === BRACE_OPEN) depth++
+      else if (c === BRACE_CLOSE && --depth === 0) close = i
+      else if (c === BRACE_COMMA && depth === 1) {
+        alts.push(t.slice(from, i))
+        from = i + 1
+      }
+    }
+    if (close < 0) return false
+    alts.push(t.slice(from, close))
+    const range = alts.length === 1 ? braceRange(alts[0]!) : undefined
+    if (range === null) return false
+    return (range ?? alts).every((alt) => walk(t.slice(0, open) + alt + t.slice(close + 1)))
+  }
+  return walk(text) ? out : null
+}
+
+/** Adds the words of a word with brace lists to a command; a list past the cap stands for the root, and a list directly under a root, or one of absolute items before a bare `/`, keeps the text beside it as a word. */
+function pushBraceWords(words: DeleteWord[], word: string, quoted: boolean, at: number): void {
+  const add = (text: string): number => words.push({ text, quoted, at })
+  const expanded = expandBraceWord(word)
+  if (expanded === null) {
+    add('/')
+    return
+  }
+  expanded.forEach(add)
+  const prefix = word.slice(0, word.indexOf(BRACE_OPEN))
+  if (prefix !== '') add(prefix)
+  else if (expanded.some((item) => /^[\\/]/.test(item))) add(word.slice(word.lastIndexOf(BRACE_CLOSE) + 1))
+}
+
 /** True for `-r`, `-rec`, `-Recurse` and `-Recurse:$true`: a PowerShell option name may be cut to any prefix that is still unique. */
 function isPowerShellRecurse(option: string): boolean {
   const colon = option.indexOf(':')
@@ -691,7 +772,7 @@ function rootDeleteIn(words: readonly DeleteWord[], lineIsInert: boolean): numbe
   return null
 }
 
-/** Reads the line once into commands and words the way the shell splits them (quotes group and are dropped; `;`, `&`, `|`, parentheses, backticks and newlines end a command; blanks, commas and braces end a word, except inside `${...}`), and returns the offset of the first delete that names a root or the home folder among any of its operands. */
+/** Reads the line once into commands and words the way the shell splits them (quotes group and are dropped; `;`, `&`, `|`, parentheses, backticks and newlines end a command; blanks, commas and braces end a word, except inside `${...}` and a brace list that is one word, which stands for the paths it expands to), and returns the offset of the first delete that names a root or the home folder among any of its operands. */
 function rootDeleteOperandIndex(text: string): number | null {
   let words: DeleteWord[] = []
   const inert = lineIsInert(text)
@@ -699,9 +780,11 @@ function rootDeleteOperandIndex(text: string): number | null {
   let start = -1
   let quoted = false
   let quote = ''
+  let pairs: Map<number, number> | null = null
   const endWord = (): void => {
     if (start >= 0) {
-      words.push({ text: word, quoted, at: start })
+      if (word.includes(BRACE_OPEN)) pushBraceWords(words, word, quoted, start)
+      else words.push({ text: word, quoted, at: start })
       scanWork++
     }
     word = ''
@@ -716,7 +799,13 @@ function rootDeleteOperandIndex(text: string): number | null {
       continue
     }
     quote = ''
-    if (c === '"' || c === "'") {
+    const braceEnd = c === '{' ? (pairs ??= bracePairs(text)).get(i) : undefined
+    if (braceEnd !== undefined) {
+      // A brace list that is one word is kept whole, its braces and commas marked, and judged by the paths it expands to.
+      if (start < 0) start = i
+      word += text.slice(i, braceEnd + 1).replace(/[{},]/g, (ch) => (ch === '{' ? BRACE_OPEN : ch === '}' ? BRACE_CLOSE : BRACE_COMMA))
+      i = braceEnd
+    } else if (c === '"' || c === "'") {
       if (start < 0) start = i
       quote = c
       quoted = true
