@@ -10,7 +10,7 @@ import { querySymbols, queryRefCounts, getFileEntry } from './index_reader.js'
 import { indexedSourceText, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { sourceLines } from './source_lines.js'
 import { displaySafeText, normalizePath, displaySafeJson, realSpelling } from './paths.js'
-import { expandSpecPath, resolveSpecPath } from './spec_path.js'
+import { expandSpecPath, projectRootFallback, resolveSpecPath } from './spec_path.js'
 import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoundsDoc, treeSitterCoreAvailable, type DocCommentStyle } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { compileGuardedRegex } from './regex_guard.js'
@@ -1003,7 +1003,9 @@ function runReadMulti(pairs: { file: string; symbol: string }[], opts: ReadOptio
 /** The base a relative file path resolves against on disk. Resolves against `projectRoot` only when one was explicitly given AND the path is relative: an absolute path, or the no-projectRoot default every CLI caller takes, is returned untouched so those paths stay byte-identical to the long-standing behavior of resolving against `process.cwd()` inside the read helpers themselves. This is the execution-side half of the MCP confinement invariant (see `resolveToolRoot` in mcp_server.ts): the gate admits a relative target by resolving it against the project root, so every disk read on that path must resolve it against the same root or the check guards a different file than the one served. The typed spelling first goes through expandSpecPath, the same front end resolveSpecPath applies for the index key, so `~/x` and a Git Bash `/c/x` open the file `read` and `outline` already look up; the MCP gate expands it the same way before measuring it. */
 export function resolveAgainstProjectRoot(file: string, projectRoot: string | undefined): string {
   const f = expandSpecPath(file)
-  return projectRoot !== undefined && !path.isAbsolute(f) ? path.resolve(projectRoot, f) : f
+  if (projectRoot !== undefined && !path.isAbsolute(f)) return path.resolve(projectRoot, f)
+  // A printed path that is absent from the current folder is read from the project root, as resolveSpecPath does.
+  return projectRootFallback(f, process.cwd()) ?? f
 }
 
 // ---- github pr-slice ---------------------------------------------------------
@@ -1392,7 +1394,7 @@ export function runGrep(opts: GrepOptions): number {
   // A relative search path must resolve against the SAME base its caller's confinement gate measured it against. The MCP `grep` handler validates each `path` entry with `path.resolve(projectRoot, normalizePath(entry))` and pins that spelling, but this function used to hand the raw string straight to the reader, which resolves it against the server process's cwd. Those two bases diverge whenever projectRoot is not the cwd, which is the ordinary case since the client supplies it per call: `grep(path: ["secret.txt"], projectRoot: "/safe")` was gated as `/safe/secret.txt` -- absent, so ABSENT_PIN -- and then opened `<cwd>/secret.txt`, whose pin key never matched, so the identity check degraded to an unpinned raw read and the file's contents came back. Anchoring here makes the value used identical to the value checked, which is the confinement invariant `confineTargets` documents. The CLI passes no projectRoot, so its paths stay cwd-relative exactly as before.
   //
   // Only a RELATIVE entry is anchored. An absolute one has no base to be ambiguous about, and rewriting it would change nothing but its spelling -- `normalizePath` lower-cases the drive letter, which two tests caught immediately by comparing reported paths byte for byte. An absolute entry that points outside the root is the gate's business, not this function's, and the gate refuses it before the search ever starts.
-  const anchorSearchPath = (p: string): string => (opts.projectRoot === undefined || path.isAbsolute(p) ? p : path.resolve(opts.projectRoot, p))
+  const anchorSearchPath = (p: string): string => (path.isAbsolute(p) ? p : opts.projectRoot === undefined ? (projectRootFallback(p, process.cwd()) ?? p) : path.resolve(opts.projectRoot, p))
   const rawPaths =
     opts.path === undefined
       ? [opts.projectRoot ?? process.cwd()]
