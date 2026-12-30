@@ -271,6 +271,10 @@ interface Frame {
   readonly item: number
   readonly keyword: boolean
   readonly depth: number
+  /** The number of frames at or below this one, itself included, that belong to a function, so "inside a function" is one read of the top frame. */
+  readonly functions: number
+  /** The nearest container item at or below this frame, -1 when none, so the enclosing container is one read of the top frame. */
+  readonly container: number
 }
 
 /** Run `lang` over `content`: symbols with exact spans and parents, plus the imports read on the same pass. */
@@ -290,6 +294,18 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
   const close =(index: number, line: number): void => {
     const it = items[index]!
     it.lineEnd = Math.max(it.lineStart, line)
+  }
+
+  const pushFrame = (item: number, keyword: boolean): void => {
+    const below = frames[frames.length - 1]
+    const own = item >= 0 ? items[item]! : undefined
+    frames.push({
+      item,
+      keyword,
+      depth,
+      functions: (below?.functions ?? 0) + (own !== undefined && !own.container ? 1 : 0),
+      container: own?.container === true ? item : (below?.container ?? -1),
+    })
   }
 
   for (let i = 0; i < masked.length; i++) {
@@ -336,15 +352,11 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
       const top = frames[frames.length - 1]
       const topItem = top !== undefined && top.item >= 0 ? items[top.item]! : undefined
       const scope: Scope = top === undefined ? 'top' : topItem === undefined ? 'block' : topItem.container ? 'container' : 'function'
-      let parentIdx = -1
-      for (let f = frames.length - 1; f >= 0 && parentIdx < 0; f--) {
-        const idx = frames[f]!.item
-        if (idx >= 0 && items[idx]!.container) parentIdx = idx
-      }
+      const parentIdx = top?.container ?? -1
       const parent = parentIdx >= 0 ? items[parentIdx]! : undefined
       const ctx: DeclContext = {
         scope,
-        insideFunction: frames.some((f) => f.item >= 0 && !items[f.item]!.container),
+        insideFunction: (top?.functions ?? 0) > 0,
         parent: parent?.name ?? '',
         parentKind: parent?.kind ?? '',
         raw,
@@ -367,7 +379,7 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
         })
         const idx = items.length - 1
         if (d.end === 'brace') pending = { item: idx, depth, line: i, parens: 0, dropPrototype: d.dropPrototype === true }
-        else if (d.end === 'keyword') frames.push({ item: idx, keyword: true, depth })
+        else if (d.end === 'keyword') pushFrame(idx, true)
       }
     }
     for (let c = 0; c < code.length; c++) {
@@ -376,10 +388,10 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
         depth++
         // A brace inside an unclosed parenthesis is a default value or closure argument, never the body.
         if (pending !== null && pending.depth === depth - 1 && pending.parens === 0) {
-          frames.push({ item: pending.item, keyword: false, depth })
+          pushFrame(pending.item, false)
           pending = null
         } else {
-          frames.push({ item: -1, keyword: false, depth })
+          pushFrame(-1, false)
         }
       } else if (ch === 125) {
         const top = frames[frames.length - 1]

@@ -1,6 +1,6 @@
 /** Markdown heading extraction and formatting for large-file hints. Provides utilities to parse markdown/RST files, extract heading structure, and format user-friendly hints suggesting the token-goat section command. */
 
-import { ATX_CLASS_BREAK_RE, matchAtxHeading, newSetextState, setextText } from '../line_matchers.js'
+import { ATX_CLASS_BREAK_RE, isSetextUnderline, matchAtxHeading, newSetextState, setextText } from '../line_matchers.js'
 import { eachUnfencedLine } from '../markdown_lines.js'
 import { frontMatterEndIndex } from '../markdown_frontmatter.js'
 import { displaySafeText } from '../paths.js'
@@ -60,7 +60,7 @@ export function extractMarkdownHeadings(content: string, limit: number = MAX_HEA
     // A paragraph is a run of adjacent text lines; a gap (blank line, fence) ends it. The whole paragraph above an underline is the heading.
     if (paraStart !== -1 && i !== unfenced[u - 1]![0] + 1) paraStart = -1
     const trimmed = line.trim()
-    if (paraStart !== -1 && /^(=+|-+)$/.test(trimmed)) {
+    if (paraStart !== -1 && isSetextUnderline(line, setext)) {
       headings.push({
         level: trimmed.startsWith('=') ? 1 : 2,
         text: unfenced

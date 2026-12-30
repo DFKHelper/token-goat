@@ -10,6 +10,7 @@ import {
   matchAtxHeading,
   matchCssSelectorSpan,
   matchTomlSectionName,
+  isSetextUnderline,
   newSetextState,
   setextText,
 } from './line_matchers.js'
@@ -125,7 +126,7 @@ export function extractMarkdownSymbols(content: string, filePath: string): Symbo
     // A paragraph is a run of adjacent text lines; a gap (blank line, fence) ends it.
     if (paraStart !== -1 && i !== unfenced[u - 1]![0] + 1) paraStart = -1
     const trimmed = line.trim()
-    if (paraStart !== -1 && /^(=+|-+)$/.test(trimmed)) {
+    if (paraStart !== -1 && isSetextUnderline(line, setext)) {
       // The whole paragraph above the underline is the heading, not just its last line.
       const para = unfenced.slice(paraStart, u).map(([, text]) => text.trim())
       const at = out.length

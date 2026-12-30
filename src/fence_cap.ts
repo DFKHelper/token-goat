@@ -122,19 +122,24 @@ const KEY_BEGIN_LINE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}----
 const KEY_END_LINE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/
 const NEW_SIDE_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
 
-/** The 1-based first and last line of each private-key block in `text`, from a BEGIN line to its END line; a BEGIN line with no END after it counts as a block of that one line, so a stray marker hides only its own hunk. */
+/** The 1-based first and last line of each private-key block in `text`, from a BEGIN line to its END line; a BEGIN line with no END after it (a truncated key) counts as a block of that line and the unbroken run of key-shaped lines right below it, so a changed body line is hidden while a stray marker in prose still hides only its own hunk. */
 export function privateKeyBlockLines(text: string): Array<[number, number]> {
   if (!text.includes('PRIVATE KEY')) return []
   const blocks: Array<[number, number]> = []
   let open = 0
-  text.split('\n').forEach((line, i) => {
+  const lines = text.split('\n')
+  lines.forEach((line, i) => {
     if (open === 0 && KEY_BEGIN_LINE.test(line)) open = i + 1
     if (open !== 0 && KEY_END_LINE.test(line)) {
       blocks.push([open, i + 1])
       open = 0
     }
   })
-  if (open !== 0) blocks.push([open, open])
+  if (open !== 0) {
+    let last = open
+    while (last < lines.length && BODY_SHAPED_LINE.test(lines[last] as string)) last++
+    blocks.push([open, last])
+  }
   return blocks
 }
 
