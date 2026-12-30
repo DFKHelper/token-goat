@@ -148,6 +148,13 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
     const ordBase = ordSpec?.[1]?.trim()
     if (ordBase !== undefined && ordBase.length > 0) {
       const baseResult = readSection(filePath, ordBase, baseReader)
+      if (baseResult !== null && baseResult.redirectedFrom !== undefined) {
+        // A shortened heading resolves by a redirect, so `#N` has no occurrences of it to count: name the full heading instead of a count of one.
+        return {
+          text: `Heading ${quotedArg(ordBase)} is a shortened form of ${quotedArg(baseResult.heading)} in ${quotedArg(specFilePath)}; an ordinal counts exact headings, so use ${quotedArg(`${specFilePath}::${baseResult.heading}`)}`,
+          code: 1,
+        }
+      }
       if (baseResult !== null) {
         const total = baseResult.occurrences?.length ?? 1
         return {
@@ -162,7 +169,10 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
     const allHeadings = listSections(filePath, baseReader)
     const available = filterSimilarHeadings(allHeadings, heading)
     if (available.length > 0) messages.push(didYouMean(available))
-    else if (allHeadings.length === 0) messages.push(`${quotedArg(specFilePath)} has no headings`)
+    else if (allHeadings.length === 0) {
+      const unreadable = fs.statSync(filePath, { throwIfNoEntry: false })?.isDirectory() === true || baseReader(filePath) === null
+      messages.push(unreadable ? `${quotedArg(specFilePath)} could not be read` : `${quotedArg(specFilePath)} has no headings`)
+    }
     else messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
     return { text: messages.join('\n'), code: 1 }
   }
