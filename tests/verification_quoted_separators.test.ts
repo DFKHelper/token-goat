@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
+import { canonicalize } from '../src/path_containment.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { recordFileEdit, recordVerificationRun } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
@@ -36,7 +37,7 @@ async function failureStands(command: string, host: Host): Promise<boolean> {
   const sid = `s-quoted-${process.pid}-${Math.random().toString(36).slice(2)}`
   loadSessionState(sid)
   recordFileEdit('C:/proj/src/a.ts')
-  recordVerificationRun('npm test', 1, Date.UTC(2026, 9, 1, 12, 0, 0))
+  recordVerificationRun('npm test', 1, Date.UTC(2026, 9, 1, 12, 0, 0), undefined, canonicalize(fs.realpathSync.native(dir)))
   saveSessionState(sid)
   const cmd = command.replace('<dir>', dir)
   const toolInput = { command: cmd }

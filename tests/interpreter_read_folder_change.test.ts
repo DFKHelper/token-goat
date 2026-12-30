@@ -18,7 +18,11 @@ const HOSTS: Array<[string, Record<string, unknown>]> = [
 describe.each(HOSTS)('a capped interpreter read on %s', (_host, raw) => {
   it('is wrapped when the line changes no folder', () => {
     expect(verdict(PROJECTION, raw)).toBe('rewriteInput')
-    expect(verdict(`${PROJECTION} && echo done`, raw)).toBe('rewriteInput')
+    expect(verdict(`${PROJECTION} 2>&1`, raw)).toBe('rewriteInput')
+  })
+
+  it('is not read as a whole-file read at all when another command follows it (9568f21e7)', () => {
+    expect(verdict(`${PROJECTION} && echo done`, raw)).toBe('pass')
   })
 
   it('is wrapped when the word cd is only text inside the script', () => {

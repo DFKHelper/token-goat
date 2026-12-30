@@ -584,7 +584,14 @@ describe('stopHandler', () => {
   it('is quiet during quiet hours', () => {
     vi.stubEnv('TOKEN_GOAT_QUIET_HOURS', '00:00-23:59')
     clearModuleCaches()
-    expect(stopHandler(stopEvent(unverifiedSession())).hookType).toBe('pass')
+    // The window ends at 23:59 exclusive, so a run at 23:59 local would fall outside it; the clock is pinned to noon.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 0, 15, 12, 0, 0))
+      expect(stopHandler(stopEvent(unverifiedSession())).hookType).toBe('pass')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does nothing on Copilot CLI, whose agentStop drops a non-blocking message', () => {
