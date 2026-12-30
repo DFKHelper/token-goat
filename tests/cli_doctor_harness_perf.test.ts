@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import type * as ChildProcessModule from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import {
+  formatSessionBytes,
   AV_EXCLUSION_DISCLAIMER,
   checkHarnessSessionStorage,
   checkAntivirusExclusionPosture,
@@ -96,6 +97,14 @@ describe('cli_doctor_harness_perf', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
+  })
+
+  // HAND-DERIVED: 1023.5 MB is where a whole number of MB first rounds up to 1024.
+  it('names a size that rounds up to 1024 MB as 1.0 GB', () => {
+    expect(formatSessionBytes(1_073_217_535)).toBe('1023 MB')
+    expect(formatSessionBytes(1_073_217_536)).toBe('1.0 GB')
+    expect(formatSessionBytes(1_073_741_824)).toBe('1.0 GB')
+    expect(formatSessionBytes(700 * 1_048_576)).toBe('700 MB')
   })
 
   it('checkHarnessSessionStorage returns null when sessions under threshold', () => {

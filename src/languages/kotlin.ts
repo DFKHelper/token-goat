@@ -1,6 +1,7 @@
 /** Kotlin symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: classes, interfaces, objects, data classes, sealed classes, companion objects, top-level type aliases, top-level functions, methods, and SCREAMING_SNAKE const vals. Import directives are returned as import entries. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   ANNOTATION_ARGS,
   GENERIC_CLAUSE,
@@ -10,10 +11,14 @@ import {
   stripStringLiterals,
   type MultilineStringState,
   type AdapterImport,
+  type StripStringOpts,
   makeLineSymbol,
 } from './common.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
 import { pushAll } from '../util.js'
+
+// Kotlin templates hold `${expr}` holes (kotlinlang.org/docs/strings.html, "String templates"); `{$` is plain text there.
+const KOTLIN_STRIP: StripStringOpts = { dollarBraceHoles: true }
 
 interface ClassFrame {
   name: string
@@ -159,7 +164,7 @@ export function extractKotlin(
 
     if (!stripped) {
       // Brace-count on a string-stripped copy of the line, matching the depth call site below.
-      const braceLine = stripStringLiterals(line)
+      const braceLine = stripStringLiterals(line, KOTLIN_STRIP)
       braceDepth += (braceLine.match(/\{/g) ?? []).length - (braceLine.match(/\}/g) ?? []).length
       continue
     }
@@ -251,7 +256,7 @@ export function extractKotlin(
     }
 
     // Brace-count on a string-stripped copy of the line so a literal brace inside a string literal is never counted as real nesting. Walk char-by-char (rather than a single open-count minus close-count) so a same-line open+close (`class Empty {}`) still marks bodyEntered - the net delta for that line is zero, but depth genuinely peaked one above the frame's start in between the two braces, which a batched delta can never observe.
-    const braceLine = stripStringLiterals(line)
+    const braceLine = stripStringLiterals(line, KOTLIN_STRIP)
 
     // A line can hold several declarations of one type body: the members after a type header's `{` (`class Two { fun a() = 1; fun b() = 2 }`), and those after the first on a body line (`fun c() = 1; fun d() = 2`). The branches above index only the first declaration on the line; the rest are found here, the header's own body first so the rows keep source order.
     const lineOpens: OpenMember[] = []
@@ -304,5 +309,6 @@ export function extractKotlin(
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, imports, settled }
 }

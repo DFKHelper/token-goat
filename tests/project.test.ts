@@ -444,6 +444,36 @@ describe('project', () => {
       expectSamePath(root, canonicalize(tmpDir));
     });
 
+    // Provenance: HAND-DERIVED -- the repo, the link and every path below are made by the row itself; `git rev-parse --show-toplevel` is the real producer of the real path.
+    describe('behind a link made by the row', () => {
+      let repo = '';
+      let link = '';
+
+      beforeEach(() => {
+        repo = path.join(tmpDir, 'repo');
+        link = path.join(tmpDir, 'via');
+        fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+        execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+        fs.symlinkSync(repo, link, process.platform === 'win32' ? 'junction' : 'dir');
+      });
+
+      afterEach(() => {
+        // Unlink the link itself, so the removal of tmpDir never walks through it.
+        fs.unlinkSync(link);
+      });
+
+      it('keeps the spelling of the link the project was reached by, so it is the identity the index was made under', () => {
+        const viaRoot = resolveProjectRoot({ project: path.join(link, 'src') });
+        expectSamePath(viaRoot, canonicalize(link));
+        expect(projectHash(viaRoot)).toBe(findProject(path.join(link, 'src'))?.hash);
+      });
+
+      it('keeps the real path of a project reached by its real path', () => {
+        const root = resolveProjectRoot({ project: path.join(repo, 'src') });
+        expectSamePath(root, canonicalize(repo));
+      });
+    });
+
     it('falls back to findProject when the base directory is not inside a git repo but has a marker file', () => {
       const pyproject = path.join(tmpDir, 'pyproject.toml');
       fs.writeFileSync(pyproject, '[project]\n');

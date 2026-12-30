@@ -502,18 +502,24 @@ describe('runScope integration', () => {
     const dir = mkdtempSync(join(process.cwd(), 'tg-callers-cap-'))
     try {
       const file = join(dir, 'Huge.ts')
-      const lines: string[] = []
-      for (let i = 0; i < FORMER_PER_FILE_SYMBOL_CAP + 4; i++) {
-        lines.push(`export function fn${i}() { return ${i} }`)
-      }
+      // The parser now keeps at most 10,000 rows of a file, so the filler rows go straight into the table (as the scope row above does) and the real file only carries the target and its caller, with blank lines between them for the fillers to sit on.
+      const lines: string[] = ['export function fn0() { return 0 }']
+      for (let i = 1; i < FORMER_PER_FILE_SYMBOL_CAP + 5; i++) lines.push('')
       // The caller is the LAST function, so its own definition line sorts past the former cap -- exactly the row a `LIMIT FORMER_PER_FILE_SYMBOL_CAP` ordered by line_start would drop.
       lines.push('export function fnCallsFn0() { fn0(); return 0 }')
       writeFileSync(file, lines.join('\n') + '\n')
       indexFileSync(normalizePath(file))
+      const fillerDb = getDb(globalDbPath())
+      const insertFiller = fillerDb.prepare(
+        'INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring, parent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      fillerDb.transaction(() => {
+        for (let i = 2; i < FORMER_PER_FILE_SYMBOL_CAP + 6; i++) insertFiller.run(normalizePath(file), 'filler' + String(i), 'const', i, i, '', '', '')
+      })()
 
       try {
         const out = captureStdout(() => {
-          const code = runCallers({ symbol: 'fn0' })
+          const code = runImpact({ symbol: 'fn0', top: 20 })
           expect(code).toBe(0)
         })
         expect(out).toContain('fnCallsFn0')
@@ -1732,7 +1738,8 @@ describe('runDead integration', () => {
   it('does not scan the index for known kinds when the static list already covers them', () => {
     // The scoped distinct-kind query cannot use an index (project scope is a LIKE over a lowercased column), so it scans the whole shared index: measured at 167ms of a 785ms `dead` on this machine. Every kind in CORE_SYMBOL_KINDS is answerable without it, and the default kind is 'function'. Nothing about skipping it is visible in the output, so this call-count assertion is the only thing that fails if the query moves back ahead of the static check.
     vi.mocked(distinctSymbolKinds).mockClear()
-    vi.mocked(querySymbols).mockReturnValueOnce([])
+    // One row, not none: an empty scan makes dead list the kinds the index holds, which is its own distinctSymbolKinds call and not the kind check this row pins.
+    vi.mocked(querySymbols).mockReturnValueOnce([makeSymbol('knownKindProbeFn', 1, 2)])
     expect(runDead({ kind: 'function' })).toBe(0)
     expect(vi.mocked(distinctSymbolKinds)).not.toHaveBeenCalled()
   })
@@ -1742,7 +1749,7 @@ describe('runDead integration', () => {
     vi.mocked(distinctSymbolKinds).mockClear()
     // Stubbed rather than relying on this suite's index: the point here is the wiring, that a kind the static list misses is looked up and then accepted, not which kinds this fixture holds.
     vi.mocked(distinctSymbolKinds).mockReturnValueOnce(['newly_added_kind_not_yet_static'])
-    vi.mocked(querySymbols).mockReturnValueOnce([])
+    vi.mocked(querySymbols).mockReturnValueOnce([makeSymbol('newKindProbeFn', 1, 2, 'newly_added_kind_not_yet_static')])
     const errCaptured = captureStderr(() => {
       expect(runDead({ kind: 'newly_added_kind_not_yet_static' })).toBe(0)
     })

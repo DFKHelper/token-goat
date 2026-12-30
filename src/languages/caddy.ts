@@ -1,6 +1,7 @@
 /** Extracts symbols from Caddyfile configurations (global options, snippets, site blocks, directives). */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 
 interface CaddyBlock {
   readonly name: string
@@ -29,6 +30,7 @@ export function extractCaddy(content: string, filePath: string): SymbolEntry[] {
   let sawContent = false
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const commentIndex = rawLine.indexOf('#')
     const codeLine = commentIndex >= 0 ? rawLine.slice(0, commentIndex) : rawLine
@@ -75,5 +77,6 @@ export function extractCaddy(content: string, filePath: string): SymbolEntry[] {
     if (trimmed) sawContent = true
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return symbols.sort((a, b) => a.lineStart - b.lineStart)
 }

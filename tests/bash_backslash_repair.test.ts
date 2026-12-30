@@ -263,8 +263,8 @@ describe.skipIf(process.platform !== 'win32')('preBashHandler -- repairs a damag
     ['an expansion', String.raw`printf '%s' "$HOME" 'A:\\'`],
     ['a command substitution in backticks', 'printf %s `id` ' + String.raw`'A:\\'`],
     ['eval', String.raw`eval 'printf A:\\'`],
-    ['rm', String.raw`rm -rf x 'A:\\'`],
-    ['rm split by empty quotes', String.raw`r""m -rf x 'A:\\'`],
+    ['rm', String.raw`rm -rf x 'A:\\b'`],
+    ['rm split by empty quotes', String.raw`r""m -rf x 'A:\\b'`],
     ['rm with one quoted letter', String.raw`"r"m x 'A:\\'`],
     ['a protected path split by quotes', String.raw`cat .cl""aude/settings.json 'A:\\'`],
     ['a protected path behind a variable', String.raw`P=.cla; cat ${'${P}'}ude/settings.json 'A:\\'`],
@@ -439,7 +439,8 @@ describe.skipIf(process.platform !== 'win32')('preBashHandler -- repairs a damag
       // The damage is length alone: blanks between the words push the command past the bound.
       const sourced = sourcedCommand(preBashHandler(bashEvent(box, `cd${' '.repeat(MSYS_SAFE_COMMAND_CHARS)}'${dir}'`)))
       const run = await runInGitBash(`${sourced}; pwd -W`)
-      expect(run.stdout.trim().toLowerCase()).toBe(dir.toLowerCase())
+      // `pwd -W` prints the folder behind a linked temp directory.
+      expect(run.stdout.trim().toLowerCase()).toBe(normalizePath(fs.realpathSync.native(dir)).toLowerCase())
       expect(listScripts(box)).toEqual([])
     })
 

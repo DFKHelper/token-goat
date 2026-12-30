@@ -1,6 +1,7 @@
 /** Swift symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: classes, structs, enums, protocols, extensions, actors, top-level functions, methods (including init/deinit/subscript), properties, type aliases, associated types, macro declarations, and `import` directives. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   ANNOTATION_ARGS,
   GENERIC_CLAUSE,
@@ -70,7 +71,7 @@ const INIT_RE = new RegExp(
   '^\\s*(?:' + MODIFIER_ALT + '\\s+)*' +
   '(init)[?!]?\\s*' + GENERIC + '\\s*(?:\\(|$)',
 )
-const DEINIT_RE = /^\s*deinit\s*\{/
+const DEINIT_RE = /^\s*(?:isolated\s+)?deinit\s*\{/
 
 const SUBSCRIPT_RE = new RegExp(
   '^\\s*(?:' + MODIFIER_ALT + '\\s+)*' +
@@ -344,5 +345,6 @@ export function extractSwift(
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, imports, settled }
 }

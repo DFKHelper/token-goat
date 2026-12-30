@@ -83,7 +83,7 @@ function awaitCleanupGone(sandbox: string): void {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
+  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8' }).trim()
 }
 
 /** The commit HEAD names, read from the loose ref git just wrote for a fresh commit, so it costs no git process; falls back to rev-parse when the ref is not a loose file. */

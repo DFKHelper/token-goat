@@ -1,10 +1,11 @@
 /** Which projects were indexed on purpose: by `token-goat index`, or by the first index `install` queues. Session start's indexed reminder and its drift sweep both key on this, and so does install's "already indexed" skip. Symbols in the index cannot answer it, because the edit hook and the worker index single files in a project nobody indexed: one edited file made the whole repository read as indexed, and the drift sweep then queued every other tracked file as "changed outside this session". */
 
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { loadConfig } from './config.js'
 import { globalDbPath } from './constants.js'
-import { getDb } from './db.js'
+import { getDb, getReadDb } from './db.js'
 import { canonicalize } from './path_containment.js'
 import { isTooShallowToPrune } from './known_roots.js'
 import { findProject } from './project.js'
@@ -27,7 +28,7 @@ export function nearestIndexedRoot(filePath: string, dbPath: string = globalDbPa
   const file = foldPath(normalizePath(filePath))
   let best: string | undefined
   let bestLength = -1
-  for (const { root } of getDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
+  for (const { root } of getReadDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
     if (isTooShallowToPrune(root)) continue
     const folded = foldPath(normalizePath(root)).replace(/\/+$/, '')
     if (folded.length <= bestLength) continue
@@ -43,7 +44,7 @@ export function nearestIndexedRoot(filePath: string, dbPath: string = globalDbPa
 export function indexedRootsUnder(dir: string, dbPath: string = globalDbPath()): string[] {
   const top = foldPath(normalizePath(dir)).replace(/\/+$/, '')
   const found: string[] = []
-  for (const { root } of getDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
+  for (const { root } of getReadDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
     if (isTooShallowToPrune(root)) continue
     const folded = foldPath(normalizePath(root)).replace(/\/+$/, '')
     if (folded === top || folded.startsWith(`${top}/`)) found.push(root)
@@ -62,16 +63,50 @@ export function recordIndexedRoot(dir: string, dbPath: string = globalDbPath()):
   }
 }
 
-/** True when the project containing `dir` was indexed on purpose (see {@link recordIndexedRoot}) and is not under `worker.blocked_roots`. False on any failure, which reads as "not indexed": the generic reminder and no drift sweep. A caller that already holds the exclusion list passes it; otherwise it is read, and only for a root that has a row. */
-export function isIndexedRoot(dir: string | undefined, dbPath: string = globalDbPath(), blockedRoots?: readonly string[]): boolean {
-  if (dir === undefined) return false
-  try {
-    const root = indexedRootOf(dir)
-    if (root === null) return false
-    if (getDb(dbPath).prepare(`SELECT 1 FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`).get(foldPath(root)) === undefined) return false
-    // The worker never indexes a path under worker.blocked_roots, so such a project is not indexed whatever an earlier index run recorded.
-    return !isUnderBlockedRoot(root, blockedRoots ?? loadConfig().worker.blocked_roots)
-  } catch {
-    return false
+/** The nearest folder at or above `root` (normalized, forward slashes) that holds a `.git` entry, file or directory, or undefined when none does. A file system walk only: a worktree or submodule keeps a `.git` file, and a nested repository keeps its own, which ends the walk there. */
+function gitTopAbove(root: string): string | undefined {
+  for (let dirOf = root; ; dirOf = path.posix.dirname(dirOf)) {
+    if (fs.existsSync(`${dirOf}/.git`)) return dirOf
+    if (path.posix.dirname(dirOf) === dirOf) return undefined
   }
+}
+
+/** The recorded root that stands for the project containing `dir`, or undefined: the project's own root when it was recorded, else a recorded ancestor of it that lies inside the same git repository (a package under an indexed monorepo root). A nested repository of its own is never covered by its parent's record, and with no `.git` found above the project only the exact root counts. Reads the file system only, so session start adds no process spawn. Undefined on any failure. */
+export function recordedRootOf(dir: string | undefined, dbPath: string = globalDbPath(), blockedRoots?: readonly string[]): string | undefined {
+  return recordedRootMatch(dir, dbPath, blockedRoots)?.root
+}
+
+/** {@link recordedRootOf} plus whether the record came from a root above the project's own, which tells session start whether to sweep that root or the folder it was started in. A project, or a recorded root, under `worker.blocked_roots` has no match whatever an earlier index run recorded, because the worker never indexes a path there; a caller that already holds the exclusion list passes it, otherwise it is read, and only once a record is found. */
+export function recordedRootMatch(dir: string | undefined, dbPath: string = globalDbPath(), blockedRoots?: readonly string[]): { root: string; ancestor: boolean } | undefined {
+  if (dir === undefined) return undefined
+  try {
+    const found = unblockedMatch(dir, dbPath)
+    if (found === undefined) return undefined
+    const blocked = blockedRoots ?? loadConfig().worker.blocked_roots
+    return isUnderBlockedRoot(found.project, blocked) || isUnderBlockedRoot(found.root, blocked) ? undefined : { root: found.root, ancestor: found.ancestor }
+  } catch {
+    return undefined
+  }
+}
+
+/** The recorded-root lookup behind {@link recordedRootMatch}, before the blocked-root check, with the project root it started from. */
+function unblockedMatch(dir: string, dbPath: string): { root: string; ancestor: boolean; project: string } | undefined {
+  const root = indexedRootOf(dir)
+  if (root === null) return undefined
+  const stmt = getReadDb(dbPath).prepare(`SELECT root FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`)
+  const lookup = (candidate: string): string | undefined => (stmt.get(foldPath(candidate)) as { root: string } | undefined)?.root
+  const exact = lookup(root)
+  if (exact !== undefined) return { root: exact, ancestor: false, project: root }
+  const top = gitTopAbove(root)
+  if (top === undefined) return undefined
+  for (let dirOf = path.posix.dirname(root); dirOf.length >= top.length && dirOf !== path.posix.dirname(dirOf); dirOf = path.posix.dirname(dirOf)) {
+    const found = lookup(dirOf)
+    if (found !== undefined) return { root: found, ancestor: true, project: root }
+  }
+  return undefined
+}
+
+/** True when the project containing `dir` was indexed on purpose (see {@link recordIndexedRoot}), itself or through a recorded root above it in the same repository (see {@link recordedRootOf}), and not under `worker.blocked_roots`. False on any failure, which reads as "not indexed": the generic reminder and no drift sweep. */
+export function isIndexedRoot(dir: string | undefined, dbPath: string = globalDbPath(), blockedRoots?: readonly string[]): boolean {
+  return recordedRootOf(dir, dbPath, blockedRoots) !== undefined
 }

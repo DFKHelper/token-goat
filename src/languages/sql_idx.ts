@@ -120,6 +120,12 @@ function sqlSingleQuoteClose(text: string, openIdx: number): number {
 
 const DOLLAR_TAG_RE = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y
 const DELIMITER_RE = /DELIMITER[ \t]+(\S+)/iy
+const ARRAY_KEYWORD_RE = /\bARRAY\s*$/i
+
+/** True when the `[` at `i` opens or nests inside a PostgreSQL array literal (`ARRAY[...]`, `[[1,2],[3,4]]`) rather than a T-SQL bracketed name. */
+function opensArrayLiteral(text: string, i: number, depth: number): boolean {
+  return depth > 0 || text[i + 1] === '[' || ARRAY_KEYWORD_RE.test(text.slice(Math.max(0, i - 16), i))
+}
 // T-SQL local and global temporary table names (`#t`, `##t`) after a keyword that takes a table, which is no MySQL `#` comment.
 const TSQL_TEMP_RE = /#{1,2}[A-Za-z_]/y
 const TSQL_TEMP_AFTER_RE = /\b(?:TABLE|INTO|FROM|JOIN|UPDATE|DELETE|MERGE|USING|EXEC|EXECUTE|PROC|PROCEDURE)\s+$/i
@@ -140,6 +146,7 @@ function stripSqlStringLiterals(text: string): string {
   let mysqlDelimiter: string | null = null
   const missingTags = new Set<string>()
   let failedScan = 0
+  let arrayDepth = 0
   let i = 0
   while (i < text.length) {
     const ch = text[i]
@@ -243,6 +250,20 @@ function stripSqlStringLiterals(text: string): string {
         out += c
         i++
       }
+      continue
+    }
+    if (ch === ';') arrayDepth = 0
+    if (ch === ']' && arrayDepth > 0) {
+      arrayDepth--
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '[' && opensArrayLiteral(text, i, arrayDepth)) {
+      // A PostgreSQL array literal (`ARRAY[[1,2],[3,4]]`) is no quoted name: its `]]` is two closers, not the escape of one, so reading it as a bracketed name swallowed the text after it, comments included. A `;` ends the statement, so an unbalanced `[[` costs one statement.
+      arrayDepth++
+      out += ch
+      i++
       continue
     }
     if (ch === '[') {
@@ -359,9 +380,20 @@ function unquote(name: string): string {
 /** Find the next top-level `;` in `noStrings` starting at `fromIndex`, skipping over any "..."/`...`/[...] delimited-identifier span so a `;` embedded in a quoted identifier's name (e.g. `CREATE TABLE "a;b" (...)`) is never mistaken for the statement's real terminator. stripSqlStringLiterals preserves those spans verbatim (needed so NAME_PAT can still extract the identifier text) while single-quoted string literals are already blanked to spaces, so only these three delimiter forms need to be skipped here. */
 function findStatementTerminator(noStrings: string, fromIndex: number): number {
   let i = fromIndex
+  let arrayDepth = 0
   while (i < noStrings.length) {
     const c = noStrings[i]
     if (c === ';') return i
+    if (c === ']' && arrayDepth > 0) {
+      arrayDepth--
+      i++
+      continue
+    }
+    if (c === '[' && opensArrayLiteral(noStrings, i, arrayDepth)) {
+      arrayDepth++
+      i++
+      continue
+    }
     if (c === '"' || c === '`') {
       const close = c
       i++
@@ -419,24 +451,84 @@ interface PlsqlUnit {
   readonly line: number
 }
 
+const DELIMITER_LINE_RE = /^[ \t]*DELIMITER[ \t]+(\S+)/gim
+// A T-SQL `GO [count]` batch line or an Oracle lone `/` line ends the statement before it.
+const BATCH_LINE_RE = /^[ \t]*(?:GO(?:[ \t]+\d+)?|\/)[ \t]*\r?$/im
+
+/** The index of the first element of `sorted` greater than `value`, or `sorted.length`. */
+function firstAfter(sorted: readonly number[], value: number): number {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (sorted[mid]! > value) hi = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
+/** The client delimiter in force at `at` (the last `DELIMITER x` line before it), or null for the default `;`. */
+function delimiterAt(delimiters: ReadonlyArray<{ index: number; token: string }>, at: number): string | null {
+  let found: string | null = null
+  let lo = 0
+  let hi = delimiters.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (delimiters[mid]!.index < at) lo = mid + 1
+    else hi = mid
+  }
+  if (lo > 0) found = delimiters[lo - 1]!.token
+  return found === ';' ? null : found
+}
+
+/** The offset in `region` of the first active client delimiter, GO line or lone slash line, or -1. */
+function routineBoundary(region: string, delimiter: string | null): number {
+  const line = BATCH_LINE_RE.exec(region)?.index ?? -1
+  const custom = delimiter === null ? -1 : region.indexOf(delimiter)
+  if (line === -1) return custom
+  return custom === -1 ? line : Math.min(line, custom)
+}
+
 /** PL/SQL spans and children: a named unit ends at its `END name;` when one appears before the next CREATE statement, and each PROCEDURE/FUNCTION inside a package spec, package body or type body becomes a child symbol. A declaration in a spec ends at its `;`; a definition in a body ends at its own `END name;`, or else just before the next sibling. Returns the unit end lines keyed like `singleLineEndLines`, and the children. */
 function plsqlStructure(
   noStrings: string,
   lineIndex: number[],
   units: readonly PlsqlUnit[],
   createStarts: readonly number[],
+  bodyStarts: ReadonlySet<number>,
   filePath: string,
   room: number,
 ): { ends: Map<string, number>; children: SymbolEntry[] } {
   const ends = new Map<string, number>()
   const children: SymbolEntry[] = []
+  const delimiters = [...noStrings.matchAll(DELIMITER_LINE_RE)].map((d) => ({ index: d.index ?? 0, token: d[1]! }))
+  // The start of the first create at each position that is no temporary table or index, which a routine body may hold.
+  const topStart: number[] = new Array<number>(createStarts.length + 1)
+  topStart[createStarts.length] = noStrings.length
+  for (let k = createStarts.length - 1; k >= 0; k--) topStart[k] = bodyStarts.has(createStarts[k]!) ? topStart[k + 1]! : createStarts[k]!
   for (const u of units) {
-    const nextCreate = createStarts.find((s) => s > u.index) ?? noStrings.length
-    const tail = noStrings.slice(u.matchEnd, nextCreate)
+    const after = firstAfter(createStarts, u.index)
+    const nextCreate = createStarts[after] ?? noStrings.length
+    const nextTop = topStart[after]!
+    const delimiter = delimiterAt(delimiters, u.index)
+    // A routine runs to its own terminator, so a temporary table or index created inside it is no next statement: look for the terminator up to the next create that is neither.
+    let tail = noStrings.slice(u.matchEnd, nextTop)
+    const boundary = routineBoundary(tail, delimiter)
+    if (boundary === -1 && nextTop !== nextCreate) tail = tail.slice(0, nextCreate - u.matchEnd)
     const named = endNameRe(u.name).exec(tail)
     // The name after END is optional in PL/SQL, so without `END name;` the unit ends at the last bare `END;` before the next CREATE.
-    const bare = named === null ? [...tail.matchAll(BARE_END_RE)].pop() : undefined
-    const endIndex = named?.index ?? bare?.index
+    const bareAll = named === null ? [...tail.matchAll(BARE_END_RE)] : []
+    let endIndex = named?.index ?? bareAll[bareAll.length - 1]?.index
+    if (named === null && boundary !== -1) {
+      // Code after the last bare END before the terminator means that END closed an inner block.
+      const lastBefore = bareAll.filter((e) => (e.index ?? 0) < boundary).pop()
+      if (lastBefore === undefined || /\S/.test(tail.slice((lastBefore.index ?? 0) + lastBefore[0].length, boundary))) {
+        endIndex = Math.max(0, tail.slice(0, boundary).trimEnd().length - 1)
+      } else {
+        // A later bare END belongs to a loose block after the terminator.
+        endIndex = lastBefore.index
+      }
+    }
     if (endIndex === undefined) continue
     const endOffset = u.matchEnd + endIndex
     const endLine = offsetToLine(lineIndex, endOffset)
@@ -513,6 +605,8 @@ export function extractSql(content: string, filePath: string): SymbolEntry[] {
   const singleLineEndLines = new Map<string, number>()
   const units: PlsqlUnit[] = []
   const createStarts: number[] = []
+  // Starts of the temporary tables and indexes, which a routine body can create without ending.
+  const bodyStarts = new Set<number>()
 
   for (const [pattern, kind] of PATTERNS) {
     // Reset lastIndex since these are global regexes
@@ -524,6 +618,7 @@ export function extractSql(content: string, filePath: string): SymbolEntry[] {
         if (name) {
           const line = offsetToLine(lineIndex, m.index ?? 0)
           createStarts.push(m.index ?? 0)
+          if (kind === 'sql_index' || (kind === 'sql_table' && (name.startsWith('#') || /\bTEMP(?:ORARY)?\b/i.test(m[0].slice(0, m[0].length - rawName.length))))) bodyStarts.add(m.index ?? 0)
           const semiIdx = findStatementTerminator(noStrings, m.index ?? 0)
           if (semiIdx !== -1 && (offsetToLine(lineIndex, semiIdx) === line || !BODY_KINDS.has(kind) || isBodylessFunction(kind, noStrings.slice(m.index ?? 0, semiIdx)))) {
             // kind must be part of the key, same reasoning as makeSymbolEmitter's own `seen` key: a name can legitimately repeat across kinds on the same line (e.g. a same-line `CREATE TABLE foo (...); CREATE FUNCTION foo() ...`), and a name+line- only key would let one kind's single-line pin leak onto a different kind sharing that same name and line.
@@ -539,7 +634,7 @@ export function extractSql(content: string, filePath: string): SymbolEntry[] {
 
   createStarts.sort((a, b) => a - b)
   const plsql = units.length > 0
-    ? plsqlStructure(noStrings, lineIndex, units, createStarts, filePath, MAX_SYMBOLS - symbols.length)
+    ? plsqlStructure(noStrings, lineIndex, units, createStarts, bodyStarts, filePath, MAX_SYMBOLS - symbols.length)
     : { ends: new Map<string, number>(), children: [] }
 
   sections.sort((a, b) => a.line - b.line)

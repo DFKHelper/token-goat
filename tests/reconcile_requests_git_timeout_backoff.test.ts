@@ -3,9 +3,24 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as DirtyQueue from '../src/dirty_queue.js'
 import { appendReconcileRequest, reconcileRequestPathFor } from '../src/dirty_queue.js'
 
-const { runGitAsyncLazy, reconcileProjectWith } = vi.hoisted(() => ({ runGitAsyncLazy: vi.fn(), reconcileProjectWith: vi.fn() }))
+const { runGitAsyncLazy, reconcileProjectWith, fullDisk } = vi.hoisted(() => ({ runGitAsyncLazy: vi.fn(), reconcileProjectWith: vi.fn(), fullDisk: { on: false } }))
+// A full disk as node:fs shows it: opening for write empties the file, then the write fails.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  const noSpace = (): never => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+  }
+  const writeFileSync: typeof fs.writeFileSync = (file, data, options) => {
+    if (!fullDisk.on || !String(file).includes('.draining')) return actual.writeFileSync(file, data, options)
+    actual.writeFileSync(file, '')
+    noSpace()
+  }
+  const writeSync = ((...args: Parameters<typeof fs.writeSync>) => (fullDisk.on ? noSpace() : actual.writeSync(...args))) as typeof fs.writeSync
+  return { ...actual, writeFileSync, writeSync }
+})
 vi.mock('../src/reconcile.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), reconcileProjectWith }))
 vi.mock('../src/indexed_roots.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), isIndexedRoot: () => true }))
 vi.mock('../src/repomap.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), listTrackedFilesAsync: async () => [] }))
@@ -24,6 +39,7 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
     vi.resetModules()
     runGitAsyncLazy.mockReset()
     reconcileProjectWith.mockReset()
+    fullDisk.on = false
   })
 
   it('words the retry wait in the singular for one cycle and the plural after it', async () => {
@@ -121,8 +137,83 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
       expect(failed).toHaveLength(2)
       expect(failed[0]).toContain('the queue file did not take the line')
       expect(failed[1]).toContain('queue file is locked')
-      expect(fs.existsSync(reconcileRequestPathFor(dataDir))).toBe(false)
+      // Neither put-back reached the live file, so the request stays in the claim; the live file holds only the line the second append wrote.
+      expect(queue.parseReconcileRequests(fs.readFileSync(`${reconcileRequestPathFor(dataDir)}.draining`, 'utf8'))).toEqual([project])
     } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  // HAND-DERIVED: a request line is one JSON string per line (parseReconcileRequests in src/dirty_queue.ts); the claim is the live path plus .draining.
+  it('keeps the claim when the queue file would not take a held request back', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const queue = await import('../src/dirty_queue.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
+    try {
+      runGitAsyncLazy.mockResolvedValue({ unfinished: true, exitCode: null, stdout: '', stderr: '' })
+      appendReconcileRequest(dataDir, project)
+      vi.mocked(queue.appendReconcileRequest).mockReturnValueOnce(false)
+      await drainReconcileRequestsAsync(dataDir)
+      const claim = `${reconcileRequestPathFor(dataDir)}.draining`
+      expect(queue.parseReconcileRequests(fs.readFileSync(claim, 'utf8'))).toEqual([project])
+      vi.mocked(queue.appendReconcileRequest).mockImplementationOnce(() => {
+        throw new Error('queue file is locked')
+      })
+      await drainReconcileRequestsAsync(dataDir)
+      expect(queue.parseReconcileRequests(fs.readFileSync(claim, 'utf8'))).toEqual([project])
+      // The next cycle puts the request back for real and only then lets the claim go.
+      await drainReconcileRequestsAsync(dataDir)
+      expect(fs.existsSync(claim)).toBe(false)
+      expect(queue.parseReconcileRequests(fs.readFileSync(reconcileRequestPathFor(dataDir), 'utf8'))).toEqual([project])
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves only the refused request in the claim, not the one that was put back', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const queue = await import('../src/dirty_queue.js')
+    const real = await vi.importActual<typeof DirtyQueue>('../src/dirty_queue.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const first = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-first-'))
+    const second = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-second-'))
+    try {
+      runGitAsyncLazy.mockResolvedValue({ unfinished: true, exitCode: null, stdout: '', stderr: '' })
+      appendReconcileRequest(dataDir, first)
+      appendReconcileRequest(dataDir, second)
+      vi.mocked(queue.appendReconcileRequest).mockImplementationOnce((dir, project) => real.appendReconcileRequest(dir, project))
+      vi.mocked(queue.appendReconcileRequest).mockReturnValueOnce(false)
+      await drainReconcileRequestsAsync(dataDir)
+      const claim = `${reconcileRequestPathFor(dataDir)}.draining`
+      expect(queue.parseReconcileRequests(fs.readFileSync(claim, 'utf8'))).toEqual([second])
+      expect(queue.parseReconcileRequests(fs.readFileSync(reconcileRequestPathFor(dataDir), 'utf8'))).toEqual([first])
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(first, { recursive: true, force: true })
+      fs.rmSync(second, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the whole claim when a full disk refuses both the put-back and the shorter claim', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const queue = await import('../src/dirty_queue.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
+    try {
+      runGitAsyncLazy.mockResolvedValue({ unfinished: true, exitCode: null, stdout: '', stderr: '' })
+      appendReconcileRequest(dataDir, project)
+      vi.mocked(queue.appendReconcileRequest).mockImplementationOnce(() => {
+        fullDisk.on = true
+        return false
+      })
+      await drainReconcileRequestsAsync(dataDir)
+      fullDisk.on = false
+      expect(queue.parseReconcileRequests(fs.readFileSync(`${reconcileRequestPathFor(dataDir)}.draining`, 'utf8'))).toEqual([project])
+    } finally {
+      fullDisk.on = false
       fs.rmSync(dataDir, { recursive: true, force: true })
       fs.rmSync(project, { recursive: true, force: true })
     }

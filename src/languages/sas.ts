@@ -26,6 +26,8 @@ function sasStatements(rawLines: readonly string[]): Statement[] {
   let dataMode = 0
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i]!
+    // A `run;` or `quit;` line after plain inline data is the statement that closes the step, so it is read as code and not swallowed as the end of the data.
+    if (dataMode === 1 && /^\s*(?:run|quit)\s*;/i.test(line)) dataMode = 0
     if (dataMode !== 0) {
       if (dataMode === 4 ? line.trimStart().startsWith(';;;;') : line.includes(';')) dataMode = 0
       continue

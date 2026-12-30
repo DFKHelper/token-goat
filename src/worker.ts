@@ -8,7 +8,7 @@ import { dataDir, globalDbPath } from './constants.js'
 import { type CpuClock, CpuSaturationGuard, type CpuSaturationSample, DutyCycleThrottle, isSqliteLockError, type LockStormAdvice, LockStormBreaker, type LockStormBreakerOptions, resolveBacklogMaxCores, resolveDrainMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedExcludedSecretFile, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
@@ -17,7 +17,7 @@ export const DAEMON_EMBED_THREADS = 1
 import { configFaultNotice, configProjectRootFor, getLastConfigParseError, isConfigFallback, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueueKey, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots, tokenGoatHome } from './disk_cache.js'
 import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
@@ -71,6 +71,29 @@ const PRUNE_EVERY_N_DRAINS = 30
 
 /** Most queued paths one {@link drainOnce} cycle hands to processing. A cycle's claimed queue used to go through one synchronous batch, so a 2,700-path queue held every tree-sitter tree it produced until the event loop turned: RSS rose to about 2.5 GB in one cycle (mem_probe runs, sync whole-set parse 2557 MB vs 286 MB with a yield every 100 files). The remainder goes back to the live queue before the claimed file is cleared, and the loop takes the next cycle without its poll sleep, so no path is lost and throughput is unchanged. */
 const DRAIN_BATCH_MAX_PATHS = 100
+
+/** Paths whose last attempt failed and were put back on the live queue: the next batch takes them only after the rest of the queue, so a path that keeps failing cannot hold up the backlog. Memory only, so a restarted worker takes them in queue order; an entry goes when its path is next taken. */
+const retryHeldKeys = new Set<string>()
+
+/** Pick one cycle's batch from queue text (oldest line first): the newest entries first, a path named twice counted at its last occurrence, a quarter of the batch kept for the oldest entries so edits that keep coming cannot starve the backlog (with at most `budget` new edits per cycle the backlog still loses a quarter of a batch each cycle), and paths put back after a failure last. `rest` is what stays queued, oldest first. */
+function pickDrainBatch(raw: string, budget: number): { take: string[]; rest: string[] } {
+  const newestFirst = parseDirtyQueueLines(raw.split('\n').reverse().join('\n'))
+  if (budget <= 0) return { take: [], rest: newestFirst.reverse() }
+  const fresh = newestFirst.filter((p) => !retryHeldKeys.has(dirtyQueueKey(p)))
+  const held = newestFirst.filter((p) => retryHeldKeys.has(dirtyQueueKey(p)))
+  const reserve = budget >= 4 ? Math.floor(budget / 4) : 0
+  const take = fresh.slice(0, budget - reserve)
+  const older = fresh.slice(budget - reserve)
+  const oldest = reserve > 0 ? older.slice(Math.max(0, older.length - reserve)) : []
+  take.push(...oldest)
+  const heldTaken = held.slice(0, Math.max(0, budget - take.length))
+  for (const p of heldTaken) retryHeldKeys.delete(dirtyQueueKey(p))
+  take.push(...heldTaken)
+  const rest = [...older.slice(0, older.length - oldest.length), ...held.slice(heldTaken.length)]
+  // The batch itself runs in queue order, as it always did; only which paths make it in changed.
+  const chosen = new Set(take)
+  return { take: newestFirst.filter((p) => chosen.has(p)).reverse(), rest: rest.reverse() }
+}
 
 /** How often a drain in progress re-reads the pid file to see whether its daemon must retire. A drain runs synchronously and can take far longer than the startup grace, so the retirement check has to happen inside it, not only between cycles; this bounds the reads to a few per second however many paths the batch holds. */
 const RETIRE_PROBE_INTERVAL_MS = 100
@@ -480,7 +503,7 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
   // Dispatches the actual embed call once a global slot is available, releasing it as soon as that call settles (success or failure) so it frees up for the next queued file regardless of outcome. Release is attached as a sibling `.then(release, release)` on the SAME promise `indexFileEmbeddings` returns (rather than wrapped via `.finally()` into a new promise that `runEmbed` then returns) so it costs no extra microtask hop on the chain the rest of this function builds on top of `runEmbed()`'s return value -- preserving indexFileEmbeddings' previous direct-call timing (including for tests that assert on it without awaiting extra ticks) for the common case where a slot is immediately free. Only when the global cap is already saturated does this queue in embedSlotWaiters, deferring dispatch until a running embed elsewhere finishes and calls its release closure.
   const dispatchEmbed = (): Promise<unknown> => {
     // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back, and refuse the queue behind it in the same step.
-    if (modelDownloadHeld()) {
+    if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) {
       makeReleaseEmbedSlot(true)()
       return Promise.resolve(undefined)
     }
@@ -727,7 +750,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
         return parseUnchanged ? false : undefined
       }
       // Embeddings are fired and forgotten here, never awaited: the worker's drain loop is synchronous by design (drainOnce/processDirtyBatch must return instantly so the dirty queue clears promptly), and chunk/vector freshness can safely lag a beat behind symbol freshness since semantic search tolerates staleness in a way exact symbol lookups do not. indexFileEmbeddings already swallows its own errors internally, and embedFileSerialized ends its chain with a .catch so the promise returned here can never reject -- that backstop lives there, not on this line, and removing it would leave this un-awaited call able to take the daemon down with an unhandled rejection. Returning the promise (rather than voiding it) lets a caller that wants to - such as a test - await it explicitly instead of racing it. Routed through embedFileSerialized so two overlapping drains of the same rapidly re-edited file chain onto one another instead of racing -- see its doc comment for the stale-overwrite bug this closes. The model is not on this machine and its download is held (offline, or failed moments ago): an embed now would only fail again. The file keeps a NULL embed_sha, so runWorkerLoop's backlog sweep embeds it once embeddingsReady turns true.
-      if (modelDownloadHeld()) return parseUnchanged ? false : undefined
+      if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) return parseUnchanged ? false : undefined
       return embedFileSerialized(absPath, dbPath, sha, configRoot)
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.
@@ -787,12 +810,15 @@ export function processDirtyBatch(
   },
   cpuGuard?: CpuSaturationGuard,
   onCpuSample?: (sample: CpuSaturationSample) => void,
+  // Receives the count of paths pruned from the index, which the returned indexed count leaves out; the drain adds both so a cycle of only deletions is not taken for an idle one.
+  tally?: { removed: number },
 ): number {
   const blockedRoots = loadConfig().worker.blocked_roots
   const ixCfg = loadConfig().indexing
   // Memoizes findProject(dirname) for this batch only -- findProject re-runs a full ancestor-marker probe (9 markers x existsSync/lstat per level) plus isRepoContainer's readdirSync on every call, and a batch routinely contains many dirty paths under the same directory (or same project tree) that would otherwise repeat that walk once per path for a result (lastKnownProjectRoots) that is only consulted once per PRUNE_EVERY_N_DRAINS drains. Scoped to this function call (not module-level) since a project root learned from one batch's traffic can legitimately go stale by the next batch (e.g. after a project is deleted).
   const projectRootCache = new Map<string, string | null>()
   let indexed = 0
+  let removed = 0
   const persistHandback = (unreached: string[]): void => {
     if (unreached.length === 0 || appendToDirtyQueue(dir, unreached)) return
     let persisted = true
@@ -855,7 +881,10 @@ export function processDirtyBatch(
       forgetAside(p)
       const pruned = pruneDirtyPath(p, remove, dir, requeue)
       if (isIndexLockFailure(pruned) && handleLockFailure(p, i, pruned.error)) break
-      if (pruned === true) recordIndexingProgress(dir)
+      if (pruned === true) {
+        removed += 1
+        recordIndexingProgress(dir)
+      }
       continue
     }
     // Decided from the path and a stat before fingerprintFileWithBytes reads the whole file, as cmdIndex does: a log past large_file_skip_kb was otherwise loaded whole on every drain only to be skipped, and one over 2 GiB failed that read and was requeued as transient until its retries ran out, its stale rows never purged. Counted as indexed for the same reason as makeIndexer's identical branch, which still covers its direct callers.
@@ -932,6 +961,7 @@ export function processDirtyBatch(
     clearInFlight(dir)
     if (asideChanged) writeSetAside(dir, aside())
   }
+  if (tally !== undefined) tally.removed += removed
   return indexed
 }
 
@@ -979,6 +1009,7 @@ export function drainOnce(
   const indexFn = index ?? makeIndexer(dbPath)
   const removeFn = remove ?? makeRemover(dbPath)
   let processed = 0
+  const removedTally = { removed: 0 }
   let batchCpuSample: CpuSaturationSample | undefined
   const reportCpuSample = (sample: CpuSaturationSample): void => {
     batchCpuSample = sample
@@ -1003,6 +1034,7 @@ export function drainOnce(
   const requeueFn = (requeueDir: string, absPath: string, stamp?: PreHashStamp): void => {
     if (!bumpAndCheckRetry(requeueDir, absPath, stamp)) return
     retryPendingAfterDrain = true
+    retryHeldKeys.add(dirtyQueueKey(absPath))
     deferAppend(absPath)
   }
   // Unreached paths of a retiring drain go straight to the live queue, never through the transient retry budget.
@@ -1049,17 +1081,12 @@ export function drainOnce(
     })
   }
   // Every fresh file's paths go through one deduplicated batch: a path two files both name (a duplicate left by an earlier requeue) is processed and charged a retry once per cycle, not once per file.
-  const freshPaths = new Set<string>()
-  for (const recovered of recoveredDraining) {
-    if (recovered.fresh) {
-      for (const p of parseDirtyQueueLines(recovered.content)) freshPaths.add(p)
-    }
-  }
+  const freshRaw = recoveredDraining.filter((recovered) => recovered.fresh).map((recovered) => recovered.content).join('\n')
   // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): paths past the cap go to the live queue before the batch runs and before the recovered files are cleared, so a crash in between leaves them queued. A failed append keeps the recovered files for the next cycle.
-  const freshList = [...freshPaths]
-  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
-  const freshBatch = freshList.slice(0, DRAIN_BATCH_MAX_PATHS)
-  if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+  const freshPick = pickDrainBatch(freshRaw, DRAIN_BATCH_MAX_PATHS)
+  if (freshPick.rest.length > 0 && !appendToDirtyQueue(dir, freshPick.rest)) handBackPersistenceFailed = true
+  const freshBatch = freshPick.take
+  if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample, removedTally)
   // Stage (b) gets only what this cycle has left, so both stages together never exceed DRAIN_BATCH_MAX_PATHS.
   const stageBBudget = DRAIN_BATCH_MAX_PATHS - freshBatch.length
   for (const { drainingFile, content: drainingContent } of recoveredDraining) {
@@ -1104,10 +1131,10 @@ export function drainOnce(
       }
       if (readOk) {
         // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): the paths past the cap go back to the live queue before this batch runs, so a crash in between leaves them queued (a duplicate of the claimed file's tail is harmless, since an unchanged sha is skipped). A failed append hands the claimed file back to the next cycle instead of clearing it.
-        const claimedPaths = parseDirtyQueueLines(claimedContent)
-        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
+        const claimedPick = pickDrainBatch(claimedContent, stageBBudget)
+        if (claimedPick.rest.length > 0 && !appendToDirtyQueue(dir, claimedPick.rest)) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
-        processed += processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+        processed += processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample, removedTally)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
         try {
           const recheck = fs.readFileSync(claimTarget, 'utf8')
@@ -1164,7 +1191,8 @@ export function drainOnce(
   // Touch the heartbeat marker last even when the queue was empty, and keep it fresh during long batches through processDirtyBatch.
   writeDrainHeartbeat(dir, true)
 
-  return processed
+  // Paths pruned from the index are work too: counting only indexed files made a full batch of deletions look idle.
+  return processed + removedTally.removed
 }
 
 /** The drain loop itself. Sleeps between cycles via a Promise + setTimeout so the thread/process stays responsive to termination. `shouldStop` lets callers (and tests) break the loop deterministically; in the worker-thread case it is wired to a message from the parent. */
@@ -1346,6 +1374,22 @@ export interface WorkerRetirePolicy {
   dirtyQueueIo?: DirtyQueueReadIo
   // Writes the pid file the retire re-claim creates; a test injects one that fails after the create.
   pidFileWriter?: PidFileWriter
+  // The timers behind the hard memory guard; a test injects fakes to count reads and see the pace.
+  guardTimers?: GuardTimers
+}
+
+export interface GuardTimers {
+  setInterval: (fn: () => void, ms: number) => unknown
+  clearInterval: (handle: unknown) => void
+}
+
+const defaultGuardTimers: GuardTimers = {
+  setInterval: (fn, ms) => {
+    const handle = setInterval(fn, ms)
+    handle.unref()
+    return handle
+  },
+  clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout),
 }
 
 const RSS_HANDOFF_COOLDOWN_MS = 30_000
@@ -1629,12 +1673,24 @@ export async function runWorkerLoop(
     return memoryRetirementLatched
   }
   // Native allocations can exceed V8 old space; hand off durable work before the bounded exit.
-  const hardRssGuard = setInterval(() => {
+  const guardTimers = retire?.guardTimers ?? defaultGuardTimers
+  const readHardRss = (backlogDrainsFirst = false): void => {
     if (maxRssBytes <= 0 || hardRssRetirementStarted) return
     const currentRssBytes = rssBytes()
-    if (currentRssBytes > maxRssBytes) beginHardRssRetirement(currentRssBytes)
-  }, RETIRE_PROBE_INTERVAL_MS)
-  hardRssGuard.unref()
+    // Queued work drains before a passed ceiling retires the worker, so a read just ahead of a batch leaves the stop to the read after it.
+    if (currentRssBytes > maxRssBytes && !(backlogDrainsFirst && hasRemainingWorkerWork())) beginHardRssRetirement(currentRssBytes)
+  }
+  // Memory only grows while a batch runs, so the fast pace lives only there; idle, it reads at the queue-poll pace. One timer at a time.
+  const slowGuardMs = Math.max(pollIntervalMs, RETIRE_PROBE_INTERVAL_MS)
+  let hardRssGuard: unknown
+  let guardPaceMs = 0
+  const setGuardPace = (paceMs: number): void => {
+    if (hardRssGuard !== undefined && paceMs === guardPaceMs) return
+    if (hardRssGuard !== undefined) guardTimers.clearInterval(hardRssGuard)
+    guardPaceMs = paceMs
+    hardRssGuard = guardTimers.setInterval(readHardRss, paceMs)
+  }
+  setGuardPace(slowGuardMs)
   // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
   const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
   // Last unreadable-queue message logged: an unchanged failure repeats on every idle poll, so it is logged once.
@@ -1675,6 +1731,9 @@ export async function runWorkerLoop(
     }
     try {
       cpuSampledDuringDrain = undefined
+      // One read now, then the fast pace, before the batch starts: memory already over the limit stops it at once.
+      readHardRss(true)
+      setGuardPace(RETIRE_PROBE_INTERVAL_MS)
       processed = drainOnce(dir, undefined, undefined, cpuSaturationGuard, (sample) => {
         cpuSampledDuringDrain = sample
       })
@@ -1683,6 +1742,8 @@ export async function runWorkerLoop(
       if (err instanceof NewerSchemaError) newerSchemaSeen = true
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
+    } finally {
+      setGuardPace(slowGuardMs)
     }
     drainThrottle.sample()
     let activeDrainSleepMs = processed > 0 ? drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS) : 0
@@ -1913,7 +1974,7 @@ export async function runWorkerLoop(
   }
   retireCheckForDrain = null
   memoryRetireCheckForDrain = null
-  clearInterval(hardRssGuard)
+  guardTimers.clearInterval(hardRssGuard)
   activeLockStorm = null
   waker.close()
   // One line naming every deliberate ending that writes none of its own. A hard-ceiling handoff already logged its line (with the pid) when it started, so only a soft memory handoff logs here.

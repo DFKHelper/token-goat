@@ -236,7 +236,9 @@ export function walkerWithFlagsOnly(command: readonly Word[], spec: WalkerSpec, 
   return !(patternGiven && words > 0)
 }
 
-const GREP_SAFE_LETTERS = 'nilcHhvwEFqso'
+const GREP_SAFE_LETTERS = 'nilcHhvwEFqsoLa'
+/** A single grep pattern over a listed set: any text but a dollar sign or a backtick, since the pattern is never a path and no flag here recurses. */
+const LISTED_PATTERN = /^[^$`]*$/
 const LS_SAFE_LETTERS = 'laA1dhtSF'
 
 /** The two walker-family commands that stay allowed with an unproven lister, since neither can recurse. */
@@ -246,15 +248,23 @@ export function nonRecursiveUnderUnprovenLister(command: readonly Word[]): boole
   if (name !== 'grep' && name !== 'egrep' && name !== 'fgrep') return false
   let words = 0
   let patternGiven = false
+  let optionsEnded = false
   for (let i = 1; i < command.length; i++) {
     const t = command[i]!.text
-    if (t === '-e') {
+    if (optionsEnded) {
+      if (!LISTED_PATTERN.test(t) || ++words > 1) return false
+    } else if (t === '--') optionsEnded = true
+    else if (t === '-e') {
       const v = command[++i]?.text
-      if (v === undefined || !PATTERN_WORD.test(v) || patternGiven) return false
+      if (v === undefined || !LISTED_PATTERN.test(v) || patternGiven) return false
       patternGiven = true
-    } else if (t.startsWith('-')) {
+    } else if (t === '-m') {
+      const v = command[++i]?.text
+      if (v === undefined || !DIGITS.test(v)) return false
+    } else if (/^-m[0-9]+$/.test(t)) continue
+    else if (t.startsWith('-')) {
       if (!clusterOf(t, GREP_SAFE_LETTERS)) return false
-    } else if (!PATTERN_WORD.test(t) || ++words > 1) return false
+    } else if (!LISTED_PATTERN.test(t) || ++words > 1) return false
   }
   return patternGiven ? words === 0 : words === 1
 }

@@ -168,8 +168,8 @@ export function stripDelimitedBlock(p: string, beginMarker: string, endMarker: s
   }
 
   const bytes = user.encode(next)
-  backupFile(p)
-  atomicWriteBytes(p, bytes)
+  backupFile(p, { flush: true })
+  atomicWriteBytes(p, bytes, { flush: true })
   if (!keepBackups) removeCreatedBackups(p)
   return true
 }
@@ -192,8 +192,8 @@ export function upsertDelimitedBlock(p: string, beginMarker: string, endMarker: 
     if (current === block) return false
     const edited = user.encode(`${before}${block}${after}`)
     ensureDirSync(path.dirname(p))
-    backupFile(p)
-    atomicWriteBytes(p, edited)
+    backupFile(p, { flush: true })
+    atomicWriteBytes(p, edited, { flush: true })
     return true
   }
 
@@ -201,8 +201,8 @@ export function upsertDelimitedBlock(p: string, beginMarker: string, endMarker: 
   const next = trimmed.length > 0 ? `${trimmed}${eol}${eol}${block}${eol}` : `${block}${eol}`
   const bytes = user.encode(next)
   ensureDirSync(path.dirname(p))
-  backupFile(p)
-  atomicWriteBytes(p, bytes)
+  backupFile(p, { flush: true })
+  atomicWriteBytes(p, bytes, { flush: true })
   return true
 }
 
@@ -215,8 +215,8 @@ export function writeJsonSettings(p: string, settings: unknown): void {
   const eol = detectEol(existing)
   const body = JSON.stringify(settings, null, detectJsonIndent(existing)).replace(/\n/g, eol)
   const bytes = user.encode(existing.length > 0 && !existing.endsWith('\n') ? body : `${body}${eol}`)
-  backupFile(p)
-  atomicWriteBytes(p, bytes)
+  backupFile(p, { flush: true })
+  atomicWriteBytes(p, bytes, { flush: true })
 }
 
 /** A user file decoded for an edit: `text` is edited, and `encode` writes it back in the file's encoding. */
@@ -299,7 +299,7 @@ function unreadable(p: string, code?: string): Error {
 export function writeConfigText(p: string, next: string): void {
   const user = readUserText(p)
   if (user === undefined) throw unreadable(p)
-  atomicWriteBytes(p, user.encode(next))
+  atomicWriteBytes(p, user.encode(next), { flush: true })
 }
 
 /** The text of a user config file's bytes in their own encoding (UTF-8, with or without its byte-order mark, or Windows-1252); undefined when they are not text. */
@@ -332,8 +332,8 @@ export function writeIfDifferent(p: string, content: string, backup = false): bo
     existing = undefined
   }
   if (existing === content) return false
-  if (backup) backupFile(p)
+  if (backup) backupFile(p, { flush: true })
   ensureDirSync(path.dirname(p))
-  atomicWriteText(p, content)
+  atomicWriteText(p, content, { flush: true })
   return true
 }

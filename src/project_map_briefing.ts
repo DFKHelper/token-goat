@@ -118,6 +118,16 @@ export function writeSavedProjectMap(dataRoot: string, root: string, entry: Save
   }
 }
 
+/** Drops the saved entry for `root` from memory and disk, so the next subagent start asks for a map built from the index as it is now. Best-effort. */
+export function dropSavedProjectMap(dataRoot: string, root: string): void {
+  memory.delete(entryFile(dataRoot, root))
+  try {
+    fs.rmSync(entryFile(dataRoot, root), { force: true })
+  } catch {
+    // best-effort cleanup: an entry that stays is replaced by the next build
+  }
+}
+
 // Where the next pruning starts in each directory's sorted entry names, so successive calls reach every entry.
 const pruneCursors = new Map<string, number>()
 

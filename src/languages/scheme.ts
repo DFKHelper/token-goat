@@ -53,6 +53,28 @@ function datumEnd(content: string, i: number): number {
         p++
         continue
       }
+      if (content[p] === ';') {
+        while (p < n && content[p] !== '\n') p++
+        continue
+      }
+      if (content[p] === '#' && content[p + 1] === '\\') {
+        p += 3
+        continue
+      }
+      if (content[p] === '#' && content[p + 1] === '|') {
+        let nest = 1
+        p += 2
+        while (p < n && nest > 0) {
+          if (content[p] === '|' && content[p + 1] === '#') {
+            nest--
+            p += 2
+          } else if (content[p] === '#' && content[p + 1] === '|') {
+            nest++
+            p += 2
+          } else p++
+        }
+        continue
+      }
       if (content[p] === '(' || content[p] === '[') depth++
       else if (content[p] === ')' || content[p] === ']') depth--
       p++

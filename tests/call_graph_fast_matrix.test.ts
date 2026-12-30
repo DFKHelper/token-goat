@@ -113,7 +113,8 @@ describe('SQLite call-graph fast matrix', () => {
       expect(runCallChain({ symbol: 'target', depth: 1, json: true })).toBe(0)
     })
 
-    expect(JSON.parse(output)).toEqual({ chains: [['target', 'alpha'], ['target', 'beta']] })
+    // The fixture lives under this repo, whose files this scratch index does not hold, so the answer also carries the coverage line; the chains are what this row pins.
+    expect((JSON.parse(output) as { chains: string[][] }).chains).toEqual([['target', 'alpha'], ['target', 'beta']])
     expect(vi.mocked(querySymbols).mock.calls.filter(([opts]) => opts?.filePath !== undefined)).toHaveLength(0)
   })
 })

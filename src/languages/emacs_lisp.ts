@@ -6,6 +6,12 @@ import { buildLineIndex, offsetToLine } from './common.js'
 const DEFINERS: ReadonlyMap<string, string> = new Map([
   ['defun', 'function'],
   ['cl-defun', 'function'],
+  ['defsubst', 'function'],
+  ['cl-defsubst', 'function'],
+  ['defclass', 'class'],
+  ['ert-deftest', 'test'],
+  ['define-globalized-minor-mode', 'mode'],
+  ['defvar-keymap', 'variable'],
   ['defmacro', 'macro'],
   ['cl-defmacro', 'macro'],
   ['defvar', 'variable'],

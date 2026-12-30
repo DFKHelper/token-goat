@@ -359,15 +359,35 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
 
   const lines: string[] = [`# Skeleton: ${displaySafeText(opts.file)}  (${symbolCountLabel(filtered.length, symbolsTruncated, trueSymbolCount)}, ${countNoun(totalLines, 'line')})`]
   if (filtered.length === 0 && preFilterCount > 0) lines.push(filteredToEmptyNotice(preFilterCount, opts.minLines, opts.grep))
-  for (const sym of filtered) {
+  const skeletonRows = foldMacroRows(filtered, opts.file, 'skeleton')
+  for (const sym of skeletonRows.shown) {
     const lineStr = sym.lineStart.toString().padStart(6)
     const statsStr = formatStatsSuffix(refCounts, sym)
-    lines.push(`  ${lineStr}  ${sym.kind.padEnd(10)}  ${displaySafeText(sym.name)}  ${displaySafeText(firstBodyLine(sym.body))}${statsStr}`)
+    lines.push(`  ${lineStr}  ${sym.kind.padEnd(10)}  ${displaySafeText(sym.name)}  ${displaySafeText(firstBodyLine(sym.body === '' ? resolveBody(sym) : sym.body))}${statsStr}`)
   }
+  if (skeletonRows.notice !== null) lines.push(skeletonRows.notice)
   const guarded = guardText(staleWarning(resolved, 'skeleton') + lines.join('\n'), 'symbol')
   const text = leftOut === null ? guarded : `${guarded}\nNot listed: ${countNoun(leftOut.count, leftOut.kind)}, because the index keeps the first ${INI_ENTRY_CAP} of ${leftOut.total}. Show them with: ${leftOut.command}`
   recordReadStat('stub_view', fullSourceBytes, text, opts.file)
   return { text, code: 0 }
+}
+
+const MACRO_ROWS_LISTED = 200
+const MACRO_ROW_FILE = /\.(?:c|h|cc|cpp|cxx|c\+\+|hh|hpp|hxx|h\+\+|ino|cu|cuh)$/i
+
+/** The rows a C or C++ file's outline or skeleton lists: its first MACRO_ROWS_LISTED `#define` rows and every other row, with one notice line for the rest of the macros (read one with the printed command), so a header with hundreds of definitions stays as short as before they were indexed. */
+function foldMacroRows(rows: readonly SymbolEntry[], file: string, listing: 'outline' | 'skeleton'): { shown: SymbolEntry[]; notice: string | null } {
+  const isMacro = (s: SymbolEntry): boolean => (s.kind === 'constant' || s.kind === 'macro') && MACRO_ROW_FILE.test(s.filePath)
+  let seen = 0
+  const shown: SymbolEntry[] = []
+  const folded: SymbolEntry[] = []
+  for (const row of rows) {
+    if (isMacro(row) && ++seen > MACRO_ROWS_LISTED) folded.push(row)
+    else shown.push(row)
+  }
+  const first = folded[0]
+  if (first === undefined) return { shown, notice: null }
+  return { shown, notice: `Not listed: ${folded.length} more ${countNoun(folded.length, 'macro').replace(/^\d+ /, '')}, because the ${listing} lists the first ${MACRO_ROWS_LISTED}. Read one with: token-goat read ${quotedArg(`${file}::${first.name}`)}` }
 }
 
 interface EntriesPastIndexLimit {
@@ -433,7 +453,8 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
 
   const lines: string[] = [`# Outline: ${displaySafeText(opts.file)}  (${symbolCountLabel(filtered.length, symbolsTruncated, trueSymbolCount)})`]
   if (filtered.length === 0 && preFilterCount > 0) lines.push(filteredToEmptyNotice(preFilterCount, opts.minLines, opts.grep))
-  for (const sym of filtered) {
+  const outlineRows = foldMacroRows(filtered, opts.file, 'outline')
+  for (const sym of outlineRows.shown) {
     const rangeStr = `${sym.lineStart.toString().padStart(4)}-${sym.lineEnd.toString().padEnd(6)}`
     const kindStr = sym.kind.padEnd(14)
     const bodyLen = sym.lineEnd - sym.lineStart + 1
@@ -442,6 +463,7 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
     const notebookSuffix = isVirtualIndexedPath(sym.filePath) ? NOTEBOOK_CELL_LINES_SUFFIX : ''
     lines.push(`  ${rangeStr}  ${kindStr}  ${displaySafeText(sym.name)}  (${bodyLen}ℓ)${docFirst}${statsStr}${notebookSuffix}`)
   }
+  if (outlineRows.notice !== null) lines.push(outlineRows.notice)
   const guarded = guardText(staleWarning(resolved, 'outline') + lines.join('\n'), 'symbol')
   const text = leftOut === null ? guarded : `${guarded}\nNot listed: ${countNoun(leftOut.count, leftOut.kind)}, because the index keeps the first ${INI_ENTRY_CAP} of ${leftOut.total}. Show them with: ${leftOut.command}`
   recordReadStat('outline', fullSourceBytes, text, opts.file)

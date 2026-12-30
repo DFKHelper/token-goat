@@ -85,7 +85,7 @@ export {
   yamlLineClosesQuote,
   yamlOpenQuoteAfter,
 } from './parser_structured.js'
-import { isLwcFile, mergeParseResults, parseWithTreeSitter, SALESFORCE_FRONTEND_SLOT, salesforceFrontend, salesforceSlot, isTreeSitterAvailable } from './parser_treesitter_parse.js'
+import { boundSymbols, isLwcFile, mergeParseResults, parseWithTreeSitter, SALESFORCE_FRONTEND_SLOT, salesforceFrontend, salesforceSlot, isTreeSitterAvailable } from './parser_treesitter_parse.js'
 import type { ParseContentResult } from './parser_treesitter_parse.js'
 export { treeSitterCoreAvailable, treeSitterCoreLoadError, setTreeSitterCoreForTesting, isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly, REF_LANGUAGES } from './parser_treesitter_parse.js'
 /** Hard ceiling on the source text stored in `symbols.body`, in characters. `symbols.body` is written once per symbol and mirrored again into the `symbols_fts` full-text index, so an extractor that emits an oversized body costs roughly double on disk and is tokenized by FTS on every reindex. Any extractor bug that makes body size scale with *file* size rather than with *symbol* size therefore inflates the index quadratically, which is what {@link extractJsonSymbols} used to do for minified JSON (see the comment there). A DB bloated that way makes a reindex of the affected file long enough to hold SQLite's single writer lock past db.ts's 15s `busy_timeout`, which surfaces to a concurrent writer (worker daemon vs. CLI/hook) as "database is locked", and stalls `token-goat index` while FTS re-tokenizes gigabytes of duplicated text. This cap is enforced at the single write path ({@link writeParseResult}) rather than in each extractor, so it bounds every current and future language extractor, not just the one that regressed. 128 KB is far above any realistic single function/class body (~32k tokens) while still bounding the pathological case. */
@@ -225,8 +225,14 @@ export async function parseFile(filePath: string): Promise<ParseResult> {
   return { symbols, refs, language, duration: Date.now() - start }
 }
 
-/** Shared sync core: pick an extractor for `language` and run it on `content`. */
 function parseContent(content: string, filePath: string, language: Language): ParseContentResult {
+  const parsed = parseContentUnbounded(content, filePath, language)
+  const symbols = boundSymbols(parsed.symbols)
+  return symbols === parsed.symbols ? parsed : { ...parsed, symbols }
+}
+
+/** Shared sync core: pick an extractor for `language` and run it on `content`. */
+function parseContentUnbounded(content: string, filePath: string, language: Language): ParseContentResult {
   // Strip a UTF-8 BOM (U+FEFF) and read a lone CR as a line break: both entry points (parseFile, indexFileSync) funnel through here, so this is the single place it needs to happen. A CR-only file otherwise put every symbol on line 1. Sha/hash computation elsewhere stays on the raw original bytes — only this decoded copy is affected.
   content = normalizeSourceText(content)
 
@@ -434,9 +440,10 @@ function writeParseResult(
   // ...unless this reparse MOVED the boundaries those chunks were cut on. buildEmbeddingBoundaries draws a non-markdown file's chunk cuts straight from its symbol rows, and this write is about to replace them, so a reparse that extracts a different symbol set leaves the stored chunks (and their vectors) drawn on cuts that no longer exist. That is what a language adapter edit produces: it moves the language's PARSER_FINGERPRINT and reparses the file, while EMBED_FINGERPRINT deliberately stays put -- the global digest cannot be the answer here, because moving it re-embeds every already-embedded file on the machine for what is a per-language, often per-file change. Comparing the file's own boundary list across the reparse is that per-file answer, and it is exact in both directions: identical boundaries still carry the stamp, moved boundaries drop it so the file is re-embedded exactly once. Markdown is excluded because its boundaries come from headings in the content, which the sha match above has already established is unchanged. Only a bare-sha stamp is examined: every marker stamp (disabled:/unavailable:/oversize:/asset:/...) describes a file that has no boundary-cut chunks at all, so a boundary move says nothing about it, and dropping it would only re-enter indexFileEmbeddings to re-derive the same marker.
   const writeAll = db.transaction(() => {
     const priorRow = db
-      .prepare(`SELECT sha, embed_sha FROM files WHERE ${pathEqClause('path')}`)
-      .get(foldPath(filePath)) as { sha: string | null; embed_sha: string | null } | undefined
-    const carriedEmbedSha = priorRow !== undefined && priorRow.sha === sha ? priorRow.embed_sha : null
+      .prepare(`SELECT path, sha, embed_sha FROM files WHERE ${pathEqClause('path')}`)
+      .get(foldPath(filePath)) as { path: string; sha: string | null; embed_sha: string | null } | undefined
+    // A row stored under another spelling of this path (a case-only rename) has its chunks keyed by that spelling, so its stamp does not describe the chunks of the new one.
+    const carriedEmbedSha = priorRow !== undefined && priorRow.sha === sha && priorRow.path === filePath ? priorRow.embed_sha : null
     const embedShaToCarry =
       carriedEmbedSha !== null &&
       carriedEmbedSha === sha &&
@@ -647,13 +654,12 @@ export function canonicalizeIndexPath(rawPath: string): string {
   const realBase = path.basename(realNorm)
   if (base === realBase) return absPath
   if (foldPath(base) !== foldPath(realBase)) return absPath
-  // The resolved file must live in the directory the caller named. `fs.realpathSync.native` also follows symlinks and Windows junctions, so `alias.ts` can resolve to `../elsewhere/Alias.ts` -- fold-equal basenames, entirely different file. Adopting that spelling would name a directory entry that does not exist where the row says it does.
-  const callerDir = cut < 0 ? normalizePath(path.resolve('.')) : normalizePath(absPath.slice(0, cut))
-  if (foldPath(callerDir) !== foldPath(path.dirname(realNorm))) return absPath
+  // A linked file names its target, so `alias.ts` can resolve to `../elsewhere/Alias.ts` -- fold-equal basenames, entirely different entry. Only a file that is not itself a link has a last segment that is its own directory entry, and that holds whatever links lie above it.
+  if (pathIsLink(absPath)) return absPath
   return absPath.slice(0, cut + 1) + realBase
 }
 
-/** True when the index's stored spelling of `absPath` no longer matches the file's real spelling on disk. Only ever true on a case-insensitive filesystem, which is where the problem lives. {@link getFileEntry} finds a row by folded path, so after `mv b.ts B.ts` the lookup still hits and the content is byte-identical -- the sha gate skips the file, and the row goes on saying `b.ts` forever. Nothing else corrects it: the file still exists, so the deletion sweep leaves it alone, and only a later change to the file's *content* rewrites the row. Until then every `symbol`, `read`, `refs` and `map` answer names the path with a spelling it no longer has, which is the one thing this tool exists to get right. The real spelling is read from the filesystem rather than taken from the caller, because no caller's spelling is authoritative: the walk reports the dirent's, git reports the one in its own index (still the old one until the rename is staged), and the edit hook reports whatever the editor passed. Trusting the caller would let two of them rewrite the row back and forth on alternate runs. Deliberately narrowed to a pure case difference, by the fold comparison against the resolved spelling on the last line. `realpathSync` also resolves symlinks and Windows junctions, so a project reached through a link resolves to a structurally different path -- without that comparison every file in such a project would read as stale on every run and the whole tree would reindex forever. The identical fold check earlier is a cheap filter for a caller naming a structurally different path, not a second correctness guard. This costs one realpath per file per index run, which is noise beside the full-file read and hash `fingerprintFile` already performs for the same file on the same pass. A file whose spelling has actually drifted pays for two more, one in each writer (see canonicalizeIndexPath) -- three in total, on the one run that corrects it and never again. */
+/** True when the index's stored spelling of `absPath` no longer matches the file's real spelling on disk. Only ever true on a case-insensitive filesystem, which is where the problem lives. {@link getFileEntry} finds a row by folded path, so after `mv b.ts B.ts` the lookup still hits and the content is byte-identical -- the sha gate skips the file, and the row goes on saying `b.ts` forever. Nothing else corrects it: the file still exists, so the deletion sweep leaves it alone, and only a later change to the file's *content* rewrites the row. Until then every `symbol`, `read`, `refs` and `map` answer names the path with a spelling it no longer has, which is the one thing this tool exists to get right. The real spelling is read from the filesystem rather than taken from the caller, because no caller's spelling is authoritative: the walk reports the dirent's, git reports the one in its own index (still the old one until the rename is staged), and the edit hook reports whatever the editor passed. Trusting the caller would let two of them rewrite the row back and forth on alternate runs. Deliberately narrowed to a pure case difference, by the fold comparison against the resolved spelling on the last line. `realpathSync` also resolves symlinks and Windows junctions, so a project reached through a link resolves to a path with a different prefix -- the comparison therefore walks from the last name backwards and stops at the first name that differs by more than letter case, and an entry that is itself a link is never a rename (one lstat, paid only when the answer is true). Without that, every file in such a project would read as stale on every run and the whole tree would reindex forever. The identical fold check earlier is a cheap filter for a caller naming a structurally different path, not a second correctness guard. This costs one realpath per file per index run, which is noise beside the full-file read and hash `fingerprintFile` already performs for the same file on the same pass. A file whose spelling has actually drifted pays for two more, one in each writer (see canonicalizeIndexPath) -- three in total, on the one run that corrects it and never again. */
 export function indexedPathSpellingIsStale(storedPath: string, absPath: string): boolean {
   if (!isCaseInsensitiveFs()) return false
   // Both sides go through normalizePath, and the stored side is not exempt: the incremental worker writes the dirty queue's own spelling straight through, so a row indexed by the daemon can carry an upper-case drive letter (`C:/...`) where the bulk `index` command's rows carry the lower-case one normalizePath produces. Comparing a raw stored value against a normalized candidate makes that difference look like a stale spelling, and the file then reindexes on every single drain, forever.
@@ -669,26 +675,30 @@ export function indexedPathSpellingIsStale(storedPath: string, absPath: string):
     return false
   }
   if (real === stored) return false
-  if (foldPath(real) !== foldPath(stored)) return false
-
-  // Both real and stored have the same folded path, but real was canonicalized from the filesystem root by fs.realpathSync.native (expanding canonical case for all parent directories, e.g. C:/Windows/Temp vs C:/WINDOWS/TEMP), whereas stored/candidate may share an ambient directory prefix. Compare segments: if the filename (last segment) differs, the file was renamed.
+  // Compare from the end: the names below a link are the project's own, while the part above it is wherever the link points, so the walk stops at the first name that differs by more than letter case. A name that differs only in case is a rename unless that entry is itself a link, which keeps the name it was given.
   const storedSegments = stored.split('/')
   const realSegments = real.split('/')
-  if (storedSegments.length !== realSegments.length) return real !== stored
-
-  const storedBase = storedSegments[storedSegments.length - 1]
-  const realBase = realSegments[realSegments.length - 1]
-  if (storedBase !== realBase) return true
-
-  for (let i = storedSegments.length - 2; i >= 0; i--) {
-    if (storedSegments[i] !== realSegments[i]) {
-      if (storedSegments.slice(0, i + 1).join('/') === candidate.split('/').slice(0, i + 1).join('/')) {
-        continue
-      }
-      return true
-    }
+  const candidateSegments = candidate.split('/')
+  for (let back = 1; back <= Math.min(storedSegments.length, realSegments.length); back++) {
+    const depth = storedSegments.length - back
+    const storedName = storedSegments[depth]!
+    const realName = realSegments[realSegments.length - back]!
+    if (foldPath(storedName) !== foldPath(realName)) return false
+    if (storedName === realName) continue
+    // A folder's spelling only counts when the caller names it differently from the row: a caller repeating the row's own ambient prefix says nothing about it.
+    if (back > 1 && storedSegments.slice(0, depth + 1).join('/') === candidateSegments.slice(0, depth + 1).join('/')) continue
+    return !pathIsLink(candidateSegments.slice(0, depth + 1).join('/'))
   }
   return false
+}
+
+/** True when `target` is itself a symlink or junction. A path that cannot be read counts as a link, so a caller deciding to rewrite a name leaves it alone. */
+function pathIsLink(target: string): boolean {
+  try {
+    return fs.lstatSync(target).isSymbolicLink()
+  } catch {
+    return true
+  }
 }
 
 /** The shared read side of the embed-freshness gate used by both worker.ts::makeIndexer and cli.ts's bulk index loop. Returns true when the file's stored `embed_sha` already represents the correct terminal embedding state for the CURRENT environment, so re-running indexFileEmbeddings would do no useful work and can be skipped: - embeddings config-disabled: fresh only when stored is the `disabled:` marker for this sha. - enabled + a bare sha match: fresh (the file was really embedded, or was empty / policy-skipped with nothing to embed -- both are terminal regardless of deps). - enabled but deps currently unavailable: an `unavailable:` marker for this sha is also fresh, so an unchanged file is not re-entered on every worker drain while deps stay missing. - enabled + deps available: an `unavailable:` (or `disabled:`) marker is NOT fresh, forcing the real first embed now that it can finally succeed. - enabled + an `oversize:` marker: fresh only while `symbolOnlyKb` still matches the threshold the marker was stamped under, so raising `indexing.large_file_symbol_only_kb` re-examines the file instead of leaving it permanently skipped. See {@link OVERSIZE_EMBED_SHA_PREFIX}. - a `secret:` marker, whatever the embeddings and deps state: fresh only when it equals {@link secretEmbedSha} for this sha. The marker bears the embed fingerprint, so a changed secret-name rule is a mismatch and the file is judged again. See {@link SECRET_EMBED_SHA_PREFIX}. `symbolOnlyKb` is the caller's current `indexing.large_file_symbol_only_kb`. Pass 0 when no config is in hand: config validation floors that key at 1, so 0 matches no stamped marker and the file is re-examined rather than assumed current, which is the safe direction. */
@@ -717,7 +727,7 @@ export function isEmbedFresh(
 }
 
 /** Secret-named files are never embedded; a dotenv file stays redacted, but a document never does. */
-function isEmbedExcludedSecretFile(filePath: string): boolean {
+export function isEmbedExcludedSecretFile(filePath: string): boolean {
   return isSecretFileName(filePath) && (isEmbeddableDocument(filePath) || !isDotenvPath(filePath))
 }
 

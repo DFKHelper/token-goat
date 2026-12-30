@@ -259,8 +259,9 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
     const config = loadConfig()
     const reminderOn = config.hints.session_start_reminder
     // Computed once and passed to both the reminder and the drift sweep: a second lookup could disagree with the first if an index finished between them. Loaded here rather than imported, like note_anchor.js above, to keep it off the eager path of every other hook. The exclusion list comes from the config read above, so the check reads no second file.
-    const { isIndexedRoot } = await import('./indexed_roots.js')
-    const indexed = isIndexedRoot(cwd, undefined, config.worker.blocked_roots)
+    const { recordedRootMatch } = await import('./indexed_roots.js')
+    const recorded = recordedRootMatch(cwd, undefined, config.worker.blocked_roots)
+    const indexed = recorded !== undefined
     // Asks the worker for the saved project map when it is missing or stale, so a later spawn finds it ready; nothing is built here.
     if (cwd !== undefined && indexed) requestProjectMapIfStale(dataDir(), path.resolve(cwd))
     const workerLane = isSessionStartWorkerLane(event)
@@ -272,7 +273,8 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
     if (cwd !== undefined) {
       // Runs before the capsule so a drifted file is already queued while the rest of the hook finishes: the worker picks it up on its next 2 s drain rather than on the next command. Worker lanes skip the git/index drift sweep because the parent session owns repository reconciliation.
       if (!workerLane) {
-        drift = await reconcileNote(cwd, indexed)
+        // A session in a package of an indexed monorepo sweeps the top level the index run recorded, not the package.
+        drift = await reconcileNote(recorded?.ancestor === true ? recorded.root : cwd, indexed)
         if (drift !== null) context += `\n\n${drift}`
       }
       const capsule = buildDeltaCapsule(cwd)

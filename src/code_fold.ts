@@ -27,7 +27,7 @@ export interface BodyFold {
 }
 
 /** Kinds whose body is an implementation a reader can defer. A `class` or `interface` span encloses its members, so folding it would swallow every method signature in the type -- exactly the structure this is supposed to preserve. `variable` is here because a long one is a data literal: the declaration line says what it is and the rest is detail, which is body-shaped in every way that matters. In this repo it is 64 of the spans that clear a 20-line minimum, worth 3.5 points of first-read savings. A `variable` holding an arrow function is caught by this entry rather than by its nested `function` span, and the outermost-first ordering below makes the two agree instead of racing. `type` is NOT here, for the same reason `interface` is not: a long type alias is a union or an object shape, so folding it swallows exactly the member signatures this is meant to keep. It is also worth nothing here -- one span in this repo clears the minimum. */
-const FOLDABLE_KINDS = new Set(['function', 'method', 'func', 'def', 'fn', 'procedure', 'constructor', 'variable'])
+export const FOLDABLE_KINDS: ReadonlySet<string> = new Set(['function', 'method', 'func', 'def', 'fn', 'procedure', 'constructor', 'variable', 'sfc_script_function', 'apex_method', 'sql_function', 'sql_procedure'])
 
 /** Fewest rows a fold must remove to be worth its notice. The notice is roughly 60-90 bytes and a source line averages well above that, but a run of short lines (a closing brace, a bare `return`) can undercut it. The byte-level net-savings gate in the caller is the real arbiter; this only skips the cases that obviously cannot pay. */
 const MIN_FOLDED_ROWS = 3

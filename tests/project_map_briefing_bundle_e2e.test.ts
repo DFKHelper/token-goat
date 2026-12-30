@@ -43,7 +43,10 @@ describe('saved project map through the shipped bundle', () => {
     const cacheDir = path.join(shippedDataRoot(env), 'cache', 'project-map-briefing')
     fs.writeFileSync(path.join(project, 'alpha.ts'), 'export function alphaFn() { return 1 }\n')
     try {
-      const first = runBundle(['hook', 'pre_tool_use'], { cwd: project, env, input: spawnPayload('Map it.'), timeout: 60000 })
+      // The worker stores no map built while nothing of the project is indexed, so the shipped `index` verb runs first (no daemon of its own: the test starts and stops the worker).
+      const indexed = runBundle(['index', '.', '--walk'], { cwd: project, env: { ...env, TOKEN_GOAT_NO_WORKER_SPAWN: '1' }, timeout: 60000 })
+      expect(indexed.status).toBe(0)
+      const first =runBundle(['hook', 'pre_tool_use'], { cwd: project, env, input: spawnPayload('Map it.'), timeout: 60000 })
       expect(first.status).toBe(0)
       expect(first.stdout).toContain('No saved project map')
       const requests = fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).filter((name) => name.endsWith('.request.json')) : []

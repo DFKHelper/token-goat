@@ -30,10 +30,13 @@ function runShard(target) {
       live.delete(child)
       resolve({ target, code, output: output + extra })
     }
-    mkdirSync(CACHE_DIR, { recursive: true })
-    const cacheFile = path.join(CACHE_DIR, `${target.replaceAll(/[^a-zA-Z0-9._-]+/g, '_')}.eslintcache`)
+    const cacheArgs = []
+    if (useCache) {
+      mkdirSync(CACHE_DIR, { recursive: true })
+      cacheArgs.push('--cache', '--cache-strategy', 'content', '--cache-location', path.join(CACHE_DIR, `${target.replaceAll(/[^a-zA-Z0-9._-]+/g, '_')}.eslintcache`))
+    }
     // owner: runShard; dies when eslint exits, or when SIGINT or SIGTERM ends it through live.
-    const child = spawn(process.execPath, [ESLINT, '--cache', '--cache-strategy', 'content', '--cache-location', cacheFile, target], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [ESLINT, ...cacheArgs, target], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     live.add(child)
     child.stdout.on('data', (chunk) => { output += chunk })
     child.stderr.on('data', (chunk) => { output += chunk })
@@ -42,9 +45,12 @@ function runShard(target) {
   })
 }
 
-const targets = process.argv.slice(2)
+const args = process.argv.slice(2)
+// A cached result is replayed while the file's own text is unchanged, though a typed rule such as no-floating-promises reads other files; --no-cache is for the gate that must not replay.
+const useCache = !args.includes('--no-cache')
+const targets = args.filter((arg) => arg !== '--no-cache')
 if (targets.length === 0) {
-  console.error('usage: node scripts/lint-shards.mjs PATH...')
+  console.error('usage: node scripts/lint-shards.mjs [--no-cache] PATH...')
   process.exit(2)
 }
 

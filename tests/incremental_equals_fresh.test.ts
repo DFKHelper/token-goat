@@ -343,7 +343,9 @@ describe('an incremental drain equals a fresh index', () => {
     // A second drain, even with every path re-queued, changes nothing: not a row, not an id.
     const before = fullSnapshot(incrementalDb)
     enqueue(...live, ...plan.renames.map(([from]) => from))
-    expect(await drain(), msg('re-draining unchanged paths reported work')).toBe(0)
+    // A renamed-away source that is still gone from disk counts as work when it is pruned (61aad989f); a live unchanged file indexes nothing, and a source whose name a later edit took again, or that was renamed away twice, must not be counted twice.
+    const goneSources = new Set(plan.renames.map(([from]) => from).filter((rel) => !plan.live.has(rel)))
+    expect(await drain(), msg('re-draining unchanged paths reported work beyond the pruned rename sources')).toBe(goneSources.size)
     expect(await drain(), msg('draining an empty queue reported work')).toBe(0)
     expect(fullSnapshot(incrementalDb), msg('a second drain changed rows')).toEqual(before)
   }

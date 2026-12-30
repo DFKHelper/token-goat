@@ -155,8 +155,8 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
 
   // Named on the output so the model sees the substitution, not a result for a spelling it did not type.
   const note = answeredFrom === null ? '' : `(note: no match for ${echoedValue(answeredFrom)}; showing results for near name ${echoedValue(summary.query)})\n`;
-  // A miss says how much of the project it searched; only paid when nothing matched.
-  const coverageLine = summary.totalHits === 0 ? indexCoverageLine(globalDbPath(), options.projectRoot ?? resolveProjectRoot({ project: process.cwd() })) : undefined;
+  // A miss says how much of the project it searched; hits say so only when part of it was never indexed, since the list may then be short.
+  const coverageLine = indexCoverageLine(globalDbPath(), options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), summary.totalHits !== 0);
   const coverage = coverageLine === undefined ? '' : `\n${coverageLine}`;
   return { text: redactReadText(note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage), code: 0 };
 }

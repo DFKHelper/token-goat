@@ -7,12 +7,14 @@ import { globalDbPath } from './constants.js'
 import { loadConfig } from './config.js'
 import { getDb } from './db.js'
 import { detectLanguageOfFile } from './parser_types.js'
+import { languageFamilySql } from './language_specs.js'
 import type { Language, SymbolEntry } from './parser_types.js'
 import { extractExportNames } from './import_export_extract.js'
 import { regexLiteralEnd, scanQuotedStringEnd, startsRegexLiteral } from './languages/common.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { formatSymbolLocation } from './indexed_source.js'
-import { isIndexEmptyForProject, suggestedIndexCommand } from './index_health.js'
+import { indexCoverageLine, isIndexEmptyForProject, NOTHING_INDEXABLE_NOTE, suggestedIndexCommand } from './index_health.js'
+import { isIndexedRoot } from './indexed_roots.js'
 import { projectScopeClause } from './sql_path.js'
 import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
 import { testPathSqlCondition } from './test_path_sql.js'
@@ -36,6 +38,8 @@ export interface ProjectMap {
   // Set only when a read rule withheld ranked symbols and none were left to show, so the empty list is not read as an unindexed project.
   readonly topSymbolsWithheld?: number
   readonly topSymbols: SymbolEntry[]
+  // The coverage sentence of index_health.ts::indexCoverageLine, set only when the index holds part of the project, so the ranking above is read as covering part of it. Absent when the index is complete, empty, or its coverage cannot be known.
+  readonly indexCoverage?: string
   // Empty when the map is compact and the caller only renders it as text: the compact rendering never shows recent files, so {@link buildProjectMap} skips the per-file stat that would rank them.
   readonly recentFiles: string[]
   // Effective compact decision this map was built with -- true when the caller passed --compact, OR the file count crossed repomap.compact_file_threshold. Callers MUST pass this (not their own raw opts.compact) to formatProjectMap so the rendering matches what topSymbols/recentFiles were actually sized for.
@@ -181,7 +185,7 @@ export function buildTopSymbolsSql(rootDir: string, excluded: readonly ExcludedS
   // The ref-credit join below turns the symbols read into a left-deep join the planner would otherwise start with a full scan of; pin the same path index projectScopeClause's expression matches.
   const symbolsPathIndex = isCaseInsensitiveFs() ? 'idx_symbols_file_folded' : 'idx_symbols_file'
   // typescript and javascript share one family (a .js caller really does call a .ts export); every other language matches only itself, so a Rust `join` no longer collects every TS `path.join(`.
-  const family = (col: string): string => `CASE WHEN ${col} IN ('typescript', 'javascript') THEN 'js' ELSE COALESCE(${col}, '') END`
+  const family = languageFamilySql
   // refs carry only a bare name, so a name defined N times cannot claim all N copies' references: divide by the number of same-named definitions, and keep one representative per name so a generic helper like `apply` occupies one slot instead of seven.
         // Ranking selects only each body's LENGTH, never its text, and the rowid join pulls bodies back for the `limit` survivors alone. Selecting `body` inside the window query instead makes SQLite carry every symbol's full text (up to boundSymbolBody's 131072 chars) through both window functions before LIMIT discards nearly all of it. Both path filters are range predicates (sql_path.ts), so the planner picks the file_path index on its own and no INDEXED BY override is needed to keep it off a full scan of the machine-wide index. An earlier LIKE-based clause did need one on the refs aggregate, because a LIKE carrying an ESCAPE cannot drive an index at all and the planner then preferred whichever index made GROUP BY sort-free.
   return `${excludedCte(excluded)}
@@ -375,6 +379,8 @@ export function buildProjectMap(
     topSymbolsRead = fetchTopSymbols(topSymbolsLimit, globalDbPath(), root)
   }
   const withheld = topSymbolsRead.symbols.filter((s) => denied(s.filePath)).length
+  // An empty index has its own advice in the rendering, so only a project with some rows is told how much is missing.
+  const indexCoverage = isIndexEmptyForProject(globalDbPath(), root) ? undefined : indexCoverageLine(globalDbPath(), root, true)
 
   // Recent files: most-recently-modified source files, capped for the summary. A denied file is passed over, so the cap fills from allowed ones.
   const recentFiles: string[] = []
@@ -406,6 +412,7 @@ export function buildProjectMap(
     topSymbols: topSymbolsRead.symbols.filter((s) => !denied(s.filePath)).slice(0, symbolLimit),
     topSymbolsFailed: topSymbolsRead.failed,
     ...(withheld > 0 ? { topSymbolsWithheld: withheld } : {}),
+    ...(indexCoverage === undefined ? {} : { indexCoverage }),
     recentFiles,
     compact,
   }
@@ -431,6 +438,7 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
   if (map.topSymbols.length > 0) {
     lines.push('')
     lines.push('## Top symbols')
+    if (map.indexCoverage !== undefined) lines.push(map.indexCoverage)
     // Name the file in BOTH modes. Compact used to omit it entirely, and since repomap.compact_file_threshold defaults to 50, compact is what every real project actually renders -- so in practice a top symbol was never addressable without a follow-up `symbol` call, which is worst for exactly the generic names this list surfaces (`out`, `file`, `matches`). Full mode named only path.basename(), which is ambiguous across directories (every project has several index.ts) and is not a resolvable spec. A root-relative display path is, so `- normalizePath (function) — src/paths.ts:12-23` can be fed straight back in as `read "src/paths.ts::normalizePath"`. Costs ~10 tokens a line and saves a round trip each.
     for (const s of map.topSymbols) {
       const loc = formatSymbolLocation(displaySafeText(toDisplayPath(map.rootDir, s.filePath)), s.lineStart, s.lineEnd)
@@ -448,6 +456,11 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
     // The index holds this project and only the symbol list came back empty, so advising an index run would send the reader off to repeat work already done.
     lines.push('')
     lines.push('## Top symbols: none — the files indexed for this project hold no symbols to rank')
+    if (map.indexCoverage !== undefined) lines.push(map.indexCoverage)
+  } else if (isIndexedRoot(map.rootDir)) {
+    // An index run already covered this root and left it empty, so the command below would only repeat it.
+    lines.push('')
+    lines.push(`## Top symbols: none — ${NOTHING_INDEXABLE_NOTE}`)
   } else {
     // Reuses checkSymbolCount's wording (cli_doctor_index.ts) for the same empty-index condition, so a `map` against an unindexed project says so instead of silently omitting the whole section -- otherwise the missing heading reads as "this project has no notable symbols" rather than "this project has never been indexed". The command is built by suggestedIndexCommand rather than hardcoded: a bare `token-goat index .` refuses outright in a non-git folder, which is exactly the case this branch fires in most, so the hardcoded form printed a command that could not run as shown.
     lines.push('')

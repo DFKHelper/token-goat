@@ -294,17 +294,34 @@ function cosineSimilarity(left: Float32Array, right: Float32Array): number {
     : dot / Math.sqrt(leftMagnitude * rightMagnitude)
 }
 
-export async function searchEvidenceSemantically(projectRoot: string, query: string, limit = 10): Promise<EvidenceEntry[]> {
+// limit: entries without a stored vector that one search embeds, newest first, the rest wait for a later search. revisit-when: a first search over a full cache is slow enough to notice.
+export const MAX_EMBEDS_PER_SEARCH = 200
+
+/** A cached entry with its L2 distance from the query, the same measure the dense hits of `semantic` carry (the embeddings are unit vectors, so it follows from the cosine). */
+export type EvidenceHit = EvidenceEntry & { distance: number }
+
+export interface EvidenceSearchOptions {
+  /** Drops entries before any of them is embedded or scored, so an entry the caller may not show neither costs a slot of `limit` nor reaches the model. */
+  keepAllowed?: (entries: EvidenceEntry[]) => EvidenceEntry[]
+  /** Told how many entries without a vector were left unembedded by MAX_EMBEDS_PER_SEARCH. */
+  onLeftOut?: (count: number) => void
+}
+
+/** The project's cached entries nearest the query by meaning, closest first, each with its distance. Nothing is dropped for being far: the caller applies the relevance floor, as it does for dense hits. */
+export async function searchEvidenceSemantically(projectRoot: string, query: string, limit = 10, options: EvidenceSearchOptions = {}): Promise<EvidenceHit[]> {
   if (query.trim() === '') return []
   const { embedTexts, isAvailable } = await import('./embeddings.js')
   if (!isAvailable()) return []
   const root = normalizePath(projectRoot)
   // Score every entry the project holds (bounded by MAX_ENTRIES = 500 total across all projects, so this project's slice is cheap to run cosine similarity over) before capping to `limit`: a pre-score slice by recency would drop entries that outrank whatever survives it, silently reporting a miss for evidence the cache actually holds.
-  const entries = load().filter((entry) => entry.projectRoot === root)
+  const projectEntries = load().filter((entry) => entry.projectRoot === root)
+  const entries = options.keepAllowed !== undefined ? options.keepAllowed(projectEntries) : projectEntries
   if (entries.length === 0) return []
 
   try {
-    const missing = entries.filter((entry) => decodeEmbedding(entry.embedding) === null)
+    const unembedded = entries.filter((entry) => decodeEmbedding(entry.embedding) === null).sort((left, right) => right.createdAt - left.createdAt)
+    const missing = unembedded.slice(0, MAX_EMBEDS_PER_SEARCH)
+    if (unembedded.length > missing.length) options.onLeftOut?.(unembedded.length - missing.length)
     const vectors = await embedTexts([query, ...missing.map((entry) => entry.text)])
     const queryVector = vectors[0]
     if (queryVector === undefined) return []
@@ -323,7 +340,7 @@ export async function searchEvidenceSemantically(projectRoot: string, query: str
       .filter(({ score }) => Number.isFinite(score))
       .sort((left, right) => right.score - left.score || right.entry.createdAt - left.entry.createdAt)
       .slice(0, limit)
-      .map(({ entry }) => entry)
+      .map(({ entry, score }) => ({ ...entry, distance: Math.sqrt(Math.max(0, 2 - 2 * score)) }))
   } catch {
     return []
   }

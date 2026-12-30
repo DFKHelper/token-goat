@@ -442,7 +442,7 @@ const hookGitTemplate = (): string => {
     // The secrets leg scans HEAD's tree, so the commit carries the repo's gitleaks config (the leg fails without it).
     copyFileSync(fileURLToPath(new URL('../.gitleaks.toml', import.meta.url)), path.join(tpl, '.gitleaks.toml'))
     expect(spawnSync('git', ['add', '--', '.gitleaks.toml'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
-    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
+    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
   } catch (e) {
     // A failed init or commit leaves hookGitDir unset, so the afterAll below would never remove this directory.
     rmSync(tpl, { recursive: true, force: true })
@@ -660,6 +660,18 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.timedOut).toBe(false)
     expect(r.status).toBe(0)
     expect(r.out.split('\n')).toContain('wsl-test: WSL distro Ubuntu not available, skipping')
+  })
+
+  hookRow('a passing WSL leg that left the native tests out prints the warning and the notice, and nothing else it logged', () => {
+    // FORMAT-DERIVED: the two lines wsl-test.sh echoes when provision_rust fails, plus one of its other lines that must stay out of the output.
+    const logged = ['wsl-test: running npm test in /tmp/x', 'wsl-test: WARNING: rust toolchain unavailable in WSL: no network', 'wsl-test: the native hook client tests are NOT run on this push'].join('\n')
+    const r = runHook({ TG_PREPUSH_WSL: '1', STUB_WSL_SKIP: logged })
+    expect(r.timedOut).toBe(false)
+    expect(r.status).toBe(0)
+    const lines = r.out.split('\n')
+    expect(lines).toContain('wsl-test: WARNING: rust toolchain unavailable in WSL: no network')
+    expect(lines).toContain('wsl-test: the native hook client tests are NOT run on this push')
+    expect(lines).not.toContain('wsl-test: running npm test in /tmp/x')
   })
 
   // The EXIT trap fires from the start-up failure before the budget variables are read, so it must not trip set -u after the notice.

@@ -1,5 +1,6 @@
 /** Nginx configuration language extractor and symbol parser. */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js';
 import {
   type SymbolEntry,
 } from '../parser_types.js';
@@ -185,5 +186,6 @@ export function extractNginx(content: string, filePath: string): SymbolEntry[] {
 
   // Sort symbols by lineStart ascending
   symbols.sort((a, b) => a.lineStart - b.lineStart);
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE;
   return symbols;
 }

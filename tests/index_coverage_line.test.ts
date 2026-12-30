@@ -89,11 +89,15 @@ describe('search miss', () => {
     expect(text).toContain(COMPLETE)
   })
 
-  it('stays silent when the search found something', async () => {
+  it('names partial coverage beside the hits, and stays silent on a complete index', async () => {
     indexFiles(['a.ts', 'b.ts'])
     const { text } = await runParallelSearch({ query: 'fn_a', channels: ['symbol'], projectRoot: root, json: false })
     expect(text).toContain('fn_a')
-    expect(text).not.toContain('files in this project')
+    expect(text).toContain(partial())
+    indexFiles(['c.ts', 'd.ts'])
+    const full = await runParallelSearch({ query: 'fn_a', channels: ['symbol'], projectRoot: root, json: false })
+    expect(full.text).toContain('fn_a')
+    expect(full.text).not.toContain('files in this project')
   })
 })
 

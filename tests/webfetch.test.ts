@@ -339,6 +339,79 @@ describe('webfetch', () => {
       ).rejects.toThrow(/SSRF/);
     });
 
+    // Provenance: FORMAT-DERIVED. The codes are those dns.lookup reports for a name that does not resolve (https://nodejs.org/api/dns.html#dns-error-codes: ENOTFOUND, EAI_AGAIN, ENODATA); the empty answer is the `all: true` result with no address.
+    const unresolved: Array<[string, (cb: (...a: unknown[]) => void) => void]> = [
+      ['ENOTFOUND', (cb) => cb(Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }))],
+      ['EAI_AGAIN', (cb) => cb(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }))],
+      ['ENODATA', (cb) => cb(Object.assign(new Error('queryA ENODATA'), { code: 'ENODATA' }))],
+      ['an empty answer', (cb) => cb(null, [])],
+    ];
+    for (const [label, answer] of unresolved) {
+      it(`says it could not resolve the host, not that a safety check blocked it (${label})`, async () => {
+        dnsLookupMock.mockImplementationOnce((_hostname, _options, callback) => answer(callback));
+        const err = await new Promise<Error>((res, rej) => {
+          ssrfPinnedLookup('mistyped.example.test', {}, (e) => {
+            if (e) res(e); else rej(new Error('a host that does not resolve was handed back as reachable'));
+          });
+        });
+        expect(err.message).toBe('could not resolve host mistyped.example.test');
+        expect(err.message).not.toMatch(/SSRF|safety check/);
+      });
+    }
+
+    it('prints the host name of an unresolved host display-safe', async () => {
+      dnsLookupMock.mockImplementationOnce((_hostname, _options, callback) => callback(Object.assign(new Error('x'), { code: 'ENOTFOUND' })));
+      const err = await new Promise<Error>((res) => {
+        ssrfPinnedLookup('bad\u001b[31mhost.example.test', {}, (e) => res(e as Error));
+      });
+      expect(err.message).toMatch(/^could not resolve host /);
+      expect(err.message).not.toContain('\u001b');
+    });
+
+    it('keeps the safety-check message for an address that really is blocked', async () => {
+      dnsLookupMock.mockImplementationOnce((_hostname, _options, callback) => callback(null, [{ address: '10.0.0.5', family: 4 }]));
+      const err = await new Promise<Error>((res) => {
+        ssrfPinnedLookup('internal.example.test', {}, (e) => res(e as Error));
+      });
+      expect(err.message).toMatch(/URL blocked by SSRF safety check: internal\.example\.test/);
+    });
+
+    // Provenance: HAND-DERIVED. A real loopback server answers 302 to a host name; the second hop's request options carry the lookup the real socket would call.
+    it('a redirect hop uses the same lookup, so a mistyped redirect target is reported as unresolved', async () => {
+      const nodeHttp = await import('node:http');
+      const server = nodeHttp.createServer((_req, res) => {
+        res.writeHead(302, { location: 'http://mistyped-redirect.example.test/next' });
+        res.end();
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      const port = (server.address() as AddressInfo).port;
+      let hopLookup: unknown;
+      httpRequestMock.mockImplementationOnce(() => httpRealRequest({ hostname: '127.0.0.1', port, path: '/', method: 'GET' }));
+      httpRequestMock.mockImplementationOnce((options: { lookup?: unknown }) => {
+        hopLookup = options.lookup;
+        const fakeReq = makeFakeReq();
+        fakeReq.destroy = vi.fn();
+        fakeReq.end = vi.fn(() => {
+          setImmediate(() => fakeReq.emit('error', new Error('stopped after the lookup was captured')));
+        });
+        return fakeReq;
+      });
+      try {
+        await expect(performHttpFetch('http://redirect-start.example.test/x', {
+          deadlineAt: Date.now() + 60_000, timeoutSec: 60, maxSizeBytes: 1024, requestHeaders: {}, redirectsLeft: 5,
+        })).rejects.toThrow();
+        expect(hopLookup).toBe(ssrfPinnedLookup);
+        dnsLookupMock.mockImplementationOnce((_hostname, _options, callback) => callback(Object.assign(new Error('x'), { code: 'ENOTFOUND' })));
+        const err = await new Promise<Error>((res) => {
+          ssrfPinnedLookup('mistyped-redirect.example.test', {}, (e) => res(e as Error));
+        });
+        expect(err.message).toBe('could not resolve host mistyped-redirect.example.test');
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    });
+
     it('is the exact resolver performHttpFetch passes for the real connection (wiring proof)', () => {
       httpRequestMock.mockImplementationOnce((options) => {
         expect(options.lookup).toBe(ssrfPinnedLookup);

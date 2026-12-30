@@ -1,5 +1,6 @@
 /** Type-resolved reference disambiguation for TypeScript, using the TypeScript compiler API. `read_refs.ts::runRefs` matches references by identifier NAME alone (the `refs` table has no def-site linkage — see `db.ts`'s `refs` schema), so two unrelated symbols sharing a name (two different classes each with a `run()` method) get conflated: a caller of one is reported as a reference to the other. This module adds an opt-in "exact" tier for `.ts`/`.tsx`/`.mts`/ `.cts` symbols: given the symbol's definition site and its name-matched candidate references, it uses `ts.Program` + the type checker's `getSymbolAtLocation` to resolve each candidate's actual bound symbol and keeps only the ones whose declaration falls inside the definition's own [lineStart, lineEnd] span. Takes `typescript` from ts_compiler.ts's lazy require, so a missing/broken install degrades to `null` instead of throwing, and `typescript` never gets bundled into `dist/token-goat.mjs`. Scoping / performance: building a `ts.Program` for a whole project is the exact cost this product exists to avoid paying on every `refs` call. Instead of the project's full tsconfig `include` set, the program's `rootNames` are just the definition file plus the (deduped) set of candidate reference files -- TypeScript still resolves each root's own `import` graph (that is unavoidable: correctly resolving `foo.run()` requires knowing `foo`'s type, which requires loading whatever module declares it), but never touches files outside that reachable closure. On this repo's own ~600-file tree a single-symbol `refs` call with a handful of candidate files type-checks in well under a second (see `tests/ts_refs.test.ts`'s perf-sanity case). As a second guard against a pathologically interconnected project, {@link MAX_CANDIDATE_FILES} caps how many distinct candidate files this tier will attempt before silently falling back to the existing name-based results. */
 
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type TsModule from 'typescript'
 import type { RefEntry } from './parser_types.js'
@@ -37,7 +38,10 @@ export function resolveTypedRefs(input: ResolveTypedRefsInput, setAside?: TypedS
 
   const candidateFiles = new Set<string>()
   for (const c of input.candidates) candidateFiles.add(c.filePath)
-  if (candidateFiles.size > MAX_CANDIDATE_FILES) return null
+  if (candidateFiles.size > MAX_CANDIDATE_FILES) {
+    if (setAside !== undefined) setAside.nameOnly = Math.max(setAside.nameOnly ?? 0, candidateFiles.size)
+    return null
+  }
 
   const rootNames = Array.from(new Set([input.defFile, ...candidateFiles]))
 
@@ -58,9 +62,13 @@ export function resolveTypedRefsBatch(inputs: readonly ResolveTypedRefsInput[], 
   return createTypedRefsSession().resolve(inputs, setAside)
 }
 
-/** Rows the typed tier set aside: a name match whose call binds to another declaration of the same name. */
+/** Rows set aside as not calling the definition. `rows` counts every one; `sameFile` and `language` count the rows the name rules set aside (a call in a file with its own same-named definition, a call from a language that cannot call it), and the type checker set aside the rest. */
 export interface TypedSetAside {
   rows: number
+  sameFile?: number
+  language?: number
+  /** The most files a name was matched in when the type check was skipped for being over the file limit; the rows for it are name matches only. */
+  nameOnly?: number
 }
 
 /** A run-scoped typed-refs resolver for a caller that asks in several rounds, such as `impact` expanding one hop at a time. */
@@ -322,9 +330,21 @@ function refMatchesDefinition(
     return null
   }
 
-  const node = findIdentifierNearPosition(ts, sourceFile, line0, position, symbolName) ?? findAliasedIdentifierNearPosition(ts, sourceFile, line0, position, symbolName)
-  if (node === null) return null
+  // One row stands for every call of the name on its line (extractRefs keeps one per name and line), so the row belongs to this definition when ANY of them binds to it, and is a proven mismatch only when all of them do not.
+  const direct = findIdentifiersNearPosition(ts, sourceFile, line0, position, symbolName)
+  const nodes = direct.length > 0 ? direct : findAliasedIdentifiersNearPosition(ts, sourceFile, line0, position, symbolName)
+  if (nodes.length === 0) return null
+  let uncertain = false
+  for (const node of nodes) {
+    const verdict = identifierMatchesDefinition(ts, checker, node, defSymbol)
+    if (verdict === true) return true
+    if (verdict === null) uncertain = true
+  }
+  return uncertain ? null : false
+}
 
+/** Whether the declaration the identifier `node` resolves to is `defSymbol`'s declaration; `null` when that cannot be decided from this program. */
+function identifierMatchesDefinition(ts: typeof TsModule, checker: TsModule.TypeChecker, node: TsModule.Identifier, defSymbol: TsModule.Symbol): boolean | null {
   // In `return { widget, other }` the identifier `widget` is both a property name and a use of the value, and getSymbolAtLocation hands back the PROPERTY symbol, which matches no definition and so drops the ref. Measured: `refs m.ts::widget` answered "No references found" for a file that plainly references it, while the byte-identical JavaScript answered correctly -- only .ts paths route through this checker (isTsPath in read_commands.ts), so the two languages disagreed about the same construct. getShorthandAssignmentValueSymbol is the TypeScript API's own answer to exactly this question.
   let symbol =
     ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node)
@@ -351,7 +371,47 @@ function refMatchesDefinition(
   if (destructured !== undefined) return destructuredMatchesDefinition(ts, checker, destructured, defSymbol)
   // A `super.` call runs the ancestor's own body, so it never reaches the override that replaces that body.
   if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.SuperKeyword) return false
-  return isAncestorMember(ts, checker, declarations, defDeclarations)
+  const ancestor = isAncestorMember(ts, checker, declarations, defDeclarations)
+  if (ancestor !== false) return ancestor
+  // A sibling package imported by name resolves to its built .d.ts, never the source declaration the definition is: the row stays when that .d.ts belongs to the definition's own package (same package.json name), and a library or third-party .d.ts is still a mismatch.
+  const defPackage = packageNameAbove(defDeclarations[0]?.getSourceFile().fileName)
+  if (defPackage !== undefined && defDeclarations.every((d) => !d.getSourceFile().isDeclarationFile) && declarations.some((d) => d.getSourceFile().isDeclarationFile && packageNameAbove(d.getSourceFile().fileName) === defPackage)) return null
+  return false
+}
+
+// limit: the cache holds one entry per folder asked about and is dropped at 2000 entries; revisit-when: a project with more folders than that asks about them all in one run.
+const packageNameCache = new Map<string, string | null>()
+
+/** The `name` of the nearest package.json above `file` (undefined when none names one or the file is damaged), looked up once per folder. */
+function packageNameAbove(file: string | undefined): string | undefined {
+  if (file === undefined) return undefined
+  const visited: string[] = []
+  let dir = path.dirname(file)
+  let found: string | null = null
+  for (;;) {
+    const hit = packageNameCache.get(dir)
+    if (hit !== undefined) {
+      found = hit
+      break
+    }
+    visited.push(dir)
+    const manifest = path.join(dir, 'package.json')
+    if (fs.existsSync(manifest)) {
+      try {
+        const name = (JSON.parse(fs.readFileSync(manifest, 'utf8')) as { name?: unknown }).name
+        found = typeof name === 'string' && name !== '' ? name : null
+      } catch {
+        found = null
+      }
+      break
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  if (packageNameCache.size > 2000) packageNameCache.clear()
+  for (const d of visited) packageNameCache.set(d, found)
+  return found ?? undefined
 }
 
 /** A call to a name bound by `const { f } = await import('./m.js')` reaches the property `f` of that module, not the local variable; resolve the property to its declaration and compare. Returns null (keep the row) when the checker cannot name the property. */
@@ -422,50 +482,47 @@ function declarationsOfExpression(ts: typeof TsModule, checker: TsModule.TypeChe
   return symbol?.getDeclarations() ?? []
 }
 
-/** The leftmost identifier at or after `position` on the line that is a local name `name` was imported under (`import { name as local }`), or null when the file aliases no such import or none of its local names sit there. `extractRefs` records a use of the alias under the imported name, so the identifier on that line is the alias and not `name` itself; resolving it follows the import to the definition, where a property of the same spelling resolves to something else and drops the row. */
-function findAliasedIdentifierNearPosition(
+/** Every identifier at or after `position` on the line that is a local name `name` was imported under (`import { name as local }`), or an empty list when the file aliases no such import or none of its local names sit there. `extractRefs` records a use of the alias under the imported name, so the identifier on that line is the alias and not `name` itself; resolving it follows the import to the definition, where a property of the same spelling resolves to something else and drops the row. */
+function findAliasedIdentifiersNearPosition(
   ts: typeof TsModule,
   sourceFile: TsModule.SourceFile,
   line0: number,
   position: number,
   name: string,
-): TsModule.Identifier | null {
-  let best: TsModule.Identifier | null = null
+): TsModule.Identifier[] {
+  const out: TsModule.Identifier[] = []
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue
     const bindings = statement.importClause?.namedBindings
     if (bindings === undefined || !ts.isNamedImports(bindings)) continue
     for (const element of bindings.elements) {
       if (element.propertyName === undefined || element.propertyName.text !== name) continue
-      const found = findIdentifierNearPosition(ts, sourceFile, line0, position, element.name.text)
-      if (found !== null && (best === null || found.getStart(sourceFile) < best.getStart(sourceFile))) best = found
+      out.push(...findIdentifiersNearPosition(ts, sourceFile, line0, position, element.name.text))
     }
   }
-  return best
+  return out.sort((a, b) => a.getStart(sourceFile) - b.getStart(sourceFile))
 }
 
-/** Finds the identifier matching `name` closest to (at or after) `position` on source line `line0` (0-based). `refs`' recorded (line, col) is the START of the enclosing expression the extractor matched (e.g. for `foo.run()` it is `foo`'s column, not `run`'s -- see `extractRefs`/`calleeName` in `parser.ts`, whose `record(name, node)` passes the whole call-expression node, not the callee identifier), so this can't require the position to land exactly inside the target identifier's span. Instead it scans every identifier on that line and picks the leftmost one whose text matches `name` and whose start is at or after `position` -- correct as long as `extractRefs`'s own per-(name, line) dedup holds (it does: see the `seen` set in `extractRefs`), since then there is at most one real occurrence of `name` at/after the recorded column on that line. */
-function findIdentifierNearPosition(
+/** Finds every identifier matching `name` at or after `position` on source line `line0` (0-based), leftmost first. `refs`' recorded (line, col) is the START of the enclosing expression the extractor matched (e.g. for `foo.run()` it is `foo`'s column, not `run`'s -- see `extractRefs`/`calleeName` in `parser.ts`, whose `record(name, node)` passes the whole call-expression node, not the callee identifier), so this can't require the position to land exactly inside the target identifier's span. Instead it scans every identifier on that line whose text matches `name` and whose start is at or after `position`. `extractRefs` keeps one row per (name, line) (see the `seen` set there), so a line with two calls of the name (`Promise.all([db.close(), queue.close()])`) has one row and several identifiers, and the caller has to ask about each. */
+function findIdentifiersNearPosition(
   ts: typeof TsModule,
   sourceFile: TsModule.SourceFile,
   line0: number,
   position: number,
   name: string,
-): TsModule.Identifier | null {
+): TsModule.Identifier[] {
   const lineStarts = sourceFile.getLineStarts()
   const lineStart = lineStarts[line0]
   const lineEnd = line0 + 1 < lineStarts.length ? (lineStarts[line0 + 1] as number) : sourceFile.text.length
-  if (lineStart === undefined) return null
+  if (lineStart === undefined) return []
 
-  let best: TsModule.Identifier | null = null
+  const found: TsModule.Identifier[] = []
   const visit = (node: TsModule.Node): void => {
     const start = node.getStart(sourceFile)
     if (node.getEnd() < lineStart || start >= lineEnd) return
-    if (ts.isIdentifier(node) && node.text === name && start >= position) {
-      if (best === null || start < best.getStart(sourceFile)) best = node
-    }
+    if (ts.isIdentifier(node) && node.text === name && start >= position && start < lineEnd) found.push(node)
     ts.forEachChild(node, visit)
   }
   visit(sourceFile)
-  return best
+  return found.sort((a, b) => a.getStart(sourceFile) - b.getStart(sourceFile))
 }

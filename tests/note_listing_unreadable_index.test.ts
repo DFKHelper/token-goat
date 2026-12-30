@@ -72,7 +72,7 @@ describe('anchored notes on an index that cannot be opened', () => {
   })
 
   for (const host of ['Claude Code', 'Copilot CLI']) {
-    it(`session start on ${host} opens the index once for all notes`, async () => {
+    it(`session start on ${host} opens the index once for all notes, besides the indexed-project check`, async () => {
       probe.failing = true
       // Both hosts reach the hook as raw.cwd: Copilot CLI's workingDirectory is mapped onto it by hook_adapters.ts.
       const event: HookEvent = { eventName: 'session_start', toolName: undefined, toolInput: {}, sessionId: `probe-${host}`, agentId: undefined, raw: { source: 'startup', cwd: root } }
@@ -80,7 +80,8 @@ describe('anchored notes on an index that cannot be opened', () => {
       const text = out.hookType === 'context' ? out.context : ''
       expect(text).toContain('lesson first')
       expect(text).toContain('lesson third')
-      expect(probe.opens).toBe(1)
+      // One open asks whether the project was indexed, one serves the notes; asking once per note would make it four.
+      expect(probe.opens).toBe(2)
     })
   }
 })

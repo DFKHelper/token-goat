@@ -1,10 +1,10 @@
-/** Assembly adapter for GNU as (`.s`, `.S`), NASM (`.asm`, `.nasm`) and IBM High Level Assembler, which share `.asm`: one adapter that picks its dialect from the file's own content. GAS and NASM contribute labels written with a colon, `.macro` and `%macro` definitions, and NASM `struc` structures, with `.include` and `%include` as imports. HLASM contributes named control sections (`CSECT`, `DSECT`, `RSECT`, `START`) and `MACRO` definitions named by their prototype statement. A local label (one whose name starts with a period, as GAS `.L1` and NASM `.loop` do) and a colonless NASM label never produce a symbol: a colonless label cannot be told from a directive such as `section .text` without a keyword list, and fewer correct symbols beat more wrong ones. `;`, `#` and `//` line comments, block comments, HLASM `*` comment statements, and everything past the HLASM continuation-indicator column are skipped. */
+/** Assembly adapter for GNU as (`.s`, `.S`), NASM (`.asm`, `.nasm`) and IBM High Level Assembler, which share `.asm`: one adapter that picks its dialect from the file's own content. GAS and NASM contribute labels written with a colon, `.macro` and `%macro` definitions, NASM `struc` structures and MASM `name PROC` procedures, with `.include` and `%include` as imports. HLASM contributes named control sections (`CSECT`, `DSECT`, `RSECT`, `START`) and `MACRO` definitions named by their prototype statement. A local label (one whose name starts with a period, as GAS `.L1` and NASM `.loop` do) and a colonless NASM label never produce a symbol: a colonless label cannot be told from a directive such as `section .text` without a keyword list, and fewer correct symbols beat more wrong ones. `;`, `#` and `//` line comments, block comments, HLASM `*` comment statements, and everything past the HLASM continuation-indicator column are skipped. */
 
 import { lastContentLine, type AdapterImport } from './common.js'
 import { SpanCollector, type StatementAdapterResult } from './span_collector.js'
 
-/** A statement only HLASM writes: an operation field of CSECT, DSECT, RSECT, MACRO or MEND, uppercase as every HLASM source writes them, with an optional name field before it. NASM's `section .text` and GAS's `.macro` do not match. */
-const HLASM_MARKER_RE = /^(?:[A-Z@#$][A-Z0-9@#$_]*)?[ \t]+(?:CSECT|DSECT|RSECT|MACRO|MEND)(?:[ \t]|$)/
+/** A statement only HLASM writes: an operation field of CSECT, DSECT or RSECT with an optional name field before it, or of MACRO or MEND with no name field (HLASM allows only a sequence symbol there), uppercase as every HLASM source writes them. MASM's `NAME MACRO args`, NASM's `section .text` and GAS's `.macro` do not match. */
+const HLASM_MARKER_RE = /^(?:(?:[A-Z@#$][A-Z0-9@#$_]*)?[ \t]+(?:CSECT|DSECT|RSECT)|(?:\.[A-Z@#$][A-Z0-9@#$_]*)?[ \t]+(?:MACRO|MEND))(?:[ \t]|$)/
 
 /** Columns 1-71 hold the statement; column 72 is the continuation-indicator field. */
 const HLASM_STATEMENT_COLUMNS = 71
@@ -33,8 +33,12 @@ export function isHlasmSource(content: string): boolean {
 /** A frame on the open-block stack: a macro or structure whose members take its name as their parent. */
 interface Frame {
   readonly index: number | undefined
-  readonly kind: 'macro' | 'struct'
+  readonly kind: 'macro' | 'struct' | 'proc'
 }
+
+/** A MASM procedure opens with `name PROC` and ends with `name ENDP`, name first as `name MACRO` is, so a MASM file keeps its procedures when it is not read as HLASM. */
+const MASM_PROC_RE = /^[ \t]*([A-Za-z_$?@][A-Za-z0-9_$?@]*)[ \t]+PROC(?:[ \t]|$)/i
+const MASM_ENDP_RE = /^[ \t]*([A-Za-z_$?@][A-Za-z0-9_$?@]*)[ \t]+ENDP(?:[ \t]|$)/i
 
 /** Strip the comment part of one GAS or NASM line, carrying block-comment state across lines. */
 function stripComment(line: string, inBlock: boolean): { code: string; inBlock: boolean } {
@@ -83,6 +87,19 @@ function stripComment(line: string, inBlock: boolean): { code: string; inBlock: 
 }
 
 /** GAS and NASM: labels, macro definitions, NASM structures, and `.include`/`%include` targets. */
+/** The last line number of each `name ENDP`, by lower-cased name, in one pass; a `name PROC` is a procedure only when one follows it, so `call proc` and `global proc` list nothing. */
+function lastEndpLines(rawLines: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>()
+  let inBlock = false
+  for (let i = 0; i < rawLines.length; i++) {
+    const stripped = stripComment(rawLines[i]!, inBlock)
+    inBlock = stripped.inBlock
+    const endp = MASM_ENDP_RE.exec(stripped.code)
+    if (endp) out.set(endp[1]!.toLowerCase(), i + 1)
+  }
+  return out
+}
+
 function extractGasNasm(rawLines: readonly string[], spans: SpanCollector, imports: AdapterImport[]): void {
   const stack: Frame[] = []
   let label: number | undefined
@@ -92,6 +109,8 @@ function extractGasNasm(rawLines: readonly string[], spans: SpanCollector, impor
     spans.close(label, end)
     label = undefined
   }
+
+  const lastEndp = lastEndpLines(rawLines)
 
   for (let i = 0; i < rawLines.length; i++) {
     const line = i + 1
@@ -116,6 +135,17 @@ function extractGasNasm(rawLines: readonly string[], spans: SpanCollector, impor
     if (struc) {
       endLabel(line - 1)
       stack.push({ index: spans.open(struc[1]!, 'struct', line, parent()), kind: 'struct' })
+      continue
+    }
+    const proc = MASM_PROC_RE.exec(code)
+    if (proc && (lastEndp.get(proc[1]!.toLowerCase()) ?? 0) > line) {
+      endLabel(line - 1)
+      stack.push({ index: spans.open(proc[1]!, 'function', line, parent()), kind: 'proc' })
+      continue
+    }
+    if (MASM_ENDP_RE.test(code)) {
+      endLabel(line - 1)
+      if (stack[stack.length - 1]?.kind === 'proc') spans.close(stack.pop()!.index, line)
       continue
     }
     if (GAS_ENDM_RE.test(code) || NASM_ENDMACRO_RE.test(code) || NASM_ENDSTRUC_RE.test(code)) {

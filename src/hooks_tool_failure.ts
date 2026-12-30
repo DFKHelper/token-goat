@@ -411,7 +411,9 @@ function unbookFailedRead(event: HookEvent): void {
 
 /** A failed shell command showed the model no lines, so any line range the pre-hook recorded for it comes back out, as for a persisted output. */
 function unbookFailedBashRange(event: HookEvent): void {
-  if (getToolName(event) !== 'Bash') return
+  // The tools src/hooks_bash.ts books a range read for: it registers its pre hook for these two names.
+  const toolName = getToolName(event)
+  if (toolName !== 'Bash' && toolName !== 'PowerShell') return
   const command = getToolInput(event)['command']
   if (typeof command !== 'string') return
   const cwd = getCwd(event) ?? null

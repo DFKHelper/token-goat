@@ -30,7 +30,7 @@ const runEnv = (): NodeJS.ProcessEnv => {
 
 const git = (cwd: string, args: string[]): string => {
   // Not spawnSyncOwned: its first argument is the POSIX shell its reap runs, and git is not one. git starts no tree of its own in these fixtures (no hooks are installed), so a timeout here ends only git.
-  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false', ...args], {
     cwd,
     env: runEnv(),
     encoding: 'utf8',

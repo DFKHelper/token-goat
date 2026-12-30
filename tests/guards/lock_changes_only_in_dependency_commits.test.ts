@@ -63,6 +63,15 @@ describe('lockSubjectProblem', () => {
     expect(lockSubjectProblem(subject, ['package-lock.json'])).toMatch(/package-lock\.json/)
   })
 
+  // HAND-DERIVED: git words the subject of a reverted commit applied again Reapply "<the old first line>"; the three-word wrappers are the same shape one level up.
+  it.each(['Reapply "chore(deps): update lefthook to 2.1.15"', 'Reapply "release: 2.9.30"', 'Reapply "Revert "chore(deps): bump a""', 'Revert "Reapply "chore(deps): bump a""'])('lets %s change a lock file', (subject) => {
+    expect(lockSubjectProblem(subject, ['package-lock.json'])).toBeNull()
+  })
+
+  it.each(['Reapply "fix: resync the lock file"', 'Reapply "Revert "fix: x""', 'Reapply "chore(deps): bump a', 'Reapply ""', 'Reapply chore(deps): bump a', 'reapply "chore(deps): bump a"'])('still refuses %s changing a lock file', (subject) => {
+    expect(lockSubjectProblem(subject, ['package-lock.json'])).toMatch(/package-lock\.json/)
+  })
+
   it('also covers a lock file in a subdirectory, and ignores commits that touch none', () => {
     expect(lockSubjectProblem('fix: x', ['vscode-extension/package-lock.json'])).not.toBeNull()
     expect(lockSubjectProblem('fix: x', ['src/package-lock.json.ts', 'docs/package-lock.json.md'])).toBeNull()

@@ -2,6 +2,7 @@
 
 import type { SymbolEntry } from '../parser_types.js'
 import { precedingDocComment } from '../doc_comment.js'
+import { MAX_CONDITIONAL_NESTING } from './brace_engine.js'
 import { makeLineSymbol, type AdapterImport } from './common.js'
 
 /** Same cap every other adapter's emitter applies, so a generated file cannot bloat the index. */
@@ -57,7 +58,9 @@ const FIELD_AFTER_MODIFIERS_RE = new RegExp(String.raw`^(${ID})\s*(?:\(|As\b|=|,
 const ENUM_MEMBER_RE = new RegExp(String.raw`^(${ID})\s*(?:=.*)?$`, 'i')
 const TYPE_MEMBER_RE = new RegExp(String.raw`^(${ID})(?:\s*\([^)]*\))?\s+As\b`, 'i')
 const IMPORTS_RE = /^Imports\s+(\S.*)$/i
-const END_RE = /^End\s+(Namespace|Module|Class|Structure|Interface|Enum|Sub|Function|Property|Event|Operator|Type)\b/i
+/** A conditional-compilation line: `#If`, `#ElseIf`, `#Else` or `#End If`; group 1 is `if`, `elseif`, `else` or `end`. */
+const CONDITIONAL_RE = /^#\s*(if|elseif|else|end\s+if)\b/i
+const END_RE =/^End\s+(Namespace|Module|Class|Structure|Interface|Enum|Sub|Function|Property|Event|Operator|Type)\b/i
 // The line after a VB.NET `Property` header that proves it is a block property rather than an auto-implemented one: a `Get` or `Set` accessor, optionally access-restricted.
 const ACCESSOR_RE = /^(?:(?:Public|Private|Friend|Protected)\s+)*(?:Get|Set)\s*(?:\(|$)/i
 // A VB6 `Attribute Name.VB_Description = "..."` line, in a module header or inside a procedure: metadata, never a declaration.
@@ -296,7 +299,7 @@ function buildStatements(lines: readonly string[]): Statement[] {
     i++
     for (const part of splitStatements(code)) {
       const stmt = stripAttributes(part).trim()
-      if (stmt === '' || stmt.startsWith('#') || ATTRIBUTE_LINE_RE.test(stmt)) continue
+      if (stmt === '' || (stmt.startsWith('#') && !CONDITIONAL_RE.test(stmt)) || ATTRIBUTE_LINE_RE.test(stmt)) continue
       out.push({ code: stmt, lineStart, lineEnd })
     }
   }
@@ -323,6 +326,8 @@ export function extractVb(
 
   const statements = buildStatements(lines)
   const stack: Frame[] = []
+  // Per open `#If`: the stack height at it and the frames its earlier arms left open, by kind and name. A header in a later arm that repeats one is the same routine, so it takes that frame over and is not listed twice.
+  const conditionals: ({ height: number; held: Frame[]; byKey: Map<string, Frame[]>; live: Set<Frame> } | null)[] = []
 
   const nearestNamed = (): Frame | undefined => {
     for (let k = stack.length - 1; k >= 0; k--) if (!stack[k]!.isBlock) return stack[k]
@@ -338,6 +343,13 @@ export function extractVb(
     return symbols.length - 1
   }
   const open = (kind: FrameKind, name: string, symbolKind: string, stmt: Statement): void => {
+    const top = conditionals[conditionals.length - 1]
+    const again = top?.byKey.get(`${kind}|${name}`)?.pop()
+    if (again !== undefined) {
+      top!.live.delete(again)
+      stack.push(again)
+      return
+    }
     const symbolIndex = emit(name, symbolKind, stmt)
     stack.push(symbolIndex === undefined ? { kind, name, isBlock: false } : { kind, name, isBlock: false, symbolIndex })
   }
@@ -349,6 +361,29 @@ export function extractVb(
   for (let s = 0; s < statements.length; s++) {
     const stmt = statements[s]!
     const code = stmt.code
+
+    if (code.startsWith('#')) {
+      const word = CONDITIONAL_RE.exec(code)![1]!.toLowerCase().split(/\s/)[0]
+      const top = conditionals[conditionals.length - 1]
+      if (word === 'if') {
+        conditionals.push(conditionals.length < MAX_CONDITIONAL_NESTING ? { height: stack.length, held: [], byKey: new Map(), live: new Set() } : null)
+      } else if (word === 'end') {
+        conditionals.pop()
+        // Frames no later arm took over belong to the arm read first: they stay open, as they were without an `#Else`.
+        if (top) for (let k = top.held.length - 1; k >= 0; k--) if (top.live.delete(top.held[k]!)) stack.push(top.held[k]!)
+      } else if (top) {
+        while (stack.length > top.height) {
+          const f = stack.pop()!
+          top.held.push(f)
+          top.live.add(f)
+          const key = `${f.kind}|${f.name}`
+          const same = top.byKey.get(key)
+          if (same === undefined) top.byKey.set(key, [f])
+          else same.push(f)
+        }
+      }
+      continue
+    }
 
     const end = END_RE.exec(code)
     if (end) {

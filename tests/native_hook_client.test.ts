@@ -392,8 +392,9 @@ afterAll(async () => {
   const endpoint = sandboxEndpoint(0, fs.realpathSync.native(path.dirname(BUNDLE)))
   const deadline = Date.now() + 10_000
   while ((await slotStatus(endpoint, sb.key)) !== undefined && Date.now() < deadline) await sleep(100)
-  fs.rmSync(sb.base, { recursive: true, force: true })
-  fs.rmSync(sb.tmp, { recursive: true, force: true })
+  // A stopped server closes its endpoint before its process is gone, and Windows refuses to remove a directory the process still holds. The retries are bounded, so a server that never exits still fails here.
+  fs.rmSync(sb.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  fs.rmSync(sb.tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
 }, 30_000)
 
 // ---------- the real server ----------

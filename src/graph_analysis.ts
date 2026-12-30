@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { extractImports, importsExtensionFor } from './import_export_extract.js'
-import { countRefsByFile, querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
+import { querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
 import { displaySafeText, normalizePath, toDisplayPath, displaySafeJson } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -13,7 +13,8 @@ import { resolveSpecPath } from './spec_path.js'
 import { fenceUntrusted } from './untrusted_fence.js'
 import { UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
-import { guardJsonRows } from './read_commands.js'
+import { createDefaultImportIndex, mergeDefaultImportRefs } from './default_import_refs.js'
+import { guardJsonRows, readFileText } from './read_commands.js'
 import { deniedFileFilter, resolveSymbolSpecOrEmitError } from './read_spec.js'
 import { buildImportGraph, formatUntraced, untracedNoticeFor } from './import_graph.js'
 import type { ImportGraph } from './import_graph.js'
@@ -35,7 +36,9 @@ import {
   findCyclesCapped,
 } from './graph_traversal.js'
 import { emit, emitErr } from './emit.js'
-import { detectLanguage } from './parser_types.js'
+import { detectLanguage, type RefEntry } from './parser_types.js'
+import { languagesInteroperate } from './language_specs.js'
+import { readDenial } from './read_deny.js'
 import { isRefIndexedFile, languageLabel } from './ref_blindness.js'
 import { formatCommandError, formatGitFailure, formatIndexSearchFailure } from './command_error.js'
 
@@ -188,6 +191,40 @@ function importsFile(fromFile: string, target: string): boolean {
   return false
 }
 
+const CFG_TEST_ATTRIBUTE = /^\s*#\[cfg\(test\)\]\s*$/
+
+/** The line spans of the items a Rust file marks `#[cfg(test)]` (the unit-test module, or a test-only function), read once per file; an empty list for any other language or an unreadable file. */
+function cfgTestSpans(filePath: string, cache: Map<string, Array<[number, number]>>): Array<[number, number]> {
+  const key = foldPath(filePath)
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+  const spans: Array<[number, number]> = []
+  cache.set(key, spans)
+  if (detectLanguage(filePath) !== 'rust' || readDenial(filePath) !== null) return spans
+  let lines: string[]
+  try {
+    lines = fs.readFileSync(filePath, 'utf8').split(/\r\n|\r|\n/)
+  } catch {
+    return spans
+  }
+  const attributeLines: number[] = []
+  lines.forEach((line, i) => {
+    if (CFG_TEST_ATTRIBUTE.test(line)) attributeLines.push(i + 1)
+  })
+  if (attributeLines.length === 0) return spans
+  const symbols = querySymbols({ filePath, limit: ALL_SYMBOLS_IN_FILE_LIMIT }).sort((a, b) => a.lineStart - b.lineStart)
+  for (const attributeLine of attributeLines) {
+    const item = symbols.find((s) => s.lineStart >= attributeLine)
+    if (item !== undefined) spans.push([item.lineStart, item.lineEnd])
+  }
+  return spans
+}
+
+/** True when the reference sits inside an item its own Rust file marks `#[cfg(test)]`. */
+function inCfgTest(ref: { filePath: string; line: number }, cache: Map<string, Array<[number, number]>>): boolean {
+  return cfgTestSpans(ref.filePath, cache).some(([start, end]) => ref.line >= start && ref.line <= end)
+}
+
 export function runTestFor(opts: TestForOptions): number {
   const filePath = resolveSpecPath(opts.file)
   const symbols = querySymbols({ filePath, limit: ALL_SYMBOLS_IN_FILE_LIMIT })
@@ -202,6 +239,9 @@ export function runTestFor(opts: TestForOptions): number {
   const getSyms = buildFileSymCache()
   const targetKey = foldPath(normalizePath(filePath))
   const importVerdicts = new Map<string, boolean>()
+  const cfgSpans = new Map<string, Array<[number, number]>>()
+  const ownTestFns = new Set<string>()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
   // The import graph is built at most once per run, and only when a name collision or an empty answer needs it; null when the project has no git-tracked file list to build it from.
   let importGraph: ImportGraph | null | undefined
   const getImportGraph = (): ImportGraph | null => {
@@ -234,21 +274,26 @@ export function runTestFor(opts: TestForOptions): number {
     const definedElsewhere = querySymbols({ name, rootDir, limit: ALL_SYMBOLS_IN_FILE_LIMIT }).some(
       (d) => foldPath(normalizePath(d.filePath)) !== targetKey && !isTestFile(toDisplayPath(rootDir, d.filePath)),
     )
-    const refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
+    const refs = mergeDefaultImportRefs(queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(name, filePath))
     for (const ref of refs) {
-      if (!isTestFile(toDisplayPath(rootDir, ref.filePath))) continue
-      if (definedElsewhere) {
+      const isTestPath = isTestFile(toDisplayPath(rootDir, ref.filePath))
+      // A reference inside a Rust `#[cfg(test)]` item of the target's own file is a test of it, whatever else defines the name.
+      const ownTest = !isTestPath && foldPath(ref.filePath) === targetKey && inCfgTest(ref, cfgSpans)
+      if (!isTestPath && !ownTest) continue
+      if (!ownTest) {
         let imports = importVerdicts.get(ref.filePath)
         if (imports === undefined) {
           imports = graphSaysImports(ref.filePath) || importsFile(ref.filePath, filePath)
           importVerdicts.set(ref.filePath, imports)
         }
-        if (!imports) continue
+        // A test that imports the target is listed; one that only shares the name is not when it defines the name itself, is written in a language that cannot call the target, or the name is defined elsewhere.
+        if (!imports && (definedElsewhere || getSyms(ref.filePath).some((s) => s.name === name && !/^\s*declare\b/.test(s.body)) || !languagesInteroperate(detectLanguage(ref.filePath), detectLanguage(filePath)))) continue
       }
       if (!testFileMap.has(ref.filePath)) testFileMap.set(ref.filePath, new Set())
       const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
       if (enc !== null) {
         testFileMap.get(ref.filePath)!.add(enc.name)
+        if (ownTest) ownTestFns.add(enc.name)
       }
     }
   }
@@ -258,7 +303,7 @@ export function runTestFor(opts: TestForOptions): number {
   for (const [tf, referencingFns] of testFileMap) {
     const testSyms = querySymbols({ filePath: tf, limit: ALL_SYMBOLS_IN_FILE_LIMIT })
     const testFns = testSyms
-      .filter((s) => /^(test|Test|spec|describe|it)(?:[A-Z_0-9]|$)/.test(s.name) && referencingFns.has(s.name))
+      .filter((s) => (/^(test|Test|spec|describe|it)(?:[A-Z_0-9]|$)/.test(s.name) || (foldPath(tf) === targetKey && ownTestFns.has(s.name))) && referencingFns.has(s.name))
       .map((s) => s.name)
     results.push({ testFile: tf, testFunctions: testFns })
   }
@@ -311,6 +356,17 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
   // Same-named symbols share one reference query, and a file is judged a test file once.
   const testRefByName = new Map<string, boolean>()
   const testVerdictByFile = new Map<string, boolean>()
+  const cfgSpans = new Map<string, Array<[number, number]>>()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
+  const refsHaveTest = (rows: readonly RefEntry[]): boolean =>
+    rows.some((r) => {
+      let isTest = testVerdictByFile.get(r.filePath)
+      if (isTest === undefined) {
+        isTest = isTestFile(toDisplayPath(rootDir, r.filePath))
+        testVerdictByFile.set(r.filePath, isTest)
+      }
+      return isTest || inCfgTest(r, cfgSpans)
+    })
 
   for (const sym of candidates) {
     if (!opts.includePrivate && sym.name.startsWith('_')) continue
@@ -319,18 +375,13 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
       leftOut.add(languageLabel(detectLanguage(sym.filePath)))
       continue
     }
-    let hasTestRef = testRefByName.get(sym.name)
-    if (hasTestRef === undefined) {
-      hasTestRef = countRefsByFile({ name: sym.name, rootDir }).some(({ file }) => {
-        let isTest = testVerdictByFile.get(file)
-        if (isTest === undefined) {
-          isTest = isTestFile(toDisplayPath(rootDir, file))
-          testVerdictByFile.set(file, isTest)
-        }
-        return isTest
-      })
-      testRefByName.set(sym.name, hasTestRef)
+    let nameHasTest = testRefByName.get(sym.name)
+    if (nameHasTest === undefined) {
+      nameHasTest = refsHaveTest(queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir }))
+      testRefByName.set(sym.name, nameHasTest)
     }
+    // The default-import rows reach one definition, so they are judged for each symbol and never cached under the name.
+    const hasTestRef = nameHasTest || refsHaveTest(defaultImports.refsFor(sym.name, sym.filePath))
     if (!hasTestRef) gaps.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
   }
   const leftOutList = [...leftOut].sort()

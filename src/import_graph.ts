@@ -2,15 +2,25 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { extractImports, importsExtensionFor } from './import_export_extract.js'
+import { extractImports, importsExtensionFor, importsMayBeRead } from './import_export_extract.js'
 import { requireTrackedFiles } from './repomap.js'
 import { foldPath } from './util.js'
+import { buildWorkspaceResolver, MAX_CONFIG_FILES } from './workspace_imports.js'
 
 /** Extensions probed when a relative specifier does not name an existing file outright. `.cjs`/`.cts` are present deliberately: an earlier version of this list omitted them, so a relative import landing on a `.cjs`/`.cts` source resolved to nothing here while `runDeps` resolved it fine. */
-const DIRECT_PROBE_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs', '.cts', '.py'] as const
+export const DIRECT_PROBE_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cjs', '.cts', '.py'] as const
 
 /** Extensions probed for a directory specifier's `index.*` barrel file. */
-const INDEX_PROBE_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'] as const
+export const INDEX_PROBE_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'] as const
+
+/** The paths a relative JS/TS specifier written in `importer` can name, in probe order; empty for a package or alias specifier. A specifier that is `.`, `..` or ends in a slash names a folder, so only its `index.*` files count; a `.js`, `.mjs`, `.cjs` or `.jsx` output extension is stripped so it still probes its TypeScript source. */
+export function relativeSpecifierCandidates(importer: string, spec: string): string[] {
+  if (!spec.startsWith('.')) return []
+  const base = path.resolve(path.dirname(importer), spec.replace(/\.(m?js|cjs|jsx)$/, ''))
+  const index = INDEX_PROBE_EXTENSIONS.map((ext) => path.join(base, 'index') + ext)
+  const namesFolder = spec === '.' || spec === '..' || /[\\/]$/.test(spec) || /[\\/]\.\.?$/.test(spec)
+  return namesFolder ? index : [...DIRECT_PROBE_EXTENSIONS.map((ext) => base + ext), ...index]
+}
 
 /** Extensions whose relative specifiers are traced, or that Python resolution handles. */
 const TS_FAMILY_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '.astro'])
@@ -35,6 +45,18 @@ const UNTRACED_LANGUAGE_BY_EXTENSION: ReadonlyMap<string, string> = new Map([
 /** The label for TypeScript/JavaScript specifiers that name a project file through a path alias (`@/x`, `~/x`, `#x`), which are not relative and so are not traced. */
 const ALIAS_LABEL = 'TypeScript/JavaScript path-alias'
 
+/** The label for a specifier that starts with the name of a package in the same repository but leads to no tracked file. */
+const WORKSPACE_LABEL = 'TypeScript/JavaScript workspace-package'
+
+/** The label for a relative specifier in TypeScript/JavaScript that names no tracked file. */
+const UNRESOLVED_LABEL = 'TypeScript/JavaScript unresolved-relative'
+
+/** The label under which the count of package.json and tsconfig files left unread at the read cap is kept; its count is files, and it prints as its own phrase. */
+const CONFIG_CAP_LABEL = 'config files past the read cap'
+
+/** The declaration-file endings that sit beside a script a relative specifier names. */
+const DECLARATION_EXTENSIONS = ['.d.ts', '.d.mts', '.d.cts'] as const
+
 /** A specifier that looks like a project path alias rather than a package name. */
 function isAliasSpecifier(spec: string): boolean {
   return spec.startsWith('@/') || spec.startsWith('~/') || spec.startsWith('#') || spec.startsWith('$lib')
@@ -48,7 +70,9 @@ export function untracedLanguageOf(file: string): string | null {
 /** One sentence naming what the graph did not trace, from the label -> file-count map; null when nothing was skipped. The same sentence is printed and put in JSON. */
 export function formatUntraced(untraced: ReadonlyMap<string, number>): string | null {
   if (untraced.size === 0) return null
-  const parts = [...untraced.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, n]) => `${label} imports (${n} ${n === 1 ? 'file' : 'files'})`)
+  const parts = [...untraced.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, n]) => label === CONFIG_CAP_LABEL
+    ? `config files past the ${MAX_CONFIG_FILES}th were not read (${n} skipped), so some package names and path aliases may not resolve`
+    : `${label} imports (${n} ${n === 1 ? 'file' : 'files'})`)
   return `not traced: ${parts.join(', ')}; a file reached only that way can look as if nothing imports it`
 }
 
@@ -56,9 +80,13 @@ export function formatUntraced(untraced: ReadonlyMap<string, number>): string | 
 export function untracedNoticeFor(graph: ImportGraph, file: string): string | null {
   const lang = untracedLanguageOf(file)
   if (lang !== null) return `not traced: ${lang} imports are not traced, so the importers of this file cannot be listed`
-  const alias = graph.untraced.get(ALIAS_LABEL)
-  if (alias !== undefined && TS_FAMILY_EXTENSIONS.has(path.extname(file).toLowerCase())) return formatUntraced(new Map([[ALIAS_LABEL, alias]]))
-  return null
+  if (!TS_FAMILY_EXTENSIONS.has(path.extname(file).toLowerCase())) return null
+  const seen = new Map<string, number>()
+  for (const label of [ALIAS_LABEL, WORKSPACE_LABEL, UNRESOLVED_LABEL, CONFIG_CAP_LABEL]) {
+    const n = graph.untraced.get(label)
+    if (n !== undefined) seen.set(label, n)
+  }
+  return formatUntraced(seen)
 }
 
 export interface ImportGraph {
@@ -134,44 +162,57 @@ export function buildImportGraph(cwd: string): ImportGraph {
     return null
   }
 
-  const resolve = (fromFile: string, spec: string): string | null => {
-    if (path.extname(fromFile).toLowerCase() === '.py') return resolvePython(fromFile, spec)
-    if (!spec.startsWith('.')) return null
-    const dir = path.dirname(fromFile)
-    // Strip .js/.mjs/.cjs output extensions so a NodeNext/ESM specifier written against the compiled output ("./foo.js") still probes its TypeScript source ("./foo.ts").
-    const strippedSpec = spec.replace(/\.(m?js|cjs)$/, '')
-    const base = path.resolve(dir, strippedSpec)
-    for (const ext of DIRECT_PROBE_EXTENSIONS) {
-      const match = filesByFoldedPath.get(foldPath(base + ext))
-      if (match !== undefined) return match
-    }
-    // A specifier naming a directory (a barrel import) never matches the probes above, which only append an extension to the directory's own path and never look inside it.
-    const idx = path.join(base, 'index')
-    for (const ext of INDEX_PROBE_EXTENSIONS) {
-      const match = filesByFoldedPath.get(foldPath(idx + ext))
+  const resolveRelative = (fromFile: string, spec: string): string | null => {
+    for (const candidate of relativeSpecifierCandidates(fromFile, spec)) {
+      const match = filesByFoldedPath.get(foldPath(candidate))
       if (match !== undefined) return match
     }
     return null
   }
+  /** The tracked declaration files (`model.d.ts`) beside the script a relative specifier names (`./model.js`), which a type-only change to either can reach. */
+  const declarationCompanions = (fromFile: string, spec: string): string[] => {
+    if (!TS_FAMILY_EXTENSIONS.has(path.extname(fromFile).toLowerCase())) return []
+    const base = path.resolve(path.dirname(fromFile), spec.replace(/\.(m?js|cjs|jsx)$/, ''))
+    return DECLARATION_EXTENSIONS.map((ext) => filesByFoldedPath.get(foldPath(base + ext))).filter((m): m is string => m !== undefined)
+  }
+  const workspace = buildWorkspaceResolver(files, rootDir, resolveRelative)
+
+  /** Every tracked file `spec` names from `fromFile`: a relative path, a Python module, or a package name or alias a tsconfig or a workspace package.json resolves. */
+  const resolveAll = (fromFile: string, spec: string): string[] => {
+    const ext = path.extname(fromFile).toLowerCase()
+    if (ext === '.py') return [resolvePython(fromFile, spec)].filter((r): r is string => r !== null)
+    if (spec.startsWith('.')) return [resolveRelative(fromFile, spec), ...declarationCompanions(fromFile, spec)].filter((r): r is string => r !== null)
+    return TS_FAMILY_EXTENSIONS.has(ext) ? workspace.resolveAll(fromFile, spec) : []
+  }
+  const resolve = (fromFile: string, spec: string): string | null => resolveAll(fromFile, spec)[0] ?? null
 
   const graph = new Map<string, string[]>()
   const importedBy = new Map<string, Set<string>>()
   const untraced = new Map<string, number>()
 
   for (const file of files) {
+    const fileExt = path.extname(file).toLowerCase()
+    // A kind with no import reader, that is no untraced language either, holds nothing the graph could use: keep its entry and skip the read.
+    if (!importsMayBeRead(file) && untracedLanguageOf(file) === null && !TS_FAMILY_EXTENSIONS.has(fileExt) && fileExt !== '.py') {
+      graph.set(file, [])
+      continue
+    }
     let text: string
     try { text = fs.readFileSync(file, 'utf8') } catch { continue }
     const internal: string[] = []
-    const fileExt = path.extname(file).toLowerCase()
     const specs = extractImports(text, importsExtensionFor(file))
     if (fileExt === '.py') specs.push(...pythonFromImportModules(text))
     const noteUntraced = (label: string): void => { untraced.set(label, (untraced.get(label) ?? 0) + 1) }
     const language = untracedLanguageOf(file)
+    const targets = specs.map((spec) => resolveAll(file, spec))
     if (language !== null && specs.length > 0) noteUntraced(language)
-    else if (TS_FAMILY_EXTENSIONS.has(fileExt) && specs.some(isAliasSpecifier)) noteUntraced(ALIAS_LABEL)
-    for (const spec of specs) {
-      const resolved = resolve(file, spec)
-      if (resolved === null || (fileExt === '.py' && resolved === file)) continue
+    else if (TS_FAMILY_EXTENSIONS.has(fileExt)) {
+      if (specs.some((spec, i) => spec.startsWith('.') && targets[i]?.length === 0)) noteUntraced(UNRESOLVED_LABEL)
+      if (specs.some((spec, i) => isAliasSpecifier(spec) && targets[i]?.length === 0)) noteUntraced(ALIAS_LABEL)
+      if (specs.some((spec, i) => !isAliasSpecifier(spec) && targets[i]?.length === 0 && workspace.namesWorkspacePackage(spec))) noteUntraced(WORKSPACE_LABEL)
+    }
+    for (const resolved of targets.flat()) {
+      if (fileExt === '.py' && resolved === file) continue
       internal.push(resolved)
       let importers = importedBy.get(resolved)
       if (importers === undefined) {
@@ -183,5 +224,7 @@ export function buildImportGraph(cwd: string): ImportGraph {
     graph.set(file, internal)
   }
 
+  const unreadConfigs = workspace.unreadConfigFiles()
+  if (unreadConfigs > 0) untraced.set(CONFIG_CAP_LABEL, unreadConfigs)
   return { files, graph, importedBy, resolve, untraced }
 }

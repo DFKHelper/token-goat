@@ -41,6 +41,8 @@ const CLASSIFICATION: Readonly<Record<string, 'POSITIVE'>> = {
   isPascalSource: 'POSITIVE',
   // A `.t` file is Perl only on a Perl shebang, `use strict`/`use warnings`/a Test module, `package ...;`, `my $x`, or `sub name {`.
   isPerlSource: 'POSITIVE',
+  // A `.conf` file is nginx only on a line-leading `server {` block opener plus a directive ending in `;`.
+  isNginxSource: 'POSITIVE',
   // A `.pl` file is Prolog only on a `:-` directive or a `head :-` clause (and no Perl marker).
   isPrologSource: 'POSITIVE',
   // A `.cls` file is LaTeX only on its own self-identifying `\ProvidesClass{...}` or a `\documentclass{...}` driver line -- the exact positive check whose absence let a LaTeX .cls be misclaimed as Apex.

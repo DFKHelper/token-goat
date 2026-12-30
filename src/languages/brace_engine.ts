@@ -373,7 +373,8 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
       const ch = code.charCodeAt(c)
       if (ch === 123) {
         depth++
-        if (pending !== null && pending.depth === depth - 1) {
+        // A brace inside an unclosed parenthesis is a default value or closure argument, never the body.
+        if (pending !== null && pending.depth === depth - 1 && pending.parens === 0) {
           frames.push({ item: pending.item, keyword: false, depth })
           pending = null
         } else {

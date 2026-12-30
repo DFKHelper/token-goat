@@ -11,7 +11,7 @@ import { reconcileProjectWith } from './reconcile.js'
 import { readGitMark } from './reconcile_stamp.js'
 import { listTrackedFilesAsync, type TrackedFilesResult } from './repomap.js'
 import { projectScopeClause } from './sql_path.js'
-import { foldPath, runGitAsyncLazy } from './util.js'
+import { atomicWriteText, foldPath, runGitAsyncLazy } from './util.js'
 import { appendWorkerErrorLog, writeDrainHeartbeat } from './worker_lifecycle.js'
 
 /** Whether `root` is a submodule or nested clone of an indexed project that the index already holds a file of. A repository of its own is not an indexed root, but the worker indexes its edited files under the outer project, so a request for it is swept when that happened; one the index holds no file of was never indexed, and a linked worktree of the outer repository (same common git directory) has its own copy of every file, which the outer index must not take. */
@@ -423,19 +423,8 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     }
   }
   if (triesChanged) writeFailedTries(dir, failedTries)
-  // Removed only after every sweep has run, so a kill mid-sweep leaves the claim for the next cycle (a sweep is idempotent) rather than losing the requests it named.
-  if (claimed !== null) {
-    try {
-      fs.rmSync(claimed, { force: true })
-    } catch {
-      try {
-        fs.renameSync(claimed, `${claimed}.corrupt-${Date.now()}`)
-      } catch {
-        // Both failed: the next cycle sweeps the same projects again, which is wasted work but not lost work.
-      }
-    }
-  }
   // A held request is requeued once per cycle, so the file keeps one line per held repository while its window runs.
+  const refused: string[] = []
   for (const root of new Set(requeue)) {
     let reason: string
     try {
@@ -444,7 +433,29 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     } catch (e) {
       reason = e instanceof Error ? e.message : String(e)
     }
+    refused.push(root)
     logOutcome(dir, root, `requeue failed, its line is not back in the queue file: ${reason}`)
+  }
+  // Removed only after every sweep has run and every held request is back in the queue file, so a kill mid-sweep or a refused put-back leaves the claim for the next cycle (a sweep is idempotent) rather than losing the requests it named.
+  if (claimed !== null) {
+    if (refused.length > 0) {
+      // Only the refused lines stay, so a request that was put back is not also kept here and the claim never grows; if this write fails too the whole claim stays, which is wasted work but not lost work.
+      try {
+        atomicWriteText(claimed, refused.map((root) => `${JSON.stringify(root)}\n`).join(''))
+      } catch {
+        // The claim is unchanged: the new text goes to a temp file first, so a full disk cannot empty it.
+      }
+    } else {
+      try {
+        fs.rmSync(claimed, { force: true })
+      } catch {
+        try {
+          fs.renameSync(claimed, `${claimed}.corrupt-${Date.now()}`)
+        } catch {
+          // Both failed: the next cycle sweeps the same projects again, which is wasted work but not lost work.
+        }
+      }
+    }
   }
   // Only a sweep that went back for another cycle is work; queued files are counted apart in outcome.queued.
   if (outcome) {

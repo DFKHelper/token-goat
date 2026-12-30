@@ -362,7 +362,7 @@
   "evidence_cache.ts": {
     "reads": 4,
     "accessors": 0,
-    "reason": "own state: cache and spool files in the token-goat data directory"
+    "reason": "guarded at read_semantic.ts:runSemantic: the cache holds copied text of files that were read, and the one path that shows it, the cached-entry fallback of semantic, drops an entry the Read rules deny through keepAllowedRows before it is embedded or shown"
   },
   "failures_state.ts": {
     "reads": 1,
@@ -390,14 +390,14 @@
     "reason": "names only: git ref and pack files are read to name a branch or commit"
   },
   "graph_analysis.ts": {
-    "reads": 1,
-    "accessors": 8,
-    "reason": "names only: names, line spans and locations; runSimilar drops its full-text hits from denied files through deniedFileFilter"
+    "reads": 2,
+    "accessors": 10,
+    "reason": "names only: names, line spans and locations; runSimilar drops its full-text hits from denied files through deniedFileFilter; cfgTestSpans reads a Rust file for its #[cfg(test)] line numbers only and returns nothing for a file readDenial refuses"
   },
   "graph_commands.ts": {
     "reads": 1,
-    "accessors": 17,
-    "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows; runCallers only takes the answering file's path from resolveSymbolSpec as a lookup hint, and its rows go through resolveCallers' denied-row drop"
+    "accessors": 18,
+    "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows; runCallers only takes the answering file's path from resolveSymbolSpec as a lookup hint, and its rows go through resolveCallers' denied-row drop; runCallChain and runImpact drop denied rows from the references they walk, and the shared-name probe in runCallChain only counts the definitions it finds"
   },
   "graph_inspection.ts": {
     "reads": 2,
@@ -640,9 +640,9 @@
     "reason": "own state: readdirSync lists the saved project-map entry names under the token-goat data directory, and each entry is read through readRegularFileBounded in handle_stat.ts; opendirSync and readSync count at most 65 entry names of the project root, and no file text is read from the project"
   },
   "project_memory.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "fixed path: the host memory directory, not a project file"
+    "reason": "own state: the notes file, and the small record beside it of the folder that owns it, both in the token-goat data directory; no project file is read"
   },
   "purge.ts": {
     "reads": 1,
@@ -676,8 +676,8 @@
   },
   "read_refs.ts": {
     "reads": 0,
-    "accessors": 6,
-    "reason": "guarded at read_refs.ts:collectRefs: dropDeniedRows filters rows, and the unbounded re-query after a denied row took a slot is filtered by the same call; probes print path, name, kinds"
+    "accessors": 5,
+    "reason": "guarded at read_refs.ts:collectRefs: dropDeniedRows filters rows, and both unbounded re-queries (after a denied row took a slot, and after the type check emptied a full page) are filtered by the same call; probes print path, name, kinds; read_refs.ts:fileTextNamesIdentifier reads one file through readFileText only to answer whether a name occurs in it, prints none of the text, and treats a refused read as a yes"
   },
   "read_section.ts": {
     "reads": 0,
@@ -711,8 +711,8 @@
   },
   "read_symbol.ts": {
     "reads": 0,
-    "accessors": 4,
-    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows"
+    "accessors": 6,
+    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows; the Class.method rows pass rowKept, which asks fileAllowed, and the sibling lookup only names a parent"
   },
   "reconcile_requests.ts": {
     "reads": 2,
@@ -865,14 +865,14 @@
     "reason": "fixed path: the host session transcript or event log, not a project file"
   },
   "ts_refs.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "in-process: the text is parsed, hashed or listed in memory and never printed"
+    "reason": "in-process: the text is parsed, hashed or listed in memory and never printed; the second read takes only the string `name` of a package.json (packageNameAbove) to compare two package names, and prints nothing"
   },
   "util.ts": {
-    "reads": 8,
+    "reads": 9,
     "accessors": 0,
-    "reason": "own state: token-goat pid, lock, shim and config files"
+    "reason": "own state: token-goat pid, lock, shim and config files; the ninth opens a backup copy only to flush it, and reads no text"
   },
   "util_config.ts": {
     "reads": 2,
@@ -899,15 +899,20 @@
     "accessors": 0,
     "reason": "guarded at worker.ts:makeIndexer: indexVerdict runs before indexFileSync; rest is queue files (including set-aside draining files) and the worker RSS handoff ledger"
   },
+  "workspace_imports.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "in-process: reads only tracked package.json and tsconfig files and prints nothing of them, only file paths reach the graph; each file is checked through read_deny.ts:mapDenies first"
+  },
   "worker_lifecycle.ts": {
     "reads": 7,
     "accessors": 0,
     "reason": "own state: worker pid, heartbeat, displaced, rss-handoff, cooldown and start-settings files in the data directory"
   },
   "write_guard_hooks.ts": {
-    "reads": 5,
+    "reads": 6,
     "accessors": 0,
-    "reason": "in-process: the old file is compared with the new text and only line numbers print; the fifth read, preWriteContentGuard's known-text thunk, only counts the credential lines the file already holds"
+    "reason": "in-process: the old file is compared with the new text and only line numbers print; the fifth read, preWriteContentGuard's known-text thunk, only counts the credential lines the file already holds; the sixth, preEditContentGuard's thunk for a patch, does the same"
   },
   "write_target.ts": {
     "reads": 2,

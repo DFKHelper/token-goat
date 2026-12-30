@@ -141,6 +141,66 @@ export function memoryPath(projectHash: string): string {
   return path.join(dataDir(), 'projects', `${projectHash}_memory.toml`);
 }
 
+/** Where a project's notes record the folder they belong to: the root path and the folder's identity. A sidecar of the notes file, so the notes file itself keeps the shape older binaries read. */
+function homePath(projectHash: string): string {
+  return path.join(dataDir(), 'projects', `${projectHash}_home.json`);
+}
+
+// limit: the takeover looks at this many recorded folders, newest first; revisit-when: a user reports a moved folder whose notes were not found among them.
+const MAX_HOME_CANDIDATES = 40;
+
+/** A folder's identity as one string (device, file number, birth time from one stat call), or null when any part is unreadable or zero, because a zero part cannot tell two folders apart. */
+export function folderIdentity(root: string): string | null {
+  try {
+    const st = fs.statSync(root, { bigint: true });
+    if (st.dev === 0n || st.ino === 0n || st.birthtimeNs === 0n) return null;
+    return `${st.dev}:${st.ino}:${st.birthtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Record the root and identity of the folder whose notes are `projectHash`, so a later rename of the folder can find them. Nothing is written when the identity cannot be read. */
+export function recordNotesHome(root: string, projectHash: string): void {
+  const identity = folderIdentity(root);
+  if (identity === null) return;
+  atomicWriteText(homePath(projectHash), JSON.stringify({ root, identity }) + '\n');
+}
+
+/** When `root` has no notes file, move to its name the notes of a folder with the same identity whose recorded root no longer exists. Looks at nothing when the root has notes; a copy, another disk, a zero identity or a live old root takes nothing over. */
+export function adoptMovedNotes(root: string, projectHash: string): void {
+  try {
+    const target = memoryPath(projectHash);
+    if (fs.existsSync(target)) return;
+    const identity = folderIdentity(root);
+    if (identity === null) return;
+    const dir = path.dirname(target);
+    const homes = fs.readdirSync(dir).filter((n) => n.endsWith('_home.json'))
+      .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)
+      .slice(0, MAX_HOME_CANDIDATES);
+    for (const { n } of homes) {
+      const oldHash = n.slice(0, -'_home.json'.length);
+      if (oldHash === projectHash) continue;
+      let home: { root?: unknown; identity?: unknown };
+      try {
+        home = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf-8')) as typeof home;
+      } catch {
+        continue;
+      }
+      if (home.identity !== identity || typeof home.root !== 'string' || fs.existsSync(home.root)) continue;
+      const source = memoryPath(oldHash);
+      if (!fs.existsSync(source)) continue;
+      fs.renameSync(source, target);
+      recordNotesHome(root, projectHash);
+      fs.rmSync(path.join(dir, n), { force: true });
+      return;
+    }
+  } catch {
+    // A failed takeover leaves the notes where they were; the folder simply starts with none.
+  }
+}
+
 function validateKey(key: string): void {
   if (!KEY_RE.test(key)) {
     throw new Error(
@@ -463,6 +523,7 @@ export function projectNotesFor(cwd: string | undefined, statusOf?: AnchorStatus
   if (cwd === undefined) return null;
   try {
     const scope = notesScopeFor(cwd);
+    if (scope !== null) adoptMovedNotes(scope.root, scope.hash);
     return scope === null ? null : buildInjection(scope.hash, scope.root, statusOf, scope);
   } catch {
     return null;

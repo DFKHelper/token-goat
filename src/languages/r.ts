@@ -1,5 +1,6 @@
 /** R symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: function definitions assigned to variables (`foo <- function(...)`, `bar = function(...)`, `qux <<- function(...)`, and R 4.1's `baz <- \(...)` lambda shorthand), S4 and Reference classes via `setClass`/`setRefClass`, R6 classes bound by assignment, and S4 generics and methods via `setGeneric`/`setMethod`. R's symbol surface is thin compared to other languages — most "definitions" are just variable assignments, so we focus on the most salient patterns: function assignments and S4 classes. */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import {
   buildLineIndex,
@@ -68,6 +69,8 @@ function maskRPercentOperators(source: string): string {
 function parenMatches(content: string, from: number): Map<number, number | null> {
   const matches = new Map<number, number | null>()
   const open: number[] = []
+  const openSquare: number[] = []
+  const openCurly: number[] = []
   let quote: string | null = null
   for (let i = from; i < content.length; i++) {
     const ch = content[i]
@@ -96,6 +99,14 @@ function parenMatches(content: string, from: number): Map<number, number | null>
     } else if (ch === ')') {
       const opener = open.pop()
       if (opener !== undefined) matches.set(opener, i)
+    } else if (ch === '[' || ch === '{') {
+      // Square and curly openers get their own stacks, so an unbalanced one never steals a parenthesis' partner; only an unbraced body walk reads them.
+      matches.set(i, null)
+      const stack = ch === '[' ? openSquare : openCurly
+      stack.push(i)
+    } else if (ch === ']' || ch === '}') {
+      const opener = (ch === ']' ? openSquare : openCurly).pop()
+      if (opener !== undefined) matches.set(opener, i)
     }
   }
   return matches
@@ -106,6 +117,64 @@ function matchingParenIndex(content: string, openIndex: number, parens: Readonly
   const known = parens.get(openIndex)
   if (known !== undefined) return known
   return parenMatches(content, openIndex).get(openIndex) ?? null
+}
+
+// An unindented line that starts an assignment: a body walk stops before it, so a definition never swallows the next one however its own last line ends.
+const NEXT_ASSIGNMENT_RE = /(?:`[^`]+`|[A-Za-z._][A-Za-z0-9_.]*)[ \t]*(?:<<?-|=(?!=))/y
+// A last character after which R reads the expression on the next line: a binary operator, a comma, or the closing `%` of `%op%`.
+const CONTINUES_RE = /[-+*/^,|&=<>~!?:%]/
+
+/** End line of a body that has no braces, starting at `start`: the line its expression ends on. The expression goes on across a line end after a binary operator and inside an open bracket (jumped in one step through the `parens` table). `fallback` when a bracket never closes or the body is the start of the next assignment. */
+function unbracedBodyEndLine(content: string, lineIndex: readonly number[], start: number, fallback: number, parens: ReadonlyMap<number, number | null>): number {
+  const startsAssignment = (at: number): boolean => {
+    NEXT_ASSIGNMENT_RE.lastIndex = at
+    return NEXT_ASSIGNMENT_RE.test(content)
+  }
+  if ((start === 0 || content[start - 1] === '\n') && startsAssignment(start)) return fallback
+  let last = start
+  let k = start
+  while (k < content.length) {
+    const ch = content[k]!
+    if (ch === '\n') {
+      if (!CONTINUES_RE.test(content[last]!) || startsAssignment(k + 1)) break
+      k++
+      continue
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      k++
+      continue
+    }
+    if (ch === '#') {
+      while (k < content.length && content[k] !== '\n') k++
+      continue
+    }
+    const raw = matchRRawOpener(content, k)
+    if (raw !== null) {
+      const end = content.indexOf(raw.closer, raw.openerEnd)
+      if (end === -1) return fallback
+      last = end + raw.closer.length - 1
+      k = last + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let e = k + 1
+      while (e < content.length && content[e] !== ch) e += content[e] === '\\' ? 2 : 1
+      if (e >= content.length) return fallback
+      last = e
+      k = e + 1
+      continue
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      const close = parens.get(k)
+      if (close === undefined || close === null) return fallback
+      last = close
+      k = close + 1
+      continue
+    }
+    last = k
+    k++
+  }
+  return offsetToLine(lineIndex, last)
 }
 
 /** Last line of a definition whose parameter list opens at `parenIndex`, or `fallback` when there is no braced body to span. R does not require braces: `square <- function(x) x * x` is a complete definition and genuinely one line. That is why the step from the closing parenthesis to the body crosses whitespace only. Anything else there means this function has no block, and a scan that kept looking for a `{` would hand it the next unrelated block in the file and swallow everything in between. */
@@ -130,7 +199,7 @@ function bracedBodyEndLine(
     if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') break
     j++
   }
-  if (content[j] !== '{') return fallback
+  if (content[j] !== '{') return j < content.length ? unbracedBodyEndLine(content, lineIndex, j, fallback, parens) : fallback
   // backtickQuote: R quotes identifiers with backticks and such a name may contain `{`, `}`, or `#` (e.g. `` `a}b` <- 1 `` in a body); without it the `}` ends the span early. matchingParenIndex already handles backticks in the signature for the same reason. rRawStrings: a `}` or a stray `"` inside an `r"(...)"` constant in the body is text, not code, and the shared scan needs the same rule the parameter-list walk above uses.
   return findMatchingBraceEndLine(content, j, totalLines, lineIndex, '#', { backtickQuote: true, rRawStrings: true })
 }
@@ -233,5 +302,5 @@ export function extractR(
     }
   }
 
-  return { symbols, imports }
+  return { symbols: symbols.slice(0, MAX_SYMBOLS_PER_FILE), imports }
 }

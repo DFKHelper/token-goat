@@ -3,7 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { isAblSource, isLatexClassFile, isMatlabSource, isObjcHeader, isObjcSource, isPascalSource, isPerlSource, isPrologSource } from './languages/sniff.js'
+import { isAblSource, isLatexClassFile, isMatlabSource, isNginxSource, isObjcHeader, isObjcSource, isPascalSource, isPerlSource, isPrologSource } from './languages/sniff.js'
 import { EXACT_FILENAME_LANGUAGE, EXTENSION_LANGUAGE, FILENAME_LANGUAGE, LANGUAGE_SPECS, type Language } from './language_specs.js'
 import { sourceLines } from './source_lines.js'
 
@@ -97,6 +97,7 @@ const CONTENT_SNIFFS: ReadonlyMap<string, { readonly from: Language; readonly re
   ['.h', { from: 'c', refine: (c: string) => (isObjcHeader(sniffHead(c)) ? 'objc' : undefined) }],
   ['.pl', { from: 'perl', refine: (c: string) => (isPrologSource(sniffHead(c)) ? 'unknown' : undefined) }],
   ['.t', { from: 'unknown', refine: (c: string) => (isPerlSource(sniffHead(c)) ? 'perl' : undefined) }],
+  ['.conf', { from: 'ini', refine: (c: string) => (isNginxSource(sniffHead(c)) ? 'nginx' : undefined) }],
 ] as const)
 
 /** True when {@link refineLanguageByContent} could change the path language of `filePath`, so its head is worth reading. */
@@ -138,6 +139,9 @@ export function detectLanguage(filePath: string): Language {
   const ext = path.extname(base).toLowerCase()
   return EXTENSION_LANGUAGE.get(ext) ?? 'unknown'
 }
+
+/** The name prefix of the row a default import leaves in `refs`: `#default:<module specifier>`, one at the import and one per use of the local name. No identifier starts with `#`, so no symbol shares the name; the exporting file is found at query time, when the specifier is resolved. */
+export const DEFAULT_IMPORT_ROW_PREFIX = '#default:'
 
 /** Extensions for languages token-goat recognizes by name but has neither a tree-sitter grammar nor a regex-fallback extractor for (see `ADAPTER_EXTRACTORS` in languages/registry.ts). These are not part of the {@link Language} union -- detectLanguage() maps them to `'unknown'` -- so a file in one of these languages indexes to zero symbols exactly like a genuinely empty or unrecognized file, with nothing to tell the two apart. This map exists purely to make that distinction visible in diagnostics (index/outline/skeleton), not to change indexing behavior. */
 export const UNSUPPORTED_LANGUAGE_EXTENSIONS: ReadonlyMap<string, string> = new Map([

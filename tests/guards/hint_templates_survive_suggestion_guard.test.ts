@@ -634,6 +634,8 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
   ].map((key) => ({ key, reason: R.sqlConst })),
   ...[
     'bridges/shim_common.ts::try { process.stdout.write(\'${noOp}\') } catch {}`',
+    'hook_guard.ts::const SH_MKTEMP_TMP = `"${shMktemp(\' /tmp/tg-guard.XXXXXX\')}"`',
+    'hook_guard.ts::`set -- "${shMktemp(\'\')}" ""; [ -f "$1" ] && (umask 077; set -C; true 2>/dev/null >"$1.o") && set -- "$1" "$1.o"; ` +',
   ].map((key) => ({ key, reason: R.generated })),
   { key: 'hook_selftest.ts::args = [\'/d\', \'/s\', \'/c\', `"${command}"`]', reason: R.guardedCmd },
   { key: 'process_util.ts::return { file: existsSync(comspec) ? comspec : \'cmd.exe\', args: [\'/d\', \'/s\', \'/c\', `"${line}"`], windowsVerbatimArguments: true }', reason: R.cmdLine },

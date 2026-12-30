@@ -1,22 +1,24 @@
 /** The `refs` command: every call site of a symbol, found by name in the index, narrowed by the TypeScript checker when the definition is a single TypeScript symbol, and printed per line, grouped by caller, or ranked by file with `--top`. */
 
 import { globalDbPath } from './constants.js'
+import { defaultImportRefsFor, mergeDefaultImportRefs } from './default_import_refs.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { emit, emitErr } from './emit.js'
 import { refBlindKindVerdict } from './graph_commands.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
-import { querySymbols, queryRefs, countRefs, DEFAULT_QUERY_LIMIT } from './index_reader.js'
+import { querySymbols, queryRefs, countRefs, getFileEntry, DEFAULT_QUERY_LIMIT } from './index_reader.js'
 import { detectLanguageOfFile, type RefEntry, type SymbolEntry } from './parser_types.js'
 import { displaySafeJson, displaySafeText, toDisplayPath } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
-import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
+import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, readFileText, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
 import { fallbackNoticeForSpec, confinedProjectRoot,confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
-import { setAsideNotice, typedRefsForDef } from './graph_traversal.js'
+import { nameOnlyNotice, setAsideJson, setAsideNotice, typedRefsForDef } from './graph_traversal.js'
+import type { TypedSetAside } from './ts_refs.js'
 import { compileGrepMatcher, countNoun, excludeTestsHiddenNote, isTestFile } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { forClient } from './mcp_client_text.js'
@@ -40,6 +42,11 @@ export interface RefsOptions {
   grep?: string
   /** Workspace root to scope this lookup to: resolves the `file::symbol` defining-file hint against, and scopes queryRefs' call-site rows to this root (the same `queryOpts.rootDir` mechanism `symbol` uses) so refs from other projects in the shared global index never surface. Optional and unset for CLI callers, who resolve against `process.cwd()` -- see `resolveAgainstProjectRoot`/`SemanticOptions.projectRoot` for the established convention this mirrors. */
   projectRoot?: string
+}
+
+/** The coverage line for an answer made of index rows: only when files of the project are not indexed, since a complete index needs no note. */
+function partialCoverageLine(queryRoot: string | undefined, opts: RefsOptions): string | undefined {
+  return indexCoverageLine(globalDbPath(), queryRoot ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), true)
 }
 
 // The ONE place every `refs` output path -- text rows, --top summaries, --json payloads, and the --grep filter -- turns a stored absolute path into the path a caller sees. It takes no root argument on purpose: the previous shape passed a root per call site, so runRefsSingle rendered root-relative while the multi-symbol and cross-file paths passed `undefined` and rendered absolute (the same path spelled two ways depending only on how many symbols you asked for), and a filter handed a different root than its renderer silently tested a string the caller could not see (the `--grep "^src/"` matches-nothing bug). Sourcing the root here makes both divergences unrepresentable rather than merely fixed.
@@ -146,6 +153,8 @@ interface CollectedRefs {
   clientFiltered: boolean
   filteredTotal: number | undefined
   setAsideRows: number
+  /** The file count of a name too widespread for the type check, whose rows are therefore name matches only; absent when the check ran. */
+  nameOnlyFiles?: number
 }
 
 // The scanned set's heal stops at its file budget, so a printed row can sit in a file never checked: heal the printed files and run the pass again when any changed.
@@ -172,9 +181,18 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
 
   // The spec's defining file is the one file this command names up front, so it heals before the query the way `read`/`symbol` heal theirs: a call added to it out of band has no row yet, and no row can lead the query to it afterwards.
   if (defFileHint !== undefined && !fileIsGone(defFileHint)) healStaleIndex(defFileHint)
-  let scanned = queryRefs(queryOpts)
+  // Uses of the symbol through a default import under another name are rows of another name; they join the rows by name, and the scan then runs unbounded so the page and the total count the merged set.
+  const defaultImportRows = (): RefEntry[] => (defFileHint === undefined ? [] : defaultImportRefsFor(symName, defFileHint, readFileText, queryOpts.rootDir !== undefined ? { rootDir: queryOpts.rootDir } : {}))
+  const followsDefaultImport = defaultImportRows().length > 0
+  if (followsDefaultImport) queryOpts.limit = UNBOUNDED_QUERY_LIMIT
+  const fetchRows = (): RefEntry[] => {
+    const rows = queryRefs(queryOpts)
+    if (!followsDefaultImport) return rows
+    return mergeDefaultImportRefs(rows, defaultImportRows()).sort((a, b) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : a.line - b.line))
+  }
+  let scanned = fetchRows()
   // The other files are found only by querying, so heal what the query hit and ask once more: answering from the rows already fetched would print pre-edit line numbers (or a call that is gone) under a note saying a repeat would be current. A file whose reparse failed stays stale and warnIfFilesStale still warns about it.
-  if (healStaleResultFiles(scanned.map((r) => r.filePath)).healed) scanned = queryRefs(queryOpts)
+  if (healStaleResultFiles(scanned.map((r) => r.filePath)).healed) scanned = fetchRows()
   // How full the query window came back, and how big that window was, so a client-side filter drawn from a window that filled can report its count as a floor rather than as a total. See {@link refsTotal}.
   let preScanCount = scanned.length
   // A call site in a denied file carries stored source text: its row is dropped, the path said once.
@@ -186,13 +204,23 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const deniedRows = allowedRows.length < scanned.length
   if (deniedPage) {
     queryOpts.limit = UNBOUNDED_QUERY_LIMIT
-    scanned = queryRefs(queryOpts)
+    scanned = fetchRows()
     preScanCount = scanned.length
     scanned = dropDeniedRows(scanned, (r) => r.filePath, notedDenied)
   } else scanned = allowedRows
-  const scanLimit = queryOpts.limit ?? DEFAULT_QUERY_LIMIT
-  const setAside = { rows: 0 }
+  let scanLimit = queryOpts.limit ?? DEFAULT_QUERY_LIMIT
+  let setAside: TypedSetAside = { rows: 0 }
   let results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside, queryOpts.rootDir)
+  // A full page that lost rows to the type check is read again without the cap, so later rows fill it (the page is cut again below); a name in more files than the check handles keeps its first page as name matches only.
+  const refilled = results.length < scanned.length && scanLimit >= 0 && scanned.length >= scanLimit
+  if (refilled) {
+    queryOpts.limit = UNBOUNDED_QUERY_LIMIT
+    scanLimit = UNBOUNDED_QUERY_LIMIT
+    scanned = dropDeniedRows(fetchRows(), (r) => r.filePath, notedDenied)
+    preScanCount = scanned.length
+    setAside = { rows: 0 }
+    results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside, queryOpts.rootDir)
+  }
   // Whether the type-based tier filter itself dropped anything, not merely whether it ran: a query where it dropped nothing is still entitled to the exact-total form. Measured before --exclude-tests/--grep can drop further rows of their own, so this reflects only the typed filter's own effect on the scanned window.
   const typedFilterDropped = results.length < scanned.length
   let suppressed = 0
@@ -206,12 +234,12 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const matchesGrep = refGrepFilter(opts.grep)
   if (matchesGrep !== undefined) results = results.filter(matchesGrep)
   // The typed-tier filter is a client-side filter over the same window as --exclude-tests/--grep, so a query where it alone dropped rows reports a floor whenever that window was finite: see refsTotal's doc comment.
-  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage || deniedRows
+  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage || deniedRows || refilled || followsDefaultImport
   const filteredTotal = clientFiltered ? results.length : undefined
   // Ahead of the page slice, so a page cut short keeps the live call sites and lets the dead ones fall off the end: see sinkGoneRows.
   results = sinkGoneRows(results, (r) => r.filePath)
   if (clientFiltered && opts.top === undefined) results = results.slice(0, opts.limit ?? 100)
-  return { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows: setAside.rows }
+  return { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows: setAside.rows, ...(setAside.nameOnly !== undefined && setAside.nameOnly > 0 ? { nameOnlyFiles: setAside.nameOnly } : {}) }
 }
 
 /** The honest reference total for a page of `refs` output. `countRefs` reruns the SQL filters with no LIMIT, which is exact. The client-side filters (`--exclude-tests`, `--grep`, and the typed-refs tier) have no SQL equivalent, so their total is the post-filter count of the window the rows came from: exact only while that window had room to spare, a floor once it filled. `scanLimit` is the window the rows were actually fetched under, which is NOT one fixed number. `--exclude-tests`/`--grep`/`--top` scan unbounded (`UNBOUNDED_QUERY_LIMIT`, negative), an explicit `--limit` sets it, and a query with none of those gets queryRefs' own DEFAULT_QUERY_LIMIT. A negative window never fills, so the client-side filters on those routes saw every matching row and their post-filter count is the exact total rather than a floor -- which is why the sign is tested rather than the count compared against a constant that no longer exists. No CLI path reaches that wrong branch today, and the fix is deliberately not sold as one: {@link truncationNotice} prints nothing unless `shown >= limit` and `count > shown`, and on every route that leaves this window narrow the window IS the display limit, so the post-filter count cannot exceed what was shown. That is a coincidence held together three call frames apart, and it is the whole reason to compare against the window actually used instead: widening a default here, or slicing to something other than the query limit there, silently turns a floor into a claimed total with no test able to see it happen. */
@@ -246,10 +274,18 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   const lines: string[] = []
   const refRows: RefEntry[] = []
   const noticed = new Set<string>()
+  let coverageRoot: string | undefined
+  for (const { file, symbol } of targets) {
+    const lacking = refuseNameFileLacks(file, symbol, opts)
+    if (lacking !== undefined) return lacking
+  }
   for (const { file, symbol, key } of targets) {
     if (file !== undefined) printFallbackNotice(`${file}::${symbol}`, opts, noticed)
-    const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symbol, file, opts), opts)
+    const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles } = settledRefs(() => collectRefs(symbol, file, opts), opts)
     if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symbol)))
+    const nameOnlyDetail: TypedSetAside = { rows: 0, ...(nameOnlyFiles !== undefined ? { nameOnly: nameOnlyFiles } : {}) }
+    const nameOnlyLine = nameOnlyNotice(nameOnlyDetail, echoedValue(symbol))
+    if (nameOnlyLine !== '') emitErr(nameOnlyLine)
     // The reason a name has no references, the one the single form gives: only for a plain miss, since a grep-filtered or test-only zero already has its own notice.
     const plainMiss = results.length === 0 && !(opts.grep !== undefined && preGrepCount > 0) && !(opts.excludeTests === true && suppressed > 0)
     const missReasons: string[] = []
@@ -258,6 +294,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       missReasons.push(verdict.message)
       if (verdict.partialNote !== undefined) missReasons.push(verdict.partialNote)
     }
+    coverageRoot = queryOpts.rootDir
     if (results.length > 0) anyFound = true
     else if (opts.grep !== undefined && preGrepCount > 0) anyFilteredByGrep = true
     // A loop, not a spread: spreading a row-count-sized array into push throws past ~140k rows.
@@ -265,7 +302,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
     if (opts.json === true) {
       // Same omit-when-zero `hiddenByGrep` the single-spec JSON path emits, per target here: a symbol whose entry is `items: []` because --grep matched none of its references must not be indistinguishable from one that genuinely has none.
       const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
-      const withHidden = <T extends object>(payload: T): T => ({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}) })
+      const withHidden = <T extends object>(payload: T): T => ({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...setAsideJson(nameOnlyDetail) })
       if (opts.top !== undefined && missReasons.length === 0) {
         jsonOut[key] = withHidden(topFilesJsonPayload(results, opts.top, topWindowLimit(opts, results.length)))
       } else if (missReasons.length > 0) {
@@ -313,6 +350,9 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   }
   warnIfFilesStale(refRows.map((r) => r.filePath), 'refs', opts.top === undefined ? refRows.length : STALE_CHECK_FILE_CAP)
   const fullSourceBytes = refsSearchBaselineBytes(refRows)
+  // The JSON answer is a map keyed by symbol, so the line goes to stderr in both modes; once for the call, only when an answer was found.
+  const partialLine = anyFound ? partialCoverageLine(coverageRoot, opts) : undefined
+  if (partialLine !== undefined) emitErr(partialLine)
   if (opts.json === true) {
     const text = redactReadJson(jsonOut)
     emit(text)
@@ -419,10 +459,59 @@ function printFallbackNotice(spec: string, opts: RefsOptions, seen: Set<string>)
   else emit(notice)
 }
 
+// limit: a file over this size is never scanned for a re-export, so a name in it is never refused. revisit-when: a refused name turns out to be re-exported from a file this large.
+const NAME_SCAN_MAX_CHARS = 2_000_000
+
+// A wildcard import or re-export provides names the file never spells: TypeScript `export *` and `export * as ns`, Dart `export 'x'`, Python `import *`, Rust `::*`, Java and Kotlin `.*;`, Go `import .`. TypeScript `import * as ns` is left out: it provides only the name it spells. Each pattern is a literal word then a bounded class, so none backtracks on hostile text.
+const WILDCARD_REEXPORT = /\bexport\s*\*|\bexport\s+['"]|\bimport\s+\*(?!\s*as\b)|::\*|\.\*\s*;|\bimport\s+\.\s/
+
+const IDENTIFIER_CHAR = /[\p{L}\p{N}_$]/u
+
+/** True when `text` holds `name` with no identifier character against an edge of it that is itself an identifier character; a name's own `-`, `?`, `!`, `@` or `#` at an edge asks for no boundary there. */
+function holdsWholeName(text: string, name: string): boolean {
+  const chars = Array.from(name)
+  const needBefore = IDENTIFIER_CHAR.test(chars[0] ?? '')
+  const needAfter = IDENTIFIER_CHAR.test(chars[chars.length - 1] ?? '')
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const beforeChar = Array.from(text.slice(Math.max(0, at - 2), at)).pop() ?? ''
+    const afterChar = Array.from(text.slice(at + name.length, at + name.length + 2))[0] ?? ''
+    if (needBefore && IDENTIFIER_CHAR.test(beforeChar)) continue
+    if (needAfter && IDENTIFIER_CHAR.test(afterChar)) continue
+    return true
+  }
+  return false
+}
+
+/** True when the file's text holds the name as a whole word or holds a wildcard import or re-export, or when the file cannot be read: the index keeps no row for an import or a re-export, so the text is the only witness, and an unreadable or oversized file is no reason to refuse. */
+function fileTextNamesIdentifier(filePath: string, name: string): boolean {
+  try {
+    const text = readFileText(filePath)
+    if (text === null || text.length > NAME_SCAN_MAX_CHARS) return true
+    return WILDCARD_REEXPORT.test(text) || holdsWholeName(text, name)
+  } catch {
+    return true
+  }
+}
+
+/** Refuse a `file::name` whose indexed file holds no symbol of that name, in the words `callers` uses, instead of listing every same-named reference in the project. Left alone: a bare name, a file not indexed or not on disk, a dotted `Class.method` name, and a file whose text names it, as an import or a re-export does. */
+function refuseNameFileLacks(file: string | undefined, symbol: string | undefined, opts: RefsOptions): number | undefined {
+  if (file === undefined || symbol === undefined || symbol.includes('.')) return undefined
+  const root = opts.projectRoot ?? process.cwd()
+  if (fallbackNoticeForSpec(`${file}::${symbol}`, opts.projectRoot) !== null) return undefined
+  const fileHint = resolveSpecPath(file, root)
+  if (getFileEntry(fileHint) === null) return undefined
+  if (querySymbols({ name: symbol, filePath: fileHint, limit: 1 }).length > 0) return undefined
+  if (fileTextNamesIdentifier(fileHint, symbol)) return undefined
+  emitErr(formatCommandError(`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`))
+  return 1
+}
+
 /** Handle ``token-goat refs file::symbol``. */
 function runRefsSingle(opts: RefsOptions): number {
   const { file, symbol } = parseReadSpec(opts.spec)
   if (symbol !== undefined) printFallbackNotice(opts.spec, opts, new Set<string>())
+  const lacking = refuseNameFileLacks(file, symbol, opts)
+  if (lacking !== undefined) return lacking
   // A qualified `file::Parent.method` resolves to the method's own name plus its one definition, so refs are keyed by the real name and the typed tier knows which declaration is meant.
   const qualified = resolveQualifiedSpec(opts.spec, opts.projectRoot ?? process.cwd())
   // An overloaded `Class.method` is a real symbol with several definitions: list them with their @line picks, as `read` does, instead of reporting a literal dotted name as not found.
@@ -433,8 +522,11 @@ function runRefsSingle(opts: RefsOptions): number {
   const qualifiedDef = qualified?.kind === 'ok' ? qualified.entry : undefined
   const symName = qualifiedDef?.name ?? symbol ?? file
   // A bare-name spec parses as a file with no symbol, and names no defining file at all.
-  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
+  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
   if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symName)))
+  const nameOnlyDetail: TypedSetAside = { rows: 0, ...(nameOnlyFiles !== undefined ? { nameOnly: nameOnlyFiles } : {}) }
+  const nameOnlyLine = nameOnlyNotice(nameOnlyDetail, echoedValue(symName))
+  if (nameOnlyLine !== '') emitErr(nameOnlyLine)
 
   if (results.length === 0) {
     // Distinguish "--grep matched none of the N references that do exist" from a symbol that genuinely has no references (or none outside tests) -- same "filtered store renders as populated" trap already fixed for dead/deps/types. Checked first so it takes priority over the --exclude-tests message below when both filters are active and --grep is what zeroed the remaining set.
@@ -470,6 +562,8 @@ function runRefsSingle(opts: RefsOptions): number {
 
   warnIfFilesStale(results.map((r) => r.filePath), 'refs', opts.top === undefined ? results.length : STALE_CHECK_FILE_CAP)
   const fullSourceBytes = refsSearchBaselineBytes(results)
+  const partialLine = partialCoverageLine(queryOpts.rootDir, opts)
+  if (partialLine !== undefined && opts.json !== true) emitErr(partialLine)
 
   if (opts.json === true) {
     let payload: RefsJsonEntry
@@ -483,7 +577,7 @@ function runRefsSingle(opts: RefsOptions): number {
     }
     // Same omit-when-zero `hiddenByGrep` as the filtered-to-empty branch above, so a partially filtered page carries the count too rather than only the fully emptied one. Spread onto the emitted object rather than into `payload` so both `--top` and per-reference envelopes get it without either shape's interface growing an optional field the other never sets.
     const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
-    const text = redactReadJson({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}) })
+    const text = redactReadJson({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...setAsideJson(nameOnlyDetail), ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}) })
     emit(text)
     recordReadStat('symbol_read', fullSourceBytes, text, symName)
     return 0

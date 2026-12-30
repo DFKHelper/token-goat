@@ -1454,7 +1454,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
   const sparse = sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, existing, new Set(explicitKeys), buildPersistedConfig(existing) as unknown as Record<string, unknown>)
   const wrongKind = restoreWrongKindEntries(sparse, existing, buildPersistedConfig(existing) as unknown as Record<string, unknown>, new Set(explicitKeys))
   const toml = stringify(sparse)
-  atomicWriteText(configPath(), toml)
+  atomicWriteText(configPath(), toml, { flush: true })
   _cached = null
   return wrongKind
 }

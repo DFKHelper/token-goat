@@ -18,7 +18,7 @@ import { recordKnownRootThrottled } from './known_roots.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, resolveIndexPath } from './paths.js'
 import { extractErrorMessage } from './util.js'
 import { getCompactedAt, markHintShown, recordFileEdit, wasHintShown } from './session.js'
-import { readShapeOf, recordOwnWrite, recordReadShape } from './read_shape.js'
+import { moveStampAfterEdit, readShapeOf, recordKnownStamp, recordReadShape } from './read_shape.js'
 import { isUnderSystemTemp } from './project.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
@@ -46,8 +46,9 @@ function recordEditedFile(event: HookEvent, filePath: string): { normalized: str
   if (booked) {
     recordFileEdit(normalized)
     bookEditAfterPartialRead(event, normalized)
+    if (event.toolName === 'Write') recordKnownStamp(sessionStateKey(event), normalized, getCompactedAt())
+    else moveStampAfterEdit(sessionStateKey(event), normalized, getCompactedAt())
   }
-  if (booked && event.toolName === 'Write') recordOwnWrite(sessionStateKey(event), normalized, getCompactedAt())
   // The index keys on the absolute path and the worker drains from its own directory, so a relative path (pi's edit and write tools take one) is resolved against the directory the harness ran the tool in before it is queued: left relative, the drain found no such file, read it as a deletion of a path no row carries, and the edit was never indexed.
   const indexPath = resolveIndexPath(filePath, getCwd(event) ?? process.cwd())
   // Nothing under the OS system temp dir should ever become a permanent index citizen -- see isUnderSystemTemp's docstring for the concrete pollution this prevents; skip both the dirty-queue enqueue and the known-root recording.

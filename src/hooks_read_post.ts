@@ -33,7 +33,7 @@ import {
   isFolderView,
 } from './hooks_read_slice.js'
 import type { HookOutput } from './types.js'
-import { type ReadShape, recordReadShape } from './read_shape.js'
+import { type ReadShape, recordKnownStamp, recordReadShape } from './read_shape.js'
 import { fenceNumberedFileContent, fenceUntrustedFileContent } from './injection_scan.js'
 import { recordStat } from './stats.js'
 import { findProject, makeProjectAt } from './project.js'
@@ -563,6 +563,8 @@ function recordLastReadShape(event: HookEvent, respText: string, rewrite: ReadSh
     if (shape === null && isTruncatedReadDelivery(event, respText)) shape = 'truncated'
     if (shape === null && readRequestedSliceWindow(event).isExplicitSlice && windowCoversFile(event) !== true) shape = 'partial'
     recordReadShape(sessionStateKey(event), normalized, shape)
+    // A whole Read leaves the model holding the file as it is now: stamp it, so a later change by another agent shows.
+    if (shape === null) recordKnownStamp(sessionStateKey(event), normalized, getCompactedAt())
   } catch {
     // best-effort; a lost measurement never affects the completed Read
   }

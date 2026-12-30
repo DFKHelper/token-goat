@@ -78,7 +78,7 @@ function regexPatterns(file: string, src: string): Array<{ line: number; pattern
   return out
 }
 
-const EXPECTED_FILES = ['unbounded_walk.ts', 'unbounded_walk_scan.ts', 'unbounded_walk_tools.ts', 'unbounded_walk_words.ts', 'unbounded_walk_xargs.ts']
+const EXPECTED_FILES = ['unbounded_walk.ts', 'unbounded_walk_root.ts', 'unbounded_walk_scan.ts', 'unbounded_walk_tools.ts', 'unbounded_walk_words.ts', 'unbounded_walk_xargs.ts']
 
 /** Every unbounded_walk module in src whatever its extension, so a new file cannot skip this guard. */
 const FILES = pinnedPopulation({
@@ -110,22 +110,22 @@ const LINEAR_BY_DESIGN: ReadonlyArray<{ file: string; group: string; reason: str
 /** RegExp calls whose first argument is computed, keyed by file and its exact source text, each with the reason it is safe. */
 const COMPUTED_ARG_ALLOWED: ReadonlyArray<{ file: string; arg: string; reason: string }> = [
   {
-    file: 'unbounded_walk_words.ts',
+    file: 'unbounded_walk_root.ts',
     arg: 'drive + String.raw' + '`[\\\\/]+(home|Users)[\\\\/]*$`',
     reason: 'drive is the fixed three-alternative const on the line above (no quantified group), the rest is a class and a literal group',
   },
   {
-    file: 'unbounded_walk_words.ts',
+    file: 'unbounded_walk_root.ts',
     arg: 'String.raw' + '`^(?:(/)(.*)|(${HOME_PREFIX})(?:[\\\\/](.*))?)$`',
     reason: 'HOME_PREFIX is a fixed alternation of literals and a one-class star; no group in the pattern repeats',
   },
   {
-    file: 'unbounded_walk_words.ts',
+    file: 'unbounded_walk_root.ts',
     arg: 'String.raw' + '`^(?![\\\\/]{2}[?.][\\\\/])(?:/+|(?:${HOME_NAMES})[\\\\/]+)${GLOB_SEGMENT}(?:[\\\\/].*)?$`',
     reason: 'HOME_NAMES is a fixed alternation of literals and GLOB_SEGMENT is two class stars split by a mandatory glob character; no group in the pattern repeats',
   },
   {
-    file: 'unbounded_walk_words.ts',
+    file: 'unbounded_walk_root.ts',
     arg: 'String.raw' + '`^(?:/(?:mnt|cygdrive)/+[A-Za-z]|/[A-Za-z]|[A-Za-z]:)[\\\\/]+${GLOB_SEGMENT}[\\\\/].*$`',
     reason: 'the drive prefix is a fixed alternation of literals and GLOB_SEGMENT is two class stars split by a mandatory glob character; no group in the pattern repeats',
   },

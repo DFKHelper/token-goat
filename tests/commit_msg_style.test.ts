@@ -184,3 +184,51 @@ describe('commit-msg hook: verification checklists', () => {
     expect(runHook('test: cover the dogfood path\n\nThe mutation check script now runs on Windows too.\n').status).toBe(0)
   })
 })
+
+/** check-commit-msg.sh with the denylist pointed at an empty file and HOME at the scratch folder, so the real home is never read. */
+function runMsgHook(message: string): { status: number | null; stderr: string } {
+  const list = path.join(tmp, 'names.txt')
+  fs.writeFileSync(list, '')
+  const msg = path.join(tmp, 'COMMIT_EDITMSG')
+  fs.writeFileSync(msg, message)
+  const env: NodeJS.ProcessEnv = { ...process.env, TOKEN_GOAT_CONFIDENTIAL_NAMES: slash(list), HOME: slash(tmp), USERPROFILE: tmp }
+  const r = spawnSync(HOOK_BASH as string, [slash(path.join(ROOT, '.lefthook-scripts', 'check-commit-msg.sh')), slash(msg)], { env, encoding: 'utf8' })
+  if (r.error) throw r.error
+  return { status: r.status, stderr: r.stderr }
+}
+
+describe('commit-msg hook: a verbose commit keeps its diff out of the judgement', () => {
+  const hasBash = HOOK_BASH !== null
+  // FORMAT-DERIVED: the line `git commit -v` writes before the diff, from the cut_line text of wt-status.c in git 2.x (comment character, then 24 dashes, " >8 ", 24 dashes).
+  const SCISSORS = `# ${'-'.repeat(24)} >8 ${'-'.repeat(24)}`
+  const DIFF = ['Do not touch the line above.', 'diff --git a/x.ts b/x.ts', '+// ask Opus to review this', '+// Co-Authored-By: someone', ''].join('\n')
+
+  it.skipIf(!hasBash)('accepts a model name and a trailer that only the diff part holds', () => {
+    const r = runMsgHook(`fix: wire the importer\n\nA body line.\n${SCISSORS}\n${DIFF}`)
+    expect(r.stderr).toBe('')
+    expect(r.status).toBe(0)
+  })
+
+  it.skipIf(!hasBash)('still refuses the same name and trailer above the scissors line', () => {
+    const name = runMsgHook(`fix: wire the importer\n\nAsk Opus to review.\n${SCISSORS}\n${DIFF}`)
+    expect(name.status).toBe(1)
+    expect(name.stderr).toMatch(/names an AI model/)
+    const trailer = runMsgHook(`fix: wire the importer\n\nCo-Authored-By: someone\n${SCISSORS}\n${DIFF}`)
+    expect(trailer.status).toBe(1)
+    expect(trailer.stderr).toMatch(/credits a tool/)
+  })
+
+  it.skipIf(!hasBash)('judges a message with no scissors line whole', () => {
+    const r = runMsgHook(`fix: wire the importer\n\nA body line.\n\n${DIFF}`)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toMatch(/credits a tool|names an AI model/)
+  })
+
+  it.skipIf(!hasBash)('judges the text below a line that only resembles the scissors line', () => {
+    // HAND-DERIVED: one dash short, an indent, a trailing word and a different comment character each make a line that git does not treat as the scissors line.
+    for (const lookalike of [`# ${'-'.repeat(23)} >8 ${'-'.repeat(24)}`, ` ${SCISSORS}`, `${SCISSORS} x`, SCISSORS.replace('#', ';')]) {
+      const r = runMsgHook(`fix: wire the importer\n\nA body line.\n${lookalike}\n${DIFF}`)
+      expect(r.status, lookalike).toBe(1)
+    }
+  })
+})

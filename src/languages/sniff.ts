@@ -35,15 +35,30 @@ export function isAblSource(content: string): boolean {
 
 // A header the MATLAB sniff accepts: the name must be followed by its parameter list, a comment, a separator or nothing.
 const SNIFF_FUNCTION_RE = /^function\b\s*(?:(?:\[[\w\s,~]*\]|[A-Za-z]\w*)\s*=\s*)?[A-Za-z]\w*(?:\.[A-Za-z]\w*)?\s*(?:\(|[%#;,]|$)/
+// Script lines: `x = expr;`, a `for`/`while`/`if`/`switch` opener and its `end`. A Mercury directive (`:-`), an Objective-C directive (`#`, `@`), a Wolfram comment, delayed set or `Name[` call is a mark of another language.
+const SNIFF_SCRIPT_ASSIGN_RE = /^[A-Za-z]\w*(?:\([^)]*\))?\s*=\s*[^=\s].*;$/
+const SNIFF_SCRIPT_BLOCK_RE = /^(?:for|while|if|switch)\b/
+const SNIFF_SCRIPT_END_RE = /^end;?$/
+const SNIFF_FOREIGN_LINE_RE = /^[#@]|^:-|\(\*|:=|\/\.|\b[A-Z]\w*\[/
 const SNIFF_CLASSDEF_RE = /^classdef\b\s*(?:\([^)]*\)\s*)?[A-Za-z]\w*\s*(?:<|[%#]|$)/
 
 /** True when a `.m` file that is not Objective-C has a MATLAB or Octave `function` or `classdef` header line. */
 export function isMatlabSource(content: string): boolean {
+  let assignments = 0
+  let blocks = 0
+  let ends = 0
+  let foreign = false
   for (const raw of content.slice(0, SNIFF_CHARS).split('\n')) {
     const line = raw.trim()
     if (SNIFF_FUNCTION_RE.test(line) || SNIFF_CLASSDEF_RE.test(line)) return true
+    if (SNIFF_FOREIGN_LINE_RE.test(line)) foreign = true
+    const code = line.split('%', 1)[0]!.trim()
+    if (SNIFF_SCRIPT_ASSIGN_RE.test(code)) assignments++
+    else if (SNIFF_SCRIPT_BLOCK_RE.test(code)) blocks++
+    else if (SNIFF_SCRIPT_END_RE.test(code)) ends++
   }
-  return false
+  // A script has no header line, so it needs two terminated assignments or a block that closes with `end`, and no mark of Objective-C, Mercury or Wolfram.
+  return !foreign && (assignments >= 2 || (blocks >= 1 && ends >= 1))
 }
 
 /** True when a `.m` file is Objective-C rather than MATLAB: a line starts with `#import <...>` or `#import "..."`, `@interface`, `@implementation` or `@protocol`. The target is required so an Octave comment such as `# import the data` does not count. */
@@ -87,6 +102,12 @@ const PERL_MARKER_RE = /^(?:#!.*\bperl\b|[ \t]*use[ \t]+(?:strict|warnings|Test:
 export function isPerlSource(content: string): boolean {
   const head = content.slice(0, SNIFF_CHARS)
   return PERL_MARKER_RE.test(head) && !/^[ \t]*use[ \t]+v6\b/m.test(head)
+}
+
+/** True when a `.conf` file is an nginx config: a `server` block opener at the start of a line, with a directive ending in `;` somewhere inside it. An INI, Apache or systemd file has no `server {` line. */
+export function isNginxSource(content: string): boolean {
+  const head = content.slice(0, SNIFF_CHARS)
+  return /^[ \t]*server[ \t]*\{/m.test(head) && /;[ \t]*(?:#.*)?$/m.test(head)
 }
 
 /** True when a `.pl` file is Prolog: a `:-` directive or clause and no Perl marker. */

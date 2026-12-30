@@ -2,6 +2,7 @@
 
 import type { SymbolEntry } from '../parser_types.js'
 import { escapeRegExp } from '../util.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import { precedingDocComment, type DocCommentStyle } from '../doc_comment.js'
 
 // --------------------------------------------------------------------------- Line-index helpers ---------------------------------------------------------------------------
@@ -462,28 +463,47 @@ function createStringProbe(line: string, from: number, opts: StripStringOpts): (
   }
 }
 
-/** Strip a ``/* ... *\/`` block-comment span from one line, carrying `inComment` state across calls (one per line, in order) so a comment spanning multiple lines is tracked correctly. A `/*` occurrence that falls inside an open single- or double-quoted string literal on the same line (e.g. `glob('src/*.php')`) is not treated as a comment opener, so a string that merely contains that two-character sequence doesn't swallow the rest of the file as a never-closed comment. */
-/** Index of the next real `/*` opener on `line` at or after `from`, or -1 -- skipping any that sits inside a string literal or after a `//`, for the reasons the two span strippers below spell out. Shared by both so they can never disagree about what counts as an opener. */
-function nextBlockCommentOpen(line: string, from: number, opts: StripStringOpts = {}): number {
-  const markers = opts.lineComments ?? DEFAULT_LINE_COMMENTS
-  const lineCommentIdx = markers.length === 0 ? -1 : lineCommentStartIndex(line, [...markers], from)
-  const inside = createStringProbe(line, from, opts)
-  for (let open = line.indexOf('/*', from); open !== -1; open = line.indexOf('/*', open + 1)) {
-    if (lineCommentIdx !== -1 && open >= lineCommentIdx) return -1
-    if (!inside(open)) return open
+/** Builds the finder of the next real `/*` opener on `line` at or after a start index, or -1 -- skipping any that sits inside a string literal or after a `//`, for the reasons the two span strippers below spell out. Shared by both so they can never disagree about what counts as an opener. The finder keeps the next position of each marker between calls (a position once past is looked up again, one never found is not), so a line of thousands of comments costs one pass and not one pass per comment. The string state restarts at each start index, as before. */
+function createBlockCommentOpenFinder(line: string, opts: StripStringOpts): (from: number) => number {
+  const markers = [...(opts.lineComments ?? DEFAULT_LINE_COMMENTS)]
+  const markerAt: number[] = markers.map(() => -2)
+  let openAt = -2
+  return (from) => {
+    const inside = createStringProbe(line, from, opts)
+    if (openAt !== -1 && openAt < from) openAt = line.indexOf('/*', from)
+    markers.forEach((marker, k) => {
+      if (markerAt[k] !== -1 && markerAt[k]! < from) markerAt[k] = line.indexOf(marker, from)
+    })
+    for (;;) {
+      // Take the earliest candidate; on a tie the line comment wins, as `open >= lineCommentIdx` did.
+      let markerK = -1
+      for (let k = 0; k < markers.length; k++) {
+        const at = markerAt[k]!
+        if (at !== -1 && (markerK === -1 || at < markerAt[markerK]!)) markerK = k
+      }
+      if (openAt === -1 && markerK === -1) return -1
+      if (markerK !== -1 && (openAt === -1 || markerAt[markerK]! <= openAt)) {
+        if (!inside(markerAt[markerK]!)) return -1
+        markerAt[markerK] = line.indexOf(markers[markerK]!, markerAt[markerK]! + 1)
+      } else {
+        if (!inside(openAt)) return openAt
+        openAt = line.indexOf('/*', openAt + 1)
+      }
+    }
   }
-  return -1
 }
 
 const DEFAULT_LINE_COMMENTS: readonly string[] = ['//']
 
+/** Strip a ``/* ... *\/`` block-comment span from one line, carrying `inComment` state across calls (one per line, in order) so a comment spanning multiple lines is tracked correctly. A `/*` occurrence that falls inside an open single- or double-quoted string literal on the same line (e.g. `glob('src/*.php')`) is not treated as a comment opener, so a string that merely contains that two-character sequence doesn't swallow the rest of the file as a never-closed comment. */
 export function stripBlockCommentSpan(line: string, inComment: boolean, opts: StripStringOpts = {}): { code: string; inComment: boolean } {
   let code = ''
   let j = 0
   let comment = inComment
+  const nextOpen = createBlockCommentOpenFinder(line, opts)
   while (j < line.length) {
     if (!comment) {
-      const open = nextBlockCommentOpen(line, j, opts)
+      const open = nextOpen(j)
       if (open === -1) {
         code += line.slice(j)
         break
@@ -517,21 +537,24 @@ export function stripNestedBlockCommentSpan(line: string, depth: number, opts: S
   let code = ''
   let j = 0
   let d = depth
+  let open = -2
+  let close = -2
+  const nextOpen = createBlockCommentOpenFinder(line, opts)
   while (j < line.length) {
     if (d === 0) {
-      const open = nextBlockCommentOpen(line, j, opts)
-      if (open === -1) {
+      const opener = nextOpen(j)
+      if (opener === -1) {
         code += line.slice(j)
         break
       }
-      code += line.slice(j, open)
+      code += line.slice(j, opener)
       code += '  '
-      j = open + 2
+      j = opener + 2
       d = 1
     } else {
-      // Whichever delimiter comes first decides: a nested opener deepens the span, a closer unwinds one level. Scanning for only one of the two is how the boolean version ends early.
-      const open = line.indexOf('/*', j)
-      const close = line.indexOf('*/', j)
+      // Whichever delimiter comes first decides: a nested opener deepens the span, a closer unwinds one level. Scanning for only one of the two is how the boolean version ends early. Each delimiter is looked up again only once the scan has passed its last known position (or never, once none is left), so a line of thousands of openers stays linear instead of rescanning its tail for every one.
+      if (open !== -1 && open < j) open = line.indexOf('/*', j)
+      if (close !== -1 && close < j) close = line.indexOf('*/', j)
       if (close === -1 && open === -1) {
         code += ' '.repeat(line.length - j)
         break
@@ -578,6 +601,10 @@ export interface StripStringOpts {
   singleQuoteHoles?: boolean
   /** Scala, where only a string written with an interpolator prefix (`s"`, `f"`, `raw"`) has holes: a plain `"${"` is text. */
   interpolatorPrefix?: boolean
+  /** A double-quoted string holds `${expr}` holes whose content is code: Kotlin, Dart, Scala (with an interpolator) and PHP. Without it a `${` is plain text, as in C# and Swift, where a brace after it must not open code. */
+  dollarBraceHoles?: boolean
+  /** A double-quoted string holds `{$expr}` holes whose content is code: PHP's complex syntax, which no other language here has. */
+  braceDollarHoles?: boolean
   /** The line comment forms of the language being read, for the block comment opener scan: a `/*` after one of them opens nothing. Defaults to `//`; CSS passes none, since a `//` there is part of a url and starts no comment. */
   lineComments?: readonly string[]
 }
@@ -746,14 +773,14 @@ export function stripStringLiterals(line: string, opts: StripStringOpts = {}): s
         i++
         continue
       }
-      if (!top.bareBraceHole && ch === '$' && line[i + 1] === '{') {
+      if (opts.dollarBraceHoles === true && !top.bareBraceHole && ch === '$' && line[i + 1] === '{') {
         // Kotlin interpolation hole: `${expr}`.
         stack.push({ kind: 'hole', depth: 0 })
         out += line.slice(i, i + 2)
         i += 2
         continue
       }
-      if (!top.bareBraceHole && ch === '{' && line[i + 1] === '$') {
+      if (opts.braceDollarHoles === true && !top.bareBraceHole && ch === '{' && line[i + 1] === '$') {
         // PHP complex-variable interpolation: `{$expr}`.
         stack.push({ kind: 'hole', depth: 0 })
         out += ch
@@ -779,8 +806,10 @@ export type QuoteRunClose = 'first' | 'last'
 export function closingQuoteRunEnd(text: string, from: number, quote: string, len: number, runClose: QuoteRunClose): number {
   for (let i = from; i < text.length; i++) {
     if (text[i] !== quote) continue
+    // Only 'last' needs the whole run; counting past `len` for 'first' made a long run of quotes cost its length at every opener.
+    const cap = runClose === 'last' ? Infinity : len
     let run = 0
-    while (text[i + run] === quote) run++
+    while (run < cap && text[i + run] === quote) run++
     if (run >= len) return runClose === 'last' ? i + run : i + len
     i += run - 1
   }
@@ -1613,7 +1642,7 @@ export function makeSymbolEmitter(
   sections: MiniSection[],
   seen: Set<string>,
   filePath: string,
-  maxSymbols = 10_000,
+  maxSymbols = MAX_SYMBOLS_PER_FILE,
   maxHeadingLen = 120,
 ): (name: string, kind: string, line: number) => void {
   return function emit(name: string, kind: string, line: number): void {
@@ -1704,3 +1733,19 @@ function nestedAnnotationArgs(depth: number): string {
 /** The annotation argument list shared by the Scala, Kotlin and Swift adapters, wrapped so a caller can put `?` after it. */
 export const ANNOTATION_ARGS = String.raw`(?:${nestedAnnotationArgs(3)})`
 export const GENERIC_CLAUSE = nestedAngleClause(4)
+
+const OPEN_END_RE = /(?:=>|&&|\|\||\?\?|[=,(?:.+\-*/%&|^<])$/
+const BARE_LABEL_RE = /^(?:default|[A-Za-z_]\w*)\s*:$/
+const CASE_LABEL_RE = /^case\b/
+const TYPE_HEADER_WORD_RE = /\b(?:class|struct|interface|record|enum)\b/
+
+/** Whether the previous code line (comments and blank lines already skipped, whitespace trimmed) leaves its expression or parameter list open, so the line after it is a wrapped part of the same statement and not a new member. True only when it ends in an arrow, an equals sign, an opening parenthesis, a comma, a question mark, a colon, a dot or a binary operator; an attribute or annotation line, a closing brace, a semicolon, a `++` or `--` and a label or type header ending in a colon (`default:`, `class A :`) do not continue, so the member after them is kept. Linear in the line length: one anchored suffix test. */
+export function previousLineContinues(prev: string | undefined): boolean {
+  if (prev === undefined || prev === '') return false
+  if (prev.endsWith('++') || prev.endsWith('--')) return false
+  if (!OPEN_END_RE.test(prev)) return false
+  if (prev.endsWith(':')) {
+    if (BARE_LABEL_RE.test(prev) || (CASE_LABEL_RE.test(prev) && !prev.includes('?')) || TYPE_HEADER_WORD_RE.test(prev)) return false
+  }
+  return true
+}

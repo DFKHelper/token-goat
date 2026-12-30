@@ -457,7 +457,7 @@ export function uninstallHermes(): boolean {
   if (backup !== undefined && current !== undefined && current === installedConfigText(paths, backup)) {
     const restored = fs.readFileSync(backup)
     configChanged = !restored.equals(Buffer.from(current, 'utf8'))
-    atomicWriteBytes(paths.configPath, restored)
+    atomicWriteBytes(paths.configPath, restored, { flush: true })
     configRestored = true
   } else if (fs.existsSync(paths.configPath)) {
     const config = readConfig(paths.configPath)

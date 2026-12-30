@@ -3,6 +3,7 @@
 import * as path from 'node:path'
 
 import type { AdapterImport } from './common.js'
+import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
 import { SpanCollector, type StatementAdapterResult } from './span_collector.js'
 
 interface Statement {
@@ -62,14 +63,22 @@ function scanCode(body: string, buf: Buffers, quote: string, onSemicolon: (() =>
   return quote
 }
 
-function preprocessorInclude(line: string, lineNo: number, imports: AdapterImport[]): boolean {
+/** A conditional-compilation line and the index of the statement that follows it. */
+interface ConditionalLine {
+  readonly at: number
+  readonly arm: 'if' | 'else' | 'endif'
+}
+
+function preprocessorInclude(line: string, lineNo: number, imports: AdapterImport[], arms: ConditionalLine[], at: number): boolean {
   if (!/^[ \t]*#/.test(line)) return false
+  const arm = conditionalArmOf(line.trim())
+  if (arm !== null) arms.push({ at, arm })
   const m = /^[ \t]*#[ \t]*include[ \t]*["<]([^">]+)[">]/.exec(line)
   if (m !== null) imports.push({ kind: 'include', target: m[1]!, line: lineNo })
   return true
 }
 
-function freeFormStatements(lines: readonly string[], imports: AdapterImport[]): Statement[] {
+function freeFormStatements(lines: readonly string[], imports: AdapterImport[], arms: ConditionalLine[]): Statement[] {
   const out: Statement[] = []
   let buf = new Buffers()
   let start = 0
@@ -83,7 +92,7 @@ function freeFormStatements(lines: readonly string[], imports: AdapterImport[]):
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const lineNo = i + 1
-    if (!continuing && preprocessorInclude(line, lineNo, imports)) continue
+    if (!continuing && preprocessorInclude(line, lineNo, imports, arms, out.length)) continue
     let body = line
     if (continuing) {
       const first = body.search(/\S/)
@@ -120,7 +129,7 @@ function freeFormStatements(lines: readonly string[], imports: AdapterImport[]):
   return out
 }
 
-function fixedFormStatements(lines: readonly string[], imports: AdapterImport[]): Statement[] {
+function fixedFormStatements(lines: readonly string[], imports: AdapterImport[], arms: ConditionalLine[]): Statement[] {
   const out: Statement[] = []
   let buf = new Buffers()
   let start = 0
@@ -134,7 +143,7 @@ function fixedFormStatements(lines: readonly string[], imports: AdapterImport[])
     const lineNo = i + 1
     const c0 = line[0]
     if (c0 === 'C' || c0 === 'c' || c0 === '*' || c0 === '!' || line.trim() === '') continue
-    if (preprocessorInclude(line, lineNo, imports)) continue
+    if (preprocessorInclude(line, lineNo, imports, arms, out.length)) continue
     let textStart = 6
     let continuation: boolean
     const tab = line.indexOf('\t')
@@ -307,6 +316,8 @@ interface Frame {
   readonly index: number | undefined
   readonly kind: string
   readonly role: Role
+  /** The nearest listed frame at or under this one on the stack, set when it is pushed. */
+  owner: number | undefined
 }
 
 // END <keyword>: the frame kind each closes. Checked in order, so BLOCKDATA wins over a longer name that starts the same.
@@ -327,19 +338,35 @@ export function extractFortran(content: string, filePath: string): StatementAdap
   if (content.includes('\0')) return { symbols: [], imports: [] }
   const rawLines = content.split(/\r?\n/)
   const imports: AdapterImport[] = []
-  const statements = isFixedForm(filePath, rawLines) ? fixedFormStatements(rawLines, imports) : freeFormStatements(rawLines, imports)
+  const arms: ConditionalLine[] = []
+  const statements = isFixedForm(filePath, rawLines) ? fixedFormStatements(rawLines, imports, arms) : freeFormStatements(rawLines, imports, arms)
   const stack: Frame[] = []
+  // Per open `#if`: the stack height at it and the frames its earlier arms left open. A header in a later arm that repeats one of them is the same routine, so it takes that frame over instead of opening a second.
+  const conditionals: ({ height: number; held: Frame[]; byKey: Map<string, { items: Frame[]; next: number }>; taken: Set<Frame> } | null)[] = []
   let previous = 0
 
   const parent = (): string => {
-    for (let k = stack.length - 1; k >= 0; k--) if (stack[k]!.index !== undefined) return spans.name(stack[k]!.index)
-    return ''
+    const owner = stack[stack.length - 1]?.owner
+    return owner === undefined ? '' : spans.name(owner)
+  }
+  // Each frame carries the listed frame it stands in, so a file with more open headers than the row cap allows is not walked again for every header.
+  const push = (frame: Frame): void => {
+    frame.owner = frame.index ?? stack[stack.length - 1]?.owner
+    stack.push(frame)
   }
   const inInterface = (): boolean => stack.length > 0 && stack[stack.length - 1]!.role === 'interface'
   const open = (name: string | undefined, kind: string, role: Role, line: number, named = true): void => {
+    const top = conditionals[conditionals.length - 1]
+    const queue = top && name !== undefined ? top.byKey.get(`${kind}|${role}|${name}`) : undefined
+    if (top && queue && queue.next < queue.items.length) {
+      const again = queue.items[queue.next++]!
+      top.taken.add(again)
+      push(again)
+      return
+    }
     // An interface body only restates a procedure defined elsewhere, so it is tracked but not listed.
     const index = named && name !== undefined && !inInterface() ? spans.open(name, kind, line, parent()) : undefined
-    stack.push({ index, kind, role })
+    push({ index, kind, role, owner: undefined })
   }
   const closeTo = (match: (f: Frame) => boolean, end: number): void => {
     let k = stack.length - 1
@@ -348,7 +375,35 @@ export function extractFortran(content: string, filePath: string): StatementAdap
     while (stack.length > k) spans.close(stack.pop()!.index, end)
   }
 
-  for (const st of statements) {
+  let nextArm = 0
+  const applyArms = (before: number): void => {
+    while (nextArm < arms.length && arms[nextArm]!.at <= before) {
+      const { arm } = arms[nextArm++]!
+      const top = conditionals[conditionals.length - 1]
+      if (arm === 'if') {
+        conditionals.push(conditionals.length < MAX_CONDITIONAL_NESTING ? { height: stack.length, held: [], byKey: new Map(), taken: new Set() } : null)
+      } else if (arm === 'else') {
+        if (top) {
+          // Appended one at a time: a spread of an unbounded list into a call overflows the argument limit.
+          for (const frame of stack.splice(top.height)) {
+            if (!top.taken.delete(frame)) top.held.push(frame)
+            if (frame.index === undefined) continue
+            const key = `${frame.kind}|${frame.role}|${spans.name(frame.index)}`
+            const queue = top.byKey.get(key)
+            if (queue) queue.items.push(frame)
+            else top.byKey.set(key, { items: [frame], next: 0 })
+          }
+        }
+      } else {
+        conditionals.pop()
+        // Frames no later arm took over are routines of the arm read first: they stay open, as they were without an `#else`.
+        if (top) for (const frame of top.held) if (!top.taken.has(frame)) push(frame)
+      }
+    }
+  }
+
+  for (const [at, st] of statements.entries()) {
+    applyArms(at)
     let toks = tokenize(st.text)
     // A free-form statement label.
     if (toks.length > 1 && /^[0-9]+$/.test(toks[0]!)) toks = toks.slice(1)
@@ -407,6 +462,7 @@ export function extractFortran(content: string, filePath: string): StatementAdap
       if (header !== null) open(header.name, header.kind, 'unit', st.line)
     }
   }
+  applyArms(statements.length)
   while (stack.length > 0) spans.close(stack.pop()!.index, previous)
   return { symbols: spans.finish(rawLines), imports }
 }

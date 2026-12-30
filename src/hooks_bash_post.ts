@@ -972,7 +972,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       let saved: { size: number; mtimeMs: number } | null = null
       try { saved = statSync(outputOnDisk) } catch { /* not on disk: no record */ }
       if (saved !== null) {
-        recordCurlDownload(curlDl.url, outputOnDisk, { size: saved.size, mtimeMs: saved.mtimeMs })
+        recordCurlDownload(curlDl.key ?? curlDl.url, outputOnDisk, { size: saved.size, mtimeMs: saved.mtimeMs })
       }
     }
 

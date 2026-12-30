@@ -3,7 +3,9 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { buildProjectMap, formatProjectMap } from './baseline.js'
+import { globalDbPath } from './constants.js'
 import { readRegularFileBounded } from './handle_stat.js'
+import { isIndexEmptyForProject } from './index_health.js'
 import {
   PROJECT_MAP_FRESH_MS,
   isProjectMapRoot,
@@ -92,6 +94,8 @@ export function servePendingProjectMapRequests(dataRoot: string, clockMs: () => 
   const text = formatProjectMap(map, map.compact)
   // A failed symbol read is not stored, so the next request builds the map again.
   if (map.topSymbolsFailed === true) return true
+  // A map built while nothing of the project was indexed says to index it, which a subagent would still read for days after the run; the next request builds it again.
+  if (isIndexEmptyForProject(globalDbPath(), map.rootDir)) return true
   writeSavedProjectMap(dataRoot, oldest.root, { createdAt: clockMs(), text })
   return true
 }

@@ -9,7 +9,7 @@ import { auditLockChange, formatDiff, parseNpmView } from './lock-audit.mjs'
 import { checkLockFiles, formatProblem } from './lock-consistency.mjs'
 import { findMissingLibc, restoreLibc } from './lock-libc.mjs'
 import { writeFileAtomically } from './atomic-write.mjs'
-import { isDependabotPullRequest, isValidPackageName, npmCommand, packageNamesFromBody, summarizeGuardFailure } from './dependabot-body.mjs'
+import { isDependabotPullRequest, isValidPackageName, lockFilesBeyondRoot, npmCommand, packageNamesFromBody, summarizeGuardFailure } from './dependabot-body.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -59,7 +59,10 @@ function packagesFromOpenPullRequest() {
   if (candidates.length === 0) fail('no open Dependabot npm pull request; pass --packages to resolve a set by hand')
   if (candidates.length > 1) fail(`several open Dependabot npm pull requests (${candidates.map((pr) => `#${pr.number}`).join(', ')}); pass --packages`)
   const pr = candidates[0]
-  const body = JSON.parse(run('gh', ['pr', 'view', String(pr.number), '--json', 'body'])).body ?? ''
+  const view = JSON.parse(run('gh', ['pr', 'view', String(pr.number), '--json', 'body,files']))
+  const body = view.body ?? ''
+  const elsewhere = lockFilesBeyondRoot(view.files)
+  if (elsewhere.length > 0) fail(`#${pr.number} changes ${elsewhere.join(', ')}, which this script does not refresh (it updates the root package-lock.json only); refresh that lock by hand, then close the pull request`)
   const names = packageNamesFromBody(body)
   if (names.length === 0) fail(`#${pr.number} lists no package rows; pass --packages`)
   return { number: pr.number, names }

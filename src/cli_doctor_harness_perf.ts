@@ -92,10 +92,12 @@ export function measureDirectoryBytes(dirPath: string, maxFiles: number = MAX_SE
   return { sizeBytes, fileCount, truncated, unmeasuredFiles, unmeasuredLimitHit }
 }
 
-function formatBytes(bytes: number): string {
+/** Session storage size: whole megabytes, or gigabytes with one decimal. */
+export function formatSessionBytes(bytes: number): string {
   const gb = bytes / (1024 * 1024 * 1024)
-  if (gb >= 1) return `${gb.toFixed(1)} GB`
   const mb = bytes / (1024 * 1024)
+  // The unit follows the rounded figure, so a size just under 1 GB is not printed as 1024 MB.
+  if (Number(mb.toFixed(0)) >= 1024) return `${gb.toFixed(1)} GB`
   return `${mb.toFixed(0)} MB`
 }
 
@@ -128,9 +130,9 @@ export function checkHarnessSessionStorage(
   const details = bloated
     .map((b) => {
       const where = displaySafeText(b.dir)
-      if (b.estimate === null) return `${b.harness} (${formatBytes(b.sizeBytes)}, ${b.fileCount} files at ${where})`
+      if (b.estimate === null) return `${b.harness} (${formatSessionBytes(b.sizeBytes)}, ${b.fileCount} files at ${where})`
       const total = `${b.estimate.atLeast ? 'at least ' : ''}${b.estimate.counted} files`
-      return `${b.harness} (estimated ${formatBytes(b.sizeBytes)} from the mean size of the ${b.estimate.measured} files measured, ${total} at ${where})`
+      return `${b.harness} (estimated ${formatSessionBytes(b.sizeBytes)} from the mean size of the ${b.estimate.measured} files measured, ${total} at ${where})`
     })
     .join('; ')
 

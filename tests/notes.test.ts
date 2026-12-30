@@ -45,9 +45,20 @@ function seedSymbol(
     .run(filePath, name, kind, lineStart, lineEnd, body, '')
 }
 
-// Bulk-insert `count` distinct one-line symbols for `filePath` in a single transaction, ordered by line so the Nth symbol (0-indexed) lands at line N + 1 -- used to build over-the-cap fixtures fast.
-function seedManySymbols(dbPath: string, filePath: string, count: number): void {
+// Bulk-insert `count` distinct one-line symbols for `filePath` in a single transaction, ordered by line so the Nth symbol (0-indexed) lands at line N + 1 -- used to build over-the-cap fixtures fast. The indexes the fingerprint query and the one delete in the 1,000,001-row case use; every other index and trigger on symbols only costs inserts there.
+const LEAN_KEPT_INDEXES = ['idx_symbols_name', 'idx_symbols_file', 'idx_symbols_file_folded', 'idx_symbols_file_span']
+
+function seedManySymbols(dbPath: string, filePath: string, count: number, lean = false): void {
   const db = getDb(dbPath)
+  if (lean) {
+    const extras = db
+      .prepare("SELECT type, name FROM sqlite_master WHERE tbl_name = 'symbols' AND type IN ('index', 'trigger') AND sql IS NOT NULL")
+      .all() as { type: string; name: string }[]
+    for (const { type, name } of extras) {
+      if (type === 'index' && LEAN_KEPT_INDEXES.includes(name)) continue
+      db.exec(`DROP ${type === 'index' ? 'INDEX' : 'TRIGGER'} "${name}"`)
+    }
+  }
   const insert = db.prepare(
     'INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)',
   )
@@ -241,7 +252,7 @@ describe('computeFileFingerprint / computeSymbolFingerprint', () => {
 
   it('changes when a symbol past the old 1,000,000-row cap is removed (HAND-DERIVED: 1,000,001 generated symbols, one past the removed limit)', () => {
     const dbPath = tmpDbPath()
-    seedManySymbols(dbPath, 'a.ts', 1_000_001)
+    seedManySymbols(dbPath, 'a.ts', 1_000_001, true)
     const fp1 = computeFileFingerprint('a.ts', dbPath)
     // sym1000000 is the 1,000,001st symbol (0-indexed), past the old 1,000,000-row cap: if the manifest silently dropped it, removing it would leave the fingerprint unchanged.
     getDb(dbPath).prepare('DELETE FROM symbols WHERE name = ?').run('sym1000000')

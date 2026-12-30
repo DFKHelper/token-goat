@@ -1,5 +1,6 @@
 /** MCP (Model Context Protocol) stdio server exposing token-goat's surgical-read commands as tools, so any MCP-aware harness (VS Code, Copilot CLI, etc.) can call them in-process instead of shelling out to `token-goat <cmd>`. Every tool handler mirroring a CLI command is a thin adapter over the same `run*`/`runSemantic` functions the CLI commands in `cli.ts` call — no logic is duplicated, so a fix or format change to a surgical-read command applies to both surfaces automatically. The one exception is `index_status`, which has no CLI counterpart by design: it answers a question only an MCP client needs to ask (is an empty result "no match" or "index not ready?"), since CLI users have the hook layer and `doctor`/`stats` for the same signal. */
 
+import { AsyncLocalStorage } from 'async_hooks'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -8,6 +9,7 @@ import * as path from 'path'
 import type { CallToolResult, McpServer } from './mcp_jsonrpc.js'
 
 import { buildProjectMap, formatProjectMap, mapLookupBytesSaved } from './baseline.js'
+import { assertWalkableRoot } from './walk_index.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { ENV_KEYS, VERSION, dataDir, globalDbPath } from './constants.js'
 import { envStrList } from './env.js'
@@ -39,8 +41,9 @@ import {
   CONTENT_MAX_INPUT_CHARS,
 } from './content_store.js'
 import { resolveProjectRoot } from './project.js'
-import { getProjectIndexCounts, getEmbeddingCoverage, isIndexEmptyForProject } from './index_health.js'
-import { getDirtyPathsFor } from './dirty_queue.js'
+import { getProjectIndexCounts, getEmbeddingCoverage, indexCoverageLine, isIndexEmptyForProject } from './index_health.js'
+import { pendingDirtyPathKeys } from './dirty_queue.js'
+import { requestReconcileSafe } from './hooks_index.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
 import { chunkVectorsTableExists } from './chunk_vectors.js'
 import { getDb } from './db.js'
@@ -50,7 +53,7 @@ import { loadConfig } from './config.js'
 import { pathSuffixClause } from './sql_path.js'
 import { extractErrorMessage, foldCaseForContainment } from './util.js'
 import { statThroughHandle } from './handle_stat.js'
-import { normalizePath, displaySafeJson } from './paths.js'
+import { normalizePath, displaySafeJson, displaySafeText } from './paths.js'
 import { expandSpecPath } from './spec_path.js'
 import { expandGlobs } from './cli_diagnostics.js'
 import { displaySafeFailureText } from './command_error.js'
@@ -66,6 +69,17 @@ const MCP_MAX_MIN_LINES = 100_000
 
 /** The tools `tools/list` advertises when `TOKEN_GOAT_MCP_TOOLS` is unset: the core lookups, because every advertised tool costs its schema on each request of the session (13,029 bytes for all eighteen at 2.9.30, about 5.5 KB for these seven). `retrieve_text` is in it because text and the VS Code decoder server send the model there to recover a compressed payload. The rest are opt-in by naming them in `TOKEN_GOAT_MCP_TOOLS`, and no text token-goat sends over MCP may name one of them as a tool to call unless the effective list holds it. */
 export const DEFAULT_MCP_TOOLS: readonly string[] = ['symbol', 'read', 'section', 'outline', 'semantic', 'refs', 'retrieve_text']
+
+/** What one tool call says to the model besides its answer. With `json: true` these ride in a second text block so the first stays the JSON document alone; without it they follow the answer text. Kept per call (an async-local store) so two calls in flight never mix their notes. */
+type CallNotes = { json: boolean; notes: string[] }
+const callNotes = new AsyncLocalStorage<CallNotes>()
+
+/** Says `note` to the model through the current call's result, or on stderr when no tool call is running. */
+function noteForModel(note: string): void {
+  const call = callNotes.getStore()
+  if (call === undefined) process.stderr.write(note.endsWith('\n') ? note : `${note}\n`)
+  else call.notes.push(note)
+}
 
 /** Wraps a `{ text, code }` result from a read_commands handler into an MCP `CallToolResult`. A failure is token-goat's own words around names taken from the index, so it gets what the CLI's stderr and every hook's output get: each line display-safe (formatFailedResultText's escaping) and any suggested command whose quoting a name broke out of dropped (the relay's guard), and then its CLI retry commands and `--flag` switches worded as tool-call guidance. A success is left as its handler built it, because it carries a file's own content, which none of the three may rewrite: a note token-goat appends to a success is worded for MCP where it is built (mcp_client_text.ts forClient). */
 function toCallToolResult(result: { text: string; code: number }): CallToolResult {
@@ -90,22 +104,49 @@ function toRawCallToolResult(result: { text: string; code: number }): CallToolRe
   }
 }
 
+/** True when `text` is one JSON document that parses on its own. */
+function parsesAsJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Captures everything written to `process.stdout`/`process.stderr` during `fn()`, in call order, restoring the original write functions before returning (even if `fn` throws). `runRefs`/`runChanged`/`runGrep`/`runImports`/`runExports` -- unlike the `{ text, code }`- returning handlers `toCallToolResult` adapts above -- print their own output via `emit()`/`emitErr()` (raw `process.stdout`/`process.stderr` writes) and return only an exit code, matching what their CLI callers (`runExit` in cli.ts) expect. An MCP stdio server speaks JSON-RPC over that SAME stdout stream, so letting one of them write raw text straight to the real `process.stdout` here would corrupt every in-flight MCP message, not just this tool's response -- this capture is what stands in for that missing return value, without touching read_commands.ts's printing behavior (which the CLI still depends on byte-for-byte). */
 function captureOutput(fn: () => number): { code: number; text: string } {
   const chunks: string[] = []
-  // stdout carries the result, which may be a file's own lines; stderr carries only token-goat's notes, so those alone are worded for the MCP client.
-  const recorder = (word: (text: string) => string) => (chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown): boolean => {
-    chunks.push(word(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf-8')))
+  const outChunks: string[] = []
+  const errChunks: string[] = []
+  // stdout carries the result, which may be a file's own lines; stderr carries only token-goat's notes, so those alone are worded for the MCP client. Both go into one ordered text, which is the answer unless `json: true` splits them once the exit code is known.
+  const recorder = (word: (text: string) => string, own: string[]) => (chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown): boolean => {
+    const text = word(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf-8'))
+    chunks.push(text)
+    own.push(text)
     const callback = typeof encodingOrCb === 'function' ? encodingOrCb : typeof maybeCb === 'function' ? maybeCb : undefined
     if (typeof callback === 'function') callback()
     return true
   }
   const origStdoutWrite = process.stdout.write.bind(process.stdout)
   const origStderrWrite = process.stderr.write.bind(process.stderr)
-  process.stdout.write = recorder((text) => text) as typeof process.stdout.write
-  process.stderr.write = recorder(forClient) as typeof process.stderr.write
+  process.stdout.write = recorder((text) => text, outChunks) as typeof process.stdout.write
+  process.stderr.write = recorder(forClient, errChunks) as typeof process.stderr.write
   try {
     const code = fn()
+    const call = callNotes.getStore()
+    // With `json: true` the stderr notes leave the text and ride in the call's second block, so the document is never searched out of mixed text. That holds for a success, and for a failure that printed a document; a failure with none keeps its message in the first block, in call order, so toCallToolResult makes it safe.
+    if (call?.json === true && errChunks.length > 0) {
+      if (code === 0) {
+        call.notes.push(...errChunks)
+        return { code, text: outChunks.join('') }
+      }
+      const document = outChunks.join('')
+      if (parsesAsJson(document)) {
+        call.notes.push(mcpFriendlyText(stripUnsafeSuggestions(displaySafeFailureText(errChunks.join('')))))
+        return { code, text: document }
+      }
+    }
     return { code, text: chunks.join('') }
   } finally {
     process.stdout.write = origStdoutWrite
@@ -144,6 +185,48 @@ function ownRoot(): string {
   }
 }
 
+// A server started in the home folder, in a folder that contains it, or at a filesystem root has no project of its own: the same folders `index` refuses to walk (walk_index.ts::assertWalkableRoot), so the two never disagree about what counts as one project.
+function ownProjectRoot(): string | null {
+  const root = ownRoot()
+  try {
+    assertWalkableRoot(root)
+    return root
+  } catch {
+    return null
+  }
+}
+
+/** Thrown when a call names a file that two or more indexed projects hold and the server has no project of its own to prefer: the answer would come from a project the caller did not choose, so none is picked. */
+export class AmbiguousProjectError extends Error {}
+
+// Ambiguity is judged among the projects the caller may read; one outside allowed_roots is never counted or named.
+function rootIsAllowed(root: string): boolean {
+  try {
+    assertRootAllowed(root)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// The project of the first indexed row whose file exists. A server with a project of its own leaves the answer to it when one row lies under it; a server without one refuses when the existing rows belong to more than one project.
+function inferRootFromRows(filePaths: readonly string[], target: string): { ownWins: boolean; root: string | null } {
+  const own = ownProjectRoot()
+  if (own !== null && filePaths.some((p) => isUnderRoot(p, own))) return { ownWins: true, root: null }
+  const roots: string[] = []
+  for (const p of filePaths) {
+    if (!fs.existsSync(p)) continue
+    const root = resolveProjectRoot({ project: path.dirname(p) })
+    if (!rootIsAllowed(root)) continue
+    if (!roots.some((r) => forCompare(normalizePath(r)) === forCompare(normalizePath(root)))) roots.push(root)
+  }
+  if (roots.length === 0) return { ownWins: false, root: null }
+  if (own === null && roots.length > 1) {
+    throw new AmbiguousProjectError(`${echoedValue(target)} is in more than one indexed project (${roots.map((r) => normalizePath(r)).join(', ')}) and this server has no project of its own, so none was picked. Pass projectRoot: "<workspace-path>" to choose one.`)
+  }
+  return { ownWins: false, root: roots[0]! }
+}
+
 function isUnderRoot(filePath: string, root: string): boolean {
   const prefix = normalizePath(root).toLowerCase().replace(/\/+$/, '') + '/'
   return normalizePath(filePath).toLowerCase().startsWith(prefix)
@@ -151,7 +234,7 @@ function isUnderRoot(filePath: string, root: string): boolean {
 
 /** The one line that says which project an inferred answer came from, so a caller who named no projectRoot can see the answer is not from the server's own project. */
 export function inferredRootNote(target: string, root: string): string {
-  return `token-goat: ${echoedValue(target)} was not found in this server's project, so the answer comes from the project at ${normalizePath(root)}\n`
+  return `token-goat: ${echoedValue(target)} was not found in this server's project, so the answer comes from the project at ${displaySafeText(normalizePath(root))}\n`
 }
 
 export function inferProjectRootFromTarget(target: string): string | null {
@@ -182,6 +265,7 @@ export function inferProjectRootFromTarget(target: string): string | null {
   // 3. Search indexed files in global.db for matching suffix
   const dbPath = globalDbPath()
   if (fs.existsSync(dbPath)) {
+    let paths: string[] = []
     try {
       const db = getDb(dbPath)
       // Suffix equality (not LIKE) so `_` and `%` in a file name stay literal; shortest path first keeps the pick deterministic.
@@ -189,33 +273,26 @@ export function inferProjectRootFromTarget(target: string): string | null {
       const rows = db
         .prepare(`SELECT path FROM files WHERE ${suffix.clause} ORDER BY length(path), path LIMIT 5`)
         .all(...suffix.params(normalizePath(file))) as { path: string }[]
-
-      if (rows.some((row) => isUnderRoot(row.path, ownRoot()))) return null
-      for (const row of rows) {
-        if (fs.existsSync(row.path)) {
-          return resolveProjectRoot({ project: path.dirname(row.path) })
-        }
-      }
+      paths = rows.map((row) => row.path)
     } catch {
       // If DB is locked or query fails, skip silently
     }
+    const inferred = inferRootFromRows(paths, target)
+    if (inferred.ownWins || inferred.root !== null) return inferred.root
   }
 
   // 4. If target is a bare symbol name (no path, no separator), check symbols table
   if (!file.includes('/') && !file.includes('\\') && !file.includes('.')) {
     if (fs.existsSync(dbPath)) {
+      let paths: string[] = []
       try {
         const db = getDb(dbPath)
         const rows = db.prepare(`SELECT file_path FROM symbols WHERE name = ? ORDER BY file_path LIMIT 50`).all(file) as { file_path: string }[]
-        if (rows.some((row) => isUnderRoot(row.file_path, ownRoot()))) return null
-        for (const row of rows) {
-          if (fs.existsSync(row.file_path)) {
-            return resolveProjectRoot({ project: path.dirname(row.file_path) })
-          }
-        }
+        paths = rows.map((row) => row.file_path)
       } catch {
         // skip
       }
+      return inferRootFromRows(paths, target).root
     }
   }
 
@@ -235,11 +312,33 @@ function rootHasIndexedFiles(root: string): boolean {
   }
 }
 
+const REFRESH_REQUEST_INTERVAL_MS = 10 * 60 * 1000
+const refreshRequestedAt = new Map<string, number>()
+
+// An editor that starts only this server runs no hook, so nothing else tells the worker the project changed after install. One request per root in ten minutes, recorded only when it was written, and never awaited: the answer is not slower for it.
+function askForRefreshOnce(root: string): void {
+  try {
+    assertWalkableRoot(root)
+  } catch {
+    return
+  }
+  const key = forCompare(normalizePath(root))
+  const last = refreshRequestedAt.get(key)
+  const now = Date.now()
+  if (last !== undefined && now - last < REFRESH_REQUEST_INTERVAL_MS) return
+  try {
+    if (requestReconcileSafe(root)) refreshRequestedAt.set(key, now)
+  } catch {
+    // A refresh request is a courtesy to the index; the call it rides on still answers.
+  }
+}
+
 /** CONFINEMENT INVARIANT: the base the gate resolves a relative target against MUST be the exact base the execution layer resolves it against. Every tool handler resolves the root exactly ONCE, here, and then uses that single absolute value for BOTH the {@link confineTargets} check and the `projectRoot` option handed to the `run*` handler. Resolving a second time inside the gate (as this file used to) let the two bases diverge: the gate validated `<projectRoot>/x` while the read resolved `<server cwd>/x`, so confinement was only sound when the server process's cwd happened to equal the project root. `resolveProjectRoot` also walks up to the git toplevel, so even an explicitly supplied `projectRoot` pointing at a subdirectory of a repo resolves to a different base than the raw value -- one resolution site is the only way to guarantee the two agree. */
 function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: readonly string[]): string {
   if (projectRoot !== undefined) {
     const resolved = resolveProjectRoot({ project: projectRoot })
     assertRootAllowed(resolved)
+    askForRefreshOnce(resolved)
     return resolved
   }
 
@@ -250,7 +349,8 @@ function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: rea
       if (inferred && rootHasIndexedFiles(inferred)) {
         try {
           assertRootAllowed(inferred)
-          process.stderr.write(inferredRootNote(target, inferred))
+          noteForModel(inferredRootNote(target, inferred))
+          askForRefreshOnce(inferred)
           return inferred
         } catch {
           // If inferred root is not in allowed_roots, skip it
@@ -261,6 +361,7 @@ function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: rea
 
   const resolved = resolveProjectRoot({})
   assertRootAllowed(resolved)
+  askForRefreshOnce(resolved)
   return resolved
 }
 
@@ -503,10 +604,25 @@ function withConfinedRead(pins: ReadonlyMap<string, string>, fn: () => CallToolR
   }
 }
 
+/** Adds the call's notes to its result: a second text block with `json: true`, else lines after the first block's text. */
+function withNotes(result: CallToolResult, call: CallNotes): CallToolResult {
+  const notes = call.notes.join('\n').trim()
+  const first = result.content?.[0]
+  if (notes === '' || !first || first.type !== 'text') return result
+  const rest = result.content.slice(1)
+  if (call.json) return { ...result, content: [first, { type: 'text', text: notes }, ...rest] }
+  return { ...result, content: [{ ...first, text: `${first.text}\n${notes}` }, ...rest] }
+}
+
 function noteOmittedProjectRoot(result: CallToolResult, root: string, projectRootWasOmitted: boolean): CallToolResult {
   if (!projectRootWasOmitted) return result
   if (!isIndexEmptyForProject(globalDbPath(), root)) return result
   const note = `\n(Note: projectRoot was omitted and defaulted to server cwd ${echoedValue(root)}, which has no files indexed. Pass projectRoot: "<workspace-path>" to target your workspace.)`
+  const call = callNotes.getStore()
+  if (call?.json === true) {
+    call.notes.push(note.trim())
+    return result
+  }
   const contents = result.content
   if (!Array.isArray(contents)) return result
   for (const item of contents) {
@@ -537,7 +653,22 @@ export async function createMcpServer(): Promise<McpServer> {
   server.registerTool = ((name: string, definition: never, handler: never) => {
     if (!allowlist.has(name)) return
     matched.add(name)
-    registerAll(name, definition, handler)
+    const run = handler as (...a: unknown[]) => unknown
+    registerAll(
+      name,
+      definition,
+      (async (...a: unknown[]) => {
+        const call: CallNotes = { json: typeof a[0] === 'object' && a[0] !== null && (a[0] as { json?: unknown }).json === true, notes: [] }
+        try {
+          const result = (await callNotes.run(call, () => run(...a))) as CallToolResult
+          return withNotes(result, call)
+        } catch (err) {
+          // A throw becomes an isError result at the protocol layer with only its message; notes already said would be lost there, so they ride with it here.
+          if (call.notes.length === 0) throw err
+          return withNotes({ content: [{ type: 'text', text: displaySafeFailureText(extractErrorMessage(err)) }], isError: true }, call)
+        }
+      }) as never,
+    )
   }) as typeof server.registerTool
   // Deferred one tick so it runs after every registration below, and reported at startup rather than at exit: a stdio server lives as long as its client, so a typo surfaced on shutdown is one the operator debugs for the whole session first. `unref` so this never holds the process open on its own.
   setTimeout(() => {
@@ -766,9 +897,11 @@ export async function createMcpServer(): Promise<McpServer> {
     async (args) => {
       const { query, limit, grep, excludeTests, preflight, warm, json, projectRoot } = args
       const root = resolveToolRoot(projectRoot)
-      return noteOmittedProjectRoot(
+      const notices: string[] = []
+      const answered = noteOmittedProjectRoot(
         toCallToolResult(
           await runSemantic(query, {
+            noticeSink: notices,
             ...(limit !== undefined ? { limit } : {}),
             ...(grep !== undefined ? { grep } : {}),
             ...(excludeTests === true ? { excludeTests: true } : {}),
@@ -781,6 +914,9 @@ export async function createMcpServer(): Promise<McpServer> {
         root,
         projectRoot === undefined,
       )
+      // The notices stay out of the result text on purpose: they are about the search, not part of it, so they ride in a block of their own.
+      if (notices.length === 0) return answered
+      return { ...answered, content: [...answered.content, { type: 'text', text: forClient(displaySafeFailureText(notices.join('\n'))) }] }
     },
   )
 
@@ -816,8 +952,9 @@ export async function createMcpServer(): Promise<McpServer> {
       }
 
       const resolvedDataDir = dataDir()
-      const dirtyQueueDepth = getDirtyPathsFor(resolvedDataDir).length
+      const dirtyQueueDepth = pendingDirtyPathKeys(resolvedDataDir).size
       const workerAlive = isWorkerRunning(resolvedDataDir)
+      const indexCoverage = databaseExists && queryError === undefined ? indexCoverageLine(dbPath, rootDir) : undefined
 
       let embeddingsAvailable = false
       let vectorsLoaded: boolean | undefined
@@ -845,6 +982,7 @@ export async function createMcpServer(): Promise<McpServer> {
         fileCount,
         symbolCount,
         ...(queryError !== undefined ? { queryError } : {}),
+        ...(indexCoverage !== undefined ? { indexCoverage } : {}),
         dirtyQueueDepth,
         workerAlive,
         embeddingsEnabled,

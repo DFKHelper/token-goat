@@ -15,7 +15,7 @@ import { compareSemver } from './cli_upgrade.js'
 import { serverStatuses } from './hook_client.js'
 import { checkBuild } from './build_stamp.js'
 import { readMarker, type ServerStatus } from './hook_ipc.js'
-import { dataDirWriteRefusal, workerEnvDriftNote, workerErrorLogPath } from './worker_lifecycle.js'
+import { damagedWorkerCooldown, dataDirWriteRefusal, workerEnvDriftNote, workerErrorLogPath } from './worker_lifecycle.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath, runningPackageRoot } from './constants.js'
 import { findPackageLeftovers, partialLeftoverLine, removePackageLeftovers, runningPackageParent, stuckLeftoverLine } from './package_leftovers.js'
@@ -1000,6 +1000,11 @@ export function checkWorker(dir: string): DoctorResult {
     return { name: 'Worker', status: 'fail', message: `not running, and cannot start: ${displaySafeText(dir)} cannot be written (${displaySafeText(extractErrorMessage(refusal))}); make it writable, then run \`token-goat worker start\`` }
   }
   if (workerRetiredIdle(dir)) return { name: 'Worker', status: 'ok', message: 'not running; it ended after its idle time with nothing queued, and the next file edit starts it' }
+  const damaged = damagedWorkerCooldown(dir)
+  if (damaged !== null) {
+    const wait = damaged.untilMs > Date.now() ? `no worker starts before ${new Date(damaged.untilMs).toISOString()}` : 'the next file edit removes it and starts a worker'
+    return { name: 'Worker', status: 'warn', message: `not running; the pause file ${displaySafeText(damaged.path)} is damaged, ${wait}; \`token-goat worker start\` starts one now` }
+  }
   return { name: 'Worker', status: 'warn', message: 'not running; run `token-goat worker start` (the next file edit also starts it, as does reading a code file the index has not caught up with; checked at most every 5 minutes)' }
 }
 

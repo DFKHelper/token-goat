@@ -204,14 +204,54 @@ export function isUnderSystemTemp(filePath: string): boolean {
   const foldedTemp = normalizeDarwinSystemAlias(foldPath(sysTemp));
   const foldedTarget = normalizeDarwinSystemAlias(foldPath(target));
   // canonicalize() always normalizes to forward slashes (both win32 and posix) -- comparing against path.sep (backslash on Windows) here would silently never match a real prefix.
-  return foldedTarget === foldedTemp || foldedTarget.startsWith(`${foldedTemp}/`);
+  if (foldedTarget === foldedTemp || foldedTarget.startsWith(`${foldedTemp}/`)) return true;
+  // Not under the temp folder as spelled: it may be under it by real path, when the temp folder itself is reached through a link. A path that matched above never gets here, so it costs no file access.
+  if (_realTemp?.spelled !== sysTemp) {
+    let folded: string | null;
+    try {
+      folded = normalizeDarwinSystemAlias(foldPath(canonicalize(fs.realpathSync.native(sysTemp))));
+    } catch {
+      folded = null;
+    }
+    _realTemp = { spelled: sysTemp, folded };
+  }
+  const foldedReal = _realTemp.folded;
+  if (foldedReal === null || foldedReal === foldedTemp) return false;
+  return foldedTarget === foldedReal || foldedTarget.startsWith(`${foldedReal}/`);
 }
+
+// The folded real path of the temp folder, read once per temp spelling for the life of the process; null when it cannot be read, which leaves the spelled comparison as the answer (a project wrongly judged temporary is never indexed). Keyed by the spelling, so a changed temp variable reads again and nothing else does.
+let _realTemp: { spelled: string; folded: string | null } | null = null;
 
 // Bases already reported, so a caller that resolves the same directory many times in one run says it once. Cleared per request for the same reason _displayRootCache is.
 const _reportedGitRootTimeouts = new Set<string>();
 registerReset(() => {
   _reportedGitRootTimeouts.clear();
 }, { perRequest: true });
+
+/** Git names the real folder behind a link, while `index` and `findProject` key the project by the path the user is in; this returns the ancestor of `base` that git's `toplevel` is the real path of, so a project reached through a link keeps the one identity it was indexed under. A `toplevel` that already contains `base` by spelling costs no file-system call, and a project reached by its real path is returned unchanged. */
+function keepBaseSpelling(base: string, toplevel: string): string {
+  let canonicalBase: string;
+  try {
+    canonicalBase = canonicalize(base);
+  } catch {
+    return toplevel;
+  }
+  const foldedTop = foldPath(toplevel);
+  const foldedBase = foldPath(canonicalBase);
+  if (foldedBase === foldedTop || foldedBase.startsWith(foldedTop.endsWith('/') ? foldedTop : `${foldedTop}/`)) return toplevel;
+  let current = canonicalBase;
+  for (;;) {
+    try {
+      if (foldPath(canonicalize(fs.realpathSync(current))) === foldedTop) return current;
+    } catch {
+      // not readable right now: try the parent, and keep git's answer when none matches
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return toplevel;
+    current = parent;
+  }
+}
 
 /** Says on stderr that git did not answer while resolving the root of `base`, so the marker-file fallback that follows is not mistaken for git's own answer: in a nested repository or a submodule the two roots differ. */
 function noteGitRootTimeout(base: string): void {
@@ -228,7 +268,7 @@ export function resolveProjectRoot(opts?: { project?: string }): string {
   if (toplevel.exitCode === 0) {
     const trimmed = toplevel.stdout.trim();
     // `git rev-parse` echoes back whatever drive-letter casing the OS reports (often uppercase on Windows), unlike every other project-root source in this module (findProject, makeProjectAt), which is always canonicalize()'d. Canonicalizing here too keeps the return value consistent regardless of which resolution step produced it.
-    if (trimmed.length > 0) return canonicalize(trimmed);
+    if (trimmed.length > 0) return keepBaseSpelling(base, canonicalize(trimmed));
   }
   const project = findProject(base);
   if (project !== null) return project.root;

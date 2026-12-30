@@ -59,6 +59,9 @@ export function queueInstallIndex(cwd: string, opts: { enabled?: boolean | undef
     const result = reconcileProject({ cwd: root, budgetMs: INSTALL_INDEX_BUDGET_MS })
     // A listing git did not finish in the sweep itself (the check above passed on an earlier call) is unknown, not an indexed project: marking the root would stop session start from ever sweeping what was never listed.
     if (result.gitTimedOut) return { status: 'skipped', reason: 'git-timeout', root }
+    // Files owed with none queued is a failed queue write (or paths the queue refuses), not "nothing to do": the project stays unmarked so a later install or session start tries again.
+    const owed = result.changed.length + result.added.length + result.removed.length - result.enqueued - result.alreadyPending
+    if (owed > 0 && result.enqueued === 0) return { status: 'failed', error: `${countNoun(owed, 'file')} could not be put on the index queue` }
     // Marked whether or not anything was queued: nothing queued means every tracked file is already indexed, which is an indexed project too.
     recordIndexedRoot(root)
     if (result.enqueued === 0) return { status: 'skipped', reason: 'nothing-queued', root }

@@ -40,7 +40,7 @@ describe('run() says when a step was killed at its cap', () => {
   })
 
   it('puts the output the killed child printed into the cap message, and leaves no child running', () => {
-    // Prints a line per stream and the pid, then blocks; the 20000 ms cap is only a kill backstop.
+    // Prints a line per stream and the pid, then blocks; a cap too short for the child to print gets the next, longer one, and the run stops at the first message that names the pid.
     const env = envWithPreload(
       'print-then-block.cjs',
       [
@@ -53,10 +53,13 @@ describe('run() says when a step was killed at its cap', () => {
       ].join('\n'),
     )
     let message = ''
-    try {
-      run(['--version'], { env, timeout: 20000 })
-    } catch (err) {
-      message = err instanceof Error ? err.message : String(err)
+    for (const cap of [1000, 4000, 20000]) {
+      try {
+        run(['--version'], { env, timeout: cap })
+      } catch (err) {
+        message = err instanceof Error ? err.message : String(err)
+      }
+      if (/cap-probe pid \d+/.test(message)) break
     }
     expect(message).toContain('cap-probe stdout line')
     expect(message).toContain('cap-probe stderr line')

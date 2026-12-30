@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { extractPhp } from '../src/languages/php.js'
 import { detectLanguage } from '../src/parser_types.js'
 
+describe('PHP property lists', () => {
+  // HAND-DERIVED: PHP allows several properties in one declaration, `public $a, $b = 1;`.
+  const names = (src: string): string[] => extractPhp(src, 'a.php').symbols.filter((s) => s.kind === 'var').map((s) => s.name)
+
+  it('lists every name of a comma list', () => {
+    expect(names('<?php\nclass A {\n    public $id, $total;\n    private $x = 1, $y = array(1, 2), $z;\n}\n')).toEqual(['id', 'total', 'x', 'y', 'z'])
+  })
+
+  it('keeps one name for a single property whose default holds commas', () => {
+    expect(names('<?php\nclass A {\n    public $m = array(1, $b, 3);\n    public $s = "a, $t";\n}\n')).toEqual(['m', 's'])
+  })
+})
+
 describe('legacy PHP file detection', () => {
   it('recognizes include and class filenames as PHP', () => {
     for (const filePath of ['rules.inc', 'rules.inc.php', 'Legacy.class.php']) {

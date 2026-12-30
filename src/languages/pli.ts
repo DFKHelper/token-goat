@@ -81,7 +81,7 @@ const LABEL_RE = /^(%?)([A-Za-z_@#$][\w@#$]*)\s*:/
 const isWordChar = (ch: string): boolean => /[\w@#$%]/.test(ch)
 
 const OPENERS: ReadonlySet<string> = new Set(['DO', 'BEGIN', 'SELECT'])
-const INTRODUCERS: ReadonlySet<string> = new Set(['THEN', 'ELSE', 'OTHERWISE', 'WHEN'])
+const INTRODUCERS: ReadonlySet<string> = new Set(['THEN', 'ELSE', 'OTHERWISE', 'OTHER', 'WHEN'])
 
 interface Open {
   readonly labels: readonly string[]

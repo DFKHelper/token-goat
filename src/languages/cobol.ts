@@ -28,6 +28,10 @@ const END_UNIT_RE = new RegExp(String.raw`^END\s+(PROGRAM|FUNCTION)\s+(?:"([^"]+
 const SECTION_RE = new RegExp(String.raw`^(${NAME})\s+SECTION(?:\s+\d+)?\s*\.`, 'i')
 const PARAGRAPH_RE = new RegExp(String.raw`^(${NAME})\s*\.(?:\s|$)`)
 const LEVEL_RE = new RegExp(String.raw`^(\d{1,2})\s+(${NAME})(?=[\s.]|$)`)
+// Reserved words that open a data description clause: after a level number they start an unnamed item, as FILLER does, because a reserved word cannot be a data-name.
+const CLAUSE_WORD_RE = /^(?:PIC|PICTURE|USAGE|VALUE|VALUES|OCCURS|REDEFINES|BLANK|JUST|JUSTIFIED|SYNC|SYNCHRONIZED|SIGN|EXTERNAL|GLOBAL|BASED|TYPEDEF|DISPLAY|BINARY|PACKED-DECIMAL|INDEX|POINTER|COMP|COMP-[0-5X]|COMPUTATIONAL|COMPUTATIONAL-[0-5X]|CONSTANT|ANY)$/i
+// The first target, then (only when DEPENDING follows) the other targets of one list; each name is a whole word, and a later GO ends the tail so no scan restarts inside it.
+const GO_TO_RE = new RegExp(String.raw`\bGO\s+(?:TO\s+)?(${NAME})(?:((?:\s+(?!(?:DEPENDING|GO)\b)${NAME})+)(?=\s+DEPENDING\b))?`, 'gi')
 const FILE_DESCRIPTION_RE = new RegExp(String.raw`^(FD|SD)\s+(${NAME})`, 'i')
 // Single-word statements and compiler-directing words that can stand alone with a period; none can be a paragraph name, since paragraph names may not be reserved words.
 const NOT_A_PARAGRAPH = /^(?:EXIT|GOBACK|CONTINUE|ELSE|EJECT|SKIP[123]|DECLARATIVES|END-[A-Z-]+)$/i
@@ -323,8 +327,9 @@ export function extractCobol(
         }
         if (m && (level === 88 || level === 77 || (level >= 1 && level <= 49))) {
           const name = m[2]!
+          const unnamed = name.toUpperCase() === 'FILLER' || CLAUSE_WORD_RE.test(name)
           if (level === 88) {
-            if (name.toUpperCase() !== 'FILLER') {
+            if (!unnamed) {
               condition = emit(name, 'condition', l.line, dataParent(), l.leadingComments)
             }
           } else {
@@ -335,7 +340,7 @@ export function extractCobol(
             } else {
               closeDataItems(lastLine, level)
             }
-            const index = name.toUpperCase() !== 'FILLER'
+            const index = !unnamed
               ? emit(name, 'variable', l.line, dataParent(), l.leadingComments)
               : undefined
             dataItems.push({ level, index })
@@ -357,9 +362,11 @@ export function extractCobol(
         refs.push({ filePath, name: m[1]!, line: l.line, col: l.offset + m.index, context: l.raw.trim() })
         if (m[2] !== undefined) refs.push({ filePath, name: m[2], line: l.line, col: l.offset + m.index, context: l.raw.trim() })
       }
-      for (const m of l.code.matchAll(new RegExp(String.raw`\bGO\s+(?:TO\s+)?(${NAME})`, 'gi'))) {
+      for (const m of l.code.matchAll(GO_TO_RE)) {
         if (/^DEPENDING$/i.test(m[1]!)) continue
         refs.push({ filePath, name: m[1]!, line: l.line, col: l.offset + m.index, context: l.raw.trim() })
+        // GO TO a b c DEPENDING ON x: the names between the first target and DEPENDING are targets too.
+        for (const t of m[2] === undefined ? [] : m[2].split(/\s+/)) if (t !== '') refs.push({ filePath, name: t, line: l.line, col: l.offset + m.index, context: l.raw.trim() })
       }
       for (const m of l.code.matchAll(/\bCALL\b/gi)) {
         const name = callTarget(l.text, m.index + m[0].length)

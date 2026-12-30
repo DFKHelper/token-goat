@@ -38,7 +38,7 @@ function dedupe<T>(values: T[], key: (value: T) => string): T[] {
 function finalize(symbols: SymbolEntry[], refs: RefEntry[]): SfcResult {
   return {
     symbols: dedupe(symbols, (s) => `${s.name}\0${s.kind}\0${s.lineStart}`).slice(0, MAX_SYMBOLS),
-    refs: dedupe(refs, (r) => `${r.filePath}\0${r.name}\0${r.line}\0${r.col}`),
+    refs: dedupe(refs, (r) => `${r.filePath}\0${r.name}\0${r.line}\0${r.col}`).slice(0, MAX_SYMBOLS),
   }
 }
 
@@ -82,34 +82,87 @@ function blankJsStringLiterals(content: string): string {
   return out
 }
 
+// The last line of a type alias that starts at `startIdx`: the end `declarationEndIdx` finds, carried on while the line ends in `=`, `|` or `&` or the next non-blank line starts with `|` or `&`, so a union wrapped over lines keeps all its members.
+function typeAliasEndIdx(blanked: readonly string[], startIdx: number, index: DepthIndex): number {
+  let end = declarationEndIdx(blanked, startIdx, index)
+  for (;;) {
+    let k = end + 1
+    while (k < blanked.length && (blanked[k] ?? '').trim() === '') k++
+    if (k >= blanked.length) return end
+    const next = (blanked[k] ?? '').trimStart()
+    // A line that starts another declaration is never the rest of this one, so a run of `type A =` lines costs each its own line.
+    if (startsDeclaration(next)) return end
+    if (!/[=|&]\s*$/.test(blanked[end] ?? '') && !/^[|&]/.test(next)) return end
+    end = declarationEndIdx(blanked, k, index)
+  }
+}
+
+function startsDeclaration(trimmed: string): boolean {
+  return FUNC_DECL_RE.test(trimmed) || CONST_DECL_RE.test(trimmed) || CLASS_DECL_RE.test(trimmed) || TYPE_DECL_RE.test(trimmed)
+}
+
+/** The bracket depth after each line (`prefix[i]` is the depth before line i), and for each position the first later position of strictly smaller depth. Built once per script, so finding where a declaration closes costs its first line's brackets, not the rest of the script. */
+interface DepthIndex {
+  readonly prefix: Int32Array
+  readonly lower: Int32Array
+}
+
+function buildDepthIndex(blanked: readonly string[]): DepthIndex {
+  const n = blanked.length
+  const prefix = new Int32Array(n + 1)
+  for (let i = 0; i < n; i++) {
+    let depth = prefix[i]!
+    for (const ch of blanked[i] ?? '') {
+      if (ch === '(' || ch === '[' || ch === '{') depth++
+      else if (ch === ')' || ch === ']' || ch === '}') depth--
+    }
+    prefix[i + 1] = depth
+  }
+  const lower = new Int32Array(n + 1).fill(-1)
+  const stack: number[] = []
+  for (let t = n; t >= 0; t--) {
+    while (stack.length > 0 && prefix[stack[stack.length - 1]!]! >= prefix[t]!) stack.pop()
+    lower[t] = stack.length > 0 ? stack[stack.length - 1]! : -1
+    stack.push(t)
+  }
+  return { prefix, lower }
+}
+
+/** The first position `t >= from` whose depth is at most `limit`, or -1. Each jump lands on a strictly smaller depth, so it takes at most as many steps as the depth at `from` exceeds `limit`. */
+function firstAtOrBelow(index: DepthIndex, from: number, limit: number): number {
+  let t = from
+  while (t >= 0 && t < index.prefix.length && index.prefix[t]! > limit) t = index.lower[t]!
+  return t >= 0 && t < index.prefix.length ? t : -1
+}
+
 // Top-level (depth-0) declaration matchers. Only genuinely top-level `function`/`const`/`class` declarations, optionally `export`ed/`default`-exported -- no attempt at Vue Options API (`methods: { ... }`) member extraction, per task scope.
 const FUNC_DECL_RE = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][\w$]*)/
 const CONST_DECL_RE = /^(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*[:=]/
 const CLASS_DECL_RE = /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+(?!extends\b)([A-Za-z_$][\w$]*)/
+// An interface or enum, whose name is followed by `{`, `<`, `extends` or the end of the line (an Allman brace), and a type alias, whose name is followed by `=` or `<`: `type = 5`, `type Value` and `enumerate()` are no declaration.
+const TYPE_DECL_RE = /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:(?:const\s+)?(interface|enum)\s+([A-Za-z_$][\w$]*)\s*(?:[{<]|extends\b|$)|(type)\s+([A-Za-z_$][\w$]*)\s*[<=])/
 // A nameless `export default` function, class or arrow, indexed as `default` the way extractTsJsSymbols indexes it in a .ts/.js file. Tried only after the named matchers above, so `export default function named()` keeps its name; group 1 is set for a class.
 const ANONYMOUS_DEFAULT_RE = /^export\s+default\s+(?:async\s+)?(?:function\b|(class)\b|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)/
 // A nameless `export default` options object or factory call (`export default {`, `export default defineComponent({`), indexed as a `default` const. Tried after the arrow match, so `export default x => x` stays a function; a bare `export default foo` matches neither and defines nothing here.
 const DEFAULT_VALUE_RE = /^export\s+default\s+(?:\{|[A-Za-z_$][\w$.]*\s*\()/
 
 // Last (1-indexed, script-relative) line of the declaration that starts at `startIdx` (0-indexed) in the string-and-comment-blanked `blanked` lines: the first line where every ( [ { opened since the start is closed again. A declaration that opens nothing, `const x = ref(0)`, ends on its own line, so a following statement's braces can never stretch it (the no-semicolon style has no `;` to stop a forward search). A signature whose `{` sits alone on the next line (Allman) still reaches its body.
-function declarationEndIdx(blanked: readonly string[], startIdx: number): number {
-  let depth = 0
-  for (let j = startIdx; j < blanked.length; j++) {
-    const line = blanked[j] ?? ''
-    for (const ch of line) {
-      if (ch === '(' || ch === '[' || ch === '{') depth++
-      else if (ch === ')' || ch === ']' || ch === '}') depth--
-    }
-    if (depth > 0) continue
-    let k = j + 1
+function declarationEndIdx(blanked: readonly string[], startIdx: number, index: DepthIndex): number {
+  const base = index.prefix[startIdx]!
+  let closed = firstAtOrBelow(index, startIdx + 1, base)
+  if (closed < 0) return startIdx
+  if (closed - 1 === startIdx) {
+    let k = startIdx + 1
     while (k < blanked.length && (blanked[k] ?? '').trim() === '') k++
-    if (j === startIdx && (blanked[k] ?? '').trimStart().startsWith('{')) { j = k - 1; continue }
-    return j
+    if ((blanked[k] ?? '').trimStart().startsWith('{')) {
+      closed = firstAtOrBelow(index, k + 1, base)
+      if (closed < 0) return startIdx
+    }
   }
-  return startIdx
+  return closed - 1
 }
 
-function extractTopLevelDeclarations(
+export function extractTopLevelDeclarations(
   scriptContent: string,
   filePath: string,
   startLine: number,
@@ -120,6 +173,7 @@ function extractTopLevelDeclarations(
   const lines = blankJsStringLiterals(commentFree).split('\n')
   const rawLines = scriptContent.split('\n')
   let depth = 0
+  const depthIndex = buildDepthIndex(lines)
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
     const trimmed = rawLine.trimStart()
@@ -128,13 +182,15 @@ function extractTopLevelDeclarations(
       const fm = FUNC_DECL_RE.exec(trimmed)
       const cm = fm ? null : CONST_DECL_RE.exec(trimmed)
       const clm = fm || cm ? null : CLASS_DECL_RE.exec(trimmed)
-      const am = fm || cm || clm ? null : ANONYMOUS_DEFAULT_RE.exec(trimmed)
-      const dm = fm || cm || clm || am ? null : DEFAULT_VALUE_RE.exec(trimmed)
-      const name = fm?.[1] ?? cm?.[1] ?? clm?.[1] ?? (am || dm ? 'default' : undefined)
+      const tm = fm || cm || clm ? null : TYPE_DECL_RE.exec(trimmed)
+      const am = fm || cm || clm || tm ? null : ANONYMOUS_DEFAULT_RE.exec(trimmed)
+      const dm = fm || cm || clm || tm || am ? null : DEFAULT_VALUE_RE.exec(trimmed)
+      const typeKind = tm ? (tm[1] ?? 'type') : undefined
+      const name = fm?.[1] ?? cm?.[1] ?? clm?.[1] ?? tm?.[2] ?? tm?.[4] ?? (am || dm ? 'default' : undefined)
       if (name) {
-        const kind = fm || (am && am[1] === undefined) ? 'sfc_script_function' : cm || dm ? 'sfc_script_const' : 'sfc_script_class'
+        const kind = typeKind ?? (fm || (am && am[1] === undefined) ? 'sfc_script_function' : cm || dm ? 'sfc_script_const' : 'sfc_script_class')
         const sym = makeLineSymbol(filePath, name, kind, line)
-        const endIdx = declarationEndIdx(lines, i)
+        const endIdx = typeKind === 'type' ? typeAliasEndIdx(lines, i, depthIndex) : declarationEndIdx(lines, i, depthIndex)
         symbols.push(endIdx > i ? { ...sym, lineEnd: startLine + endIdx, body: rawLines.slice(i, endIdx + 1).join('\n') } : sym)
       }
     }

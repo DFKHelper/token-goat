@@ -82,6 +82,24 @@ describe('notes of a linked worktree', () => {
     expect(projectNotesFor(main)).toContain('worktree lesson')
   })
 
+  it('keeps a main checkout\'s notes when the folder is moved, in the hook and in the note commands', () => {
+    const before = mainCheckout('before')
+    note(before, 'set', 'moved-lesson', 'kept after the move')
+    const after = path.join(tmp, 'after')
+    fs.renameSync(before, after)
+    expect(projectNotesFor(after)).toContain('kept after the move')
+    expect(note(after, 'get', 'moved-lesson').trim()).toBe('kept after the move')
+  })
+
+  it('keeps a moved folder\'s notes when only the note commands see it first', () => {
+    const before = mainCheckout('before2')
+    note(before, 'set', 'moved-lesson', 'kept for the command')
+    const after = path.join(tmp, 'after2')
+    fs.renameSync(before, after)
+    expect(note(after, 'list')).toContain('kept for the command')
+    expect(projectNotesFor(after)).toContain('kept for the command')
+  })
+
   it('lists, gets and deletes the same notes the hook shows', () => {
     const main = mainCheckout('main')
     const wt = linkedWorktree(main, 'wt1')

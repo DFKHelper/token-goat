@@ -1056,7 +1056,31 @@ const CPP_KIND_BY_TYPE: ReadonlyMap<string, string> = new Map([
   ['declaration', 'function'],
   // A method a class body only declares (`QSize sizeHint() const override;`, `virtual void Fire() = 0;`) parses as `field_declaration`, as does every data member; cFunctionPrototypeName keeps the function-shaped ones and drops fields and function-pointer fields.
   ['field_declaration', 'function'],
+  // A `#define` with a value (`#define SQLITE_BUSY 5`) is a constant and one with arguments (`#define MAX(a, b) ...`) is a macro; cMacroDefinitionName drops include guards and reserved names.
+  ['preproc_def', 'constant'],
+  ['preproc_function_def', 'macro'],
 ])
+
+/** The name a `#define` is stored under, or null for one that is no row: an include guard or flag (a definition with no value), and a name that begins with two underscores (compiler and platform words). */
+function cMacroDefinitionName(node: TsNode): string | null {
+  const name = nodeName(node)
+  if (name === null || name.startsWith('__')) return null
+  if ((node.childForFieldName('value')?.text.trim() ?? '') === '') return null
+  return name
+}
+
+/** The name of a function written as a capital-letter macro call (`NODE_METHOD(JS_prepare) { ... }`: no return type, a body): its last argument when that is a plain word, else the macro's own name. Names may repeat, so no uniqueness is checked. */
+function cMacroMadeFunctionName(node: TsNode, name: string): string {
+  if (!isUpperWord(name) || node.childForFieldName('type') !== null || node.childForFieldName('body') === null) return name
+  if (node.parent?.type === 'field_declaration_list') return name
+  const declarator = node.childForFieldName('declarator')
+  if (declarator?.type !== 'function_declarator' || declarator.childForFieldName('declarator')?.type !== 'identifier') return name
+  const params = declarator.childForFieldName('parameters')?.namedChildren ?? []
+  const last = params[params.length - 1]
+  if (last?.type !== 'parameter_declaration' || last.namedChildren.length !== 1) return name
+  const word = last.namedChildren[0]
+  return word?.type === 'type_identifier' && last.childForFieldName('declarator') === null ? word.text : name
+}
 
 export function extractCppSymbols(root: TsNode, filePath: string, lines: readonly string[], original?: string): SymbolEntry[] {
   // C/C++ function and typedef-alias names live in a nested `declarator` chain, not a `name` field, so descend it; other specifiers (class/struct/enum/union) do expose a `name` field.
@@ -1066,16 +1090,21 @@ export function extractCppSymbols(root: TsNode, filePath: string, lines: readonl
     CPP_KIND_BY_TYPE,
     lines,
     'c',
-    (node) =>
-      node.type === 'function_definition'
-        ? cFunctionName(node)
+    (node) => {
+      if (node.type === 'function_definition') {
+        const own = cFunctionName(node)
+        return own === null ? null : cMacroMadeFunctionName(node, own)
+      }
+      return node.type === 'preproc_def' || node.type === 'preproc_function_def'
+        ? cMacroDefinitionName(node)
         : node.type === 'type_definition'
           ? cTypedefAliasNames(node)
           : node.type === 'declaration' || node.type === 'field_declaration'
             ? cFunctionPrototypeName(node)
             : C_TAG_SPECIFIER_TYPES.has(node.type) && node.childForFieldName('body') === null
               ? null
-              : nodeName(node),
+              : nodeName(node)
+    },
     cMethodParent,
     original,
   )

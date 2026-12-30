@@ -10,6 +10,7 @@ import { dropFileLineRangesIfChanged, getFileLineRanges } from './session.js'
 import { escapeRegExp, pushAll, safeSlice } from './util.js'
 import { FALSY_ENV_VALUES } from './env.js'
 import { loadConfig } from './config.js'
+import { shortFingerprint } from './fingerprint.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
 import { NARROWING_FLAG, STDERR_ONLY_TAIL } from './served_extent.js'
@@ -143,6 +144,18 @@ export function hasShellStateStatement(cmd: string): boolean {
     const words = shellWordValues(body)
     while (words.length > 0 && SHELL_LEAD_KEYWORDS.has(words[0]!)) words.shift()
     return commandChangesShell(words)
+  })
+}
+
+const DIRECTORY_CHANGE_WORDS = new Set(['cd', 'pushd', 'popd', 'set-location', 'sl', 'push-location', 'pop-location'])
+
+/** Whether any top-level segment of a line changes the shell's folder (`cd`, `pushd`, `popd` and the PowerShell spellings), which dies with a wrapper's child shell. A subshell keeps its leading paren as a word, so a change made inside one is not flagged. */
+export function hasDirectoryChange(cmd: string): boolean {
+  return splitShellSegments(cmd).some((segment) => {
+    const words = shellWordValues(segment.replace(/^[{!\s]+/, ''))
+    while (words.length > 0 && SHELL_LEAD_KEYWORDS.has(words[0]!)) words.shift()
+    while (words.length > 0 && /^[A-Za-z_]\w*=/.test(words[0]!)) words.shift()
+    return words.length > 0 && DIRECTORY_CHANGE_WORDS.has(words[0]!.toLowerCase())
   })
 }
 
@@ -1796,8 +1809,38 @@ export function buildGhViewBatchAdvisory(sub: 'pr' | 'issue', ref: string | unde
   return '`gh ' + sub + ' view` field queries can be batched: fetch every field you need in one round-trip with `' + example + '` (slice it with `--jq`) instead of querying field-by-field across multiple calls.'
 }
 
+/** Curl options that change what a server sends back: each is a request header or becomes one (`-A` sets User-Agent, `-e` Referer, `-b` Cookie). */
+const CURL_HEADER_FLAGS = new Map<string, string>([
+  ['-H', 'H'], ['--header', 'H'], ['-A', 'A'], ['--user-agent', 'A'], ['-e', 'e'], ['--referer', 'e'], ['-b', 'b'], ['--cookie', 'b'],
+])
+
+/** The request headers a curl line sets, one `flag:value` entry per use, in the order written (a different order counts as a different request). Stops at the first shell operator word, so a chained command's own options are not taken for curl's. */
+function curlRequestHeaders(cmd: string): string[] {
+  const out: string[] = []
+  const words = splitCommandWords(cmd)
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i] as string
+    if (w === '&&' || w === '||' || w === ';' || w === '|') break
+    const eq = w.indexOf('=')
+    if (w.startsWith('--') && eq > 0) {
+      const kind = CURL_HEADER_FLAGS.get(w.slice(0, eq))
+      if (kind !== undefined) out.push(kind + ':' + w.slice(eq + 1))
+      continue
+    }
+    const kind = CURL_HEADER_FLAGS.get(w)
+    if (kind !== undefined) {
+      out.push(kind + ':' + (words[i + 1] ?? ''))
+      i++
+      continue
+    }
+    // A short flag glued to its value: `-H'Accept: x'`.
+    if (w.length > 2 && w.startsWith('-') && !w.startsWith('--') && 'HAeb'.includes(w[1] as string)) out.push((w[1] as string) + ':' + w.slice(2))
+  }
+  return out
+}
+
 /** Extracts {url, outputPath} from a `curl -o <file> <url>` download command. Returns null for non-curl commands, commands without `-o`/`--output`, or commands with auth/POST/body flags that should not be cached. */
-export function extractCurlDownload(cmd: string): { url: string; outputPath: string } | null {
+export function extractCurlDownload(cmd: string): { url: string; outputPath: string; key?: string } | null {
   if (!/^curl\b/.test(cmd)) return null
   // Must have -o / --output flag
   const outputMatch = /(?:^|\s)(?:-o|--output)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd)
@@ -1808,7 +1851,9 @@ export function extractCurlDownload(cmd: string): { url: string; outputPath: str
   // The request target, picked by argument position -- a URL inside a header or user-agent value is not what is being downloaded, and keying on it made two different downloads collide.
   const url = extractCurlUrl(cmd)
   if (url === null) return null
-  return { url, outputPath }
+  const headers = curlRequestHeaders(cmd)
+  // `key` (set only when headers are present) carries a digest of the header text, never the text: a header can hold a credential, and the recall map built on it reaches the session file.
+  return headers.length === 0 ? { url, outputPath } : { url, outputPath, key: url + '\n' + shortFingerprint(headers.join('\n')) }
 }
 
 /** True when the command is a TypeScript compiler invocation. */

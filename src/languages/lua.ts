@@ -1,5 +1,6 @@
 /** Lua symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: `function` declarations (top-level and nested), local functions, function-value assignments (`local cb = function()`, `M.foo = function()`), and `local` variable declarations. Lua's table-based class patterns are not extracted (no distinct OOP syntax, just conventions). */
 
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import type { SymbolEntry } from '../parser_types.js'
 import {
   stripStringLiterals,
@@ -43,8 +44,7 @@ const ASSIGN_FUNC_RE = /^(?:local\s+)?([A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za
 // `local x`, `local x <const>`, `local x, y, z = ...`. Lua's `local` statement is `local namelist ['=' explist]` with `namelist ::= Name {',' Name}` (Lua 5.4 reference manual, section 3.3.7 "Local Declarations"), and Lua 5.4 allows an attribute `<const>`/`<close>` after any name. The old pattern captured only the FIRST name, so `local ok, err = pcall(f)` and the module-header form `local sqrt, floor = math.sqrt, math.floor` silently dropped every name but the first from the index -- the same "one binding indexed per multi-name declaration" data loss already fixed for Go var/const specs. Group 1 is the whole name list; split it on commas and strip attributes.
 const LOCAL_VAR_RE = /^local\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?)*)/
 
-// Non-function control-flow blocks that also close with `end` (`if ... then`, `for ... do`, `while ... do`, bare `do ... end`). elseif/else don't open their own block (they share the enclosing if's `end`) and so are deliberately excluded by the leading `^if\s`/`^for\s`/etc anchors. `repeat ... until` closes with `until`, not `end`, so it needs no frame at all.
-const BLOCK_OPEN_RE = /^(?:if\b.*\bthen|for\b.*\bdo|while\b.*\bdo|do)\s*$/
+// A line's block openers are `function`, `do` and `if` (a `for` or `while` opens through its `do`); `elseif` and `else` share the `if`'s `end`, and `repeat ... until` closes with `until`, so it needs no frame.
 
 // A condition head that has not reached its `then`/`do` yet (`if a and` with `b then` on the next line). The wait is bounded by this many lines and ends at the next definition or `end`.
 const WRAPPED_HEAD_LINES = 12
@@ -117,6 +117,7 @@ export function extractLua(
   let wrappedHead: { closer: RegExp; left: number } | undefined
 
   for (let i = 0; i < lines.length; i++) {
+    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
@@ -216,11 +217,7 @@ export function extractLua(
       }
     }
 
-    // Non-function block openers (`if ... then`, `for ... do`, `while ... do`, bare `do`) also close with `end` -- push a placeholder frame so that `end` pops the block instead of prematurely popping the enclosing function's frame (which would corrupt parent attribution for any function declared after the block, or any function genuinely nested inside it).
-    if (BLOCK_OPEN_RE.test(stripped)) {
-      funcStack.push({ name: '', endKeywordNeeded: true, isBlock: true })
-      continue
-    }
+    // An `if` or loop head with no `then` or `do` yet is wrapped over several lines: remember it and let the wrapped-head check above push the block's placeholder frame at the line holding the closer, so the block's `end` pops it and not the enclosing function's frame. A head that has its `then` or `do` here is counted by the opener and closer tally below.
     if (WRAPPED_IF_RE.test(stripped) && !/\bthen\b/.test(stripped)) {
       wrappedHead = { closer: /\bthen\s*$/, left: WRAPPED_HEAD_LINES }
       continue
@@ -231,10 +228,12 @@ export function extractLua(
     }
 
     // Pop finished function/block frames when we see `end` keyword(s). A line can close multiple nested blocks at once (`end end`, `end end end` -- a common compact style for stacked closes), so the whole line must consist of nothing but `end` tokens (each followed by whitespace or end-of-line) before popping once PER `end` token; popping only once regardless of count left a stale frame on the stack, corrupting parent attribution for every symbol declared afterward in the enclosing scope. Trailing `)`/`}`/`,`/`;` count as closing punctuation, not as code: an anonymous callback body ends on `end)`, and a function stored in a table literal ends on `end,`. Requiring the line to be bare `end` tokens left those frames on the stack forever, so the *enclosing* function's own `end` popped the stale frame instead and every symbol declared after it was attributed to a parent that had already closed. A line that starts with `end` may carry more after it (`end, { desc = "x" })`, `end, 100)`, `end)()`): count its `end` tokens against the openers it holds, outside strings.
-    if (/^end\b/.test(stripped)) {
+    {
+      // Every opener and closer on the line, outside strings and comments, is counted wherever it sits: `if a then x = 1` opens a block that a later `else x = 3 end` closes, and `return i end` closes one at its line end.
       const noStrings = stripStringLiterals(stripped)
       const closes = (noStrings.match(/\bend\b/g) ?? []).length
       const opens = (noStrings.match(/\b(?:function|do|if)\b/g) ?? []).length
+      for (let k = 0; k < opens - closes; k++) funcStack.push({ name: '', endKeywordNeeded: true, isBlock: true })
       const popCount = closes - opens
       for (let k = 0; k < popCount && funcStack.length > 0; k++) {
         const popped = funcStack.pop()

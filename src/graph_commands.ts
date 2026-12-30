@@ -20,7 +20,8 @@ import {
   refBlindKindPartialNote,
 } from './ref_blindness.js'
 import { detectLanguageOfFile } from './parser_types.js'
-import { guardJsonRows, healStaleResultFiles, resolveBody, warnIfFilesStale } from './read_commands.js'
+import { createDefaultImportIndex, mergeDefaultImportRefs } from './default_import_refs.js'
+import { guardJsonRows, healStaleIndex, healStaleResultFiles, readFileText, resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
 import { dropDeniedRows, readDenial } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
@@ -40,15 +41,16 @@ import { globalDbPath } from './constants.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import { fenceUntrustedFileContent } from './injection_scan.js'
 import { redactSecrets } from './secret_redact.js'
-import { createTypedRefsSession } from './ts_refs.js'
+import { createTypedRefsSession, type TypedSetAside } from './ts_refs.js'
 
 import {
   DEFAULT_REF_QUERY_LIMIT,
   UNBOUNDED_REF_LIMIT,
   enclosingSymbol,
-  type CallersOfFn,
-  walkCallChains,
+  walkCallChainNodes,
+  type ChainNode,
   resolveGraphSpec,
+  parseGraphSymbolSpec,
   scopeRefsToDefinition,
   scopeRefsToDefinitions,
   type ScopeRequest,
@@ -57,6 +59,8 @@ import {
   queryCallGraphCallers,
   refBlindKindVerdict,
   setAsideNotice,
+  nameOnlyNotice,
+  setAsideJson,
 } from './graph_traversal.js'
 import { compareImpactHops } from './impact_order.js'
 import { emit, emitErr } from './emit.js'
@@ -68,6 +72,12 @@ export * from './graph_traversal.js'
 export * from './graph_inspection.js'
 export * from './graph_analysis.js'
 export { isTestFile }
+
+/** Reindexes the file a `file::name` spec names when it changed since it was indexed, as resolveSymbolSpec does, so a function added since is found rather than reported as not in its file. */
+function healNamedFile(spec: string, cwdRoot: string): void {
+  const { file } = parseGraphSymbolSpec(spec)
+  if (file !== undefined) healStaleIndex(resolveSpecPath(file, cwdRoot))
+}
 
 /** Prints the pick-one list `read` prints for an overloaded `file::Class.method` and returns the exit code. */
 function refuseAmbiguousSpec(command: string, ambiguous: NonNullable<ReturnType<typeof resolveGraphSpec>['ambiguous']>, rootDir: string): number {
@@ -106,6 +116,7 @@ export function runCallers(opts: CallersOptions): number {
     return 1
   }
   const rootDir = scope.root
+  healNamedFile(opts.symbol, cwdRoot)
   const { name, file, def, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('callers', ambiguous, rootDir)
   const fallbackNotice = file !== undefined ? fallbackNoticeForSpec(opts.symbol, cwdRoot) : null
@@ -126,7 +137,7 @@ export function runCallers(opts: CallersOptions): number {
 
   const unbounded = opts.excludeTests === true || opts.grep !== undefined || fileHint !== undefined
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
-  const newReport = () => ({ scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 })
+  const newReport = (): { scannedRows: number; deniedRows: number; notedDenials: Set<string>; setAsideRows: number; setAsideDetail?: TypedSetAside } => ({ scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 })
   let report = newReport()
   let probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
   // A caller's line comes from the index, so a file edited since is refreshed and the query asked again: the first answer would print pre-edit line numbers.
@@ -140,7 +151,8 @@ export function runCallers(opts: CallersOptions): number {
   const allowedCallers = fullScan ? resolveCallers(name, undefined, fileHint, rootDir, true, def, report) : probed
   const sqlTruncated = windowFull && (!fullScan || allowedCallers.length > requestedLimit)
   const resolved = windowFull ? (fullScan ? allowedCallers : probed).slice(0, requestedLimit) : probed
-  if (report.setAsideRows > 0) emitErr(setAsideNotice(report.setAsideRows, echoedValue(opts.symbol)))
+  if (report.setAsideRows > 0) emitErr(setAsideNotice(report.setAsideRows, echoedValue(opts.symbol), report.setAsideDetail))
+  if (nameOnlyNotice(report.setAsideDetail, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(report.setAsideDetail, echoedValue(opts.symbol)))
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
   let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
@@ -201,6 +213,9 @@ export function runCallers(opts: CallersOptions): number {
 
   warnIfFilesStale(entries.map((e) => e.file), 'callers')
   const contextLines = opts.context ?? 0
+  // The list is made of index rows, so a file the index never saw cannot show up in it: a short list from a partly indexed project says so.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (partialLine !== undefined && opts.json !== true) emitErr(partialLine)
 
   if (opts.json === true) {
     const withContext = contextLines > 0
@@ -217,8 +232,10 @@ export function runCallers(opts: CallersOptions): number {
       items: capped.items,
       truncated: capped.truncated || limitTruncated,
       totalCount: totalCallers,
+      ...(report.setAsideDetail !== undefined ? setAsideJson(report.setAsideDetail) : {}),
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(opts.excludeTests === true && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
+      ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}),
     }))
     return 0
   }
@@ -281,6 +298,7 @@ export function runCallChain(opts: CallChainOptions): number {
     return 1
   }
   const rootDir = scope.root
+  healNamedFile(opts.symbol, cwdRoot)
   const { name, file, def, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('call-chain', ambiguous, rootDir)
   const fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
@@ -310,44 +328,81 @@ export function runCallChain(opts: CallChainOptions): number {
   }
 
   const getSyms = buildFileSymCache()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
   let suppressedCount = 0
-  const setAside = { rows: 0 }
+  const setAside: TypedSetAside = { rows: 0 }
 
-  const callersOf: CallersOfFn = (n: string): string[] => {
-    if (n.startsWith(MODULE_SCOPE_PREFIX)) return []
-    if (fileHint === undefined || n !== name) {
-      const names = new Set<string>()
+  // A step is told apart from other steps of the same name by its definition: a name with several definitions in the project has its refs scoped to the definition being expanded, so a chain never walks from one into the callers of another. A name defined once keeps the call-graph lookup by name. A module scope caller is a step of its own, keyed by its file, that ends its chain.
+  interface ChainStep extends ChainNode {
+    name: string
+    file: string | undefined
+    def: SymbolEntry | undefined
+    scoped: boolean
+    moduleScope: boolean
+  }
+  const stepKeyOf = (name: string, file: string | undefined, def: SymbolEntry | undefined, scoped: boolean): string =>
+    scoped && file !== undefined ? (def !== undefined ? `${def.filePath}|${def.parent ?? ''}|${def.name}|${def.lineStart}` : `${file}|${name}`) : name
+  const makeStep = (name: string, file: string | undefined, def: SymbolEntry | undefined, scoped: boolean): ChainStep =>
+    ({ key: stepKeyOf(name, file, def, scoped), label: name, name, file, def, scoped, moduleScope: false })
+  const moduleStep = (file: string): ChainStep => {
+    const label = MODULE_SCOPE_PREFIX + toDisplayPath(rootDir, file)
+    return { key: label, label, name: label, file: undefined, def: undefined, scoped: false, moduleScope: true }
+  }
+  const sharedNames = new Map<string, boolean>()
+  const isSharedName = (n: string): boolean => {
+    let shared = sharedNames.get(n)
+    if (shared === undefined) {
+      shared = querySymbols({ name: n, rootDir, limit: 2 }).length > 1
+      sharedNames.set(n, shared)
+    }
+    return shared
+  }
+  const stepAt = (name: string, file: string, def: SymbolEntry | undefined): ChainStep => makeStep(name, file, def, isSharedName(name))
+  const deniedNoted = new Set<string>()
+
+  const callersOf = (step: ChainStep): ChainStep[] => {
+    if (step.moduleScope) return []
+    const n = step.name
+    if (!step.scoped || step.file === undefined) {
+      const found = new Map<string, ChainStep>()
       for (const caller of queryCallGraphCallers({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })) {
         if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, caller.file))) {
           suppressedCount += 1
           continue
         }
-        names.add(caller.caller !== '(module scope)' ? caller.caller : MODULE_SCOPE_PREFIX + toDisplayPath(rootDir, caller.file))
+        // Only a name shared by several definitions needs its own definition looked up; a unique name never costs a per-file symbol query.
+        const own = caller.caller === '(module scope)' ? [] : isSharedName(caller.caller) ? getSyms(caller.file).filter((s) => s.name === caller.caller) : []
+        const next = caller.caller === '(module scope)' ? moduleStep(caller.file) : stepAt(caller.caller, caller.file, own.length === 1 ? own[0] : undefined)
+        if (!found.has(next.key)) found.set(next.key, next)
       }
-      return [...names]
+      return [...found.values()]
     }
 
-    const refs = queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })
+    const refs = dropDeniedRows(mergeDefaultImportRefs(queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir }), defaultImports.refsFor(n, step.file)), (r) => r.filePath, deniedNoted)
     if (refs.length === 0) return []
-    const scoped = scopeRefsToDefinition(refs, n, fileHint, getSyms, def, setAside)
-    const names = new Set<string>()
+    const scoped = scopeRefsToDefinition(refs, n, step.file, getSyms, step.def, setAside)
+    const found = new Map<string, ChainStep>()
     for (const ref of scoped) {
       if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, ref.filePath))) {
         suppressedCount += 1
         continue
       }
       const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
-      names.add(enc !== null ? enc.name : MODULE_SCOPE_PREFIX + toDisplayPath(rootDir, ref.filePath))
+      const next = enc !== null ? stepAt(enc.name, ref.filePath, enc) : moduleStep(ref.filePath)
+      if (!found.has(next.key)) found.set(next.key, next)
     }
-    return [...names]
+    return [...found.values()]
   }
 
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   // The walk stops at `top` kept chains, so a name with tens of thousands of callers costs about `top` lookups. A one-name chain (no callers at all) always stays.
-  const walk = walkCallChains(name, callersOf, maxDepth, { top, ...(matchesGrep !== undefined ? { keep: (chain: string[]) => chain.length === 1 || chain.some((n) => matchesGrep(n)) } : {}) })
+  const walk = walkCallChainNodes(makeStep(name, fileHint, def, fileHint !== undefined), callersOf, maxDepth, { top, ...(matchesGrep !== undefined ? { keep: (chain: string[]) => chain.length === 1 || chain.some((n) => matchesGrep(n)) } : {}) })
   const filteredChains = walk.chains
   const totalChains = filteredChains.length + walk.dropped
-  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
+  // Every step is a row of the index, so a chain from a partly indexed project is a floor on what calls the function: the line says how much of the project it rests on.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
+  if (nameOnlyNotice(setAside, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(setAside, echoedValue(opts.symbol)))
   const noCallers = filteredChains.length === 1 && filteredChains[0]?.length === 1 && filteredChains[0][0] === name
 
   if (opts.json === true) {
@@ -363,10 +418,13 @@ export function runCallChain(opts: CallChainOptions): number {
       ...(hiddenByExcludeTests > 0 ? { hiddenByExcludeTests } : {}),
       ...(refBlindKinds.length > 0 ? { refBlindKinds } : {}),
       ...(refBlindLanguage !== undefined ? { refBlindLanguage } : {}),
+      ...setAsideJson(setAside),
+      ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}),
     }))
     return 0
   }
 
+  if (partialLine !== undefined) emitErr(partialLine)
   if (noCallers) {
     if (opts.excludeTests === true && suppressedCount > 0) {
       emit(`${displaySafeText(name)}  (no non-test callers; ${excludeTestsHiddenNote(suppressedCount)})`)
@@ -428,6 +486,7 @@ export function runImpact(opts: ImpactOptions): number {
     return 1
   }
   const rootDir = scope.root
+  healNamedFile(opts.symbol, cwdRoot)
   const { name: rootName, file, def: rootDef, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('impact', ambiguous, rootDir)
   const fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
@@ -445,11 +504,13 @@ export function runImpact(opts: ImpactOptions): number {
   const queue: Array<{ name: string; depth: number; def?: SymbolEntry }> = [{ name: rootName, depth: 0 }]
   const expandedDefs = new Set<string>()
   const refsByName = new Map<string, RefEntry[]>()
+  const deniedNoted = new Set<string>()
+  const defaultImports = createDefaultImportIndex(readFileText, { rootDir })
   const sharedNames = new Map<string, boolean>()
   const refsOf = (name: string): RefEntry[] => {
     let refs = refsByName.get(name)
     if (refs === undefined) {
-      refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
+      refs = dropDeniedRows(queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir }), (r) => r.filePath, deniedNoted)
       refsByName.set(name, refs)
     }
     return refs
@@ -464,7 +525,7 @@ export function runImpact(opts: ImpactOptions): number {
   }
   let suppressedCount = 0
   let depthCapped = 0
-  const setAside = { rows: 0 }
+  const setAside: TypedSetAside = { rows: 0 }
 
   // The queue is breadth-first, so it is drained one hop level at a time and every node of a level that needs scoping is scoped in one call through one session: a wide graph then grows a single compiler program about once per level, where scoping node by node built a fresh ~600ms program for each shared name and ran for minutes.
   const typedSession = createTypedRefsSession()
@@ -479,7 +540,8 @@ export function runImpact(opts: ImpactOptions): number {
         expandedDefs.add(key)
       }
       if (depth >= DEPTH_CAP) { depthCapped += 1; continue }
-      const refs = refsOf(name)
+      const defFile = def?.filePath ?? fileHint
+      const refs = defFile === undefined ? refsOf(name) : mergeDefaultImportRefs(refsOf(name), dropDeniedRows(defaultImports.refsFor(name, defFile), (r) => r.filePath, deniedNoted))
       const scope: ScopeRequest | undefined = def === undefined
         ? (fileHint !== undefined ? { refs, name, filePath: fileHint, def: rootDef } : undefined)
         : (isSharedName(name) ? { refs, name, filePath: def.filePath, def } : undefined)
@@ -493,7 +555,8 @@ export function runImpact(opts: ImpactOptions): number {
       expandNode(depth, scoped)
     }
   }
-  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol), setAside))
+  if (nameOnlyNotice(setAside, echoedValue(opts.symbol)) !== '') emitErr(nameOnlyNotice(setAside, echoedValue(opts.symbol)))
 
   function expandNode(depth: number, scoped: RefEntry[]): void {
     for (const ref of scoped) {
@@ -583,8 +646,12 @@ export function runImpact(opts: ImpactOptions): number {
   }
 
   warnIfFilesStale(sorted.map(([, , file]) => file), 'impact')
+  // The JSON answer is a bare array with no room for a field, so the line goes to stderr in both modes.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (partialLine !== undefined) emitErr(partialLine)
   if (opts.json === true) {
-    emit(redactReadJson(sorted.map(([symbol, h, callerFile]) => ({ symbol, hops: h, ...(symbol.startsWith(MODULE_SCOPE_PREFIX) ? {} : { file: toDisplayPath(rootDir, callerFile) }) }))))
+    const items = sorted.map(([symbol, h, callerFile]) => ({ symbol, hops: h, ...(symbol.startsWith(MODULE_SCOPE_PREFIX) ? {} : { file: toDisplayPath(rootDir, callerFile) }) }))
+    emit(redactReadJson(items))
     return 0
   }
 

@@ -11,6 +11,14 @@ if [[ -z "$MSG_FILE" || ! -f "$MSG_FILE" ]]; then
   exit 0
 fi
 
+# Git drops comment lines, and with `git commit -v` everything from the scissors line down, before it stores the message, so neither can fail the check. Only the default comment character is handled: git writes the scissors line with core.commentChar, and a message made under another character has its diff judged like the message. The line must match git's own text exactly (24 dashes each side, nothing else on the line), so a line that only resembles it ends nothing. Read in bash itself, as the scans below are, so the hook starts no process for it.
+SCISSORS='# ------------------------ >8 ------------------------'
+KEPT=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ "$line" == "$SCISSORS" ]] && break
+  KEPT+="$line"$'\n'
+done < "$MSG_FILE"
+
 # grep exits 0 when a line matched and 1 when none did; anything higher means it never searched, and reading that as "no match" would pass every message unchecked.
 refuse_on_grep_error() {
   if (( $1 > 1 )); then
@@ -19,9 +27,8 @@ refuse_on_grep_error() {
   fi
 }
 
-# Comment lines are stripped by git before the message is stored, so a template or a `git commit -v` diff must not be able to fail the check.
 status=0
-BODY="$(grep -v '^#' -- "$MSG_FILE")" || status=$?
+BODY="$(grep -v '^#' <<< "$KEPT")" || status=$?
 refuse_on_grep_error "$status"
 
 # The two scans below match in bash itself rather than through a grep each: every process this hook starts costs a fork and exec, which on Git Bash under load took 1 to 2.5 s apiece and pushed the hook's tests past their timeout. Case-blind like `grep -i`; a pattern bash cannot apply returns 2 from `[[ =~ ]]`, which an `if` would read as "no match", so it is refused the way a grep that could not search is. Output matches `grep -n`: the line number, a colon, the line.

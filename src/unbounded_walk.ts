@@ -1,6 +1,6 @@
 /** Refuses a shell command that walks a whole filesystem root or the home directory with no depth bound, or that starts the Windows `find.exe` text search with nothing to read, because both outlive a timed-out shell and keep burning CPU. The scanner here is its own because the shared ones lose what this rule reads: `shlexSplit` consumes backslashes (so `C:\` and `C:\Windows\System32\find.exe` stop being paths) and `splitShellSegments` drops which operator joined two commands (a piped `find "x"` reads stdin, a chained one waits on it forever) and does not split a subshell. */
 import { refuse, scan, MAX_NESTING, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
-import { anyRoot, cdLandsAtRoot, commandIndex, commandName, commandWord, EXEC_END, EXEC_PRIMARY, expandWord, isRelativeStart, isRoot, runWords, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY } from './unbounded_walk_words.js'
+import { anyRoot, cdLandsAtRoot, commandIndex, commandName, commandWord, EXEC_END, EXEC_PRIMARY, expandWord, isRelativeStart, isRoot, literalVariableWords, runWords, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY, variableHeadName } from './unbounded_walk_words.js'
 import {
   atNestingLimit, envOptions, EXTRA_WALKERS, fedText, inspectDu, inspectFd, inspectFindstr, inspectGrep,
   inspectListing, inspectRecursive, inspectRg, inspectTree, isDepthBound, nestedScript, SHELLS, WALKER_WORD,
@@ -139,8 +139,13 @@ function inspectXargs(
   // A replace string (`-I{}`) is understood only for grep behind a proven lister; otherwise it is unparsed.
   const first = parsed === null ? undefined : parsed.words[0]
   const firstName = commandName(first?.text ?? '')
-  // token-goat takes the replaced name as an argument (symbol, outline, refs), never as a start path; any other command keeps the old refusal, since the name can stand for a path to rm, du or a walker.
-  const plainOwn = first !== undefined && !first.quoted && firstName.name === 'token-goat' && PLAIN_COMMAND_DIR.test(firstName.dir)
+  // A plain command outside the walker family, past any timeout or nice, is judged as without a replace string.
+  const stepped = parsed === null ? undefined : parsed.words[commandIndex(parsed.words)]
+  const steppedName = commandName(stepped?.text ?? '')
+  const plainWord = (w: Word | undefined, n: { name: string; dir: string }, stepName: boolean): boolean =>
+    w !== undefined && !w.quoted && PLAIN_COMMAND.test(n.name) && PLAIN_COMMAND_DIR.test(n.dir)
+    && (!WALKER_FAMILY.has(n.name) || (stepName && (n.name === 'timeout' || n.name === 'nice')))
+  const plainOwn = plainWord(first, firstName, true) && plainWord(stepped, steppedName, false)
   const replaceOk = parsed?.replace == null
     || (proven && ['grep', 'egrep', 'fgrep'].includes(firstName.name))
     || plainOwn
@@ -152,12 +157,10 @@ function inspectXargs(
   }
   const head = command[0]!
   const { name, dir } = commandName(head.text)
-  if (WALKER_FAMILY.has(name)) {
+  if (WALKER_FAMILY.has(name) && !(plainOwn && parsed?.replace != null)) {
     const spec = head.text === name && !head.quoted ? XARGS_WALKERS.get(name) : undefined
     if (spec === undefined) return refuse('xargs')
-    const allowed = proven
-      ? walkerWithFlagsOnly(command, spec, parsed!.replace)
-      : nonRecursiveUnderUnprovenLister(command)
+    const allowed = (proven && walkerWithFlagsOnly(command, spec, parsed!.replace)) || nonRecursiveUnderUnprovenLister(command)
     return allowed
       ? null
       : refuse('xargs')
@@ -174,6 +177,7 @@ function inspectSegment(
   fromRoot: boolean,
   next?: Segment,
   prev?: Segment,
+  whole?: readonly Segment[],
 ): WalkRefusal | null {
   // A PowerShell assignment is a statement whose value, or the command it runs, is the text after its operator.
   const run = runWords(seg.words, ctx)
@@ -193,6 +197,13 @@ function inspectSegment(
   if (run === 'unbalanced') return hidesWalk(seg.words) ? refuse('obscured') : null
   const head = words[at]
   if (head === undefined) return null
+  // A command word that is a variable (or the argument list) is judged by its one literal value when the same command sets it once, up front.
+  const variable = whole === undefined || ctx.powershell || seg.endOp === '|' ? null : variableHeadName(head)
+  if (variable !== null) {
+    const value = literalVariableWords(whole!, variable)
+    // Only a clean result frees the line: a refusal keeps the reason a variable command word always had.
+    if (value !== null && inspectSegment({ ...seg, words: [...words.slice(0, at), ...value, ...words.slice(at + 1)] }, ctx, depth, fromRoot, next, prev) === null) return null
+  }
   const { name, dir } = commandName(head.text)
   const args = words.slice(at + 1)
   const script = nestedScript(name, args, ctx.windows || ctx.powershell)
@@ -293,7 +304,7 @@ function walkScan(
     deferred = null
     if (!atRoot.has(seg.group)) atRoot.set(seg.group, atRoot.get(seg.parentGroup) ?? startsAtRoot)
     const fromRoot = atRoot.get(seg.group)!
-    const hit = inspectSegment(seg, ctx, depth, fromRoot, segments[n + 1], segments[n - 1])
+    const hit = inspectSegment(seg, ctx, depth, fromRoot, segments[n + 1], segments[n - 1], segments)
     if (hit !== null) return hit
     // A `cd` piped to or from another command, or sent to the background, runs in its own process and leaves the shell where it was; one followed by `||` leaves what follows to run only after it failed.
     const landed = seg.pipedIn || seg.endOp !== '' ? null : cdLandsAtRoot(seg, fromRoot, ctx)

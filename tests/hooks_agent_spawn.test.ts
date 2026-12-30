@@ -478,7 +478,10 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   it('keeps the surgical-read reminder (and drops the cache-ids block first) when the briefing as a whole exceeds budget', async () => {
     _hugeProjectMapOverride = true
     resetProjectMapBriefingCache()
-    // A spawn never builds a map: the worker does, and the mocked formatter sizes its text to overflow the budget.
+    // A spawn never builds a map: the worker does, and the mocked formatter sizes its text to overflow the budget. The worker stores no map for a project with nothing indexed, so one file is indexed first.
+    getDb(globalDbPath())
+      .prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(`${normalizePath(process.cwd())}/a.ts`, 'hotFn', 'function', 1, 1, 'export function hotFn() { return 1 }', '')
     requestProjectMap(dataDir(), path.resolve(process.cwd()))
     servePendingProjectMapRequests(dataDir())
     try {
@@ -591,18 +594,20 @@ describe('Project map briefing when the top-symbols query fails', () => {
   it.each([
     ['Claude Code', 'Agent'],
     ['Copilot CLI', 'task'],
-  ])('%s spawn: an unindexed project (query succeeds with no rows) is saved by the worker and served until it is stale', async (_shape, toolName) => {
+  ])('%s spawn: an unindexed project (query succeeds with no rows) is not saved by the worker, and the next spawn asks again', async (_shape, toolName) => {
     resetProjectMapBriefingCache()
     await spawnPrompt(toolName, 'Map the repo.')
     servePendingProjectMapRequests(dataDir())
+    // A map built while nothing is indexed would tell a subagent to index the project for days; it is not stored.
     const first = await spawnPrompt(toolName, 'Inventory every directory under src and list its entry points.')
-    expect(first).toContain('none — no files indexed')
-    expect(savedEntries()).toHaveLength(1)
+    expect(first).toContain('No saved project map')
+    expect(savedEntries()).toEqual([])
+    expect(requestEntries()).toHaveLength(1)
     seedHotFn(process.cwd())
+    servePendingProjectMapRequests(dataDir())
     const second = await spawnPrompt(toolName, 'Summarize how the vitest configuration selects its setup files.')
-    expect(second).not.toContain('- hotFn (function)')
+    expect(second).toContain('- hotFn (function)')
     expect(savedEntries()).toHaveLength(1)
-    expect(requestEntries()).toHaveLength(0)
   })
 })
 

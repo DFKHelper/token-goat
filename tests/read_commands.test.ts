@@ -1784,6 +1784,7 @@ describe('read_commands', () => {
         mockQuerySymbols.mockReturnValue([
           {
             name: 'oldSymbol',
+            kind: 'function',
             filePath: f,
             lineStart: 1,
             lineEnd: 3,
@@ -1801,7 +1802,7 @@ describe('read_commands', () => {
         const f = path.join(tempDir, 'stale-sha-read.ts')
         fs.writeFileSync(f, content)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
         ])
         mockGetFileEntry.mockReturnValueOnce({
           filePath: f, sha: 'not-the-real-sha256-of-this-file', mtime: 0, language: 'ts', indexedAt: 0, embedSha: '',
@@ -1818,7 +1819,7 @@ describe('read_commands', () => {
         const f = path.join(tempDir, 'fresh-sha-read.ts')
         fs.writeFileSync(f, content)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: content } as never,
         ])
         mockGetFileEntry.mockReturnValueOnce({
           filePath: f, sha: fingerprintContent(content), mtime: 0, language: 'ts', indexedAt: 0, embedSha: '',
@@ -1835,6 +1836,7 @@ describe('read_commands', () => {
         mockQuerySymbols.mockReturnValue([
           {
             name: 'newSymbol',
+            kind: 'function',
             filePath: f,
             lineStart: 1,
             lineEnd: 3,
@@ -1856,7 +1858,7 @@ describe('read_commands', () => {
           filePath: f, sha: fingerprintContent(content), mtime: 0, language: 'ts', indexedAt: 0, embedSha: '', parserSha: parserFingerprintForLanguage('ts'),
         } as never)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
         ])
         runRead({ spec: `${f}::foo` })
         expect(mockAppendDirtyPath).not.toHaveBeenCalled()
@@ -1869,7 +1871,7 @@ describe('read_commands', () => {
         // getFileEntry null (default mock) == not indexed; the file exists on disk, so the read path parses it once on demand rather than returning "symbol not found" and forcing a full-file Read. That reparse enqueues the file for the worker to (re-)embed.
         mockGetFileEntry.mockReturnValue(null)
         mockQuerySymbols.mockReturnValue([
-          { name: 'foo', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
+          { name: 'foo', kind: 'function', filePath: f, lineStart: 1, lineEnd: 3, body: 'export function foo() {}' } as never,
         ])
         runRead({ spec: `${f}::foo` })
         expect(mockIndexFileSync).toHaveBeenCalled()
@@ -1937,7 +1939,7 @@ describe('read_commands', () => {
         // A genuine symbol match must win; the numeric fallback is a last resort. (No all-digit identifier is valid anyway, but prove a matched symbol is served, not a line range.)
         const f = rangeFile()
         mockQuerySymbols.mockReturnValue([
-          { name: 'realSym', filePath: f, lineStart: 1, lineEnd: 2, body: 'real symbol body' } as never,
+          { name: 'realSym', kind: 'function', filePath: f, lineStart: 1, lineEnd: 2, body: 'real symbol body' } as never,
         ])
         const { text: stdout, code } = runRead({ spec: `${f}::realSym` })
         expect(code).toBe(0)
@@ -8626,7 +8628,7 @@ describe('runRefs — type-resolved tier disambiguates same-named symbols (ts_re
   })
 
   // Defect 5 (batch fix): the typed-refs filter above is a client-side filter over the same scanned window --exclude-tests/--grep already account for, and runRefsSingle omitted it from the `clientFiltered` flag fed to refsTotal, so a query where typed filtering alone dropped rows from a filled window printed the SQL-wide `countRefs` total (mocked to 0 below, since it cannot replicate a JS-side type-checker filter) as if it were exact, instead of the honest post-typed-filter floor. HAND-DERIVED: the window this test fills is the `--limit 2` it passes -- with neither --exclude-tests, --grep nor --top set, runRefsSingle queries under the requested limit itself, so `scanLimit` is 2 and refsTotal's `preScanCount < scanLimit` check is what the 20,001 mocked rows have to exceed. Any count above 2 would do; 20,001 is kept because it also reads as "far past any plausible window". Neither number comes from running this fix and pasting its output back.
-  it('reports a floor, not a bare exact total, when the typed-refs filter alone drops rows from a filled scan window', () => {
+  it('reports the exact total after the page is read again when the typed-refs filter alone drops rows from a filled scan window', () => {
     const fooSrc = ['export class Foo {', '  run(): void {', "    console.log('foo')", '  }', '}', ''].join('\n')
     const barSrc = ['export class Bar {', '  run(): void {', "    console.log('bar')", '  }', '}', ''].join('\n')
     const callerASrc = ["import { Foo } from './fileA'", 'const foo = new Foo()', 'foo.run()', ''].join('\n')
@@ -8649,7 +8651,7 @@ describe('runRefs — type-resolved tier disambiguates same-named symbols (ts_re
       ...Array.from({ length: 5 }, () => ({ ...genuineRef })),
       ...Array.from({ length: 19_996 }, () => ({ ...falsePositiveRef })),
     ])
-    // countRefs cannot rerun a JS-side type-checker filter, so it can only answer the raw name-matched SQL count -- deliberately 0 here (a value the honest floor must never equal) to make a pre-fix "showing 2 of 0" (suppressed by refsTotal's own count<=shown guard) and a post-fix "showing 2 of at least 5" unambiguous to tell apart.
+    // countRefs cannot rerun a JS-side type-checker filter, so it can only answer the raw name-matched SQL count -- deliberately 0 here (a value the honest floor must never equal) to make a "showing 2 of 0" (suppressed by refsTotal's own count<=shown guard) and the exact "showing 2 of 5" unambiguous to tell apart.
     mockCountRefs.mockReturnValue(0)
 
     const { stdout } = capture(() => {
@@ -8657,8 +8659,9 @@ describe('runRefs — type-resolved tier disambiguates same-named symbols (ts_re
       expect(code).toBe(0)
     })
 
-    expect(stdout).toContain('showing 2 of at least 5 references')
-    expect(stdout).not.toContain('showing 2 of 5 references')
+    // A full page that lost rows to the type check is read again without the cap, so the 5 kept rows are the whole set and the total is exact, never "at least".
+    expect(stdout).toContain('showing 2 of 5 references')
+    expect(stdout).not.toContain('at least')
   })
 
   it('falls back to unfiltered name-based results when the definition is ambiguous (querySymbols finds 2+ matches)', () => {

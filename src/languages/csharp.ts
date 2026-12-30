@@ -1,6 +1,7 @@
 /** C# symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: namespaces, classes, interfaces, enums, structs, records, delegates, methods, constructors, properties, and `using` import directives. */
 
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import { pushAll } from '../util.js'
 import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
@@ -12,6 +13,7 @@ import {
   type MultilineStringState,
   type AdapterImport,
   makeLineSymbol,
+  previousLineContinues,
 } from './common.js'
 
 interface ClassFrame {
@@ -332,6 +334,7 @@ export function extractCsharp(
   // Members found on a line after its first declaration already carry their real span, so the brace-span pass leaves them alone (see spanUnsettled).
   const settled = new Set<SymbolEntry>()
   let openMembers: OpenMember[] = []
+  let prevCode: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
@@ -381,6 +384,10 @@ export function extractCsharp(
       continue
     }
     if (inFalseBlock) continue
+
+    // The previous code line, comments, blanks and directives skipped: a member line that continues it is a wrapped part of one statement.
+    const wrapsPrevious = previousLineContinues(prevCode)
+    prevCode = stripped
 
     // using import
     const usingM = USING_RE.exec(stripped)
@@ -473,7 +480,7 @@ export function extractCsharp(
             }
           } else {
             // Expression-bodied property (`Name => expr;`) - neither PROPERTY_RE nor the Allman header match, since there is no `{` on this line or the next.
-            arrowM = PROPERTY_ARROW_RE.exec(lineNoAttr)
+            arrowM = wrapsPrevious ? null : PROPERTY_ARROW_RE.exec(lineNoAttr)
             if (arrowM) {
               isPropertyLine = true
               const propName = stripVerbatim(arrowM[1] ?? '')
@@ -505,7 +512,7 @@ export function extractCsharp(
           memberBodyEntered = line.includes('{')
         }
         // method - skipped when the property detection above already matched this line, so a property/auto-property declaration is never double-processed as a phantom method too.
-        methM = isPropertyLine ? null : matchMethod(lineNoAttr)
+        methM = isPropertyLine || wrapsPrevious ? null : matchMethod(lineNoAttr)
         if (methM) {
           const mname = stripVerbatim(methM[1] ?? '')
           if (mname && mname !== frame.name) {
@@ -709,5 +716,6 @@ export function extractCsharp(
     }
   }
 
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols, refs, imports, settled }
 }

@@ -238,6 +238,34 @@ describe('Natural adapter', () => {
     expect(shape(r)).toEqual(['program c 4-4'])
   })
 
+  // HAND-DERIVED from the Natural statement reference: DEFINE DATA ends at the END-DEFINE keyword wherever it stands on its line.
+  it('ends the data block at an END-DEFINE that follows other code on the DEFINE DATA line', () => {
+    const src = ['DEFINE DATA LOCAL 1 #I (I4) END-DEFINE', 'DEFINE SUBROUTINE S1', 'END-SUBROUTINE'].join('\n')
+    expect(shape(extractNatural(src, 'p.nsp'))).toEqual(['program p 1-3', 'data DEFINE DATA 1-1 p', 'subroutine S1 2-3 p'])
+  })
+
+  it('ends the data block at an END-DEFINE that follows a field on its own line, and keeps that field', () => {
+    const src = ['DEFINE DATA LOCAL', '1 #A (A5)', '1 #B (I4) END-DEFINE', 'DEFINE SUBROUTINE S1', 'END-SUBROUTINE'].join('\n')
+    expect(shape(extractNatural(src, 'p.nsp'))).toEqual([
+      'program p 1-5',
+      'data DEFINE DATA 1-3 p',
+      'variable #A 2-2 p',
+      'variable #B 3-3 p',
+      'subroutine S1 4-5 p',
+    ])
+  })
+
+  it('keeps the data block open for a field whose name contains END-DEFINE and for the word in a comment', () => {
+    const src = ['DEFINE DATA LOCAL', '1 #END-DEFINE-FLAG (L) /* END-DEFINE', '1 #N (A5)', 'END-DEFINE', 'DEFINE SUBROUTINE S1', 'END-SUBROUTINE'].join('\n')
+    expect(shape(extractNatural(src, 'p.nsp'))).toEqual([
+      'program p 1-6',
+      'data DEFINE DATA 1-4 p',
+      'variable #END-DEFINE-FLAG 2-2 p',
+      'variable #N 3-3 p',
+      'subroutine S1 5-6 p',
+    ])
+  })
+
   it('scans a pathological 50 KB single line quickly', () => {
     // HAND-DERIVED: one very long declaration-shaped line that never terminates, the same backstop shape the other adapter suites use.
     expectFast(() => extractNatural(`DEFINE SUBROUTINE ${'A'.repeat(LINE_50K)}`, 'p.nsp'), 'natural')

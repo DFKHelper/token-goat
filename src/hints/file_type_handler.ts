@@ -85,10 +85,14 @@ export const FILE_TYPE_THRESHOLDS = {
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`
-  if (n < 1_048_576) return `${(n / 1024).toFixed(1)} KB`
-  if (n < 1_073_741_824) return `${(n / 1_048_576).toFixed(1)} MB`
-  if (n < 1_099_511_627_776) return `${(n / 1_073_741_824).toFixed(1)} GB`
-  return `${(n / 1_099_511_627_776).toFixed(1)} TB`
+  // The unit follows the rounded figure, so a size just under 1 MB is not printed as 1024.0 KB.
+  let value = n / 1024
+  for (const unit of ['KB', 'MB', 'GB']) {
+    const shown = value.toFixed(1)
+    if (Number(shown) < 1024) return `${shown} ${unit}`
+    value /= 1024
+  }
+  return `${value.toFixed(1)} TB`
 }
 
 // The caller (hooks_read.ts) skips reading files above SLICE_ESTIMATE_SCAN_CAP_BYTES and passes an empty `content` with the real size as `contentLengthHint` instead -- so an empty `content` alongside a nonzero effective length means "too large to scan", not "genuinely empty file". Content-derived stats (line/row counts, headings, minified-detection) would otherwise silently report false zeros in that case instead of the honest "not scanned" this helper produces.

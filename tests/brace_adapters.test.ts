@@ -400,6 +400,7 @@ describe('Solidity adapter', () => {
     const r = extractSolidity(fixture('Sample.sol'), 'Sample.sol')
     expect(shape(r)).toEqual([
       'contract Ownable 21-101',
+      'variable _owner 22-22 Ownable',
       'error OwnableUnauthorizedAccount 27-27 Ownable',
       'error OwnableInvalidOwner 32-32 Ownable',
       'event OwnershipTransferred 34-34 Ownable',
@@ -457,6 +458,7 @@ describe('Solidity adapter', () => {
       'enum Stage 11-11 Escrow',
       'struct Ballot 12-14 Escrow',
       'event BidRaised 15-15 Escrow',
+      'variable s 17-17 Escrow',
       'modifier onlyVendor 18-20 Escrow',
       'function receive 21-22 Escrow',
       'function fallback 23-24 Escrow',

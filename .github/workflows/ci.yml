@@ -159,29 +159,10 @@ jobs:
           key: tg-rust-${{ runner.os }}-${{ hashFiles('native/tg-hook/Cargo.lock', 'native/tg-hook/rust-toolchain.toml', 'native/tg-hook/src/**') }}
           restore-keys: |
             tg-rust-${{ runner.os }}-
-      # Retries absorb a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake with zero assertion failures anywhere in the run (vitest.config.ts's CI-only retry also covers per-test instances of this). A real regression fails deterministically and still fails after 3 attempts. The embedding model download used to be retried here too; it now has its own retries in the warm step above, which is the only step that fetches it.
+      # One attempt: a second run of the whole suite could only turn a failed first attempt into a pass, and a run that needed it would have to be red anyway. vitest.config.ts's CI-only per-test retry still absorbs a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake, and tests/setup/retry-visibility-reporter.ts annotates every test that used it.
       - name: Test
-        id: test
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
-        with:
-          timeout_minutes: 15
-          max_attempts: 3
-          retry_wait_seconds: 30
-          command: npm test -- --shard=${{ matrix.shard }}/6
-      # A retry must not read as a clean pass: the attempt count goes to the job summary, and a count above 1 fails the job, so a run that needed its retry (a step timeout included) is red even when a later attempt passed.
-      # The retry itself stays until the onTaskUpdate RPC flake it absorbs has a known root cause.
-      - name: Report test attempts
-        if: always()
-        shell: bash
-        env:
-          TOTAL_ATTEMPTS: ${{ steps.test.outputs.total_attempts }}
-        run: |
-          n="${TOTAL_ATTEMPTS:-unknown}"
-          echo "test step needed ${n} attempts" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$n" -gt 1 ] 2>/dev/null; then
-            echo "::error title=Test step retried::test step needed ${n} attempts; the retry hid a failed attempt, so the job fails"
-            exit 1
-          fi
+        timeout-minutes: 15
+        run: npm test -- --shard=${{ matrix.shard }}/6
       # Explicit, so the extension's regression suite (vscode-extension/tests/security.test.ts) stays wired to a gate even if the root vitest config's default file discovery ever narrows its `include` -- `npm test` above already picks these tests up incidentally today, but that was never intentional and is not something to depend on silently.
       - name: Test (VS Code extension)
         if: matrix.shard == 1
@@ -257,30 +238,13 @@ jobs:
           key: tg-rust-${{ runner.os }}-${{ hashFiles('native/tg-hook/Cargo.lock', 'native/tg-hook/rust-toolchain.toml', 'native/tg-hook/src/**') }}
           restore-keys: |
             tg-rust-${{ runner.os }}-
-      # Retries absorb a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake with zero assertion failures anywhere in the run (vitest.config.ts's CI-only retry also covers per-test instances of this). A real regression fails deterministically and still fails after 3 attempts. The embedding model download used to be retried here too; it now has its own retries in the warm step above, which is the only step that fetches it.
+      # One attempt: a second run of the whole suite could only turn a failed first attempt into a pass, and a run that needed it would have to be red anyway. vitest.config.ts's CI-only per-test retry still absorbs a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake, and tests/setup/retry-visibility-reporter.ts annotates every test that used it.
       - name: Test
-        id: test
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
-        with:
-          timeout_minutes: 15
-          max_attempts: 3
-          retry_wait_seconds: 30
-          command: npm test -- --shard=${{ matrix.shard }}/16
-      # A retry must not read as a clean pass: the attempt count goes to the job summary, and a count above 1 fails the job, so a run that needed its retry (a step timeout included) is red even when a later attempt passed.
-      # The retry itself stays until the onTaskUpdate RPC flake it absorbs has a known root cause.
-      - name: Report test attempts
-        if: always()
-        shell: bash
-        env:
-          TOTAL_ATTEMPTS: ${{ steps.test.outputs.total_attempts }}
-        run: |
-          n="${TOTAL_ATTEMPTS:-unknown}"
-          echo "test step needed ${n} attempts" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$n" -gt 1 ] 2>/dev/null; then
-            echo "::error title=Test step retried::test step needed ${n} attempts; the retry hid a failed attempt, so the job fails"
-            exit 1
-          fi
+        timeout-minutes: 15
+        run: npm test -- --shard=${{ matrix.shard }}/16
+      # The suite's own global setup builds native/tg-hook on every shard and the steps after this one read nothing it leaves behind (the extension suite reads vscode-extension, the cache steps read the model cache), so these cargo checks of the crate run once, on shard 1, instead of 16 times.
       - name: Check native startup ownership and ordinary hook behavior
+        if: matrix.shard == 1
         shell: bash
         working-directory: native/tg-hook
         run: |
@@ -374,20 +338,13 @@ jobs:
         run: |
           brew install bash
           "$(brew --prefix)/bin/bash" -c 'echo "$BASH_VERSION"; (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))'
-      # Retries absorb a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake with zero assertion failures anywhere in the run (vitest.config.ts's CI-only retry also covers per-test instances of this). A real regression fails deterministically and still fails after 3 attempts. The embedding model download used to be retried here too; it now has its own retries in the warm step above, which is the only step that fetches it.
+      # One attempt: a second run of the whole suite could only turn a failed first attempt into a pass, and a run that needed it would have to be red anyway. vitest.config.ts's CI-only per-test retry still absorbs a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake, and tests/setup/retry-visibility-reporter.ts annotates every test that used it.
       - name: Test
-        id: test
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
-        with:
-          timeout_minutes: 10
-          # Two attempts of 10 minutes fit the 25-minute job limit, so a hung run still reaches the log upload; a third would be cut off by the limit and leave no log.
-          max_attempts: 2
-          retry_wait_seconds: 30
-          command: |
-            set -o pipefail
-            npm test -- --shard=${{ matrix.shard }}/10 | tee "$RUNNER_TEMP/vitest-macos-shard-${{ matrix.shard }}.log"
-      # A retry must not read as a clean pass: the attempt count goes to the job summary, and a count above 1 fails the job, so a run that needed its retry (a step timeout included) is red even when a later attempt passed.
-      # The retry itself stays until the onTaskUpdate RPC flake it absorbs has a known root cause.
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test -- --shard=${{ matrix.shard }}/10 | tee "$RUNNER_TEMP/vitest-macos-shard-${{ matrix.shard }}.log"
       - name: Upload macOS Vitest shard log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -396,18 +353,6 @@ jobs:
           path: ${{ runner.temp }}/vitest-macos-shard-${{ matrix.shard }}.log
           retention-days: 7
           if-no-files-found: ignore
-      - name: Report test attempts
-        if: always()
-        shell: bash
-        env:
-          TOTAL_ATTEMPTS: ${{ steps.test.outputs.total_attempts }}
-        run: |
-          n="${TOTAL_ATTEMPTS:-unknown}"
-          echo "test step needed ${n} attempts" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$n" -gt 1 ] 2>/dev/null; then
-            echo "::error title=Test step retried::test step needed ${n} attempts; the retry hid a failed attempt, so the job fails"
-            exit 1
-          fi
       - name: Test (VS Code extension)
         if: matrix.shard == 1
         run: npm run test:vscode-extension

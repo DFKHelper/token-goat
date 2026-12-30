@@ -3,6 +3,7 @@
 import { createRequire } from 'node:module'
 import * as path from 'node:path'
 
+import { MAX_SYMBOLS_PER_FILE } from './constants.js'
 import { blankCppMacros, extractCppSymbols, extractGoSymbols, extractJavaSymbols, extractPythonSymbols, extractRubySymbols, extractRustSymbols, extractTsJsSymbols } from './parser_treesitter.js'
 import type { BlankedCpp } from './parser_treesitter.js'
 import { extractRefs } from './parser_refs.js'
@@ -336,11 +337,16 @@ export function parseWithTreeSitter(content: string, filePath: string, language:
   }
 }
 
+/** The one place a file's symbol rows are bounded, so every extractor (tree-sitter, structured and regex) stops at {@link MAX_SYMBOLS_PER_FILE}; the first rows in file order stay, and refs are passed on untouched. */
+export function boundSymbols(symbols: SymbolEntry[]): SymbolEntry[] {
+  return symbols.length > MAX_SYMBOLS_PER_FILE ? symbols.slice(0, MAX_SYMBOLS_PER_FILE) : symbols
+}
+
 /** Symbols for one file's content from tree-sitter and nothing else, or `null` when tree-sitter could not supply them. This exists for the post-read source-skeleton fold in hooks_read.ts, which composes what the model reads out of the symbols returned here. A regex fallback would be wrong there in a way it is not wrong for the index: `extractWithRegex` finds 40-57% of what tree-sitter finds on the same files (measured: 9 against 21, 33 against 82, 48 against 85), and a skeleton built from a partial symbol list omits declarations with nothing in the output to signal the omission. An incomplete map is worse than no map, so that caller delivers the file whole on `null`. Takes content rather than a path on purpose: the fold runs on the FIRST read of a file the indexer may never have touched, and the bytes it has to describe are the ones the harness just delivered, not whatever is on disk now. */
 export function parseSourceSymbolsTreeSitterOnly(content: string, filePath: string, language: Language): SymbolEntry[] | null {
   // The same normalization parseContent does, for the same reason: a BOM would shift every tree-sitter offset by one, and a lone CR would put every symbol on line 1.
   const parsed = parseWithTreeSitter(normalizeSourceText(content), filePath, language)
-  return parsed === null ? null : parsed.symbols
+  return parsed === null ? null : boundSymbols(parsed.symbols)
 }
 
 // In the global symbol registry so a module reset (vi.resetModules) or a second copy of this module in one process still finds the adapters loaded.

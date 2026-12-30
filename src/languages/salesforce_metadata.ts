@@ -255,8 +255,15 @@ function addTagRefs(
   }
 }
 
+/** The `fullName` that is a direct child of the root element; a nested one (a value, a rule) names that child, not the file. */
+function rootFullName(content: string, root: string): string | null {
+  const rootBlock = elementBlocks(content, root)[0]
+  return rootBlock === undefined ? null : directChildText(rootBlock.inner, 'fullName')
+}
+
 function metadataName(filePath: string, content: string, suffix: string): string {
-  return xmlText(content, 'fullName') ?? basenameWithout(filePath, suffix)
+  const root = rootElement(content)
+  return (root === null ? null : rootFullName(content, root)) ?? basenameWithout(filePath, suffix)
 }
 
 export function addFlowElements(
@@ -432,7 +439,7 @@ export function extractSalesforceMetadata(
   const companion = companionName(filePath)
   const name =
     companion ??
-    (base.endsWith('.labels-meta.xml') ? null : xmlText(content, 'fullName')) ??
+    (base.endsWith('.labels-meta.xml') ? null : rootFullName(content, root)) ??
     metadataArtifactName(filePath)
   emit(symbols, seen, makeSpanSymbol(filePath, name, `sf_${snakeCase(root)}`, whole))
 

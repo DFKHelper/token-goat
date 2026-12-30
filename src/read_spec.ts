@@ -589,7 +589,37 @@ export function findSymbolCandidates(
     candidates = exactMatches.length > 0 ? exactMatches : matching(false)
   }
 
-  return { candidates, displaySymbol: lookupName }
+  return { candidates: withoutCoveredMarkers(candidates), displaySymbol: lookupName }
+}
+
+/** Drops a Lightning `lwc_api_*` marker row when another candidate in the same file covers its line: the marker only flags the declaration that row already names, so it is no second definition. A marker with nothing else on its line stays, and so do two real definitions of one name. */
+function withoutCoveredMarkers(candidates: SymbolEntry[]): SymbolEntry[] {
+  if (!candidates.some((c) => c.kind.startsWith('lwc_api_'))) return candidates
+  // Per file, the real rows by start line with the furthest end reached so far, so a marker is tested with one binary search.
+  const byFile = new Map<string, { starts: number[]; reach: number[] }>()
+  const real = candidates.filter((c) => !c.kind.startsWith('lwc_api_')).sort((a, b) => a.lineStart - b.lineStart)
+  for (const c of real) {
+    let rows = byFile.get(c.filePath)
+    if (rows === undefined) {
+      rows = { starts: [], reach: [] }
+      byFile.set(c.filePath, rows)
+    }
+    rows.starts.push(c.lineStart)
+    rows.reach.push(Math.max(c.lineEnd, rows.reach[rows.reach.length - 1] ?? 0))
+  }
+  const covered = (marker: SymbolEntry): boolean => {
+    const rows = byFile.get(marker.filePath)
+    if (rows === undefined) return false
+    let lo = 0
+    let hi = rows.starts.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if ((rows.starts[mid] ?? 0) <= marker.lineStart) lo = mid + 1
+      else hi = mid
+    }
+    return lo > 0 && (rows.reach[lo - 1] ?? 0) >= marker.lineStart
+  }
+  return candidates.filter((c) => !c.kind.startsWith('lwc_api_') || !covered(c))
 }
 
 /** One line naming the same-named file a symbol came from when the spec's own file does not hold it, or null when the named file answered. */

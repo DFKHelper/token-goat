@@ -272,7 +272,8 @@ export function tokensByFile(costs: ToolCallCost[]): TokensByKey[] {
   const m = new Map<string, number>()
   for (const c of costs) {
     if (c.filePath === null) continue
-    m.set(c.filePath, (m.get(c.filePath) ?? 0) + c.tokens)
+    const shown = redactOrWithhold(c.filePath, true)
+    m.set(shown, (m.get(shown) ?? 0) + c.tokens)
   }
   return aggregateSortedDesc(m)
 }
@@ -358,7 +359,7 @@ export function neverTouchedAgain(costs: ToolCallCost[]): NeverTouchedFile[] {
       return forms.some((f) => mentionsWholePath(text, f))
     })
     if (!touchedLater) {
-      out.push({ filePath, tokens: reads.reduce((n, r) => n + r.tokens, 0) })
+      out.push({ filePath: redactOrWithhold(filePath, true), tokens: reads.reduce((n, r) => n + r.tokens, 0) })
     }
   }
   return out.sort((a, b) => b.tokens - a.tokens)
@@ -410,7 +411,8 @@ export async function repeatedUncompressedBashCommands(costs: ToolCallCost[]): P
 
     const totalTokens = calls.reduce((n, c) => n + c.tokens, 0)
     out.push({
-      normalized: norm,
+      // Grouped by the text as run, shown masked: a cut made later by a view then sees no secret to split.
+      normalized: redactOrWithhold(norm, true),
       count: calls.length,
       totalTokens,
       avgTokens: Math.round(totalTokens / calls.length),

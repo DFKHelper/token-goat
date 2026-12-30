@@ -2,6 +2,7 @@ import * as path from 'node:path'
 
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
 import { buildLineIndex, lineTextAt, offsetToLine, stripJsComments, stripXmlComments } from './common.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import { countContentLines } from '../util.js'
 
 export interface SalesforceFrontendResult {
@@ -77,8 +78,8 @@ export function extractLwcJavaScript(content: string, filePath: string): Salesfo
   }
 
   return {
-    symbols: dedupe(symbols, (entry) => `${entry.name}\0${entry.kind}\0${entry.lineStart}`),
-    refs: dedupe(refs, (entry) => `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`),
+    symbols: dedupe(symbols, (entry) => `${entry.name}\0${entry.kind}\0${entry.lineStart}`).slice(0, MAX_SYMBOLS_PER_FILE),
+    refs: dedupe(refs, (entry) => `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`).slice(0, MAX_SYMBOLS_PER_FILE),
   }
 }
 
@@ -111,8 +112,8 @@ export function extractLwcTemplate(content: string, filePath: string): Salesforc
   }
 
   return {
-    symbols: dedupe(symbols, (entry) => `${entry.name}\0${entry.kind}\0${entry.lineStart}`),
-    refs: dedupe(refs, (entry) => `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`),
+    symbols: dedupe(symbols, (entry) => `${entry.name}\0${entry.kind}\0${entry.lineStart}`).slice(0, MAX_SYMBOLS_PER_FILE),
+    refs: dedupe(refs, (entry) => `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`).slice(0, MAX_SYMBOLS_PER_FILE),
   }
 }
 
@@ -250,7 +251,7 @@ export function extractSalesforceMarkup(content: string, filePath: string): Sale
   }
 
   return {
-    symbols: dedupe(symbols, (entry) => `${entry.name}\0${entry.kind}\0${entry.lineStart}`),
-    refs: dedupe(refs, (entry) => `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`),
+    symbols: dedupe(symbols, (entry) => `${entry.name}\0${entry.kind}\0${entry.lineStart}`).slice(0, MAX_SYMBOLS_PER_FILE),
+    refs: dedupe(refs, (entry) => `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`).slice(0, MAX_SYMBOLS_PER_FILE),
   }
 }

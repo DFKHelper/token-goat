@@ -1,15 +1,8 @@
 /** Root paths, command words and option tables for the unbounded-walk guard, split out of unbounded_walk.ts. */
-import { MAX_NESTING, type Segment, type Word, type WalkContext } from './unbounded_walk_scan.js'
+import { MAX_NESTING, scan, type Segment, type Word, type WalkContext } from './unbounded_walk_scan.js'
+import { isRoot } from './unbounded_walk_root.js'
 
-/** True for a filesystem root or the home directory as a start path. A wildcard directly under a drive root (`C:\*.log`) counts when `glob` is set, because `dir /s` and `findstr /s` take it as a search spec. A lone `/x` is a Windows option, not an MSYS drive root, when `winOptions` is set. */
-export function isRoot(spelled: string, glob = false, winOptions = false): boolean {
-  if (winOptions && /^\/[A-Za-z]$/.test(spelled)) return false
-  const text = spelled.replace(PS_PROVIDER, '')
-  return isRootSpelling(text, glob) || (hasDotSegment(text) && isRootAfterDots(text, glob))
-}
-
-// A PowerShell provider prefix names the same path: Windows PowerShell 5.1 listed C:\ for `Get-ChildItem FileSystem::C:\` (94506acf0).
-const PS_PROVIDER = /^(?:Microsoft\.PowerShell\.Core[\\/])?FileSystem::/i
+export { isRoot }
 
 /** The words an unquoted brace list stands for (`/{,tmp}` is `/` and `/tmp`). */
 const bracesOf = (text: string): string[] => {
@@ -33,67 +26,6 @@ const bracesOf = (text: string): string[] => {
 
 /** The paths a word names once the shell has expanded its braces; a quoted word stays as typed. */
 export const expandWord = (w: Word): string[] => (w.quoted ? [w.text] : bracesOf(w.text))
-
-const hasDotSegment = (text: string): boolean => /(^|[\\/])\.\.?([\\/]|$)/.test(text)
-
-const HOME_NAMES =
-  String.raw`~[A-Za-z0-9_.-]*|~[+]|\$\{?HOME\}?|\$(?:env:)?(?:USERPROFILE|HOME)|%USERPROFILE%|` +
-  String.raw`%HOME(?:DRIVE|PATH)%(?:%HOMEPATH%)?|\$(?:env:)?HOME(?:DRIVE|PATH)(?:\$(?:env:)?HOMEPATH)?`
-const HOME_PREFIX = HOME_NAMES + String.raw`|[A-Za-z]:`
-// A glob in the first segment under `/` or a home path stands for every entry there (`/*/`, `/[!.]*`, `~/*`); under a drive it is a root only when it can name nothing but directories (`C:/*/`, `/c/*/`).
-const GLOB_SEGMENT = String.raw`[^\\/*?[]*[*?[][^\\/]*`
-const GLOB_UNDER_ROOT = new RegExp(String.raw`^(?![\\/]{2}[?.][\\/])(?:/+|(?:${HOME_NAMES})[\\/]+)${GLOB_SEGMENT}(?:[\\/].*)?$`, 'i')
-const GLOB_DIR_UNDER_DRIVE = new RegExp(
-  String.raw`^(?:/(?:mnt|cygdrive)/+[A-Za-z]|/[A-Za-z]|[A-Za-z]:)[\\/]+${GLOB_SEGMENT}[\\/].*$`,
-  'i',
-)
-const DOTTED_PATH = new RegExp(String.raw`^(?:(/)(.*)|(${HOME_PREFIX})(?:[\\/](.*))?)$`, 'i')
-
-/** A path naming a root once `.` and `..` are resolved (`/.`, `/usr/..`, `~/..`); `..` above home counts. */
-function isRootAfterDots(text: string, glob: boolean): boolean {
-  const m = DOTTED_PATH.exec(text)
-  if (m === null) return false
-  const prefix = m[1] ?? m[3]!
-  const kept: string[] = []
-  for (const part of (m[2] ?? m[4] ?? '').split(/[\\/]+/)) {
-    if (part === '' || part === '.') continue
-    if (part !== '..') kept.push(part)
-    else if (kept.length > 0) kept.pop()
-    else if (prefix !== '/' && !/^[A-Za-z]:$/.test(prefix)) return true
-  }
-  return isRootSpelling(prefix === '/' ? '/' + kept.join('/') : prefix + '/' + kept.join('/'), glob)
-}
-
-function isRootSpelling(text: string, glob: boolean): boolean {
-  if (/^\/+\*?$/.test(text) || /^\/[A-Za-z]\/*$/.test(text)) return true
-  if (/^\/(mnt|cygdrive)\/+[A-Za-z]\/*$/i.test(text)) return true
-  // `/mnt` and `/cygdrive` hold every drive; a UNC share and `//?/C:/` name a volume; `C:.` is a drive dir.
-  if (/^\/(mnt|cygdrive)\/*$/i.test(text) || /^[\\/]{2}[?.][\\/]+[A-Za-z]:[\\/]*$/.test(text)) return true
-  if (/^[\\/]{2}[^\\/?.][^\\/]*[\\/]+[^\\/]+[\\/]*$/.test(text) || /^[A-Za-z]:(\.{1,2})?[\\/]*$/.test(text)) {
-    return true
-  }
-  // `/proc/<pid>/root` is the root itself, `//?/UNC/host/share` a share, `/mnt/wsl` and `/Volumes` mounts.
-  if (/^\/proc\/+(self|thread-self|[0-9]+)\/+root\/*$/i.test(text)) return true
-  if (/^\/mnt\/+wsl\/*$/i.test(text)) return true
-  if (/^\/Volumes(\/+[^/]+)?\/*$/i.test(text)) return true
-  // `/home` and `/Users` (also under a drive) hold every user's home directory.
-  if (/^\/+(home|Users)\/*$/i.test(text)) return true
-  const drive = String.raw`^(?:[A-Za-z]:|\/(?:mnt|cygdrive)\/+[A-Za-z]|\/[A-Za-z])`
-  if (new RegExp(drive + String.raw`[\\/]+(home|Users)[\\/]*$`, 'i').test(text)) return true
-  return /^[\\/]{2}[?.][\\/]+UNC[\\/]+[^\\/]+[\\/]+[^\\/]+[\\/]*$/i.test(text) || isHomeOrGlobRoot(text, glob)
-}
-
-function isHomeOrGlobRoot(text: string, glob: boolean): boolean {
-  if (GLOB_UNDER_ROOT.test(text) || GLOB_DIR_UNDER_DRIVE.test(text)) return true
-  // `~` is home and `~name` is that user's home, which the shell expands before the tool sees it.
-  if (/^~[A-Za-z0-9_.-]*[\\/]*$/.test(text) || /^\$\{?HOME\}?[\\/]*$/.test(text)) return true
-  if (/^\$(env:)?(USERPROFILE|HOME)[\\/]*$/i.test(text) || /^%USERPROFILE%[\\/]*$/i.test(text)) return true
-  // The system drive, the profile path, and the two together.
-  if (/^%HOME(DRIVE|PATH)%(%HOMEPATH%)?[\\/]*$/i.test(text)) return true
-  if (/^\$(env:)?HOME(DRIVE|PATH)(\$(env:)?HOMEPATH)?[\\/]*$/i.test(text)) return true
-  // A wildcard right after a UNC share is the share root as `C:\*.log` is the drive root.
-  return glob && (/^[A-Za-z]:[\\/]+[^\\/*?]*[*?][^\\/]*$/.test(text) || /^[\\/]{2}[^\\/?.][^\\/]*[\\/]+[^\\/*]+[\\/]+\*$/.test(text))
-}
 
 /** The file name of a command word without its directory or `.exe`, lower-cased, and the directory it came from. */
 export function commandName(text: string): { name: string; dir: string } {
@@ -373,3 +305,53 @@ export const VALUED_PRIMARY = new RegExp(
 export const EXEC_PRIMARY = /^-(exec|execdir|ok|okdir)$/
 /** Words that end a `-exec` payload: `;`, an escaped `;` (a lone backslash word when read literally), `+`. */
 export const EXEC_END = new Set([';', '\\;', '+', '\\'])
+
+/** Words that can rebind a variable or the argument list behind the scan's back, or that run text it cannot see. */
+const REBINDING_WORDS = new Set(['eval', 'source', '.', 'read', 'mapfile', 'readarray', 'getopts', 'declare', 'typeset', 'local', 'export', 'readonly', 'unset', 'shift', 'let', 'function', 'for', 'select', 'while', 'until'])
+
+const BARE_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=/
+const VARIABLE_HEAD = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*|@|\*)\}|([A-Za-z_][A-Za-z0-9_]*|@|\*))$/
+
+/** The one literal value (as words) a variable holds, or null: a `NAME=value` or `set -- words` at the very start of the command, never set again, with no loop, `read`, `eval`, `source`, function or subshell able to change it, and no dollar sign or backtick in the value. `@` stands for the argument list. */
+export function literalVariableWords(segments: readonly Segment[], name: string): readonly Word[] | null {
+  const key = name === '*' ? '@' : name
+  let value: readonly Word[] | null = null
+  let bindings = 0
+  let prefix = true
+  for (const seg of segments) {
+    const bare = seg.group === 0 && !seg.pipedIn && seg.endOp === '' && !seg.substituted && seg.subs.length === 0 && seg.stdin.length === 0
+    const first = seg.words[0]?.text
+    const setsArguments = first === 'set' && seg.words[1]?.text === '--'
+    // Only a statement made of assignments alone, or `set --`, among the first statements of the command counts as the binding.
+    const pure = prefix && bare && seg.words.length > 0 && (setsArguments || seg.words.every((w) => BARE_ASSIGNMENT.test(w.text)))
+    for (const [i, w] of seg.words.entries()) {
+      const hit = BARE_ASSIGNMENT.exec(w.text)
+      if (hit?.[1] === key || w.text === key || w.text.startsWith(key + '+=')) {
+        bindings++
+        if (pure && hit !== null && hit[1] === key && !w.text.startsWith(key + '+=')) value = scanValue(w.text.slice(hit[0].length))
+      } else if (i === 0 && first === 'set' && key === '@') {
+        // `set --` is the argument list's one binding when it stands among the first statements; any other `set` rebinds it.
+        bindings++
+        if (pure && setsArguments && seg.words.slice(2).every((x) => !/[$`]/.test(x.text))) value = seg.words.slice(2)
+      }
+      if (REBINDING_WORDS.has(w.text) || w.text === '{' || w.text.endsWith('()') || w.text === '(') return null
+    }
+    if (!pure) prefix = false
+  }
+  return bindings === 1 && value !== null && value.length > 0 ? value : null
+}
+
+/** The words of an assigned value, or null when it holds a dollar sign, a backtick, or more than one command. */
+function scanValue(text: string): readonly Word[] | null {
+  if (text === '' || /[$`\n\r]/.test(text)) return null
+  const { segments, open } = scan(text, false, false)
+  const only = segments[0]
+  if (open || segments.length !== 1 || only === undefined || only.substituted || only.subs.length > 0 || only.stdin.length > 0 || only.pipedIn || only.endOp !== '') return null
+  return only.words
+}
+
+/** The variable a command word names (`$V`, `${V}`, `"$V"`, `$@`, `"$@"`), or null. */
+export function variableHeadName(word: Word): string | null {
+  const hit = VARIABLE_HEAD.exec(word.text)
+  return hit === null ? null : (hit[1] ?? hit[2] ?? null)
+}

@@ -1,6 +1,6 @@
 /** Cross-cutting helpers shared across token-goat modules. Kept intentionally small: only utilities with no natural owner that would otherwise be duplicated. Imports only Node built-ins and other Layer 1 files. IMPORTANT: `runGit` is the ONLY place in the entire codebase that spawns git. A structural test (tests/guards/git_is_spawned_only_by_runGit.test.ts) scans every src/*.ts for git spawn patterns outside this file and fails if any are found. */
 
-import { chmodSync, chownSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { chmodSync, chownSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import * as path from 'node:path'
 
 import { createdBackupsFor, forgetCreatedBackup, recordCreatedBackup } from './bridges/created_configs.js'
@@ -314,8 +314,27 @@ export function tracingWrites<T>(into: Map<string, Buffer>, work: () => T): T {
   }
 }
 
+/** Options for the atomic writers; `flush` asks for an fd flush before the temp file is closed and renamed, for a file the user owns (a host settings file, an instruction file, config.toml). Hooks, session files, caches and indexes leave it off. */
+export interface AtomicWriteOptions {
+  readonly flush?: boolean
+}
+
+
+/** Flush the file at `p` to disk; any refusal (a missing file, a read-only copy, a file system without flush) is ignored. */
+function flushPathQuietly(p: string): void {
+  let fd: number | undefined
+  try {
+    fd = openSync(p, 'r+')
+    fsyncSync(fd)
+  } catch {
+    // ignore: a flush that cannot happen leaves the copy as it was
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 /** Shared atomic-write core for text and bytes. Writes `content` to a sibling temp file (created with 0o600 so it is never world-readable even transiently on POSIX), then renames over `dest`. On Windows a brief exclusive-lock window can make the rename fail with EPERM/EBUSY/ETXTBSY; we retry up to 5 times with a `50 * attempt` ms backoff. Any failure past this point -- a failed write (ENOSPC, EIO, ...) just as much as a failed rename -- tries to remove the temp file (twice) before the original error propagates; removal is best effort, so a `.tmp` file can remain next to `dest` when the unlink is refused. On POSIX the temp takes the destination's mode and, when they differ and the chown is allowed, its uid and gid; ACLs and extended attributes are not carried over. */
-function atomicWriteCore(requested: string, content: string | Uint8Array): void {
+function atomicWriteCore(requested: string, content: string | Uint8Array, options?: AtomicWriteOptions): void {
   assertWriteInScope(requested)
   const held = stagedWrites?.get(writePathKey(requested))
   if (held !== undefined) {
@@ -354,6 +373,13 @@ function atomicWriteCore(requested: string, content: string | Uint8Array): void 
         }
         offset += written
       } while (offset < buf.length)
+      if (options?.flush === true) {
+        try {
+          fsyncSync(fd)
+        } catch {
+          // ignore: a flush the file system refuses (EINVAL, ENOTSUP, EPERM) is not a failed write
+        }
+      }
     } finally {
       closeSync(fd)
     }
@@ -402,13 +428,13 @@ function atomicWriteCore(requested: string, content: string | Uint8Array): void 
 }
 
 /** Atomically write UTF-8 text to `filePath` via a temp file + rename. Avoids partial writes if the process is killed mid-flight. The temp file is created with 0o600 permissions. Retries the rename on transient Windows file-lock errors (EPERM/EBUSY/ETXTBSY) up to 5 times. */
-export function atomicWriteText(filePath: string, content: string): void {
-  atomicWriteCore(filePath, content)
+export function atomicWriteText(filePath: string, content: string, options?: AtomicWriteOptions): void {
+  atomicWriteCore(filePath, content, options)
 }
 
 /** Atomically write raw bytes to `filePath` via a temp file + rename. Same guarantees as {@link atomicWriteText} but for binary content; writing bytes directly avoids the CRLF doubling a text path could introduce on Windows. */
-export function atomicWriteBytes(filePath: string, content: Buffer | Uint8Array): void {
-  atomicWriteCore(filePath, content)
+export function atomicWriteBytes(filePath: string, content: Buffer | Uint8Array, options?: AtomicWriteOptions): void {
+  atomicWriteCore(filePath, content, options)
 }
 
 /** Outcome of an {@link installSingleFilePlugin} call. */
@@ -513,7 +539,7 @@ const MAX_BACKUPS_PER_FILE = 5
 /** Distinct `.bak` names tried for one timestamp before the collision is reported as a real error. Each attempt is one attacker-planted link or one genuine same-millisecond backup; a handful is far more than either produces, and the bound is what keeps a directory somebody has filled with planted links from spinning here. */
 const MAX_BACKUP_NAME_ATTEMPTS = 16
 
-export function backupFile(p: string): void {
+export function backupFile(p: string, options?: AtomicWriteOptions): void {
   // Before the existsSync, so the refusal does not depend on whether the link has a live target.
   assertWriteInScope(p)
   if (!existsSync(p)) return
@@ -531,6 +557,7 @@ export function backupFile(p: string): void {
       if (!isEExist(err) || attempt >= MAX_BACKUP_NAME_ATTEMPTS - 1) throw err
     }
   }
+  if (options?.flush === true) flushPathQuietly(backupPath)
   // Recorded at the instant it is created, so uninstall can later delete this file and no other. Nothing else identifies it: the name is one a user could have chosen too.
   recordCreatedBackup(backupPath)
   pruneOldBackups(p)
@@ -625,7 +652,7 @@ function lockAbandoned(lockPath: string, staleMs: number): boolean {
   return age > staleMs && (age > Math.max(staleMs, LOCK_LIVE_HOLDER_MAX_MS) || !lockHolderAlive(readFileSync(lockPath, 'utf8')))
 }
 
-/** Removes an abandoned lock at `lockPath`, one waiter at a time. Two waiters that both judged the same lock abandoned would otherwise each unlink it, and the second unlink could land on the lock the first had just created, letting two holders in. So the steal runs only under a `.steal` guard file, and the lock is judged again under it before the unlink. Returns false when another waiter holds the guard; a guard older than `staleMs` was left by a waiter that crashed mid-steal and is removed for the next attempt. */
+/** Removes an abandoned lock at `lockPath`, one waiter at a time. Two waiters that both judged the same lock abandoned would otherwise each unlink it, and the second unlink could land on the lock the first had just created, letting two holders in. So the steal runs only under a `.steal` guard file, and the lock is judged again under it before the unlink. Returns true only when the lock is gone afterwards (removed here, or already gone), so a caller that retries at once has something new to find; it returns false when another waiter holds the guard, when the lock was judged live under the guard, or when the unlink was refused (EPERM or EBUSY while another process holds the file open on Windows). A guard older than `staleMs` was left by a waiter that crashed mid-steal and is removed for the next attempt. */
 function stealAbandoned(lockPath: string, staleMs: number): boolean {
   const guardPath = `${lockPath}.steal`
   try {
@@ -638,10 +665,15 @@ function stealAbandoned(lockPath: string, staleMs: number): boolean {
     }
     return false
   }
+  let gone = false
   try {
-    if (lockAbandoned(lockPath, staleMs)) unlinkSync(lockPath)
-  } catch {
-    // already released or replaced; the retried create sorts it out
+    if (lockAbandoned(lockPath, staleMs)) {
+      unlinkSync(lockPath)
+      gone = true
+    }
+  } catch (err) {
+    // Already released (ENOENT) is a free lock; any other refusal removed nothing, and the caller must pause and watch its deadline.
+    gone = errnoCode(err) === 'ENOENT'
   } finally {
     try {
       unlinkSync(guardPath)
@@ -649,7 +681,7 @@ function stealAbandoned(lockPath: string, staleMs: number): boolean {
       // a guard left behind ages out and is removed by the next waiter
     }
   }
-  return true
+  return gone
 }
 
 /** Runs `fn` while holding an exclusive lock at `lockPath`, so the same critical section never runs concurrently across separate OS processes. The mutex primitive is an atomic exclusive-create write (`wx`), which behaves identically on Windows and POSIX, unlike advisory `flock`. If another process already holds the lock, this waits (backoff style mirrors atomicWriteCore's rename retry) for up to `waitMs` before giving up. A lock file whose mtime is older than `staleMs` is treated as abandoned by a holder that crashed without releasing it and is stolen, so one crashed process can never permanently wedge every future caller of this critical section. A lock whose holder is still running (see lockHolderAlive above) is not stolen at staleMs, so a live holder -- even one whose fn() blocks the thread for longer than staleMs -- is never mistaken for a crashed one. Returns `undefined` -- without ever calling `fn` -- if the lock could not be acquired in time. `onContended`, when given, is called just before that return when the cause is another holder outlasting the wait, and not when the lock could not be created at all, so a caller that must never write unlocked can tell "held by someone" from "cannot lock here". Callers whose own persistence must never block forever should treat that as "proceed without the lock" (e.g. fall back to an unprotected write), not as a hard failure. */
@@ -693,7 +725,7 @@ export function withFileLock<T>(
       if (errnoCode(err) === 'ENOENT') continue
       stale = false
     }
-    if (stale && stealAbandoned(lockPath, staleMs)) continue // no sleep: the steal made forward progress
+    if (stale && stealAbandoned(lockPath, staleMs)) continue // no sleep: the lock is gone, so the next create is new information
     if (Date.now() >= deadline) {
       opts.onContended?.()
       return undefined

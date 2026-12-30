@@ -164,7 +164,8 @@ describe('getDb error handling', () => {
         return originalPragma.call(this, source, options as never)
       })
     try {
-      expect(() => getDb(dbPath)).toThrow(/failed to enable WAL mode/)
+      // The hook budget is the shipping answer for a caller that must not stall (src/db.ts::withHookDbWaits); the 15 s deadline of a long-running process is run by the bundle row in read_only_index.test.ts, so this row does not sleep it out.
+      expect(() => withHookDbWaits(() => getDb(dbPath))).toThrow(/failed to enable WAL mode/)
       expect(capturedConn).not.toBeNull()
       // Pre-fix: the handle is left open (leaked fd). Post-fix: initConnection's failure is caught at the getDb call site and the handle is closed before the error propagates.
       expect(capturedConn!.open).toBe(false)

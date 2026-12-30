@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { clearFailure, hasUnparsedFailure, inspectStore, loadStore, readFailure, recordFailure } from '../scripts/prepush-failed.mjs'
+import { clearFailure, hasUnparsedFailure, inspectStore, loadStore, readFailure, recordFailure, settleFailure } from '../scripts/prepush-failed.mjs'
 
 const SCRIPT = path.join(fileURLToPath(new URL('..', import.meta.url)), 'scripts', 'prepush-failed.mjs')
 
@@ -106,5 +106,46 @@ describe('prepush failure record', () => {
     execFileSync(process.execPath, [SCRIPT, 'record', store, 'win', 'abc123', log])
     expect(execFileSync(process.execPath, [SCRIPT, 'read', store, 'win'], { encoding: 'utf8' })).toBe('abc123\ntests/hooks_stop.test.ts\n')
     expect(() => execFileSync(process.execPath, [SCRIPT, 'read', store, 'wsl'], { stdio: 'pipe' })).toThrow()
+  })
+
+  // Provenance: HAND-DERIVED. The record names files; the ran list is the files of the leg that did run, and the rows place each file against it.
+  it('settle drops the recorded files that ran and keeps the ones that did not, under the same sha', () => {
+    recordFailure(store, 'win', 'abc123', ['tests/a.test.ts', 'tests/b.test.ts'])
+    expect(settleFailure(store, 'win', new Set(['tests/a.test.ts', 'tests/other.test.ts']))).toEqual({ kept: ['tests/b.test.ts'] })
+    expect(readFailure(store, 'win')).toEqual({ sha: 'abc123', files: ['tests/b.test.ts'] })
+  })
+
+  it('settle clears the leg when every recorded file ran, and leaves the other leg alone', () => {
+    recordFailure(store, 'win', 'abc123', ['tests/a.test.ts'])
+    recordFailure(store, 'wsl', 'def456', ['tests/b.test.ts'])
+    expect(settleFailure(store, 'win', new Set(['tests/a.test.ts']))).toEqual({ kept: [] })
+    expect(readFailure(store, 'win')).toBeNull()
+    expect(readFailure(store, 'wsl')).not.toBeNull()
+  })
+
+  it('settle keeps a record it cannot judge: an empty ran list, an unparsed mark, a corrupt store', () => {
+    recordFailure(store, 'win', 'abc123', ['tests/a.test.ts'])
+    settleFailure(store, 'win', new Set())
+    expect(readFailure(store, 'win')?.files).toEqual(['tests/a.test.ts'])
+    recordFailure(store, 'win', 'abc123', [], true)
+    settleFailure(store, 'win', new Set(['tests/a.test.ts']))
+    expect(hasUnparsedFailure(store, 'win')).toBe(true)
+    plant('{not json')
+    settleFailure(store, 'win', new Set(['tests/a.test.ts']))
+    expect(readFileSync(store, 'utf8')).toBe('{not json')
+  })
+
+  it('settle on the command line reads the ran files from every list file, ignores a missing one, and says what it kept', () => {
+    recordFailure(store, 'win', 'abc123', ['tests/a.test.ts', 'tests/b.test.ts', 'tests/c.test.ts'])
+    const focus = path.join(dir, 'focus.txt')
+    const reused = path.join(dir, 'reused.txt')
+    writeFileSync(focus, 'tests/a.test.ts\n')
+    writeFileSync(reused, 'tests/b.test.ts\n')
+    const out = execFileSync(process.execPath, [SCRIPT, 'settle', store, 'win', focus, reused, path.join(dir, 'missing.txt')], { encoding: 'utf8' })
+    expect(out).toBe('pre-push: kept 1 failed test file(s) in the win record, they did not run this push: tests/c.test.ts\n')
+    expect(readFailure(store, 'win')?.files).toEqual(['tests/c.test.ts'])
+    writeFileSync(focus, 'tests/c.test.ts\n')
+    expect(execFileSync(process.execPath, [SCRIPT, 'settle', store, 'win', focus], { encoding: 'utf8' })).toBe('')
+    expect(readFailure(store, 'win')).toBeNull()
   })
 })

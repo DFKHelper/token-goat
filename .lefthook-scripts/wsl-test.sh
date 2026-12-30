@@ -228,7 +228,9 @@ else
     echo "wsl-test: WARNING: $TG_TEST_NATIVE_BUILD_ERROR"
     echo "wsl-test: the native hook client tests are NOT run on this push"
     echo "wsl-test: ################################################################"
-    mapfile -t native_files < <(grep -lE "buildNative\(" tests/*.test.ts)
+    # A file reaches the native build by calling buildNative( itself or by registering the shared rows of tests/helpers/native_hook_e2e_rows.ts; tests/wsl_native_excludes.test.ts compares this pattern with the files that reach the call through their imports.
+    NATIVE_TEST_PATTERN='buildNative\(|native_hook_e2e_rows'
+    mapfile -t native_files < <(grep -lE "$NATIVE_TEST_PATTERN" tests/*.test.ts)
     for f in "${native_files[@]}"; do NATIVE_EXCLUDES+=(--exclude "$f"); done
 fi
 

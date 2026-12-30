@@ -54,7 +54,7 @@ function env(): NodeJS.ProcessEnv {
     ...process.env,
     HOME: root,
     USERPROFILE: root,
-    CODEX_HOME: path.join(root, '.codex'),
+    CODEX_HOME: process.env['CODEX_HOME'] ?? path.join(root, '.codex'),
     TOKEN_GOAT_HOME: path.join(root, 'home'),
     XDG_DATA_HOME: path.join(root, 'share'),
     LOCALAPPDATA: path.join(root, 'share'),
@@ -106,6 +106,23 @@ describe('uninstall through the built bundle', () => {
     expect(out).toContain('token-goat uninstall --codex')
     // The point of the notice is that it is true: the files really are still there.
     expect(fs.existsSync(path.join(root, '.codex', 'config.toml'))).toBe(true)
+  })
+
+  // Provenance: HAND-DERIVED. The test makes its own link, so a linked Codex home (a linked home folder, a short Windows name) is tried on every machine and not only on a runner whose temp folder happens to be one.
+  it('names the Codex integration it is leaving behind when the Codex home is reached through a link', () => {
+    const real = path.join(root, 'codex-real')
+    const link = path.join(root, 'codex-link')
+    fs.mkdirSync(real)
+    fs.symlinkSync(real, link, 'junction')
+    // The folder under the link does not exist yet, so the install starts from the spelling given and ends in the real one.
+    process.env['CODEX_HOME'] = path.join(link, 'fresh')
+    expect(runOut(['install', '--codex', '--dev']).status).toBe(0)
+
+    const { status, out } = runOut(['uninstall'])
+
+    expect(status).toBe(0)
+    expect(out).toContain('Codex CLI integration is still installed')
+    expect(fs.existsSync(path.join(real, 'fresh', 'config.toml'))).toBe(true)
   })
 
   it('says nothing when the flag was passed, because there is nothing left to warn about', () => {

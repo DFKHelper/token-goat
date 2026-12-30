@@ -1,6 +1,7 @@
 /** A pattern the INDEXER builds from a file it is indexing, rather than one a caller supplied. `tests/guards/caller_supplied_patterns_are_guarded.test.ts` is the other half of this and does not cover it: it flags a `new RegExp` sink by the NAME of its argument, against a set of names that mean "this came from a `--grep` or a `--filter`". The language adapters interpolate under names like `namesAlt` and `root`, so the guard's population never contained them -- a green run of it has never been evidence about `src/languages/` at all. The risk here is not the caller's risk. A search pattern arrives from a model or a command line and the worry is catastrophic backtracking; an indexer pattern is built from a file that may have been placed in the tree by whoever wrote the repository being reviewed, and the two things that go wrong are a pattern that matches more than the literal it was built from, and a pattern whose SIZE grows with the file. Neither needs a nested quantifier, so a shape check reports both clean. `indexFileSync` runs synchronously inside the worker's drain loop, which has no per-file deadline, so a file that costs seconds costs them to every file queued behind it too. */
 import { describe, expect, it } from 'vitest'
 
+import { MAX_SYMBOLS_PER_FILE } from '../src/constants.js'
 import { extractApex } from '../src/languages/apex.js'
 import { extractLwcTemplate } from '../src/languages/salesforce_frontend.js'
 import { extractSalesforceMetadata } from '../src/languages/salesforce_metadata.js'
@@ -53,9 +54,13 @@ describe('a pattern built from the file being indexed', () => {
     const elapsed = Date.now() - started
 
     expect(elapsed, 'the adapter reads the whole template once per match again').toBeLessThan(1_200)
-    // The other half: doing nothing would also be fast. The last tag is the one furthest from character 0, so it is the one a cheap-but-broken pass is likeliest to lose.
-    expect(symbols.some((s) => s.name === 'r15999' && s.kind === 'lwc_ref')).toBe(true)
-    expect(refs.some((r) => r.name === 'c-widget-15999' && r.line === 1)).toBe(true)
+    // The other half: doing nothing would also be fast. The adapter keeps at most MAX_SYMBOLS_PER_FILE rows of each list, in source order, so the tags past that point are cut on purpose; the last row kept is the one furthest from character 0, so it is the one a cheap-but-broken pass is likeliest to lose. The component-tag refs come after the handler refs and fall past the limit here, so a small template below checks them.
+    expect(symbols).toHaveLength(MAX_SYMBOLS_PER_FILE)
+    expect(symbols[MAX_SYMBOLS_PER_FILE - 1]).toMatchObject({ name: `r${MAX_SYMBOLS_PER_FILE - 1}`, kind: 'lwc_ref' })
+    expect(refs).toHaveLength(MAX_SYMBOLS_PER_FILE)
+    expect(refs[MAX_SYMBOLS_PER_FILE - 1]?.name).toBe(`h${MAX_SYMBOLS_PER_FILE - 1}`)
+    const small = extractLwcTemplate('<template><c-widget-1 lwc:ref="a"></c-widget-1>\n<c-widget-2></c-widget-2></template>', 'force-app/main/default/lwc/y/y.html')
+    expect(small.refs.some((r) => r.name === 'c-widget-2' && r.line === 2)).toBe(true)
   })
 
   it('does not read a dot in an XML root name as a wildcard', () => {

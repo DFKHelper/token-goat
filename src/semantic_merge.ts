@@ -21,11 +21,14 @@ export function currentChunkRange(hit: SearchHit, lines: readonly string[] | nul
 /** Chunk kinds that are one distinct unit each (one symbol, one heading section): neighbours of these are different things, so only lines they truly share may fuse them. */
 const STRUCTURAL_CHUNK_KINDS: ReadonlySet<string> = new Set(['symbol', 'section'])
 
-/** Merge hits from the same file that are the same region, anchored on the best-matching chunk so a merged hit is always described by its best chunk. Best-first, each unclaimed hit becomes an anchor and absorbs the unclaimed hits that overlap its own line range, or sit within `proximity` lines of it when neither is a distinct symbol/section chunk (window chunks have no structure of their own to respect). Absorption is measured against the anchor's range, never the growing union, so a run of adjacent chunks cannot chain into one whole-file span, and adjacent per-symbol chunks are never fused. The merged hit covers the union of its range, but its kind comes from the anchor, its text lists the anchor's chunk first, and its distance is the best raw distance in the group. Overlap is what sub-split pieces of one oversized symbol share, so those still collapse into one hit. @param hits - Array of search hits. @param proximity - Lines within which to consider window hits as "nearby" (default: 20). @returns Merged array of hits, re-sorted by rerank score (adjustedDistance) when present, falling back to raw distance otherwise. */
+/** A hit that merged several chunks: `bestChunk` is the best-matching chunk's own first line and text, which the range and joined text of the merged hit no longer say. Absent on a hit that merged nothing. */
+export type MergedSearchHit = SearchHit & { bestChunk?: { startLine: number; text: string } }
+
+/** Merge hits from the same file that are the same region, anchored on the best-matching chunk so a merged hit is always described by its best chunk. Best-first, each unclaimed hit becomes an anchor and absorbs the unclaimed hits that overlap its own line range, or sit within `proximity` lines of it when neither is a distinct symbol/section chunk (window chunks have no structure of their own to respect). Absorption is measured against the anchor's range, never the growing union, so a run of adjacent chunks cannot chain into one whole-file span, and adjacent per-symbol chunks are never fused. The merged hit covers the union of its range, but its kind comes from the anchor, its text lists the anchor's chunk first, and its distance is the best raw distance in the group, and `bestChunk` keeps the anchor's own first line and text so a caller can name the lines a preview was cut from. Overlap is what sub-split pieces of one oversized symbol share, so those still collapse into one hit. @param hits - Array of search hits. @param proximity - Lines within which to consider window hits as "nearby" (default: 20). @returns Merged array of hits, re-sorted by rerank score (adjustedDistance) when present, falling back to raw distance otherwise. */
 export function mergeNearbyHits(
   hits: SearchHit[],
   proximity: number = 20,
-): SearchHit[] {
+): MergedSearchHit[] {
   // Every hit's text is a stored chunk, a cut of its file, so each one is redacted as a cut before its text is joined with another's or printed by either caller; a key block cut by the chunk boundary shows no half on either side. This is the one place both callers' hits pass through.
   const cut = hits.map((hit) => ({ ...hit, text: redactCutSecrets(hit.text).text }))
   if (cut.length <= 1) {
@@ -42,7 +45,7 @@ export function mergeNearbyHits(
     }
   }
 
-  const merged: SearchHit[] = []
+  const merged: MergedSearchHit[] = []
 
   for (const fileHits of byFile.values()) {
     const bestFirst = fileHits
@@ -83,6 +86,7 @@ export function mergeNearbyHits(
         distance,
         adjustedDistance: adjusted,
         text: [anchor.text, ...members.map((m) => m.text)].join('\n---\n'),
+        ...(members.length > 0 ? { bestChunk: { startLine: anchor.startLine, text: anchor.text } } : {}),
       })
     }
   }

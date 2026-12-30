@@ -21,8 +21,37 @@ function glslBlockName(code: string): string {
   return i > 0 && i === words.length - 1 && /^[A-Za-z_]\w*$/.test(words[i]!) ? words[i]! : ''
 }
 
-function matchCShader(code: string, ctx: DeclContext): Decl | null {
+/** `code` without leading `[[attr]]` (Metal) and `[attr(args)]` (HLSL) groups; text whose first group never closes is returned as it is. Linear. */
+function stripLeadingAttributes(code: string): string {
+  let i = 0
+  for (;;) {
+    while (i < code.length && /\s/.test(code[i]!)) i++
+    if (code[i] !== '[') return code.slice(i)
+    let depth = 0
+    let j = i
+    for (; j < code.length; j++) {
+      if (code[j] === '[') depth++
+      else if (code[j] === ']' && --depth === 0) break
+    }
+    if (depth !== 0) return code
+    i = j + 1
+  }
+}
+
+/** True when a `[` opens before the first `(` and is not closed there: the `(` belongs to a parameter attribute such as `[[buffer(0)]]`. */
+function parenInsideAttribute(code: string): boolean {
+  const paren = code.indexOf('(')
+  let open = 0
+  for (let i = 0; i < paren; i++) {
+    if (code[i] === '[') open++
+    else if (code[i] === ']') open--
+  }
+  return open > 0
+}
+
+function matchCShader(raw: string, ctx: DeclContext): Decl | null {
   if (ctx.scope !== 'top' && ctx.scope !== 'container') return null
+  const code = stripLeadingAttributes(raw)
   const t = TYPE_RE.exec(withoutTrailingBrace(code))
   if (t !== null) return { name: t[2]!, kind: t[1]!, container: t[1] !== 'enum', end: 'brace' }
   const cb = CBUFFER_RE.exec(code)
@@ -31,7 +60,7 @@ function matchCShader(code: string, ctx: DeclContext): Decl | null {
     const block = glslBlockName(code)
     if (block !== '') return { name: block, kind: 'block', container: true, end: 'brace' }
   }
-  const fn = cFunctionHeader(code)
+  const fn = parenInsideAttribute(code) ? null : cFunctionHeader(code)
   if (fn !== null) return { name: fn.name, kind: 'function', end: 'brace', dropPrototype: true, ...(fn.qualifier === '' ? {} : { parent: fn.qualifier }) }
   return null
 }
@@ -53,10 +82,10 @@ function matchWgsl(code: string, ctx: DeclContext): Decl | null {
   const d = WGSL_DECL_RE.exec(s)
   if (d !== null) {
     const kind = d[1] === 'fn' ? 'function' : d[1]!
-    return { name: d[2]!, kind, end: d[1] === 'fn' || d[1] === 'struct' ? 'brace' : 'line' }
+    return { name: d[2]!, kind, end: 'brace' }
   }
   const v = WGSL_VAR_RE.exec(s)
-  return v === null ? null : { name: v[1]!, kind: 'var', end: 'line' }
+  return v === null ? null : { name: v[1]!, kind: 'var', end: 'brace' }
 }
 
 const WGSL: BraceLanguage = {

@@ -15,7 +15,7 @@ import { displaySafeText, toDisplayPath, displaySafeJson } from './paths.js'
 import { autoNoteAnchor, resolveNoteAnchor } from './cli_file_ops.js'
 import { listingAnchorStatus } from './note_anchor.js'
 import { findProject, getDisplayRoot, type Project } from './project.js'
-import { anchorLabel, clearScope, detailsLabel, loadScopeEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, notesScopeFor, oneLineNoteValue, setEntry, unsetScopeEntry, type NoteDetailsInput, type NoteEntry, type NotesScope } from './project_memory.js'
+import { adoptMovedNotes, anchorLabel, clearScope, detailsLabel, loadScopeEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, notesScopeFor, oneLineNoteValue, recordNotesHome, setEntry, unsetScopeEntry, type NoteDetailsInput, type NoteEntry, type NotesScope } from './project_memory.js'
 import { getSessionFiles } from './session.js'
 import { resolveSavedSession } from './compact.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -196,6 +196,12 @@ function parseTomlPackages(content: string): DepEntry[] {
       version = ''
       continue
     }
+    // Any other array-of-tables header (Cargo's `[[patch.unused]]`) ends the package, so its own `name` and `version` lines are not read as the package's.
+    if (inPackage && /^\[\[/.test(line)) {
+      if (name) deps.push({ name, version, kind: 'unknown' })
+      inPackage = false
+      continue
+    }
     if (inPackage && /^name\s*=/.test(line)) {
       const m = /=\s*"([^"]+)"/.exec(line)
       if (m !== null) name = m[1] ?? ''
@@ -225,6 +231,28 @@ function parsePipfileLock(content: string): DepEntry[] {
   return deps
 }
 
+// A requirement that is only an address (`git+https://host/MyProject.git@v1.0`, a `.whl` or `.zip` URL, optionally behind `-e`) names its package by the last path segment: a wheel file name is `name-version-...`, a source archive `name-version.ext`, a repository `name.git`.
+function requirementAddressEntry(raw: string): DepEntry | null {
+  const m = /^\s*(?:-e\s+|--editable[\s=]+)?(?:[a-z][a-z0-9+.-]*\+)?[a-z][a-z0-9+.-]*:\/\/(\S+)/i.exec(raw)
+  if (m === null) return null
+  const address = (m[1] ?? '').split('#')[0]?.split('?')[0] ?? ''
+  let last = address.split('/').filter((p) => p !== '').pop() ?? ''
+  const hostOnly = !address.includes('/')
+  if (hostOnly) return null
+  try {
+    last = decodeURIComponent(last)
+  } catch {
+    // An undecodable segment is read as written.
+  }
+  const wheel = /^([A-Za-z0-9_.]+)-(\d[^-]*)(?:-.*)?\.whl$/i.exec(last)
+  if (wheel !== null) return { name: wheel[1] ?? '', version: wheel[2] ?? '', kind: 'unknown' }
+  const archive = /^(.+?)-(\d.*?)\.(?:tar\.gz|tar\.bz2|tar\.xz|tgz|zip)$/i.exec(last)
+  if (archive !== null) return { name: archive[1] ?? '', version: archive[2] ?? '', kind: 'unknown' }
+  const name = last.replace(/@.*$/, '').replace(/\.git$/i, '')
+  if (/\.(?:whl|zip|tgz|tar(?:\.\w+)?)$/i.test(name)) return null
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) ? { name, version: '', kind: 'unknown' } : null
+}
+
 function parseRequirementsTxt(content: string): DepEntry[] {
   const deps: DepEntry[] = []
   for (const raw of splitLines(content)) {
@@ -234,6 +262,11 @@ function parseRequirementsTxt(content: string): DepEntry[] {
     const eggMatch = /^\s*(?:-e\s+|--editable[\s=]+)?(?:git|hg|svn|bzr)\+.*#egg=([A-Za-z0-9_.-]+)/.exec(raw)
     if (eggMatch !== null) {
       deps.push({ name: eggMatch[1] ?? '', version: '', kind: 'unknown' })
+      continue
+    }
+    const addressed = requirementAddressEntry(raw)
+    if (addressed !== null) {
+      deps.push(addressed)
       continue
     }
     const line = raw.split('#')[0]?.trim() ?? ''
@@ -281,6 +314,13 @@ function splitPnpmPackageKey(rawKey: string): { name: string; version: string } 
   const scoped = key.startsWith('@')
   const nameSearchStart = scoped ? key.indexOf('/') : 0
   if (scoped && nameSearchStart === -1) return null
+  // A tarball or git dependency's key is `name@<address>`, and the address holds `/` and `:`, so the version separator is the `@` just before the scheme.
+  const addressAt = key.slice(nameSearchStart).search(/@(?:https?|git\+[a-z]+|git|file|link):/)
+  if (addressAt > 0) {
+    const name = key.slice(0, nameSearchStart + addressAt)
+    const version = key.slice(nameSearchStart + addressAt + 1)
+    return name ? { name, version } : null
+  }
   // Legacy (lockfileVersion < 6) keys are slash-separated (`/lodash/4.17.21`, `/@babel/core/7.12.10_@babel+core@7.12.10`) rather than `@`-separated, and their optional `_<peerSpec>` suffix can itself contain an `@` -- so an `@`-first search can mis-split a legacy key at that embedded `@` instead of falling through to the slash-based parse below. Checking for an *additional* `/` past the scope's own first `/` (or, for an unscoped name, any `/` at all) distinguishes the two styles unambiguously: neither modern key style ever contains a second `/` before its version.
   const additionalSlashIdx = key.indexOf('/', nameSearchStart + 1)
   if (additionalSlashIdx !== -1) {
@@ -374,12 +414,28 @@ export function parseLockFile(filePath: string): { deps: DepEntry[]; format: str
 
 // ── lockdeps --package (single-package query) ────────────────────────────────
 
-// name -> declared direct-dependency names, plus the set of top-level/direct project dependency names. Only npm's lockfile (v1 nested `dependencies`, or v2/v3 `packages`) actually records edges between packages -- the other formats this file parses (yarn.lock, poetry/uv/Cargo's `[[package]]` TOML blocks, Pipfile.lock, requirements.txt) are flattened here into name/version/kind only, with no graph data to walk. Returns null for any format where edge extraction isn't implemented.
-function buildNpmEdges(content: string, lockPath?: string): { edges: Map<string, string[]>; directNames: Set<string> } | null {
+// name -> declared direct-dependency names, plus the set of top-level/direct project dependency names. Only npm's lockfile (v1 nested `dependencies`, or v2/v3 `packages`) actually records edges between packages -- the other formats this file parses (yarn.lock, poetry/uv/Cargo's `[[package]]` TOML blocks, Pipfile.lock, requirements.txt) are flattened here into name/version/kind only, with no graph data to walk. Returns null for any format where edge extraction isn't implemented. `edges` unions the declared edges of every copy of a name (the dependents search walks all copies); `copies` keeps them per lock path, so a query shows the edges of the copy whose version it prints.
+interface NpmCopy {
+  version: string
+  deps: string[]
+}
+interface NpmEdges {
+  edges: Map<string, string[]>
+  copies: Map<string, NpmCopy[]>
+  directNames: Set<string>
+}
+
+function addNpmCopy(edges: Map<string, string[]>, copies: Map<string, NpmCopy[]>, name: string, version: string, deps: string[]): void {
+  copies.set(name, [...(copies.get(name) ?? []), { version, deps }])
+  edges.set(name, [...new Set([...(edges.get(name) ?? []), ...deps])])
+}
+
+function buildNpmEdges(content: string, lockPath?: string): NpmEdges | null {
   const raw = JSON.parse(content) as {
     packages?: Record<
       string,
       {
+        version?: string
         dependencies?: Record<string, string>
         devDependencies?: Record<string, string>
         optionalDependencies?: Record<string, string>
@@ -390,16 +446,17 @@ function buildNpmEdges(content: string, lockPath?: string): { edges: Map<string,
 
   if (raw.packages === undefined && raw.dependencies !== undefined) {
     const edges = new Map<string, string[]>()
+    const copies = new Map<string, NpmCopy[]>()
     const directNames = npmV1DirectNames(lockPath, raw.dependencies)
     const walk = (deps: Record<string, V1PackageLockDependency>): void => {
       for (const [name, val] of Object.entries(deps)) {
-        // First occurrence wins: a name can recur at deeper nesting with a different resolved version (diamond dependency); this query reports one declared edge set per name, not per lockfile path.
-        if (!edges.has(name)) edges.set(name, val.requires !== undefined ? Object.keys(val.requires) : [])
+        // A name can recur at deeper nesting with a different resolved version (diamond dependency); each copy keeps its own edges.
+        addNpmCopy(edges, copies, name, val.version ?? '', val.requires !== undefined ? Object.keys(val.requires) : [])
         if (val.dependencies !== undefined) walk(val.dependencies)
       }
     }
     walk(raw.dependencies)
-    return { edges, directNames }
+    return { edges, copies, directNames }
   }
 
   const pkgs = raw.packages
@@ -414,15 +471,15 @@ function buildNpmEdges(content: string, lockPath?: string): { edges: Map<string,
     ...Object.keys(rootEntry?.optionalDependencies ?? {}),
   ])
   const edges = new Map<string, string[]>()
+  const copies = new Map<string, NpmCopy[]>()
   for (const [key, val] of Object.entries(pkgs)) {
     if (key === '') continue
     const name = key.split('node_modules/').pop() ?? key
-    if (edges.has(name)) continue
-    edges.set(name, [
+    addNpmCopy(edges, copies, name, val.version ?? '', [
       ...new Set([...Object.keys(val.dependencies ?? {}), ...Object.keys(val.devDependencies ?? {}), ...Object.keys(val.optionalDependencies ?? {})]),
     ])
   }
-  return { edges, directNames }
+  return { edges, copies, directNames }
 }
 
 // DFS from each top-level/direct project dependency, checking whether `target` is reachable through the declared-edge graph. Cycle-safe via a per-source `seen` set.
@@ -462,7 +519,8 @@ function cmdLockdepsPackage(lockfile: string, format: string, deps: DepEntry[], 
 
   const graph = format === 'npm' ? buildNpmEdges(decodeSource(fs.readFileSync(lockfile)), lockfile) : null
   const graphAvailable = graph !== null
-  const dependsOn = graph !== null ? [...(graph.edges.get(query) ?? [])].sort().map(hideAddressCredentials) : []
+  const shownCopy = graph?.copies.get(query)?.find((c) => c.version === primary.version) ?? graph?.copies.get(query)?.[0]
+  const dependsOn = [...(shownCopy?.deps ?? [])].sort().map(hideAddressCredentials)
   const dependedOnBy = graph !== null ? findReverseDirectDeps(query, graph.edges, graph.directNames).map(hideAddressCredentials) : []
 
   if (json) {
@@ -533,6 +591,7 @@ function resolveProject(): Project {
 function resolveNotesScope(): NotesScope {
   const scope = notesScopeFor(process.cwd())
   if (scope === null) throw new Error('No project root found from cwd. Is this inside a project (git repo, package.json, etc.)?')
+  adoptMovedNotes(scope.root, scope.hash)
   return scope
 }
 
@@ -611,6 +670,7 @@ export function cmdNote(
     // An explicit anchor that does not resolve is an error; one found in the note's own text is a convenience, and the note is set either way.
     const anchor = opts.anchor !== undefined ? resolveNoteAnchor(opts.anchor, project.root) : autoNoteAnchor(value, project.root) ?? undefined
     const { previous, evicted } = setEntry(project.hash, key, value, anchor, details)
+    recordNotesHome(project.root, project.hash)
     process.stdout.write(`Set: ${key} = ${noteValueForDisplay(value)}\n`)
     if (details.cue !== undefined) process.stdout.write(`Cue: ${noteValueForDisplay(details.cue)}\n`)
     if (details.evidence !== undefined) process.stdout.write(`Evidence: ${noteValueForDisplay(details.evidence)}\n`)

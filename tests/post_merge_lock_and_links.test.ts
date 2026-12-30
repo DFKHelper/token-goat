@@ -12,6 +12,7 @@ import { tempDir } from './helpers/temp-config.js'
 import { createRepoLocalExecutableDecoys } from './helpers/repo_local_executable_decoys.js'
 
 const SCRIPT = path.resolve(__dirname, '..', 'scripts', 'post-merge.mjs')
+const REPO = path.resolve(__dirname, '..')
 
 const LOCK = {
   name: 'stub',
@@ -71,6 +72,23 @@ function checkoutWhereLockChanged(): string {
   return root
 }
 
+/** A checkout whose newest pull changed no lock: the lock came in an earlier commit, and ORIG_HEAD sits just before a later commit that touched another file. `hidden` is written as node_modules/.package-lock.json, and `lock` replaces the committed lock bytes (the same commit that adds it). */
+function checkoutWhereLockDidNotChange(options: { hidden: string | null | 'absent'; lock?: string }): string {
+  const root = checkoutWhereLockChanged()
+  if (options.lock !== undefined) {
+    fs.writeFileSync(path.join(root, 'package-lock.json'), options.lock)
+    git(root, ['commit', '-am', 'lock content'])
+  }
+  const earlier = git(root, ['rev-parse', 'HEAD']).trim()
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'x\n')
+  git(root, ['add', 'notes.txt'])
+  git(root, ['commit', '-m', 'unrelated pull'])
+  git(root, ['update-ref', 'ORIG_HEAD', earlier])
+  if (options.hidden !== 'absent') fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true })
+  if (options.hidden !== null && options.hidden !== 'absent') fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), options.hidden)
+  return root
+}
+
 /** Runs the real script with a fake npm ahead of the real one on PATH; returns what the script printed and how many times the fake saw `install`. */
 function runPostMerge(root: string, extra: NodeJS.ProcessEnv = {}, withDecoys = false): { status: number | null; stdout: string; stderr: string; installs: number; localExecutableRan: boolean; npmCommandRan: boolean } {
   const bin = tempDir()
@@ -118,6 +136,59 @@ describe('post-merge executable resolution', () => {
     expect(result.installs).toBe(1)
     expect(result.localExecutableRan).toBe(false)
     expect(result.npmCommandRan).toBe(false)
+  })
+})
+
+describe('post-merge after a pull that left the lock alone', () => {
+  // HAND-DERIVED: the hidden lock lists what is on disk, one entry per installed package with its version, as npm writes it; this one carries the one package the lock above does not list as optional, at the version the lock names.
+  const installedAt = (version: string): string => `${JSON.stringify({ name: 'stub', lockfileVersion: 3, packages: { 'node_modules/@x/native-linux-x64-gnu': { version }, 'node_modules/@x/native-linux-x64-musl': { version: '1.0.0' } } }, null, 2)}\n`
+
+  it('installs again when node_modules holds a version the lock does not name, as after an install that failed', { timeout: 120_000 }, () => {
+    const root = checkoutWhereLockDidNotChange({ hidden: installedAt('0.9.0') })
+    const ran = runPostMerge(root)
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(ran.installs, 'the install ran').toBe(1)
+    expect(ran.stdout).toContain('node_modules does not match package-lock.json (node_modules/@x/native-linux-x64-gnu is installed at 0.9.0 but package-lock.json has 1.0.0); installing.')
+  })
+
+  it('installs again when a package the lock requires is not installed', { timeout: 120_000 }, () => {
+    const root = checkoutWhereLockDidNotChange({ hidden: `${JSON.stringify({ lockfileVersion: 3, packages: {} })}\n`, lock: `${JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'stub' }, 'node_modules/left-pad': { version: '1.3.0' } } }, null, 2)}\n` })
+    const ran = runPostMerge(root)
+    expect(ran.installs).toBe(1)
+    expect(ran.stdout).toContain('node_modules/left-pad is in package-lock.json but not installed')
+  })
+
+  it('installs again when node_modules/.package-lock.json is missing', { timeout: 120_000 }, () => {
+    const root = checkoutWhereLockDidNotChange({ hidden: null })
+    const ran = runPostMerge(root)
+    expect(ran.installs).toBe(1)
+    expect(ran.stdout).toContain('node_modules/.package-lock.json is missing or unreadable')
+  })
+
+  it('does not install in a checkout with no node_modules at all, which was never installed', { timeout: 120_000 }, () => {
+    const root = checkoutWhereLockDidNotChange({ hidden: 'absent' })
+    const ran = runPostMerge(root)
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(ran.installs).toBe(0)
+  })
+
+  it('does not install when the hidden lock agrees, with another platform optional package left out', { timeout: 120_000 }, () => {
+    const hidden = `${JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@x/native-linux-x64-gnu': { version: '1.0.0' } } }, null, 2)}\n`
+    const root = checkoutWhereLockDidNotChange({ hidden })
+    const ran = runPostMerge(root)
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(ran.installs, 'no needless install').toBe(0)
+  })
+
+  // CAPTURE: both files are this checkout's own, as a clean `npm ci` left them (package-lock.json, and node_modules/.package-lock.json written by that install), copied read-only into the scratch repository.
+  it.runIf(fs.existsSync(path.join(REPO, 'node_modules', '.package-lock.json')))('does not install over a real clean lock pair, which are not byte-equal', { timeout: 120_000 }, () => {
+    const hidden = fs.readFileSync(path.join(REPO, 'node_modules', '.package-lock.json'), 'utf8')
+    const lock = fs.readFileSync(path.join(REPO, 'package-lock.json'), 'utf8')
+    expect(hidden).not.toBe(lock)
+    const root = checkoutWhereLockDidNotChange({ hidden, lock })
+    const ran = runPostMerge(root)
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(ran.installs, 'no needless install').toBe(0)
   })
 })
 

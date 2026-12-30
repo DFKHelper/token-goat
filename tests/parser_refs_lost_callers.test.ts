@@ -53,9 +53,9 @@ describe('Rust calls inside macro arguments', () => {
 
 describe('JSX handlers named in braces', () => {
   const component = [
+    'const label = "x"',
     'function handleClick() {}',
     'export function App(props) {',
-    '  const label = "x"',
     '  return <button onClick={handleClick} onFocus={props.onSave}>{label}</button>',
     '}',
   ]

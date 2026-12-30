@@ -3,11 +3,15 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import type * as ConstantsModule from '../src/constants.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runSkeleton, runOutline } from '../src/read_outline.js'
+
+// The per-file symbol limit (MAX_SYMBOLS_PER_FILE, src/constants.ts) is raised for this file only: the four-page scan below needs 20,000 stored rows, and the shipping limit would cut the fixture at 10,000.
+vi.mock('../src/constants.js', async (importOriginal) => ({ ...(await importOriginal<typeof ConstantsModule>()), MAX_SYMBOLS_PER_FILE: 20_000 }))
 
 /** Generate a JS source file with `n` distinct top-level functions, each a few lines long. */
 function makeManyFunctionsSource(n: number): string {

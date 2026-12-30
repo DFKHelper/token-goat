@@ -3,6 +3,7 @@
 import { fingerprintContent } from './fingerprint.js'
 import { spanEnd } from './hooks_bash_commands.js'
 import { markHintShown, wasHintShown } from './session.js'
+import { isRoot } from './unbounded_walk_root.js'
 
 export function guardKey(kind: string, file: string, text: string): string {
   return 'write_blind_drop:' + kind + ':' + fingerprintContent(file + '\0' + text)
@@ -40,37 +41,172 @@ const HEREDOC_OPENER = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/
 const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
-  pattern: RegExp
-  confirm?: (match: RegExpExecArray) => boolean
   token: string
   message: string
-}> = [
+} & ({ pattern: RegExp; confirm?: (match: RegExpExecArray) => boolean } | { find: (text: string) => number | null })> = [
   {
     rule: 'remote-shell-pipeline',
-    pattern: /\b(?:curl|wget|iwr|invoke-webrequest)\b[^\r\n;]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|iex|invoke-expression)\b/i,
+    find: remoteShellPipelineIndex,
     token: 'downloaded content | shell',
-    message: 'Piping downloaded content directly into a shell is blocked.',
+    message: 'Piping downloaded content directly into a shell, or reading it into one through a process substitution, is blocked. Download it to a file, read the file, then run it.',
   },
   {
     rule: 'root-recursive-delete',
     pattern: /\b(?:sudo\s+)?rm\s+(?<options>(?:-\S*\s+)+)(?:["']?(?:\/+\*?|\$\{?HOME\}?(?:\/+\*?)?)(?:["']\/*\*?)?|~(?:\/+\*?)?)(?=["']*(?:[\s`;&|)]|$))/gi,
-    confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? ''),
+    confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? '') && !isPrintedOnly(match.input, match.index),
     token: 'rm -rf /',
     message: 'Recursive deletion of a filesystem root is blocked.',
   },
   {
+    rule: 'root-recursive-delete',
+    find: rootDeleteOperandIndex,
+    token: 'rm -rf <folder> /',
+    message: 'Recursive deletion of a filesystem root or the home folder is blocked, whichever place it stands among the folders the delete names.',
+  },
+  {
     rule: 'destructive-git-reset',
-    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+reset\s+--hard(?=[\s"'`;&|)]|$)/i,
+    find: destructiveGitResetIndex,
     token: 'git reset --hard',
     message: 'git reset --hard can discard uncommitted changes and is blocked.',
   },
   {
     rule: 'destructive-git-clean',
-    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+clean\s+(?=[^\s]*f)(?=[^\s]*d)(?=[^\s]*x)-[^\s]+(?:\s|$)/i,
+    find: destructiveGitCleanIndex,
     token: 'git clean -fdx',
     message: 'git clean -fdx can permanently remove untracked files and is blocked.',
   },
 ]
+
+/** Downloaders: their quoted arguments are addresses, headers and bodies, never a script the line runs. */
+const DOWNLOAD_COMMANDS = new Set(['curl', 'wget', 'iwr', 'invoke-webrequest', 'irm', 'invoke-restmethod'])
+
+/** Shells a download must not reach. */
+const DOWNLOAD_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'pwsh', 'powershell', 'iex', 'invoke-expression'])
+
+const DOWNLOADER_WORD = /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b/i
+
+/** Words and wrapper steps the download scanners resolve in one call; {@link shellScanWork} reads it so a test can show the work grows with the line and no faster. */
+let scanWork = 0
+
+/** A command word as a name: its last path part, lower-cased, without `.exe`. */
+function commandName(text: string): string {
+  return (text.split(/[\\/]/).pop() ?? text).toLowerCase().replace(/\.exe$/, '')
+}
+
+/** A word without the quote marks, closing brackets and backticks that cling to its ends, as in `sh -c 'curl x | sh'` or `"$(curl x | sh)"`. */
+function bareWord(word: string): string {
+  const clings = (c: string): boolean => c === '"' || c === "'" || c === '`' || c === ')' || c === '}'
+  let start = 0
+  let end = word.length
+  while (start < end && clings(word[start]!)) start++
+  while (end > start && clings(word[end - 1]!)) end--
+  return word.slice(start, end)
+}
+
+function plainWords(text: string): ShellWord[] {
+  const words = text.split(/\s+/).map(bareWord).filter((word) => word !== '').map((word) => ({ text: word, quoted: false }))
+  scanWork += words.length
+  return words
+}
+
+/** The command word of plain words, past leading assignments and wrapper options (`sudo -u root`, `env`, `timeout 5`): its name and where the words after it start. A null name means a wrapper option is unknown, so the caller must fail closed. */
+function resolveCommandWord(words: ShellWord[]): { name: string | null; restFrom: number } {
+  let from = 0
+  for (;;) {
+    scanWork++
+    let i = from
+    while (i < words.length && ASSIGNMENT.test(words[i]!.text)) i++
+    const word = words[i]
+    if (word === undefined) return { name: '', restFrom: words.length }
+    const name = commandName(word.text)
+    const grammar = WRAPPER_GRAMMARS.get(name)
+    if (grammar === undefined) return { name, restFrom: i + 1 }
+    const next = skipWrapperArguments(words, i + 1, grammar)
+    if (next === null) return { name: null, restFrom: i + 1 }
+    from = next
+  }
+}
+
+/** True when the command a pipe feeds is a shell, directly or behind wrappers; an unknown wrapper option fails closed on any shell word after it. */
+function pipeFeedsShell(tail: string): boolean {
+  const words = plainWords(tail)
+  const { name, restFrom } = resolveCommandWord(words)
+  if (name !== null) return DOWNLOAD_SHELLS.has(name)
+  return words.slice(restFrom).some((word) => DOWNLOAD_SHELLS.has(commandName(word.text)))
+}
+
+/** A single bar after a downloader, within one `;` or newline segment, whose next command is a shell. `||` is the or operator, and `|&` is a pipe. Returns the downloader's offset. */
+function pipeIntoShellIn(text: string, from: number, to: number): number | null {
+  const found = DOWNLOADER_WORD.exec(text.slice(from, to))
+  if (found === null) return null
+  let i = from + found.index
+  while (i < to) {
+    if (text[i] === '|' && text[i - 1] !== '|' && text[i + 1] !== '|') {
+      const start = text[i + 1] === '&' ? i + 2 : i + 1
+      let end = start
+      while (end < to && text[end] !== '|' && text[end] !== '&') end++
+      if (pipeFeedsShell(text.slice(start, end))) return from + found.index
+      i = end
+    } else {
+      i++
+    }
+  }
+  return null
+}
+
+/** True when the words before a `<(` are a shell, or `source` / `.`, that reads its script from it: only options come between. */
+function shellTakesScript(prefix: string): boolean {
+  const words = plainWords(prefix)
+  while (words.length > 0 && words[words.length - 1]!.text === '<') words.pop()
+  const { name, restFrom } = resolveCommandWord(words)
+  const rest = words.slice(restFrom)
+  if (name === null) return rest.some((word) => DOWNLOAD_SHELLS.has(commandName(word.text)))
+  return (DOWNLOAD_SHELLS.has(name) || name === 'source' || name === '.') && rest.every((word) => word.text.startsWith('-'))
+}
+
+/** True when the process substitution that opens at `start` begins with a downloader. */
+function downloadStartsAt(text: string, start: number): boolean {
+  let end = start
+  while (end < text.length && ')(|;&\n\r'.indexOf(text[end]!) === -1) end++
+  const { name } = resolveCommandWord(plainWords(text.slice(start, end)))
+  return name !== null && DOWNLOAD_COMMANDS.has(name)
+}
+
+/** A shell that reads a download through a process substitution (`bash <(curl …)`, `source <(curl …)`, `bash < <(curl …)`): the words before each `<(` start at the last separator or the previous `<(`, so no character is scanned twice. Returns its offset. */
+function shellReadsDownloadIndex(text: string): number | null {
+  let segment = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '<' && text[i + 1] === '(') {
+      if (downloadStartsAt(text, i + 2) && shellTakesScript(text.slice(segment, i))) return i
+      segment = i + 2
+      i++
+    } else if (c === '(' || c === ')' || c === ';' || c === '|' || c === '\n' || c === '\r' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<')) {
+      segment = i + 1
+    }
+  }
+  return null
+}
+
+/** The offset of a download piped into a shell, or read by one through a process substitution; null when neither is there. */
+function remoteShellPipelineIndex(text: string): number | null {
+  let from = 0
+  while (from <= text.length) {
+    let to = from
+    while (to < text.length && text[to] !== ';' && text[to] !== '\r' && text[to] !== '\n') to++
+    const hit = pipeIntoShellIn(text, from, to)
+    if (hit !== null) return hit
+    from = to + 1
+  }
+  return shellReadsDownloadIndex(text)
+}
+
+/** How many words and wrapper steps the download scanners resolved for a line; test use only. */
+export function shellScanWork(command: string): number {
+  scanWork = 0
+  findShellSafetyViolation(command)
+  return scanWork
+}
 
 export function safetyViolation(
   rule: string,
@@ -206,7 +342,7 @@ const SHELL_STATE_WORDS = new Set(['.', 'source', 'eval', 'exec'])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 /** How a simple command's effective command word runs: `shell` changes the shell or runs a variable or quoted word, `running` starts a child that runs its quoted arguments, `data` only prints or searches them. */
-type CommandKind = 'running' | 'shell' | 'data' | 'last-data' | 'other'
+type CommandKind = 'running' | 'shell' | 'data' | 'last-data' | 'download' | 'other'
 
 /** One word of a simple command: its unquoted text, and whether any part of it is quoted. */
 interface ShellWord {
@@ -329,6 +465,7 @@ function classifyCommand(words: ShellWord[]): CommandKind {
   if (name === 'token-goat') return rest[0]?.quoted === true ? 'other' : rest[0]?.text === 'grep' ? 'data' : rest[0]?.text === 'compress' ? 'running' : 'other'
   if (name === 'git') return gitSearchKind(rest)
   if (POWERSHELL_SEARCH_COMMANDS.has(name)) return 'last-data'
+  if (DOWNLOAD_COMMANDS.has(name)) return 'download'
   return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
 }
 
@@ -397,8 +534,9 @@ function commandWithDataQuotesBlanked(command: string): string {
   if (kinds.includes('shell')) return command
   const view = command.split('')
   for (const [k, simple] of commands.entries()) {
-    if (kinds[k] !== 'data' && kinds[k] !== 'last-data') continue
-    if (runsLater(commands, kinds, k) || (kinds[k] === 'last-data' && commands.some((later, j) => j > k && later.words.length > 0))) continue
+    if (kinds[k] !== 'data' && kinds[k] !== 'last-data' && kinds[k] !== 'download') continue
+    // A downloader's quoted arguments are never run by anything later: what a later shell reads is the download itself.
+    if (kinds[k] !== 'download' && (runsLater(commands, kinds, k) || (kinds[k] === 'last-data' && commands.some((later, j) => j > k && later.words.length > 0)))) continue
     for (const span of simple.spans) {
       if (span.substitutes) continue
       for (let p = span.start; p < span.end; p++) view[p] = ' '
@@ -416,10 +554,301 @@ function recursiveForceOptions(options: string): boolean {
   return recursive && force
 }
 
+/** Commands that only print their arguments. */
+const PRINTING_COMMANDS = new Set(['echo', 'printf'])
+
+/** An output redirect that writes nowhere a later command could run it from: to /dev/null or to another descriptor. */
+const HARMLESS_REDIRECT = /\d*>>?\s*(?:&\d+|\/dev\/null(?![\w./-]))/g
+
+/** A line that pipes, substitutes or redirects into a file nothing: what a printing command prints is not run by anything on it. */
+function lineIsInert(text: string): boolean {
+  if (/[|`]/.test(text) || text.includes('$(') || text.includes('<(') || text.includes('>(')) return false
+  return !text.replace(HARMLESS_REDIRECT, '').includes('>')
+}
+
+/** True when the word at `at` is an argument of echo or printf on a line that pipes, substitutes and redirects into a file nothing. */
+function isPrintedOnly(text: string, at: number): boolean {
+  if (!lineIsInert(text)) return false
+  let from = 0
+  for (let i = at - 1; i >= 0; i--) {
+    const c = text[i]!
+    if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '`' || c === '\n' || c === '\r') {
+      from = i + 1
+      break
+    }
+  }
+  const first = text.slice(from, at).trim().split(/\s+/)[0] ?? ''
+  return first !== '' && PRINTING_COMMANDS.has(commandName(first))
+}
+
+/** True for a character after which an unquoted `#` starts a comment: a blank, a line end or a command separator, never `,`, `{` or `}`, which end a word in the scan but not in the shell. */
+function startsComment(before: string | undefined): boolean {
+  return before === undefined || before === ' ' || before === '\t' || before === '\n' || before === '\r' || before === ';' || before === '&' || before === '|' || before === '(' || before === ')'
+}
+
+/** A word of a delete line with its quote marks removed; `quoted` is set when any part of it was quoted, and `at` is where it starts in the line. */
+interface DeleteWord {
+  text: string
+  quoted: boolean
+  at: number
+}
+
+/** True for `-r`, `-rec`, `-Recurse` and `-Recurse:$true`: a PowerShell option name may be cut to any prefix that is still unique. */
+function isPowerShellRecurse(option: string): boolean {
+  const colon = option.indexOf(':')
+  const name = (colon === -1 ? option : option.slice(0, colon)).toLowerCase()
+  return name.length >= 2 && '-recurse'.startsWith(name)
+}
+
+/** True when a word is a redirect (`>out`, `2>&1`); `target` is set when the redirect target is the next word (`>`, `2>>`). */
+function redirectOf(word: DeleteWord): { redirect: boolean; target: boolean } {
+  if (word.quoted) return { redirect: false, target: false }
+  let i = 0
+  while (i < word.text.length && word.text[i]! >= '0' && word.text[i]! <= '9') i++
+  if (word.text[i] !== '<' && word.text[i] !== '>') return { redirect: false, target: false }
+  while (i < word.text.length && (word.text[i] === '<' || word.text[i] === '>' || word.text[i] === '&' || word.text[i] === '|')) i++
+  return { redirect: true, target: i >= word.text.length }
+}
+
+/** True when a delete operand names a filesystem root or the home folder, bare or with a trailing `/*`. An unquoted `~` is the only quote-sensitive spelling: `"~"` is a folder of that name. */
+function deleteOperandIsRoot(word: DeleteWord): boolean {
+  if (word.quoted && word.text.startsWith('~')) return false
+  const last = word.text.length - 1
+  const star = last > 0 && word.text[last] === '*' && (word.text[last - 1] === '/' || word.text[last - 1] === '\\')
+  const body = star ? word.text.slice(0, last) : word.text
+  // A pattern such as `~/*.log` or `/*.log` names the files that match it, the same line the single-operand rule above draws.
+  return !/[*?[]/.test(body) && isRoot(body)
+}
+
+/** Offset of the delete word when the command's words are an `rm` or `Remove-Item` that recurses and names a root or the home folder anywhere among its operands: after `--`, before or after the options, in a comma list. */
+function rootDeleteIn(words: readonly DeleteWord[], lineIsInert: boolean): number | null {
+  const printing = lineIsInert && words.length > 0 && PRINTING_COMMANDS.has(commandName(words[0]!.text))
+  for (let k = 0; k < words.length; k++) {
+    const name = commandName(words[k]!.text)
+    const powerShell = name === 'remove-item' || name === 'ri'
+    if (name !== 'rm' && !powerShell) continue
+    // `rm` as an argument of echo or printf is printed, not run, when nothing on the line pipes it onward or substitutes it.
+    if (printing && k > 0) continue
+    const options: string[] = []
+    const operands: DeleteWord[] = []
+    let endOfOptions = false
+    let skipTarget = false
+    for (let j = k + 1; j < words.length; j++) {
+      const word = words[j]!
+      if (skipTarget) {
+        skipTarget = false
+        continue
+      }
+      const redirect = redirectOf(word)
+      if (redirect.redirect) {
+        skipTarget = redirect.target
+        continue
+      }
+      if (!endOfOptions && word.text.length > 1 && word.text.startsWith('-')) {
+        if (word.text === '--') endOfOptions = true
+        else options.push(word.text)
+      } else {
+        operands.push(word)
+      }
+    }
+    const recursive = powerShell ? options.some(isPowerShellRecurse) : recursiveForceOptions(options.join(' '))
+    return recursive && operands.some(deleteOperandIsRoot) ? words[k]!.at : null
+  }
+  return null
+}
+
+/** Reads the line once into commands and words the way the shell splits them (quotes group and are dropped; `;`, `&`, `|`, parentheses, backticks and newlines end a command; blanks, commas and braces end a word, except inside `${...}`), and returns the offset of the first delete that names a root or the home folder among any of its operands. */
+function rootDeleteOperandIndex(text: string): number | null {
+  let words: DeleteWord[] = []
+  const inert = lineIsInert(text)
+  let word = ''
+  let start = -1
+  let quoted = false
+  let quote = ''
+  const endWord = (): void => {
+    if (start >= 0) {
+      words.push({ text: word, quoted, at: start })
+      scanWork++
+    }
+    word = ''
+    start = -1
+    quoted = false
+  }
+  for (let i = 0; i <= text.length; i++) {
+    const c = i < text.length ? text[i]! : '\n'
+    if (quote !== '' && i < text.length) {
+      if (c === quote) quote = ''
+      else word += c
+      continue
+    }
+    quote = ''
+    if (c === '"' || c === "'") {
+      if (start < 0) start = i
+      quote = c
+      quoted = true
+    } else if (c === '$' && text[i + 1] === '{') {
+      if (start < 0) start = i
+      const close = text.indexOf('}', i)
+      const end = close === -1 ? text.length : close + 1
+      word += text.slice(i, end)
+      i = end - 1
+    } else if (c === '\\' && (text[i + 1] === '\n' || (text[i + 1] === '\r' && text[i + 2] === '\n'))) {
+      // A backslash before a line end joins the next line; one that ends a word stays in it, so `C:\` and a line end is still a root.
+      if (start >= 0) {
+        word += c
+        endWord()
+      }
+      i += text[i + 1] === '\r' ? 2 : 1
+    } else if (c === '`' && (text[i + 1] === '\n' || (text[i + 1] === '\r' && text[i + 2] === '\n'))) {
+      // PowerShell continues a line with a backtick before the line end; the lines stay one command.
+      endWord()
+      i += text[i + 1] === '\r' ? 2 : 1
+    } else if (c === '#' && start < 0 && startsComment(text[i - 1])) {
+      // Text after an unquoted # that starts a word is a comment up to the line end.
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i++
+    } else if (c === ';' || c === '|' || c === '(' || c === ')' || c === '`' || c === '\n' || c === '\r' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<' && text[i + 1] !== '>')) {
+      endWord()
+      const hit = rootDeleteIn(words, inert)
+      if (hit !== null) return hit
+      words = []
+    } else if (c === ' ' || c === '\t' || c === ',' || c === '{' || c === '}') {
+      endWord()
+    } else {
+      if (start < 0) start = i
+      word += c
+    }
+  }
+  return null
+}
+
+/** Git options that take the next word as their value when written without `=`. */
+const GIT_GLOBAL_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source'])
+
+/** The next word of a git command from an offset, read as the shell splits it (quotes group, no quote marks kept); null at a command separator or the end. */
+function nextGitWord(text: string, from: number): { word: string; end: number } | null {
+  let i = from
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i++
+  let word = ''
+  const start = i
+  while (i < text.length) {
+    const c = text[i]!
+    if (c === '"' || c === "'") {
+      // A quote groups its text only when it closes before the command ends; a stray one (the line sits inside a quoted script) is dropped.
+      const close = quoteCloses(text, i + 1, c)
+      if (close >= 0) {
+        word += text.slice(i + 1, close)
+        i = close
+      }
+    } else if (c === ' ' || c === '\t' || c === '\r') break
+    else if (isGitSeparator(c)) break
+    else word += c
+    i++
+  }
+  scanWork++
+  if (i === start) return null
+  return { word, end: i }
+}
+
+function isGitSeparator(c: string): boolean {
+  return c === ';' || c === '&' || c === '|' || c === ')' || c === '\n' || c === '`'
+}
+
+/** Offset of the quote that closes the one opened just before `from`, or -1 when the command ends (a separator or redirect) first. */
+function quoteCloses(text: string, from: number, quote: string): number {
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]!
+    if (c === quote) return i
+    if (isGitSeparator(c) || c === '<' || c === '>') return -1
+  }
+  return -1
+}
+
+/** Reads one git command from just after its `git` word: true when it is `subcommand` and its options, read anywhere before a lone `--`, make it destructive. `end` is where the scan stopped. */
+function gitCommandDestroys(text: string, from: number, subcommand: 'reset' | 'clean'): { hit: boolean; end: number } {
+  let pos = from
+  let next = nextGitWord(text, pos)
+  // Global options come before the subcommand; `-C <dir>` and `-c <k=v>` take the next word.
+  while (next !== null && next.word.startsWith('-')) {
+    pos = next.end
+    if (GIT_GLOBAL_VALUE_OPTIONS.has(next.word)) {
+      const value = nextGitWord(text, pos)
+      if (value === null) return { hit: false, end: pos }
+      pos = value.end
+    }
+    next = nextGitWord(text, pos)
+  }
+  if (next === null) return { hit: false, end: pos }
+  pos = next.end
+  if (next.word.toLowerCase() !== subcommand) return { hit: false, end: pos }
+  const valueLetter = subcommand === 'reset' ? 'U' : 'e'
+  const valueLong = subcommand === 'reset' ? ['--unified', '--inter-hunk-context', '--pathspec-from-file'] : ['--exclude']
+  let letters = ''
+  let hard = false
+  let dryRun = false
+  let paths = false
+  for (let option = nextGitWord(text, pos); option !== null; option = nextGitWord(text, pos)) {
+    pos = option.end
+    const word = option.word
+    if (paths) continue
+    if (word === '--') {
+      paths = true
+    } else if (word.startsWith('--')) {
+      const name = word.split('=')[0]!.toLowerCase()
+      if (subcommand === 'reset' && /^--ha(?:r(?:d)?)?$/.test(name)) hard = true
+      if (subcommand === 'clean' && /^--f(?:o(?:r(?:c(?:e)?)?)?)?$/.test(name)) letters += 'f'
+      if (subcommand === 'clean' && name === '--dry-run') dryRun = true
+      if (valueLong.includes(name) && !word.includes('=')) {
+        const value = nextGitWord(text, pos)
+        if (value !== null) pos = value.end
+      }
+    } else if (word.length > 1 && word.startsWith('-')) {
+      for (let k = 1; k < word.length; k++) {
+        if (word[k] === valueLetter) {
+          if (k === word.length - 1) {
+            const value = nextGitWord(text, pos)
+            if (value !== null) pos = value.end
+          }
+          break
+        }
+        letters += word[k]!.toLowerCase()
+      }
+    }
+  }
+  if (subcommand === 'reset') return { hit: hard, end: pos }
+  dryRun = dryRun || letters.includes('n')
+  return { hit: !dryRun && letters.includes('f') && letters.includes('d') && letters.includes('x'), end: pos }
+}
+
+/** Offset of the first git command on the line that is `subcommand` with destructive options, wherever the options stand among the revision and other options. */
+function destructiveGitIndex(text: string, subcommand: 'reset' | 'clean'): number | null {
+  const gitWord = /\bgit(?:\.exe)?(?=\s)/gi
+  for (let found = gitWord.exec(text); found !== null; found = gitWord.exec(text)) {
+    const scanned = gitCommandDestroys(text, found.index + found[0].length, subcommand)
+    if (scanned.hit) return found.index
+    // The next candidate starts after the words this scan read, so the work stays linear in the line.
+    if (scanned.end > gitWord.lastIndex) gitWord.lastIndex = scanned.end
+  }
+  return null
+}
+
+function destructiveGitResetIndex(text: string): number | null {
+  return destructiveGitIndex(text, 'reset')
+}
+
+function destructiveGitCleanIndex(text: string): number | null {
+  return destructiveGitIndex(text, 'clean')
+}
+
 /** Return the first high-confidence shell or commit-message safety violation. */
 export function findShellSafetyViolation(command: string): SafetyViolation | null {
+  // Quoted text of a search, a print or a download is data for every rule; a script handed to a shell stays whole.
+  const text = commandWithDataQuotesBlanked(command)
   for (const rule of DANGEROUS_SHELL_PATTERNS) {
-    const text = rule.rule === 'destructive-git-reset' || rule.rule === 'root-recursive-delete' ? commandWithDataQuotesBlanked(command) : command
+    if ('find' in rule) {
+      const at = rule.find(text)
+      if (at !== null) return safetyViolation(rule.rule, rule.message, command, at, rule.token)
+      continue
+    }
     rule.pattern.lastIndex = 0
     let match = rule.pattern.exec(text)
     // A rule with a confirm check is global, so a later match is tried when the first one fails it.

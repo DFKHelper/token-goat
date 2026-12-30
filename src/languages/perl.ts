@@ -29,6 +29,9 @@ const TWO_BODY_OPS = new Set(['s', 'tr', 'y'])
 // A `q` family operator ending its line, whose opening delimiter comes on a later line (`my $t = q` then `{`). The q family only: a bare `s` or `y` at a line end is often a hash key.
 const QUOTE_OP_TAIL_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?)\s*$/
 // limit: m, s, tr, y at a line end are not openers revisit-when: a multi-line body of those hides a sub
+const OPERATOR_WORD_RE = /[a-z]+\s*/y
+// A sub's last line ends in `}`, or is a lone `};` closing an anonymous or assigned sub; a statement ending `$h{k};` is not a close.
+const SUB_CLOSE_RE = /(?:\}|^\s*\};)$/
 const BODY_OPENER_LINE_RE = /^\s*([{([<])/
 const BLANK_OR_COMMENT_LINE_RE = /^\s*(?:#.*)?$/
 
@@ -85,10 +88,11 @@ function stripComment(line: string): string {
   return line
 }
 
-/** `code` with the contents of its single- and double-quoted strings blanked. A scan for an opening marker must not match text that is only quoted data: `my $msg = "pass <<EOF to the shell";` otherwise opens a heredoc that no later line terminates, and every sub after it disappears from the file. Length is preserved, so a match offset still lines up with `code`. */
+/** `code` with the contents of its single- and double-quoted strings and of its quote-like bodies (`q{...}`, `s/a/b/`) blanked. A scan for an opening marker must not match text that is only quoted data: `my $msg = "pass <<EOF to the shell";` otherwise opens a heredoc that no later line terminates, and every sub after it disappears from the file. Length is preserved, so a match offset still lines up with `code`. */
 function maskStrings(code: string): string {
   const out = code.split('')
   let quote = ''
+  let literalEnd: number
   for (let i = 0; i < code.length; i++) {
     const c = code[i]!
     if (quote !== '') {
@@ -100,6 +104,15 @@ function maskStrings(code: string): string {
         out[i] = c
         quote = ''
       }
+    } else if ('qmsty'.includes(c) && (literalEnd = quoteLikeEnd(code, i)) >= 0) {
+      // The operator and its opening delimiter stay, so a `q{` opener is still found; the body is blanked, quotes in it included.
+      OPERATOR_WORD_RE.lastIndex = i
+      const opener = i + OPERATOR_WORD_RE.exec(code)![0].length
+      // A closed body keeps its last delimiter, so the opener scan below counts it as closed; an unclosed bracket body is blanked whole and counts as open.
+      const open = code[opener]!
+      const closed = CLOSER[open] === undefined || bodyBalance(code.slice(opener, literalEnd), open) === 0
+      for (let j = opener + 1; j < (closed ? literalEnd - 1 : literalEnd); j++) out[j] = ' '
+      i = literalEnd - 1
     } else if (c === '"' || c === "'") {
       quote = c
     }
@@ -107,7 +120,16 @@ function maskStrings(code: string): string {
   return out.join('')
 }
 
-/** Net open count of `open` in `s` (openers minus closers). */
+const SHIFT_LEFT_OPERAND_RE = /(?:\)|\]|[$@%]\w+(?:::\w+)*|\b\d[\w.]*)\s*$/
+const PRINT_TO_HANDLE_RE = /\b(?:print|printf|say)\s+\$\w+\s*$/
+
+/** True when `before` ends in a value, so a following `<<WORD` is a left shift by a constant (`1<<FLAG`) and not a heredoc; `print $fh <<EOT` is still a heredoc. */
+function isShiftOperand(before: string): boolean {
+  // limit: only the last 80 characters are read, so a value name longer than that reads as a heredoc revisit-when: real code needs one
+  const tail = before.slice(-80)
+  return SHIFT_LEFT_OPERAND_RE.test(tail) && !PRINT_TO_HANDLE_RE.test(tail)
+}
+
 /** Net opener minus closer depth of a quote-like body's text. A backslash escapes the next character, as `bodyEnd` reads it, so `\}` inside `q{...}` is data. */
 function bodyBalance(s: string, open: string): number {
   const close = CLOSER[open]!
@@ -187,13 +209,16 @@ export function extractPerl(content: string, filePath: string): PerlResult {
     HEREDOC_RE.lastIndex = 0
     for (let m = HEREDOC_RE.exec(code); m !== null; m = HEREDOC_RE.exec(code)) {
       if (insideString(m.index)) continue
+      if (m[4] !== undefined && isShiftOperand(code.slice(0, m.index))) continue
       heredocs.push({ term: m[2] ?? m[3] ?? m[4] ?? '', indented: m[1] === '~' })
     }
     Q_OPEN_RE.lastIndex = 0
     for (let m = Q_OPEN_RE.exec(code); m !== null; m = Q_OPEN_RE.exec(code)) {
       if (insideString(m.index)) continue
       const open = m[1]!
-      const depth = bodyBalance(scan.slice(m.index + m[0].length - 1), open)
+      const from = m.index + m[0].length - 1
+      // Only this body is counted, up to where it closes: counting the rest of the line per opener is quadratic on a line of many literals.
+      const depth = bodyBalance(scan.slice(from, bodyEnd(scan, from)), open)
       if (depth > 0) {
         qOpen = { open, depth }
         break
@@ -220,7 +245,7 @@ export function extractPerl(content: string, filePath: string): PerlResult {
     // A sub ends at its body's last `}`; a package at its last line of code. POD, comments and blank lines after either are not part of it.
     if (d.kind === 'sub') {
       let e = end
-      while (e > d.line && !(cls[e] === 'code' && stripComment(lines[e]!).trimEnd().endsWith('}'))) e--
+      while (e > d.line && !(cls[e] === 'code' && SUB_CLOSE_RE.test(stripComment(lines[e]!).trimEnd()))) e--
       end = e > d.line ? e : d.line
     }
     while (end > d.line && cls[end] !== 'code') end--

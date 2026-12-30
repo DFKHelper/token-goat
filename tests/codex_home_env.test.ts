@@ -103,6 +103,27 @@ describe('a CODEX_HOME reached through a link', () => {
     for (const key of keys) expect(key.startsWith(`${path.join(real, 'config.toml')}:`), key).toBe(true)
   })
 
+  // Provenance: HAND-DERIVED. The wanted rule is that a file path keeps the spelling the user gave and only a trust key takes the real one.
+  it('names its files by the spelling given, and still finds its own install', () => {
+    const link = linkTo()
+    process.env['CODEX_HOME'] = link
+    installCodex()
+    expect(codexHomeDir()).toBe(link)
+    expect(codexConfigPath()).toBe(path.join(link, 'config.toml'))
+    expect(codexHookScriptPath().startsWith(link)).toBe(true)
+    expect(isCodexInstalled()).toBe(true)
+  })
+
+  it('keys the trust under the real path before the home exists', () => {
+    const link = linkTo()
+    process.env['CODEX_HOME'] = path.join(link, 'fresh')
+    installCodex()
+    const config = parse(fs.readFileSync(path.join(codexHome, 'fresh', 'config.toml'), 'utf8')) as { hooks?: { state?: Record<string, unknown> } }
+    const keys = Object.keys(config.hooks?.state ?? {})
+    expect(keys.length).toBeGreaterThan(0)
+    for (const key of keys) expect(key.startsWith(`${path.join(fs.realpathSync.native(codexHome), 'fresh', 'config.toml')}:`), key).toBe(true)
+  })
+
   it('a reinstall removes the keys an older install left under the link and keeps the user\'s own', () => {
     const link = linkTo()
     process.env['CODEX_HOME'] = codexHome

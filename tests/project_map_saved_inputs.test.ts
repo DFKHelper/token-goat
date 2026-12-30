@@ -139,7 +139,9 @@ describe('a saved map input that is not a regular file is refused without blocki
     fs.writeFileSync(projectMapRequestFile(dataRoot, served), JSON.stringify({ v: 1, root: served, requestedAt: Date.now() }))
     servePendingProjectMapRequests(dataRoot, () => Date.now())
     expect(fs.existsSync(projectMapRequestFile(dataRoot, denied))).toBe(false)
-    expect(loadSavedProjectMap(dataRoot, served)).toBeDefined()
+    // The served root is not indexed, so its map is built and dropped, not stored; the request file going away shows it was served.
+    expect(fs.existsSync(projectMapRequestFile(dataRoot, served))).toBe(false)
+    expect(loadSavedProjectMap(dataRoot, served)).toBeUndefined()
   })
 })
 

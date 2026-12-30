@@ -42,7 +42,7 @@ afterEach(async () => {
 })
 
 function git(cwd: string, args: string[]): void {
-  const res = spawnSync('git', ['-c', 'user.email=t@t.t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' })
+  const res = spawnSync('git', ['-c', 'user.email=t@t.t', '-c', 'user.name=t', '-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8' })
   if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`)
 }
 

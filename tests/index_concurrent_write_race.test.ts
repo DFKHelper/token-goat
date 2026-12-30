@@ -129,7 +129,7 @@ describe('writeParseResult reads the prior files row inside its write transactio
     const realPrepare = db.prepare.bind(db)
     const seenInTransaction: boolean[] = []
     const spy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
-      if (sql.includes('SELECT sha, embed_sha FROM files')) seenInTransaction.push(db.inTransaction)
+      if (sql.includes('sha, embed_sha FROM files WHERE')) seenInTransaction.push(db.inTransaction)
       return realPrepare(sql)
     })
     try {

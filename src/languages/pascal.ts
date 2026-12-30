@@ -14,11 +14,20 @@ interface Token {
   readonly line: number
 }
 
+/** A conditional-compilation directive (`{$IFDEF X}`, `(*$ELSE*)`) and the index of the token that follows it. */
+interface Directive {
+  readonly at: number
+  readonly arm: 'if' | 'else' | 'endif'
+}
+
+const DIRECTIVE_RE = /^(?:\{|\(\*)\$(IFDEF|IFNDEF|IFOPT|IF|ELSEIF|ELSE|ENDIF|IFEND)(?![\w])/i
+const DIRECTIVE_ARMS: Readonly<Record<string, Directive['arm']>> = { IFDEF: 'if', IFNDEF: 'if', IFOPT: 'if', IF: 'if', ELSEIF: 'else', ELSE: 'else', ENDIF: 'endif', IFEND: 'endif' }
+
 // How deep nested routines and nested type sections are followed; a deeper one is skipped rather than recursed into.
 const MAX_DEPTH = 32
 
-/** Tokens of a Pascal source with comments removed. Linear: each comment and string is closed with one indexOf or a single scan. */
-function tokenize(src: string): Token[] {
+/** Tokens of a Pascal source with comments removed; the conditional directives among those comments are appended to `directives`. Linear: each comment and string is closed with one indexOf or a single scan. */
+function tokenize(src: string, directives: Directive[]): Token[] {
   const toks: Token[] = []
   let line = 1
   let i = 0
@@ -28,6 +37,10 @@ function tokenize(src: string): Token[] {
   }
   const countLines = (from: number, to: number): void => {
     for (let k = from; k < to; k++) if (src.charCodeAt(k) === 10) line++
+  }
+  const noteDirective = (from: number): void => {
+    const m = DIRECTIVE_RE.exec(src.slice(from, from + 12))
+    if (m !== null) directives.push({ at: toks.length, arm: DIRECTIVE_ARMS[m[1]!.toUpperCase()]! })
   }
   while (i < n) {
     const ch = src[i]!
@@ -43,6 +56,7 @@ function tokenize(src: string): Token[] {
     if (ch === '{') {
       const end = src.indexOf('}', i + 1)
       const stop = end < 0 ? n : end + 1
+      if (src[i + 1] === '$') noteDirective(i)
       countLines(i, stop)
       i = stop
       continue
@@ -50,6 +64,7 @@ function tokenize(src: string): Token[] {
     if (ch === '(' && src[i + 1] === '*') {
       const end = src.indexOf('*)', i + 2)
       const stop = end < 0 ? n : end + 2
+      if (src[i + 2] === '$') noteDirective(i)
       countLines(i, stop)
       i = stop
       continue
@@ -141,6 +156,7 @@ class PascalParser {
   constructor(
     private readonly toks: readonly Token[],
     readonly spans: SpanCollector,
+    private readonly directives: readonly Directive[] = [],
   ) {}
 
   private at(k = 0): Token | undefined {
@@ -226,18 +242,25 @@ class PascalParser {
     return prev.upper === 'IMPLEMENTATION' || prev.upper === 'INTERFACE' || VISIBILITY.has(prev.upper)
   }
 
-  /** Skip the directives after a routine header; true when one of them says the routine has no body here. */
-  private skipDirectives(): boolean {
-    let bodiless = false
+  /** Skip the directives after a routine header; says whether one of them (anywhere in a `cdecl external 'lib'` run, not only the first word) makes the routine a `forward` declaration, an `external` import, or neither. */
+  private skipDirectives(): 'forward' | 'external' | 'body' {
+    let found: 'forward' | 'external' | 'body' = 'body'
     for (;;) {
       if (this.isSym('[')) {
         this.skipGroup('[', ']')
         continue
       }
-      const u = this.upper()
-      if (this.at()?.type !== 'id' || !DIRECTIVES.has(u)) return bodiless
-      if (u === 'FORWARD' || u === 'EXTERNAL') bodiless = true
+      if (this.at()?.type !== 'id' || !DIRECTIVES.has(this.upper())) return found
+      const from = this.p
       this.skipStatement()
+      for (let k = from; k < this.p; k++) {
+        const t = this.toks[k]!
+        if (t.type !== 'id') continue
+        if (t.upper === 'FORWARD') found = 'forward'
+        else if (t.upper === 'EXTERNAL' && found !== 'forward') found = 'external'
+        // What follows `external` names the library and symbol; none of it is a directive.
+        if (t.upper === 'EXTERNAL') break
+      }
     }
   }
 
@@ -255,15 +278,21 @@ class PascalParser {
   }
 
   /** A routine in a unit's implementation part or a program, with its nested routines, to the `end` that closes its body. */
-  private routine(parent: string, depth: number): void {
+  private routine(parent: string, depth: number, restated = false): void {
     const h = this.routineHeader()
-    const bodiless = this.skipDirectives()
-    if (bodiless || h.parts.length === 0) return
+    const directive = this.skipDirectives()
+    // In a unit's interface part a routine only restates the header its implementation defines, unless it is an import.
+    if (directive === 'forward' || (restated && directive !== 'external') || h.parts.length === 0) return
     const name = h.parts[h.parts.length - 1]!
     const qualifier = h.parts.length > 1 ? h.parts[h.parts.length - 2]! : ''
     const kind = qualifier === '' ? h.word.toLowerCase() : MEMBER_KINDS[h.word]!
     const index = this.spans.open(name, kind, h.line, qualifier === '' ? parent : qualifier)
     if (qualifier !== '') this.implementations.add(`${qualifier.toUpperCase()}.${name.toUpperCase()}`)
+    // An import has no body: its symbol spans the header and directives alone.
+    if (directive === 'external') {
+      this.spans.close(index, this.lastLine())
+      return
+    }
     if (depth >= MAX_DEPTH) return
     // Declarations: labels, constants, types, variables and nested routines, up to the body.
     while (this.p < this.toks.length) {
@@ -282,15 +311,35 @@ class PascalParser {
     this.spans.close(index, this.block())
   }
 
-  /** Skip a `begin` or `asm` block to its balancing `end`, returning that line. */
+  /** The index of the first directive that sits at token `p` or later. */
+  private firstDirectiveFrom(p: number): number {
+    let lo = 0
+    let hi = this.directives.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.directives[mid]!.at < p) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  /** Skip a `begin` or `asm` block to its balancing `end`, returning that line. Both arms of a conditional directive are alternatives, so each `{$ELSE}` goes back to the depth held at its opening directive, or to 0 when that directive stands before the block. */
   private block(): number {
     let depth = 0
+    const opened: number[] = []
+    let d = this.firstDirectiveFrom(this.p)
     while (this.p < this.toks.length) {
+      while (d < this.directives.length && this.directives[d]!.at <= this.p) {
+        const arm = this.directives[d++]!.arm
+        if (arm === 'if') opened.push(depth)
+        else if (arm === 'else') depth = opened[opened.length - 1] ?? 0
+        else opened.pop()
+      }
       const t = this.toks[this.p++]!
       if (t.type !== 'id') continue
-      // A word after a dot is a member name (`Range.End[xlUp]`), never a block keyword.
+      // A word after a dot is a member name (`Range.End[xlUp]`), and one after `@` an assembler label (`@@end:`); neither is a block keyword.
       const before = this.toks[this.p - 2]
-      if (before?.type === 'sym' && before.text === '.') continue
+      if (before?.type === 'sym' && (before.text === '.' || before.text === '@')) continue
       if (t.upper === 'BEGIN' || t.upper === 'CASE' || t.upper === 'TRY' || t.upper === 'ASM') depth++
       else if (t.upper === 'END' && --depth <= 0) return t.line
     }
@@ -489,13 +538,7 @@ class PascalParser {
         continue
       }
       if ((ROUTINE_WORDS.has(u) || (u === 'CLASS' && ROUTINE_WORDS.has(this.upper(1)))) && this.isRoutineStart()) {
-        if (inInterface) {
-          // A unit's interface part only restates the header of a routine its implementation part defines.
-          this.routineHeader()
-          this.skipDirectives()
-        } else {
-          this.routine('', 0)
-        }
+        this.routine('', 0, inInterface)
         continue
       }
       if (u === 'BEGIN' || u === 'ASM') {
@@ -571,7 +614,8 @@ export function extractPascal(content: string, filePath: string): StatementAdapt
   if (path.extname(filePath).toLowerCase() === '.dfm') return extractDfm(content, filePath)
   if (content.includes('\0')) return { symbols: [], imports: [] }
   const spans = new SpanCollector(filePath)
-  const parser = new PascalParser(tokenize(content), spans)
+  const directives: Directive[] = []
+  const parser = new PascalParser(tokenize(content, directives), spans, directives)
   parser.parse()
   const rawLines = content.split(/\r?\n/)
   const symbols = spans.finish(rawLines)

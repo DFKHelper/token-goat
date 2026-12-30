@@ -1,6 +1,7 @@
 /** PHP symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: namespaces, classes, interfaces, traits, enums, functions, methods, properties, constants, and use/require import directives. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { MAX_SYMBOLS_PER_FILE } from '../constants.js'
 import {
   stripBlockCommentSpan,
   stripLineComment,
@@ -8,10 +9,14 @@ import {
   stripStringLiterals,
   type MultilineStringState,
   type AdapterImport,
+  type StripStringOpts,
   makeLineSymbol,
 } from './common.js'
 import { bodyResumeAt, bodySegments, endOpenMember, type BodySegment, type OpenMember } from './body_segments.js'
 import { pushAll } from '../util.js'
+
+// PHP double-quoted strings hold both `{$expr}` and `${expr}` holes (php.net/manual/en/language.types.string.php, "Complex (curly) syntax" and "Simple syntax").
+const PHP_STRIP: StripStringOpts = { dollarBraceHoles: true, braceDollarHoles: true }
 
 // PHP keywords are case-insensitive (PHP Manual, "Language Reference" > "Classes and Objects" > "The Basics", and "Functions" > "User-defined functions"), so `Class Repo`, `Public Function run()` and `Var $x` are legal and still turn up in older code. Matching them case-sensitively dropped the entire declaration, and with it every member the class context would have scoped. Each matcher below therefore carries `i`, which changes only the literal keywords: every capture here is `[A-Za-z_]`/`[\w\\]`/`[^'"]`, already case-agnostic, so a name is still indexed with the exact case the source wrote it in.
 const NAMESPACE_RE = /^namespace\s+([\w\\]+)\s*;/i
@@ -53,6 +58,27 @@ const REQUIRE_RE = /^(?:require|include)(?:_once)?\s+['"]([^'"]+)['"]/i
 
 // An enum case declaration (PHP Manual, "Language Reference" > "Enumerations" > "Basics" and "Backed Enumerations"): `case Hearts;` in a pure enum, `case Hearts = 'H';` in a backed one. Requiring `=` or `;` immediately after the name is what separates this from a `switch` arm, which is `case <expr>:` and so never reaches the terminator this pattern demands; the enum-kind and body-depth gates at the call site cover the `case <expr>;` spelling a switch also accepts.
 const ENUM_CASE_RE = /^case\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;)/i
+
+/** The names after the first in a property list, `public $id, $total = 0;`: each `$name` that starts after a comma outside any bracket or string. One linear scan. */
+function extraPropertyNames(text: string, from: number): string[] {
+  const names: string[] = []
+  let depth = 0
+  let quote = ''
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i] ?? ''
+    if (quote !== '') {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if (ch === ')' || ch === ']' || ch === '}') depth--
+    else if (ch === ',' && depth === 0) {
+      const next = /^\s*\$([A-Za-z_][A-Za-z0-9_]*)/.exec(text.slice(i + 1, i + 130))
+      if (next) names.push(next[1] ?? '')
+    }
+  }
+  return names
+}
 
 /** The member one {@link bodySegments} slice declares directly in the body of the `kind` named `parent`, or null. Runs the matchers of extractPhp's line branches, which only ever see the first declaration on a line, so a member written after a class header's `{` or after another member on the same line was dropped. The body is the slice itself, which is the whole member when it closes on this line. */
 function inlinePhpMember(text: string, kind: string, parent: string | undefined, filePath: string, lineNum: number): SymbolEntry | null {
@@ -378,7 +404,7 @@ function extractPhpInternal(
       lineMembers.push(sym)
       settled.add(sym)
       if (seg.open) open = { sym, depth: bodyDepth + 1 }
-      else if (seg === segs[segs.length - 1] && sym.kind !== 'const' && sym.kind !== 'var' && !/[;}]$/.test(text) && stripStringLiterals(text).split('(').length === stripStringLiterals(text).split(')').length) pendingBrace = { sym, depth: bodyDepth + 1 }
+      else if (seg === segs[segs.length - 1] && sym.kind !== 'const' && sym.kind !== 'var' && !/[;}]$/.test(text) && stripStringLiterals(text, PHP_STRIP).split('(').length === stripStringLiterals(text, PHP_STRIP).split(')').length) pendingBrace = { sym, depth: bodyDepth + 1 }
     }
     return open
   }
@@ -427,7 +453,7 @@ function extractPhpInternal(
 
     // Track brace depth. Apply the net delta (opens minus closes) before the pop check so a class's closing brace pops its context on the same line; checking before subtracting closes would leave the stale class on the stack and mis-parent the next top-level declaration. Brace-count on a string-stripped copy of the line so a literal brace inside a string literal is never counted as real nesting. On an attribute line the comment search starts past the `#[`, so the `#` that opens it is not taken for a comment marker.
     const commentFrom = attrOpen ? line.indexOf('#[') + 2 : 0
-    const braceLine = stripStringLiterals(quoted.code.slice(0, commentFrom) + stripLineComment(quoted.code.slice(commentFrom), ['//', '#']))
+    const braceLine = stripStringLiterals(quoted.code.slice(0, commentFrom) + stripLineComment(quoted.code.slice(commentFrom), ['//', '#']), PHP_STRIP)
     codeLines[i] = braceLine
     const openB = (braceLine.match(/\{/g) ?? []).length
     const closeB = (braceLine.match(/\}/g) ?? []).length
@@ -569,6 +595,9 @@ function extractPhpInternal(
       // A line that starts inside an open parenthesis is a parameter, never a property: see the parenDepth comment above.
       if (topFrame !== undefined && preLineDepth === topFrame[1] + 1 && preLineParenDepth === 0) {
         symbols.push(makeLineSymbol(filePath, name, 'var', lineNum, stripped.slice(0, 200), topFrame[0], lines, 'c'))
+        for (const more of extraPropertyNames(stripped, propM[0].length)) {
+          symbols.push(makeLineSymbol(filePath, more, 'var', lineNum, stripped.slice(0, 200), topFrame[0], lines, 'c'))
+        }
       }
       continue
     }
@@ -611,6 +640,8 @@ function extractPhpInternal(
   }
 
   flushMembers()
+  // Cut to the cap before the spans are built, so a generated file does not get a span for every declaration it holds.
+  if (symbols.length > MAX_SYMBOLS_PER_FILE) symbols.length = MAX_SYMBOLS_PER_FILE
   const spannedSymbols = spanPhpArrayInitializers(symbols, codeLines, lines)
   const spannedSettled = new Set<SymbolEntry>()
   for (let symbolIndex = 0; symbolIndex < symbols.length; symbolIndex++) {
@@ -623,5 +654,6 @@ function extractPhpInternal(
     pushAll(spannedSymbols, evalSymbols)
     for (const symbol of evalSymbols) spannedSettled.add(symbol)
   }
+  if (spannedSymbols.length > MAX_SYMBOLS_PER_FILE) spannedSymbols.length = MAX_SYMBOLS_PER_FILE
   return { symbols: spannedSymbols, imports, settled: spannedSettled }
 }

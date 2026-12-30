@@ -6,13 +6,14 @@ export type XmlPredicate =
   | { kind: 'index'; index: number }
   | { kind: 'all' }
   | { kind: 'attrExists'; name: string }
-  | { kind: 'attrEquals'; name: string; value: string; notEqual?: boolean }
+  | { kind: 'attrEquals'; name: string; value: string; notEqual?: boolean; xpath?: boolean }
+  | { kind: 'nameEquals'; name: string; value: string; notEqual?: boolean }
   | { kind: 'attrContains'; name: string; value: string }
   | { kind: 'attrStartsWith'; name: string; value: string }
   | { kind: 'textEquals'; value: string; notEqual?: boolean }
   | { kind: 'textContains'; value: string }
   | { kind: 'localNameEquals'; value: string; notEqual?: boolean }
-  | { kind: 'childEquals'; tag: string; value: string; notEqual?: boolean }
+  | { kind: 'childEquals'; tag: string; value: string; notEqual?: boolean; xpath?: boolean }
   | { kind: 'childExists'; tag: string }
   | { kind: 'and'; predicates: XmlPredicate[] }
   | { kind: 'or'; predicates: XmlPredicate[] }
@@ -176,13 +177,19 @@ function parseSinglePredicate(predStr: string, oneBased = false): XmlPredicate |
         name: name.slice(1),
         value: val,
         ...(op === '!=' ? { notEqual: true } : {}),
+        ...(oneBased ? { xpath: true } : {}),
       }
+    }
+    // In the dotted path a bare name is the attribute or a child element of that name; in --xpath it is the child element only (XPath 1.0 section 2.5).
+    if (!oneBased) {
+      return { kind: 'nameEquals', name, value: val, ...(op === '!=' ? { notEqual: true } : {}) }
     }
     return {
       kind: 'childEquals',
       tag: name,
       value: val,
       ...(op === '!=' ? { notEqual: true } : {}),
+      xpath: true,
     }
   }
 
@@ -219,13 +226,17 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
       return getAttrValue(node, pred.name) !== undefined
     case 'attrEquals': {
       const val = getAttrValue(node, pred.name)
-      if (val !== undefined) {
-        return pred.notEqual ? val !== pred.value : val === pred.value
-      }
-      const named = node.children.filter((c) => matchTag(c.tag, pred.name))
-      if (named.length === 0) return pred.notEqual === true
+      // A comparison with an empty node-set is false in XPath (section 3.4), `!=` included; the dotted path keeps `!=` true for a missing attribute.
+      if (val === undefined) return pred.notEqual === true && pred.xpath !== true
+      return pred.notEqual ? val !== pred.value : val === pred.value
+    }
+    case 'nameEquals': {
+      const val = getAttrValue(node, pred.name)
       const want = pred.value.trim()
-      return named.some((c) => (pred.notEqual ? c.text.trim() !== want : c.text.trim() === want))
+      const named = node.children.filter((c) => matchTag(c.tag, pred.name))
+      if (!pred.notEqual) return val === pred.value || named.some((c) => c.text.trim() === want)
+      if (val !== undefined) return val !== pred.value
+      return named.length === 0 || named.some((c) => c.text.trim() !== want)
     }
     case 'attrContains': {
       const val = getAttrValue(node, pred.name)
@@ -248,7 +259,7 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
     case 'childEquals': {
       // Any child of that name counts, as in XPath's comparison of a node-set with a string.
       const named = node.children.filter((c) => matchTag(c.tag, pred.tag))
-      if (named.length === 0) return pred.notEqual === true
+      if (named.length === 0) return pred.notEqual === true && pred.xpath !== true
       const want = pred.value.trim()
       return named.some((c) => (pred.notEqual ? c.text.trim() !== want : c.text.trim() === want))
     }
@@ -258,6 +269,29 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
 /** The refusal for an --xpath step this parser cannot read: the message names the step, and no result is returned for it. */
 function unsupportedXPath(step: string): Error {
   return new Error(`unsupported XPath step ${JSON.stringify(step)}: read tags, *, [n], [last()], [@a], [@a='v'], [@a!='v'], [child='v'], [text()='v'], contains(), starts-with(), and/or`)
+}
+
+/** The steps of a path split on `/` outside quotes and brackets. */
+function slashSteps(path: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let quote: string | null = null
+  let depth = 0
+  for (const ch of path) {
+    if (quote) {
+      if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '[') depth++
+    else if (ch === ']' && depth > 0) depth--
+    else if (ch === '/' && depth === 0) {
+      out.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  out.push(cur.trim())
+  return out
 }
 
 /** Parses a query selector/path into a sequence of steps. Examples: "catalog/book" "feed.entry[0]" "//item[@id='101']" "//DTS:Executable[@DTS:ExecutableType='Microsoft.ExecuteSQLTask']" "items/item[status=active]" "//entry[title='Example']" */
@@ -311,6 +345,11 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean; dotSep
     }
   }
   if (currentSegment) segments.push(currentSegment)
+
+  // A parent step and an axis are XPath this engine never walks; read as tag names they matched nothing and the caller saw an empty result. Judged on the slash-separated steps so a dotted name (`a..b`) still reads.
+  for (const slashStep of slashSteps(normalized)) {
+    if (slashStep === '..' || /^[A-Za-z][A-Za-z-]*::/.test(slashStep)) throw unsupportedXPath(slashStep)
+  }
 
   const steps: XmlSelectorStep[] = []
   let nextIsRecursive = isGlobalRecursive
@@ -397,9 +436,9 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean; dotSep
         legacyIndex = parsedP.index
       } else if (parsedP.kind === 'all') {
         legacyAllIndices = true
-      } else if (parsedP.kind === 'attrEquals' || parsedP.kind === 'childEquals') {
+      } else if (parsedP.kind === 'attrEquals' || parsedP.kind === 'childEquals' || parsedP.kind === 'nameEquals') {
         legacyAttrFilter = {
-          name: parsedP.kind === 'attrEquals' ? parsedP.name : parsedP.tag,
+          name: parsedP.kind === 'childEquals' ? parsedP.tag : parsedP.name,
           value: parsedP.value,
           ...(parsedP.notEqual ? { notEqual: true } : {}),
         }
@@ -413,20 +452,10 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean; dotSep
       continue
     }
 
+    // Every predicate is judged by the one evaluator, whether the step has one or several; a lone index, `*` or dotted-path attribute test is also readable from the legacy fields, which stay for callers that read the step shape.
+    const lone = predicates.length === 1 ? predicates[0]! : undefined
     const hasComplexPredicates =
-      rawPredicates.length > 1 ||
-      predicates.some(
-        (p) =>
-          p.kind === 'and' ||
-          p.kind === 'or' ||
-          p.kind === 'localNameEquals' ||
-          p.kind === 'attrContains' ||
-          p.kind === 'textContains' ||
-          p.kind === 'attrStartsWith' ||
-          p.kind === 'textEquals' ||
-          p.kind === 'attrExists' ||
-          p.kind === 'childExists',
-      )
+      predicates.length > 0 && !(lone && (lone.kind === 'index' || lone.kind === 'all' || (lone.kind === 'attrEquals' && lone.xpath !== true)))
 
     const step: XmlSelectorStep = {
       tag,
