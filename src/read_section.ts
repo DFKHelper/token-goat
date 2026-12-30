@@ -183,6 +183,9 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
       messages.push(unreadable ? `${quotedArg(specFilePath)} could not be read` : `${quotedArg(specFilePath)} has no headings`)
     }
     else messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
+    if (querySymbols({ name: heading, filePath, limit: 1 }).length > 0) {
+      messages.push(`${quotedArg(heading)} is a code symbol, not a heading: token-goat read ${quotedArg(`${specFilePath}::${heading}`)}`)
+    }
     return { text: messages.join('\n'), code: 1 }
   }
 

@@ -686,7 +686,7 @@
   },
   "read_section.ts": {
     "reads": 0,
-    "accessors": 1,
+    "accessors": 2,
     "reason": "names only: symbol names and locations, no stored file text"
   },
   "read_semantic.ts": {
