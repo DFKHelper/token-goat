@@ -371,11 +371,11 @@ describe('ESLintFilter', () => {
     expect(result.text).toContain(summary)
   })
 
-  it('skips file stanzas with no issue lines', () => {
+  it('keeps a path line with no issue lines under it, since it is not a lint stanza', () => {
     const input = '/project/src/clean.ts\n'
     const result = eslintFilter.apply(input, '', 1, ['eslint', 'src/'])
-    // Stanza with no issue lines is suppressed
-    expect(result.text).not.toContain('clean.ts')
+    // The line may be a crash message or a type error that only looks like a stanza header, so it is kept as printed
+    expect(result.text).toContain('/project/src/clean.ts')
   })
 
   it('parses --format compact violations across multiple files instead of dropping them all (regression: every violation line also looks like a file header)', () => {

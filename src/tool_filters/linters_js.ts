@@ -253,6 +253,25 @@ function _eslintSingleLineIssuePath(line: string): string | null {
 // Shape per https://eslint.org/docs/latest/use/formatters/#json: an array of { filePath, messages: [{ ruleId, severity (1 warning, 2 error), message, line, column }] }.
 function _eslintJsonToStylish(stdout: string): string | null {
   const text = stdout.trim()
+  const whole = _eslintReportToStylish(text, false)
+  if (whole !== null) return whole
+  // A script runner prints a banner first, and the report is one line, so the search tries only the first few lines that begin with a bracket: each try parses one line, and the number of tries is capped, so the cost stays linear in the output length.
+  const lines = text.split('\n')
+  let tries = 0
+  for (let i = 0; i < lines.length && tries < _ESLINT_JSON_LINE_TRIES; i++) {
+    const line = lines[i]!.trim()
+    if (!line.startsWith('[')) continue
+    tries++
+    const stylish = _eslintReportToStylish(line, true)
+    if (stylish !== null) return [...lines.slice(0, i), stylish, ...lines.slice(i + 1)].join('\n')
+  }
+  return null
+}
+
+const _ESLINT_JSON_LINE_TRIES = 8
+
+// `needsFile` is for a report found among other lines, where an empty array is as likely to be a banner line as a report.
+function _eslintReportToStylish(text: string, needsFile: boolean): string | null {
   if (!text.startsWith('[') || !text.endsWith(']')) return null
   let parsed: unknown
   try {
@@ -261,6 +280,7 @@ function _eslintJsonToStylish(stdout: string): string | null {
     return null
   }
   if (!Array.isArray(parsed)) return null
+  if (needsFile && parsed.length === 0) return null
   const out: string[] = []
   let errors = 0
   let warnings = 0
@@ -321,6 +341,8 @@ class ESLintFilter extends ToolFilter {
         return
       }
       if (currentHasIssues) blocks.push({ kind: 'file', header: currentFileHeader, issues: currentIssues })
+      // A path-looking line with no issue line under it is not a stanza (type errors, a stack trace, a crash message), so it and its body are kept as printed.
+      else for (const text of [currentFileHeader, ...currentIssues]) blocks.push({ kind: 'line', text })
       currentFileHeader = null
       currentIssues = []
       currentHasIssues = false
