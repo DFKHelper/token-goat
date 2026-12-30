@@ -556,10 +556,58 @@ function withWrittenHeredocBlanked(text: string): string {
   return opener[0] + lines.slice(0, closesAt).map((line) => line.replace(/./g, ' ')).join('\n') + (closesAt > 0 ? '\n' : '') + lines.slice(closesAt).join('\n')
 }
 
+const MAX_COMMIT_HEREDOCS = 16
+const COMMIT_MESSAGE_HEREDOC = /"\$\(\s*cat[ \t]+<<(-?)[ \t]*(['"])(\w+)\2[ \t]*\r?\n/g
+const COMMIT_STDIN_HEREDOC = /(?<=[ \t])<<(-?)[ \t]*(['"])(\w+)\2[ \t]*\r?\n/g
+
+/** True when the words are `git [-C dir] [-c key=value] commit ...` and the git rules hold the message to be data. */
+function isGitCommit(words: ShellWord[]): boolean {
+  const args = dropRedirections(words)
+  if (args[0]?.quoted !== false || args[0].text !== 'git' || classifyCommand(args) !== 'data') return false
+  let i = 1
+  while ((args[i]?.text === '-C' || args[i]?.text === '-c') && args[i]!.quoted === false) i += 2
+  return args[i]?.quoted === false && args[i]!.text === 'commit'
+}
+
+/** True when the text before a heredoc ends a `git commit` at its message flag (`-m`, `--message`) or at `-F -` / `--file=-`, so the heredoc is the message itself. */
+function commitTakesHeredocText(before: string, form: 'message' | 'stdin'): boolean {
+  const words = simpleCommands(before).at(-1)?.words ?? []
+  const last = words.at(-1)
+  if (last === undefined || last.quoted || !isGitCommit(words)) return false
+  if (form === 'message') return /^(?:-[A-Za-z]*m|--message)$/.test(last.text)
+  const previous = words.at(-2)
+  return last.text === '--file=-' || (last.text === '-' && previous?.quoted === false && (previous.text === '-F' || previous.text === '--file'))
+}
+
+/** Blanks the body of a quoted heredoc that is a git commit message, given as `-m "$(cat <<'EOF' ... EOF` and a line with `)"`, or as stdin of `-F -`. Anything after the closing word, and any pipe or substitution after it, keeps the text whole. */
+function withCommitHeredocBlanked(text: string): string {
+  if (!text.includes('<<')) return text
+  const spans: Array<[number, number]> = []
+  let seen = 0
+  for (const form of ['message', 'stdin'] as const) {
+    for (const opener of text.matchAll(form === 'message' ? COMMIT_MESSAGE_HEREDOC : COMMIT_STDIN_HEREDOC)) {
+      if (++seen > MAX_COMMIT_HEREDOCS) return text
+      const at = opener.index ?? 0
+      const bodyStart = at + opener[0].length
+      const lines = text.slice(bodyStart).split('\n')
+      const closesAt = lines.findIndex((line) => (opener[1] === '-' ? line.replace(/^\t+/, '') : line).replace(/[ \t\r]+$/, '') === opener[3])
+      if (closesAt < 0) continue
+      const bodyEnd = bodyStart + lines.slice(0, closesAt).join('\n').length
+      const rest = text.slice(bodyEnd + (closesAt > 0 ? 1 : 0) + lines[closesAt]!.length)
+      const closing = form === 'message' ? /^\r?\n[ \t]*\)"/.exec(rest)?.[0] : ''
+      if (closing === undefined || /[|`]|\$\((?!\s*cat[ \t]+<<)|[<>]\(/.test(rest.slice(closing.length))) continue
+      if (commitTakesHeredocText(text.slice(0, at), form)) spans.push([bodyStart, bodyEnd])
+    }
+  }
+  const view = text.split('')
+  for (const [from, to] of spans) for (let p = from; p < to; p++) if (view[p] !== '\n') view[p] = ' '
+  return view.join('')
+}
+
 /** Blanks quoted arguments of data-only commands to spaces (same length) so rules scan what the shell runs. */
 function commandWithDataQuotesBlanked(text: string): string {
-  // The body of a quoted heredoc that nothing else on the line reads is written, never run.
-  const command = withWrittenHeredocBlanked(text)
+  // The body of a quoted heredoc that nothing else on the line reads is written, never run; so is a commit message given as a quoted heredoc.
+  const command = withCommitHeredocBlanked(withWrittenHeredocBlanked(text))
   // --pre and --pager name a program to run, and a process substitution runs its inner text, so the command stays whole.
   if (command.includes('--pre') || command.includes('--pager') || /[<>]\(/.test(command)) return command
   const commands = simpleCommands(command)
