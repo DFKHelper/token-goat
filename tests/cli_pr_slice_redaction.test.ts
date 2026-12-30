@@ -55,7 +55,7 @@ describe('pr-slice secret redaction', () => {
       '-old',
       `+const key = '${SECRET}'`,
     ].join('\n')
-    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
+    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets' }))
     expect(stdout).not.toContain(SECRET)
@@ -65,7 +65,6 @@ describe('pr-slice secret redaction', () => {
   it('redacts a secret-shaped string in a review comment body', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -80,7 +79,6 @@ describe('pr-slice secret redaction', () => {
   it('redacts a secret-shaped string in a description body', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -110,7 +108,7 @@ describe('pr-slice secret redaction', () => {
       '-old',
       `+const key = '${SECRET}'`,
     ].join('\n')
-    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
+    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets', json: true }))
     const parsed = JSON.parse(stdout) as { path: string; diff: string }
@@ -121,7 +119,6 @@ describe('pr-slice secret redaction', () => {
   it('--json redacts the description body field without corrupting the JSON envelope', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,

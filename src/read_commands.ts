@@ -41,7 +41,6 @@ import { extractSignature } from './read_signature.js'
 import { clipLongMatchLine, clipPlainLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
 import {
   isGhAvailable,
-  isGhAuthenticated,
   parseGithubRepoFromRemoteUrl,
   isSafeRepoSlug,
   isSafePrNumber,
@@ -1057,11 +1056,6 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
   }
   if (!isSafePrNumber(opts.pr)) {
     emitErr(formatCommandError(`${echoedValue(opts.pr)} is not a pull request number`))
-    return 1
-  }
-
-  if (!isGhAuthenticated()) {
-    emitErr(formatCommandError('gh is not authenticated -- run `gh auth login`'))
     return 1
   }
 

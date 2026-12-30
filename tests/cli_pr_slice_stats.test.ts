@@ -46,7 +46,6 @@ describe('runPrSlice stat recording', () => {
     const { runPrSlice, summarize } = await loadModule()
     spawnSyncMock
       .mockReturnValueOnce(GH_OK)
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ files: [{ path: 'src/a.ts', additions: 3, deletions: 1 }] }) })
 
     const before = summarize(30).by_kind['pr_slice']
@@ -81,7 +80,6 @@ describe('runPrSlice stat recording', () => {
     ].join('\n')
     spawnSyncMock
       .mockReturnValueOnce(GH_OK)
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({ status: 0, stdout: fullDiff })
 
     const before = summarize(30).by_kind['pr_slice']
@@ -101,7 +99,6 @@ describe('runPrSlice stat recording', () => {
   it('comments slice records a pr_slice stat row through the real global stats DB', async () => {
     const { runPrSlice, summarize } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -125,7 +122,6 @@ describe('runPrSlice stat recording', () => {
   it('description slice records a pr_slice stat row through the real global stats DB', async () => {
     const { runPrSlice, summarize } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,

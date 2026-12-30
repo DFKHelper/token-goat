@@ -47,7 +47,7 @@ describe('pr-slice: a key spread over three hunks of one file', () => {
       `+${keyLine('LASTHUNK')}`,
       ` ${END}`,
     ].join('\n')
-    spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: diff })
+    spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: diff })
     const text = capture(() => { runPrSlice({ pr: '42', slice: 'diff:src/k.ts', repo: 'acme/widgets' }) })
     for (const needle of ['FIRSTHUNK', 'MIDOLD', 'MIDNEW', 'LASTHUNK']) expect(text).not.toContain(needle)
     for (const header of ['@@ -1,2 +1,2 @@ h1', '@@ -20,2 +20,2 @@ h2', '@@ -39,2 +39,2 @@ h3']) expect(text).toContain(header)

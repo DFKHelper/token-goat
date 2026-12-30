@@ -11,6 +11,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `pr-slice` no longer runs `gh auth status` first, so a valid active login is not refused because another account on the machine has expired; it makes the real request and prints `gh`'s own error, and still says `gh` is not on PATH when the program is missing.
+- `pr-slice` now reads the repository from `https://user@github.com/o/r.git` and `ssh://git@github.com/o/r.git` remotes, never printing a password in the URL; any other host, such as `github.com.evil.test`, `evil.test/github.com/o/r` or `github.com@evil.test`, is still refused.
 - `read` and `brief` on `file::symbol` where the file does not exist now start with `File not found`, name the existing paths the file may have meant, and list only files that define the symbol under exactly that name, no longer symbols that merely resemble it.
 - `brief` on a misspelt symbol in an existing file now suggests the near symbol names of that file, as `read` does, and shows the symbol's doc comment above its body, within the same output cap as `read`.
 - `refs`, `callers`, `impact` and `call-chain` now print each `Did you mean` candidate for an unknown symbol on its own line, where a literal backslash-n used to join them.

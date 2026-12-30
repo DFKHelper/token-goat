@@ -35,7 +35,7 @@ const keyLine = (name: string, i: number): string => `${name}${i}`.padEnd(64, 'A
 
 function fakeGh(payload: string): void {
   spawnSyncMock.mockReset()
-  spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: payload })
+  spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: payload })
 }
 
 function twoHunkDiff(first: string[]): string {

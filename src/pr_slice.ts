@@ -1,4 +1,4 @@
-/** Surgical GitHub PR reads via the `gh` CLI. `gh pr view`/`gh pr diff`/`gh api .../pulls/N/comments` each return a payload that can be huge (a large diff, dozens of review comments, a long description) when an agent only needs one slice of it. This module fetches and formats exactly one slice -- changed files, one file's diff, review comments, or description/metadata -- mirroring json_query.ts's and openapi_query.ts's "extract one thing instead of the whole document" shape, except the source document here is `gh` subprocess output instead of a local file. `gh` availability/auth are cached per-process the same way video_chapters.ts caches ffprobe's availability -- a single spawnSync probe, reused for the life of the process. */
+/** Surgical GitHub PR reads via the `gh` CLI. `gh pr view`/`gh pr diff`/`gh api .../pulls/N/comments` each return a payload that can be huge (a large diff, dozens of review comments, a long description) when an agent only needs one slice of it. This module fetches and formats exactly one slice -- changed files, one file's diff, review comments, or description/metadata -- mirroring json_query.ts's and openapi_query.ts's "extract one thing instead of the whole document" shape, except the source document here is `gh` subprocess output instead of a local file. `gh` availability is cached per-process the same way video_chapters.ts caches ffprobe's availability -- a single spawnSync probe, reused for the life of the process. */
 
 import { spawnSync } from 'node:child_process'
 import { EXTERNAL_TOOL_TIMEOUT_MS, resolveSpawnTarget } from './process_util.js'
@@ -23,32 +23,13 @@ export function isGhAvailable(): boolean {
   return _ghAvailable
 }
 
-let _ghAuthenticated: boolean | undefined
-
-/** True when `gh auth status` reports an authenticated session. Cached per-process. */
-export function isGhAuthenticated(): boolean {
-  if (_ghAuthenticated !== undefined) return _ghAuthenticated
-  try {
-    const res = spawnSync(resolveSpawnTarget('gh'), ['auth', 'status'], {
-      encoding: 'utf8',
-      timeout: EXTERNAL_TOOL_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    })
-    if (typeof res.signal === 'string') return false
-    _ghAuthenticated = res.status === 0
-  } catch {
-    _ghAuthenticated = false
-  }
-  return _ghAuthenticated
-}
-
-/** Extracts `owner/repo` out of a git remote URL (SSH `git@github.com:owner/repo.git` or HTTPS `https://github.com/owner/repo(.git)?`), or null when the URL isn't a recognizable GitHub remote. */
+/** Extracts `owner/repo` out of a git remote URL (`git@github.com:owner/repo.git`, `ssh://git@github.com/owner/repo.git` or `https://[user[:password]@]github.com/owner/repo(.git)?`), or null when the URL isn't a recognizable GitHub remote. The host must be exactly `github.com`; any user or password part is dropped and never returned. */
 export function parseGithubRepoFromRemoteUrl(url: string): string | null {
   const trimmed = url.trim()
   const ssh = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(trimmed)
   if (ssh?.[1] !== undefined) return ssh[1]
-  const https = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed)
-  if (https?.[1] !== undefined) return https[1]
+  const hosted = /^(?:https|ssh):\/\/(?:[^/@]*@)?github\.com(?::\d+)?\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed)
+  if (hosted?.[1] !== undefined) return hosted[1]
   return null
 }
 

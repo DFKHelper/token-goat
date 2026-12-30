@@ -37,7 +37,7 @@ function capture(fn: () => void): { stdout: string; stderr: string } {
   return { stdout, stderr }
 }
 
-const GH_OK = { status: 0 } // gh --version / gh auth status success
+const GH_OK = { status: 0 } // gh --version success
 const GIT_REMOTE_OK = { exitCode: 0, stdout: 'git@github.com:acme/widgets.git\n', stderr: '' }
 
 describe('runPrSlice', () => {
@@ -98,23 +98,22 @@ describe('runPrSlice', () => {
     expect(stderr).toMatch(/--repo/)
   })
 
-  it('reports a clear error when gh is not authenticated', async () => {
+  it('reports gh\'s own words when gh is not authenticated', async () => {
     spawnSyncMock
       .mockReturnValueOnce(GH_OK) // gh --version
-      .mockReturnValueOnce({ status: 1, stderr: 'not logged into any GitHub hosts' }) // gh auth status
+      .mockReturnValueOnce({ status: 1, stderr: 'not logged into any GitHub hosts' }) // gh pr view
     const { runPrSlice } = await loadModule()
     let code: number | undefined
     const { stderr } = capture(() => {
       code = runPrSlice({ pr: '42', slice: 'files', repo: 'acme/widgets' })
     })
     expect(code).toBe(1)
-    expect(stderr).toMatch(/gh is not authenticated/)
+    expect(stderr).toMatch(/not logged into any GitHub hosts/)
   })
 
   it('reports gh\'s error when the PR cannot be found', async () => {
     spawnSyncMock
       .mockReturnValueOnce(GH_OK) // gh --version
-      .mockReturnValueOnce(GH_OK) // gh auth status
       .mockReturnValueOnce({ status: 1, stderr: 'no pull requests found' }) // gh pr view
     const { runPrSlice } = await loadModule()
     let code: number | undefined
@@ -129,7 +128,6 @@ describe('runPrSlice', () => {
   it('files slice: happy path with --repo override (no git remote call)', async () => {
     spawnSyncMock
       .mockReturnValueOnce(GH_OK) // gh --version
-      .mockReturnValueOnce(GH_OK) // gh auth status
       .mockReturnValueOnce({
         status: 0,
         stdout: JSON.stringify({ files: [{ path: 'src/a.ts', additions: 3, deletions: 1 }, { path: 'src/b.ts', additions: 0, deletions: 5 }] }),
@@ -143,14 +141,13 @@ describe('runPrSlice', () => {
     expect(stdout).toContain('src/a.ts  +3 -1')
     expect(stdout).toContain('src/b.ts  +0 -5')
     expect(runGitMock).not.toHaveBeenCalled()
-    const call = spawnSyncMock.mock.calls[2]
+    const call = spawnSyncMock.mock.calls[1]
     expect(call?.[0]).toBe((await import('../src/process_util.js')).resolveSpawnTarget('gh'))
     expect(call?.[1]).toEqual(['pr', 'view', '42', '--repo', 'acme/widgets', '--json', 'files'])
   })
 
   it('files slice: --json emits a JSON array', async () => {
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ files: [{ path: 'src/a.ts', additions: 3, deletions: 1 }] }) })
     const { runPrSlice } = await loadModule()
@@ -184,7 +181,6 @@ describe('runPrSlice', () => {
     ].join('\n')
     spawnSyncMock
       .mockReturnValueOnce(GH_OK) // gh --version
-      .mockReturnValueOnce(GH_OK) // gh auth status
       .mockReturnValueOnce({ status: 0, stdout: fullDiff }) // gh pr diff
     runGitMock.mockReturnValueOnce(GIT_REMOTE_OK)
     const { runPrSlice } = await loadModule()
@@ -198,14 +194,13 @@ describe('runPrSlice', () => {
     expect(stdout).toContain('+new')
     expect(stdout).not.toContain('src/b.ts')
     expect(runGitMock).toHaveBeenCalledWith(['remote', 'get-url', 'origin'], expect.objectContaining({}))
-    const diffCall = spawnSyncMock.mock.calls[2]
+    const diffCall = spawnSyncMock.mock.calls[1]
     expect(diffCall?.[1]).toEqual(['pr', 'diff', '42', '--repo', 'acme/widgets'])
   })
 
   it('diff:<path> slice: --json wraps the file diff in an object', async () => {
     const fullDiff = ['diff --git a/x.ts b/x.ts', '--- a/x.ts', '+++ b/x.ts', '@@ -1 +1 @@', '-a', '+b'].join('\n')
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({ status: 0, stdout: fullDiff })
     const { runPrSlice } = await loadModule()
@@ -224,7 +219,6 @@ describe('runPrSlice', () => {
     const fullDiff = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-old', '+new'].join('\n')
     spawnSyncMock
       .mockReturnValueOnce(GH_OK) // gh --version
-      .mockReturnValueOnce(GH_OK) // gh auth status
       .mockReturnValueOnce({ status: 0, stdout: fullDiff }) // gh pr diff
     const { runPrSlice } = await loadModule()
     let code: number | undefined
@@ -240,7 +234,6 @@ describe('runPrSlice', () => {
   it('diff:<path> slice: unknown path in the diff reports a clear error', async () => {
     spawnSyncMock
       .mockReturnValueOnce(GH_OK)
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({ status: 0, stdout: 'diff --git a/only.ts b/only.ts\n--- a/only.ts\n+++ b/only.ts\n' })
     const { runPrSlice } = await loadModule()
     let code: number | undefined
@@ -253,7 +246,6 @@ describe('runPrSlice', () => {
 
   it('comments slice: happy path', async () => {
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -270,13 +262,12 @@ describe('runPrSlice', () => {
     expect(stdout).toContain('src/a.ts:12')
     expect(stdout).toContain('reviewer1')
     expect(stdout).toContain('nit: rename this')
-    const call = spawnSyncMock.mock.calls[2]
+    const call = spawnSyncMock.mock.calls[1]
     expect(call?.[1]).toEqual(['api', 'repos/acme/widgets/pulls/42/comments'])
   })
 
   it('comments slice: --json emits a JSON array', async () => {
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -296,7 +287,6 @@ describe('runPrSlice', () => {
 
   it('description slice: happy path', async () => {
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -329,7 +319,6 @@ describe('runPrSlice', () => {
 
   it('description slice: --json emits the full metadata object', async () => {
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -384,7 +373,7 @@ describe('gh probes bound a hung child', () => {
     expect(spawnSyncMock.mock.calls[0]?.[2]).toMatchObject({ timeout: expect.any(Number), killSignal: 'SIGKILL' })
     expect(isGhAvailable()).toBe(true)
     expect(() => fetchPrDiff('7', 'o/r')).toThrow(/timed out after/)
-    expect(spawnSyncMock.mock.calls[2]?.[2]).toMatchObject({ timeout: expect.any(Number), killSignal: 'SIGKILL' })
+    expect(spawnSyncMock.mock.calls[1]?.[2]).toMatchObject({ timeout: expect.any(Number), killSignal: 'SIGKILL' })
   })
 
   // Provenance: HAND-DERIVED: spawnSync reports a maxBuffer overflow as error.code ENOBUFS with signal SIGKILL (probed on Node 26).

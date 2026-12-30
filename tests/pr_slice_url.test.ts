@@ -41,7 +41,7 @@ function viewArgv(): string[] | undefined {
 describe('pr-slice with a pull request URL', () => {
   beforeEach(() => {
     spawnSyncMock.mockReset()
-    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
+    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
   })
 
   it('takes the repository and number from the URL, with no --repo', async () => {
@@ -53,7 +53,7 @@ describe('pr-slice with a pull request URL', () => {
   it('accepts a tail after the number: a sub-page, a query and a fragment', async () => {
     for (const tail of ['/files', '/commits/abc', '?diff=split', '#discussion_r1']) {
       spawnSyncMock.mockReset()
-      spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
+      spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
       const r = await runSlice(`https://github.com/acme/widgets/pull/7${tail}`)
       expect(r.code, `${tail}: ${r.stderr}`).toBe(0)
       expect(viewArgv()?.slice(2, 5)).toEqual(['7', '--repo', 'acme/widgets'])
@@ -78,7 +78,7 @@ describe('pr-slice with a pull request URL', () => {
   it('reads an upper-case scheme and a www host as the same site', async () => {
     for (const url of ['HTTPS://github.com/o/r/pull/5', 'Http://GitHub.com/o/r/pull/5', 'https://www.github.com/o/r/pull/5']) {
       spawnSyncMock.mockReset()
-      spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
+      spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValue(FILES_OK)
       const r = await runSlice(url)
       expect(r.code, `${url}: ${r.stderr}`).toBe(0)
       expect(viewArgv()?.slice(2, 5)).toEqual(['5', '--repo', 'o/r'])

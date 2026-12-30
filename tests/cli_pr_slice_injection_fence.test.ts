@@ -54,7 +54,7 @@ describe('pr-slice injection fencing', () => {
       `-old`,
       `+${PAYLOAD}`,
     ].join('\n')
-    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
+    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets' }))
     expect(stdout).toContain('<untrusted-github-content>')
@@ -65,7 +65,7 @@ describe('pr-slice injection fencing', () => {
   it('fences an ordinary diff too, with a notice that names no pattern', async () => {
     const { runPrSlice } = await loadModule()
     const diffText = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-old', '+new'].join('\n')
-    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
+    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets' }))
     // Fenced by provenance, not by the scan: a PR diff is third-party text whether or not the eight deliberately-narrow patterns matched. A miss changes the notice's wording, never whether the fence is there.
@@ -78,7 +78,6 @@ describe('pr-slice injection fencing', () => {
   it('fences a review comment body that matches an injection pattern', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -93,7 +92,6 @@ describe('pr-slice injection fencing', () => {
   it('fences a description body that matches an injection pattern', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -123,7 +121,7 @@ describe('pr-slice injection fencing', () => {
       '-old',
       `+${PAYLOAD}`,
     ].join('\n')
-    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
+    spawnSyncMock.mockReturnValueOnce(GH_OK).mockReturnValueOnce({ status: 0, stdout: diffText })
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets', json: true }))
     const parsed = JSON.parse(stdout) as { path: string; diff: string }
@@ -135,7 +133,6 @@ describe('pr-slice injection fencing', () => {
   it('--json fences the description body field without corrupting the JSON envelope', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
@@ -161,7 +158,6 @@ describe('pr-slice injection fencing', () => {
   it('--json fences a review comment whose diff hunk matches, not only its body', async () => {
     const { runPrSlice } = await loadModule()
     spawnSyncMock
-      .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce(GH_OK)
       .mockReturnValueOnce({
         status: 0,
