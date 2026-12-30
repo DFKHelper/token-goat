@@ -40,6 +40,10 @@ const SECTION_READ_RECEIPTS_LOCK_SUFFIX = '.section-read-receipts.lock'
 const MAX_PENDING_SECTION_READ_RECEIPTS = 32
 const SECTION_READ_RECEIPT_NONCE_RE = /^[0-9a-f]{32}$/
 const SHA256_RE = /^[0-9a-f]{64}$/
+// A short receipt keeps 48 random bits of nonce and 32 bits of session key, each compared at exactly this length.
+const SECTION_READ_SHORT_NONCE_RE = /^[0-9a-f]{12}$/
+const SECTION_READ_SHORT_KEY_RE = /^[0-9a-f]{8}$/
+const SECTION_READ_SHORT_KEY_LENGTH = 8
 
 export function createSectionReadReceiptNonce(): string {
   return randomBytes(16).toString('hex')
@@ -49,16 +53,46 @@ export function sectionReadReceiptSessionKey(sessionId: string): string {
   return fingerprintContent(sessionId)
 }
 
+export function sectionReadShortKey(sessionId: string): string {
+  return sectionReadReceiptSessionKey(sessionId).slice(0, SECTION_READ_SHORT_KEY_LENGTH)
+}
+
+/** The hidden option's value: a 12-digit nonce, then `-` and the 8-digit session key when the session id is known. */
 export function addSectionReadReceipt(command: string): string {
   if (!command.startsWith('token-goat section ')) return command
   const sessionId = process.env['CLAUDE_CODE_SESSION_ID']
-  const sessionKey =
-    sessionId !== undefined && sessionId !== '' ? ` --_section-read-session-key ${sectionReadReceiptSessionKey(sessionId)}` : ''
-  return `${command} --_section-read-receipt ${createSectionReadReceiptNonce()}${sessionKey}`
+  const key = sessionId !== undefined && sessionId !== '' ? `-${sectionReadShortKey(sessionId)}` : ''
+  return `${command} --_sr ${randomBytes(6).toString('hex')}${key}`
+}
+
+/** Split a short receipt token into its nonce and key; null for anything but 12 hex digits, or 12 then `-` and exactly 8. */
+export function parseSectionReadShortReceipt(token: string): { nonce: string; key?: string } | null {
+  const dash = token.indexOf('-')
+  const nonce = dash === -1 ? token : token.slice(0, dash)
+  if (!SECTION_READ_SHORT_NONCE_RE.test(nonce)) return null
+  if (dash === -1) return { nonce }
+  const key = token.slice(dash + 1)
+  return SECTION_READ_SHORT_KEY_RE.test(key) ? { nonce, key } : null
+}
+
+/** Where the hook reads a short receipt from: the key's own sidecar when the key is this session's, the session's sidecar when there is none, null otherwise. */
+export function resolveSectionReadShortReceipt(sessionId: string, token: string): { sidecarId: string; nonce: string } | null {
+  const parsed = parseSectionReadShortReceipt(token)
+  if (parsed === null) return null
+  if (parsed.key === undefined) return { sidecarId: sessionId, nonce: parsed.nonce }
+  return parsed.key === sectionReadShortKey(sessionId) ? { sidecarId: sectionReadShortSidecarId(parsed.key), nonce: parsed.nonce } : null
+}
+
+export function sectionReadShortSidecarId(key: string): string {
+  return `sr-${key}`
 }
 
 export function isSectionReadReceiptNonce(value: string): boolean {
   return SECTION_READ_RECEIPT_NONCE_RE.test(value)
+}
+
+function isStoredReceiptNonce(value: string): boolean {
+  return SECTION_READ_RECEIPT_NONCE_RE.test(value) || SECTION_READ_SHORT_NONCE_RE.test(value)
 }
 
 export function isSectionReadReceiptSessionKey(value: string): boolean {
@@ -70,7 +104,7 @@ function isSectionReadReceipt(value: unknown): value is SectionReadReceipt {
   const receipt = value as Record<string, unknown>
   return (
     typeof receipt['nonce'] === 'string' &&
-    isSectionReadReceiptNonce(receipt['nonce']) &&
+    isStoredReceiptNonce(receipt['nonce']) &&
     typeof receipt['pathSha'] === 'string' &&
     SHA256_RE.test(receipt['pathSha']) &&
     typeof receipt['targetSha'] === 'string' &&
@@ -125,7 +159,7 @@ export function writeSectionReadReceipt(
   output: string,
 ): boolean {
   if (
-    !isSectionReadReceiptNonce(nonce) ||
+    !isStoredReceiptNonce(nonce) ||
     evidence.filePath.length === 0 ||
     evidence.target.length === 0 ||
     !SHA256_RE.test(evidence.sourceSha) ||
@@ -153,7 +187,7 @@ export function writeSectionReadReceipt(
 }
 
 export function takeSectionReadReceipt(sessionId: string, nonce: string): SectionReadReceipt | null {
-  if (!isSectionReadReceiptNonce(nonce)) return null
+  if (!isStoredReceiptNonce(nonce)) return null
   const result = withSectionReadReceipts(sessionId, (receipts) => {
     const matches = receipts.filter((receipt) => receipt.nonce === nonce)
     if (matches.length === 0) return null

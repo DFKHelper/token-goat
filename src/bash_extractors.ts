@@ -1606,7 +1606,7 @@ export function cliReadKey(sub: string, spec: string, cmd: string, filePath?: st
 export function extractTgSurgicalRead(
   cmd: string,
   cwd: string | null,
-): { sub: string; spec: string; filePath: string | null; sectionReceiptNonce?: string; sectionReadSessionKey?: string } | null {
+): { sub: string; spec: string; filePath: string | null; sectionReceiptNonce?: string; sectionReadSessionKey?: string; sectionReadShortReceipt?: string } | null {
   const m = /^(?:token-goat|tg)\s+(symbol|read|section|skill-body|skill-compact|map)(?=\s|$)/.exec(cmd)
   if (!m) return null
   const sub = m[1]!
@@ -1633,13 +1633,19 @@ export function extractTgSurgicalRead(
   let sectionReceiptNonce: string | undefined
   let sectionReadSessionKey: string | undefined
   let hasSectionReadSessionKey = false
+  let sectionReadShortReceipt: string | undefined
   let rawSpec: string | null
   if (sub === 'section') {
     const positional: string[] = []
     const words = splitCommandWords(rest)
     for (let i = 0; i < words.length; i++) {
       const word = words[i]!
-      if (word === '--_section-read-session-key') {
+      if (word === '--_sr') {
+        sectionReadShortReceipt = words[i + 1] ?? ''
+        if (words[i + 1] !== undefined) i++
+      } else if (word.startsWith('--_sr=')) {
+        sectionReadShortReceipt = word.slice('--_sr='.length)
+      } else if (word === '--_section-read-session-key') {
         hasSectionReadSessionKey = true
         sectionReadSessionKey = words[i + 1] ?? ''
         if (words[i + 1] !== undefined) i++
@@ -1702,6 +1708,7 @@ export function extractTgSurgicalRead(
     filePath,
     ...(sectionReceiptNonce !== undefined ? { sectionReceiptNonce } : {}),
     ...(hasSectionReadSessionKey ? { sectionReadSessionKey: sectionReadSessionKey ?? '' } : {}),
+    ...(sectionReadShortReceipt !== undefined ? { sectionReadShortReceipt } : {}),
   }
 }
 

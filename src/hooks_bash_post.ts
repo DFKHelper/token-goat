@@ -994,12 +994,17 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       recordImageProbe(getSessionId(), tgImageProbe.filePath, tgImageProbe.kind)
     }
     let sectionReceipt: SectionReadReceipt | null = null
-    if (tgRead?.sub === 'section' && tgRead.sectionReceiptNonce !== undefined) {
+    if (tgRead?.sub === 'section' && (tgRead.sectionReceiptNonce !== undefined || tgRead.sectionReadShortReceipt !== undefined)) {
       try {
-        const { isSectionReadReceiptSessionKey, sectionReadReceiptSessionKey, takeSectionReadReceipt } = await import('./served_extent.js')
+        const { isSectionReadReceiptSessionKey, resolveSectionReadShortReceipt, sectionReadReceiptSessionKey, takeSectionReadReceipt } = await import('./served_extent.js')
         const sessionId = getSessionId()
         const sessionKey = tgRead.sectionReadSessionKey
-        if (sessionKey === undefined) {
+        if (tgRead.sectionReadShortReceipt !== undefined) {
+          const short = resolveSectionReadShortReceipt(sessionId, tgRead.sectionReadShortReceipt)
+          if (short !== null) sectionReceipt = takeSectionReadReceipt(short.sidecarId, short.nonce)
+        } else if (tgRead.sectionReceiptNonce === undefined) {
+          // Neither option names a receipt.
+        } else if (sessionKey === undefined) {
           sectionReceipt = takeSectionReadReceipt(sessionId, tgRead.sectionReceiptNonce)
         } else if (isSectionReadReceiptSessionKey(sessionKey) && sessionKey === sectionReadReceiptSessionKey(sessionId)) {
           sectionReceipt = takeSectionReadReceipt(sessionKey, tgRead.sectionReceiptNonce)

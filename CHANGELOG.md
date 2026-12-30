@@ -10,6 +10,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - `GhFilter` now strips repeated `gh event listen` tip/hint boilerplate from `gh` stderr without touching stdout payloads or real stderr errors.
 - Re-embedding a file after an edit now keeps the stored vector of every chunk whose text is unchanged and runs the model only on new or changed text (a chunk that moved keeps its vector and gets its new line numbers); a vector is reused only when that file was last embedded by the present model, runtime and chunker fingerprint, has the right length and holds only finite numbers, and anything else is embedded again.
 - A project-scoped semantic search over a project of at most 4096 chunks now ranks the project directly instead of scanning every chunk on the machine first; the answer set is the same or larger, and a search with no project root still scans as before.
+- The `token-goat section` command a read hint prints now carries one short hidden option, `--_sr <12 hex digits>-<8 hex digits>`, in place of the two long receipt options, about 35 bytes against 149; the receipt keeps 48 random bits, the session key is accepted only at exactly 8 digits for the session it names, and a hint from an older install that prints `--_section-read-receipt` and `--_section-read-session-key` is still read and credited as before. A malformed value is still ignored and leaves the section eligible for a later hint.
 
 ### Fixed
 

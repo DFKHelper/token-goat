@@ -20,6 +20,8 @@ import { runSection } from './read_section.js'
 import {
   isSectionReadReceiptNonce,
   isSectionReadReceiptSessionKey,
+  parseSectionReadShortReceipt,
+  sectionReadShortSidecarId,
   writeSectionReadReceipt,
   type SectionReadEvidence,
 } from './served_extent.js'
@@ -222,6 +224,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
     .command('section <spec> [more...]')
     .addOption(new Option('--_section-read-receipt <nonce>').hideHelp())
     .addOption(new Option('--_section-read-session-key <key>').hideHelp())
+    .addOption(new Option('--_sr <token>').hideHelp())
     .description(
       'read one section from a file (preferred: separate file and heading arguments, e.g. `section "docs/guide.md" "Lesson 16"`; also accepts legacy `file::heading` specs and comma-separated headings in one selector), or list all sections with --list',
     )
@@ -230,17 +233,24 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
     .option('--grep <pattern>', 'with --list, filter headings to this regex; otherwise keep only the matching body lines of each section under their nearest sub-heading (literal substring if it is not valid regex)')
     .option('--max-lines <n>', 'limit returned section content to at most N lines from the top')
     .option('--head <n>', 'alias for --max-lines')
-    .action((spec: string, more: string[], opts: { json?: boolean; list?: boolean; grep?: string; maxLines?: string; head?: string; _sectionReadReceipt?: string; _sectionReadSessionKey?: string }) => {
+    .action((spec: string, more: string[], opts: { json?: boolean; list?: boolean; grep?: string; maxLines?: string; head?: string; _sectionReadReceipt?: string; _sectionReadSessionKey?: string; _sr?: string }) => {
+      const shortReceipt = opts._sr !== undefined ? parseSectionReadShortReceipt(opts._sr) : undefined
       const receiptNonce =
-        opts._sectionReadReceipt !== undefined && isSectionReadReceiptNonce(opts._sectionReadReceipt)
-          ? opts._sectionReadReceipt
-          : null
-      const receiptSessionKey =
-        opts._sectionReadSessionKey !== undefined
-          ? isSectionReadReceiptSessionKey(opts._sectionReadSessionKey)
-            ? opts._sectionReadSessionKey
+        opts._sr !== undefined
+          ? (shortReceipt?.nonce ?? null)
+          : opts._sectionReadReceipt !== undefined && isSectionReadReceiptNonce(opts._sectionReadReceipt)
+            ? opts._sectionReadReceipt
             : null
-          : process.env['CLAUDE_CODE_SESSION_ID'] || null
+      const receiptSessionKey =
+        opts._sr !== undefined
+          ? shortReceipt?.key !== undefined
+            ? sectionReadShortSidecarId(shortReceipt.key)
+            : process.env['CLAUDE_CODE_SESSION_ID'] || null
+          : opts._sectionReadSessionKey !== undefined
+            ? isSectionReadReceiptSessionKey(opts._sectionReadSessionKey)
+              ? opts._sectionReadSessionKey
+              : null
+            : process.env['CLAUDE_CODE_SESSION_ID'] || null
       let servedSectionEvidence: SectionReadEvidence | null = null
       const onStdoutPayload =
         receiptNonce === null || receiptSessionKey === null

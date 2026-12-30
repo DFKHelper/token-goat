@@ -207,7 +207,7 @@ describe('first-read symbol policy on a large markdown file', () => {
     if (out.hookType !== 'deny') return
     const relayed = stripUnsafeSuggestions(out.message)
     expect(relayed).toContain('Whole-file first read denied by first_read_symbol_policy')
-    expect(relayed).toMatch(/Run `token-goat section '[^']*notes\$v2\.md::[^']+' --_section-read-receipt [0-9a-f]{32}` to read surgically\./)
+    expect(relayed).toMatch(/Run `token-goat section '[^']*notes\$v2\.md::[^']+' --_sr [0-9a-f]{12}(?:-[0-9a-f]{8})?` to read surgically\./)
     expect(relayed).toMatch(/Use `token-goat outline '[^']*notes\$v2\.md'` to map sections/)
   })
 
@@ -267,7 +267,7 @@ describe('first-read symbol policy on a large markdown file', () => {
     expect(out.hookType).toBe('deny')
     if (out.hookType !== 'deny') return
     expect(out.message).toContain('KB with 402 headings)')
-    expect(out.message).toMatch(/Run `token-goat section "[^"]*guide\.md::Section \d+" --_section-read-receipt [0-9a-f]{32}` to read surgically\./)
+    expect(out.message).toMatch(/Run `token-goat section "[^"]*guide\.md::Section \d+" --_sr [0-9a-f]{12}(?:-[0-9a-f]{8})?` to read surgically\./)
   })
 
   it('allows a markdown file one byte under first_read_symbol_bytes, where the deny does not apply', () => {
