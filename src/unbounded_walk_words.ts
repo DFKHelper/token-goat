@@ -1,5 +1,5 @@
 /** Root paths, command words and option tables for the unbounded-walk guard, split out of unbounded_walk.ts. */
-import { MAX_NESTING, type Segment, type Word, type WalkContext } from './unbounded_walk_scan.js'
+import { MAX_NESTING, scan, type Segment, type Word, type WalkContext } from './unbounded_walk_scan.js'
 import { isRoot } from './unbounded_walk_root.js'
 
 export { isRoot }
@@ -305,3 +305,53 @@ export const VALUED_PRIMARY = new RegExp(
 export const EXEC_PRIMARY = /^-(exec|execdir|ok|okdir)$/
 /** Words that end a `-exec` payload: `;`, an escaped `;` (a lone backslash word when read literally), `+`. */
 export const EXEC_END = new Set([';', '\\;', '+', '\\'])
+
+/** Words that can rebind a variable or the argument list behind the scan's back, or that run text it cannot see. */
+const REBINDING_WORDS = new Set(['eval', 'source', '.', 'read', 'mapfile', 'readarray', 'getopts', 'declare', 'typeset', 'local', 'export', 'readonly', 'unset', 'shift', 'let', 'function', 'for', 'select', 'while', 'until'])
+
+const BARE_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=/
+const VARIABLE_HEAD = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*|@|\*)\}|([A-Za-z_][A-Za-z0-9_]*|@|\*))$/
+
+/** The one literal value (as words) a variable holds, or null: a `NAME=value` or `set -- words` at the very start of the command, never set again, with no loop, `read`, `eval`, `source`, function or subshell able to change it, and no dollar sign or backtick in the value. `@` stands for the argument list. */
+export function literalVariableWords(segments: readonly Segment[], name: string): readonly Word[] | null {
+  const key = name === '*' ? '@' : name
+  let value: readonly Word[] | null = null
+  let bindings = 0
+  let prefix = true
+  for (const seg of segments) {
+    const bare = seg.group === 0 && !seg.pipedIn && seg.endOp === '' && !seg.substituted && seg.subs.length === 0 && seg.stdin.length === 0
+    const first = seg.words[0]?.text
+    const setsArguments = first === 'set' && seg.words[1]?.text === '--'
+    // Only a statement made of assignments alone, or `set --`, among the first statements of the command counts as the binding.
+    const pure = prefix && bare && seg.words.length > 0 && (setsArguments || seg.words.every((w) => BARE_ASSIGNMENT.test(w.text)))
+    for (const [i, w] of seg.words.entries()) {
+      const hit = BARE_ASSIGNMENT.exec(w.text)
+      if (hit?.[1] === key || w.text === key || w.text.startsWith(key + '+=')) {
+        bindings++
+        if (pure && hit !== null && hit[1] === key && !w.text.startsWith(key + '+=')) value = scanValue(w.text.slice(hit[0].length))
+      } else if (i === 0 && first === 'set' && key === '@') {
+        // `set --` is the argument list's one binding when it stands among the first statements; any other `set` rebinds it.
+        bindings++
+        if (pure && setsArguments && seg.words.slice(2).every((x) => !/[$`]/.test(x.text))) value = seg.words.slice(2)
+      }
+      if (REBINDING_WORDS.has(w.text) || w.text === '{' || w.text.endsWith('()') || w.text === '(') return null
+    }
+    if (!pure) prefix = false
+  }
+  return bindings === 1 && value !== null && value.length > 0 ? value : null
+}
+
+/** The words of an assigned value, or null when it holds a dollar sign, a backtick, or more than one command. */
+function scanValue(text: string): readonly Word[] | null {
+  if (text === '' || /[$`\n\r]/.test(text)) return null
+  const { segments, open } = scan(text, false, false)
+  const only = segments[0]
+  if (open || segments.length !== 1 || only === undefined || only.substituted || only.subs.length > 0 || only.stdin.length > 0 || only.pipedIn || only.endOp !== '') return null
+  return only.words
+}
+
+/** The variable a command word names (`$V`, `${V}`, `"$V"`, `$@`, `"$@"`), or null. */
+export function variableHeadName(word: Word): string | null {
+  const hit = VARIABLE_HEAD.exec(word.text)
+  return hit === null ? null : (hit[1] ?? hit[2] ?? null)
+}
