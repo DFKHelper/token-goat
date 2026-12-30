@@ -136,7 +136,7 @@ export function classify(rawQuestion: string): Classification | null {
   const two = DEFINED_AND_REST.exec(question)
   if (two?.[1] !== undefined && two[2] !== undefined) {
     const first = classify(two[1])
-    if (first !== null && first.intent === 'where') return { ...first, rest: two[2].replace(/\b(?:it|this|that)\b/gi, first.subject) }
+    if (first !== null && first.intent === 'where') return { ...first, rest: two[2].replace(/\b(?:it|this|that)\b/gi, () => first.subject) }
   }
   for (const rule of INTENT_RULES) {
     const m = rule.re.exec(question)
