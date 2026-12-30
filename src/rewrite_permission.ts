@@ -562,7 +562,14 @@ function registrySettings(key: string, res: RegResult, missing: () => string): R
     const none = missing()
     if (none !== '' && res.stderr.trim() === none) return undefined
   }
-  const json = res.status === 0 && !res.stdout.includes('\ufffd') ? asObject(JSON.parse(/^\s*Settings\s+REG_(?:EXPAND_)?SZ\s(.*)$/m.exec(res.stdout)?.[1]?.trim() ?? 'null')) : null
+  let json: Record<string, unknown> | null = null
+  if (res.status === 0 && !res.stdout.includes('\ufffd')) {
+    try {
+      json = asObject(JSON.parse(/^\s*Settings\s+REG_(?:EXPAND_)?SZ\s(.*)$/m.exec(res.stdout)?.[1]?.trim() ?? 'null'))
+    } catch {
+      throw new Error(`unreadable ${key}`)
+    }
+  }
   if (json === null) throw new Error(`unreadable ${key}`)
   return json
 }

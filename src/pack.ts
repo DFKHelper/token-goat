@@ -2,7 +2,8 @@
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import * as minimatch from 'minimatch'
+// minimatch's default entry is one minified file with its dependencies copied in, which would ship them without their notices and hide their versions.
+import * as minimatch from 'minimatch/raw'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { noteOmitted, readDenial } from './read_deny.js'
 import { statThroughHandle } from './handle_stat.js'

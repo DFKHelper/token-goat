@@ -36,7 +36,7 @@ export function fmtBytes(n: number): string {
   let value = n
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   for (const unit of units) {
-    if (Math.abs(value) < 1024) {
+    if (Math.abs(value) < 1024 && (unit === 'B' || Number(Math.abs(value).toFixed(1)) < 1024)) {
       return unit === 'B' ? `${Math.trunc(value)}${unit}` : `${value.toFixed(1)}${unit}`
     }
     value = value / 1024

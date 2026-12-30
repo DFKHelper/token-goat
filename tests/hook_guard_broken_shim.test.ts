@@ -587,7 +587,8 @@ async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptio
       stderr,
       state: read('state') === '' ? 'route never held' : read('state'),
       runs: read('runs').length,
-      tmpLeft: fs.readdirSync(tmp),
+      // On macOS the .NET runtime inside pwsh may put its own `.dotnet` lock folder in TMPDIR; the guard never writes that name, so it is not a leftover of ours.
+      tmpLeft: fs.readdirSync(tmp).filter((f) => f !== '.dotnet'),
     }
   } finally {
     endTree(child, p.program)

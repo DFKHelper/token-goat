@@ -13,7 +13,7 @@ Packages this project depends on but does not bundle are not listed here. `sqlit
 other optional native dependencies stay external and install separately from npm; the licenses that
 need a human answer are covered in [SECURITY.md](SECURITY.md#dependency-licenses).
 
-## @isaacs/nonrecursive-glob-match 1.1.0
+## @isaacs/nonrecursive-glob-match 1.1.13
 
 License: BlueOak-1.0.0
 
@@ -133,7 +133,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## brace-expansion 5.1.0
+## brace-expansion 5.1.6
 
 License: MIT
 
@@ -509,7 +509,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## minimatch 11.0.10
+## minimatch 11.0.25
 
 License: BlueOak-1.0.0
 

@@ -99,7 +99,40 @@ function shellSpawn(shell: GuardShell, command: string): ShellSpawn | null {
   return { program, args, verbatim }
 }
 
-const PROBE_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, [HOOK_PROBE_ENV]: '1' })
+interface PathPatch {
+  readonly key: string
+  readonly value: string
+}
+
+function gitBashPathPatch(program: string, env: NodeJS.ProcessEnv): PathPatch | undefined {
+  const windowsProgram = program.replace(/\//g, '\\')
+  let userBin: string
+  if (/\\usr\\bin\\bash\.exe$/i.test(windowsProgram)) {
+    userBin = path.win32.dirname(windowsProgram)
+  } else if (/\\bin\\bash\.exe$/i.test(windowsProgram)) {
+    userBin = path.win32.join(path.win32.dirname(path.win32.dirname(windowsProgram)), 'usr', 'bin')
+  } else {
+    return undefined
+  }
+  const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH'
+  return {
+    key,
+    value: [userBin, env[key]].filter((part): part is string => Boolean(part)).join(path.win32.delimiter),
+  }
+}
+
+export function hookSelftestEnv(program: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...source }
+  const pathPatch = gitBashPathPatch(program, source)
+  if (pathPatch !== undefined) env[pathPatch.key] = pathPatch.value
+  env[HOOK_PROBE_ENV] = '1'
+  return env
+}
+
+const PROBE_ENV = (program?: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  program === undefined
+    ? { ...source, [HOOK_PROBE_ENV]: '1' }
+    : hookSelftestEnv(program, source)
 
 /** Opens one of directShellRun's own scratch files (the shell's stdin, stdout and stderr), never a project file, so read-deny does not apply. */
 function openScratch(file: string, flag: 'r' | 'w'): number {
@@ -143,7 +176,7 @@ export function directShellRun(spec: ShellSpawn, input: string, timeoutMs: numbe
     for (const [name, flag] of [['in', 'r'], ['out', 'w'], ['err', 'w']] as const) fds.push(openScratch(path.join(dir, name), flag))
     const r = spawnSync(spec.program, spec.args, {
       stdio: fds as unknown as [number, number, number],
-      env: PROBE_ENV(),
+      env: PROBE_ENV(spec.program),
       timeout: timeoutMs,
       killSignal: 'SIGKILL',
       windowsHide: true,
@@ -253,6 +286,14 @@ process.stdin.on('end', () => {
     // POSIX: its own process group, so the timeout can signal the group; Windows has none and uses taskkill /T
     const detached = process.platform !== 'win32'
     const opts = { cwd, windowsHide: true, windowsVerbatimArguments: job.verbatim, detached }
+    if (job.pathPatch) {
+      const env = { ...process.env }
+      for (const key of Object.keys(env)) {
+        if (key.toLowerCase() === 'path' && key !== job.pathPatch.key) delete env[key]
+      }
+      env[job.pathPatch.key] = job.pathPatch.value
+      opts.env = env
+    }
     // owner: this helper; the child dies when it closes or the timeout below ends its tree
     const child = spawn(job.program, job.args, opts)
     fs.writeSync(2, 'job ' + child.pid + '\\n')
@@ -292,7 +333,7 @@ process.stdin.on('end', () => {
 })
 `
 
-type HelperJob = ShellSpawn & { readonly input: string }
+type HelperJob = ShellSpawn & { readonly input: string; readonly pathPatch?: PathPatch }
 
 /** Ends each job a failed helper started with no `exit` line on its stderr. */
 function endLiveJobShells(stderr: string | null, endTree: (pid: number) => KillResult): void {
@@ -317,12 +358,17 @@ export function runInHelper(
   concurrency: number,
   timeout: number,
   endTree: (pid: number) => KillResult = killProcessTree,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
 ): ShellRun[] | undefined {
   const rounds = Math.ceil(jobs.length / concurrency)
+  const helperJobs = jobs.map((job) => {
+    const pathPatch = gitBashPathPatch(job.program, sourceEnv)
+    return pathPatch === undefined ? job : { ...job, pathPatch }
+  })
   const helper = spawnSync(process.execPath, ['-e', PARALLEL_HELPER], {
-    input: JSON.stringify({ jobs, concurrency, timeout, cwd: os.tmpdir() }),
+    input: JSON.stringify({ jobs: helperJobs, concurrency, timeout, cwd: os.tmpdir() }),
     encoding: 'utf8',
-    env: PROBE_ENV(),
+    env: PROBE_ENV(undefined, sourceEnv),
     timeout: timeout * rounds + 10_000,
     killSignal: 'SIGKILL',
     windowsHide: true,

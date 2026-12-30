@@ -173,7 +173,7 @@ function unclassifiedTouchers(): string[] {
 const EXEMPT: ReadonlyMap<string, string> = new Map([
   ['constants.ts::mayRaiseDefaultIndex', 'stats only <package root>/.git, where the root is this bundle\'s own install location (runningPackageRoot) or null; it runs on the DDL branch of an old-index open and in the hook-server and worker start checks, and no path comes from a payload'],
   ['constants.ts::runningPackageRoot', 'realpaths this module\'s import.meta.url and reads package.json files walking up from it; the start is the bundle\'s own install location, never a payload path'],
-  ['constants.ts::ensureDataDirPrivate', 'takes no argument; mkdir/chmod/stat only on dataDir(), which is derived from the environment and never from a payload'],
+  ['constants.ts::ensureDataDirPrivate', 'mkdir/chmod/stat only on dataDir() unless a caller names a folder; every pre-dispatch caller passes none (the one that names a folder is the index command, which no payload reaches), and dataDir() is derived from the environment and never from a payload'],
   ['constants.ts::ensureHomeDirPrivate', 'the same helper for the other root: takes no argument, and mkdir/chmod/stat only on tokenGoatHome(), which is TOKEN_GOAT_HOME or $HOME/.token-goat and never a payload path'],
   ['session_store.ts::readCompactedAtEpoch', 'reads one sidecar named by sessionSidecarPath(base session id, COMPACTED_AT_SUFFIX) under tokenGoatHome(), an env-derived root; the session id is sanitized to a stem and containment-checked there, and the read returns a few bytes parsed as a number'],
   ['session_store.ts::readDiskStateForMerge', 'reads the path saveSessionState computed, same tokenGoatHome() provenance and the same sanitization'],
