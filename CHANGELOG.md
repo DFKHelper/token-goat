@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `sqlite-schema` no longer stops at a view over a table that no longer exists: it lists that view with its CREATE statement and the error SQLite gave, and goes on with the other tables; a file that is not a SQLite database still fails with exit 1. `sqlite-schema`, `sqlite-tables` and `describe` now list generated columns (stored and virtual) and leave out only the hidden columns of a virtual table, and a foreign key declared as `REFERENCES notes` prints `notes`, not `notes.null`.
 - The permission check no longer starts git on a shell call when no Bash allow rule could match it; it asks git only once a Bash rule's text matches, and the answer for every call is unchanged.
 - Secret redaction no longer hides a bare `None`, `null`, `undefined`, `true` or `false` after a secret-named key such as `password=None, timeout=5` or `let hasToken = false`; a value that starts with one of those words and goes on (`password=None,x9f2`, `token=nullable99`) and a quoted value (`password="None"`) are still hidden.
 - `section` now opens a repeated heading whose text holds a `#`, such as `C# Example#2`, the name `section --list` prints for it; only a trailing `#<digits>` is read as the number, and the text before it may hold any `#`.

@@ -78,7 +78,8 @@ export interface SqliteIndexInfo {
 export interface SqliteForeignKeyInfo {
   table: string
   from: string
-  to: string
+  /** Null for a key declared without a column list (`REFERENCES notes`). */
+  to: string | null
 }
 
 export interface SqliteTableInfo {
@@ -91,6 +92,8 @@ export interface SqliteTableInfo {
   createSql?: string
   /** True when SQLite refused to describe this virtual table; columns, indexes and the row count are then empty rather than guessed. */
   moduleNotLoaded?: boolean
+  /** The error SQLite gave describing a view (for example a view over a dropped table); its CREATE statement is kept beside it and the columns are empty. */
+  error?: string
   columns: SqliteColumnInfo[]
   indexes: SqliteIndexInfo[]
   foreignKeys: SqliteForeignKeyInfo[]
@@ -115,6 +118,8 @@ interface TableInfoRow {
   notnull: number
   pk: number
   dflt_value: string | null
+  /** `table_xinfo` only: 1 is a hidden column of a virtual table; generated columns carry 2 or 3 and are kept. */
+  hidden?: number
 }
 interface IndexListRow {
   name: string
@@ -126,7 +131,7 @@ interface IndexInfoRow {
 interface ForeignKeyRow {
   table: string
   from: string
-  to: string
+  to: string | null
 }
 
 function listUserSqliteObjects(db: SqliteDatabase): Array<{ name: string; type: string; sql: string | null }> {
@@ -153,8 +158,12 @@ export function getSqliteSchema(filePath: string): SqliteSchemaResult {
       try {
         return describeOne(db, o, module)
       } catch (e) {
-        // One object SQLite cannot describe must not take the listing of every other table with it. The case that matters is a virtual table whose module (sqlite-vec's vec0, in token-goat's own index DBs) is not loaded in this process: PRAGMA table_info then throws `no such module: vec0`. Anything else that throws on an ordinary table or view is not ours to swallow.
-        if (module === null) throw e
+        // One object SQLite cannot describe must not take the listing of every other table with it: a virtual table whose module (sqlite-vec's vec0, in token-goat's own index DBs) is not loaded in this process, or a view over a table that no longer exists. Anything else that throws on an ordinary table is not ours to swallow.
+        if (module === null) {
+          if (o.type !== 'view') throw e
+          const error = e instanceof Error ? e.message : String(e)
+          return { name: o.name, kind: 'view', ...(o.sql !== null ? { createSql: o.sql } : {}), error, columns: [], indexes: [], foreignKeys: [], rowCount: null }
+        }
         return { name: o.name, kind: 'virtual', module, ...(o.sql !== null ? { createSql: o.sql } : {}), moduleNotLoaded: true, columns: [], indexes: [], foreignKeys: [], rowCount: null }
       }
     })
@@ -166,7 +175,7 @@ export function getSqliteSchema(filePath: string): SqliteSchemaResult {
 }
 
 function describeOne(db: SqliteDatabase, o: { name: string; type: string }, module: string | null): SqliteTableInfo {
-  const columns: SqliteColumnInfo[] = (db.prepare(`PRAGMA table_info(${quoteIdent(o.name)})`).all() as TableInfoRow[]).map(
+  const columns: SqliteColumnInfo[] = (db.prepare(`PRAGMA table_xinfo(${quoteIdent(o.name)})`).all() as TableInfoRow[]).filter((c) => c.hidden !== 1).map(
     (c) => ({
       name: c.name,
       type: c.type || '',
@@ -208,6 +217,7 @@ export function formatSqliteSchema(result: SqliteSchemaResult): string {
       const lines = [`${displaySafeText(t.name)}  (${kind}${t.rowCount !== null ? `, ${t.rowCount} row${t.rowCount === 1 ? '' : 's'}` : ''})`]
       // Without the module SQLite cannot list the columns, so the CREATE statement is the whole schema there is; print it rather than an empty table.
       if (t.createSql !== undefined) lines.push(`  ${displaySafeText(t.createSql.replace(/\s+/g, ' ').trim())}`)
+      if (t.error !== undefined) lines.push(`  error: ${displaySafeText(t.error)}`)
       for (const c of t.columns) {
         const flags = [c.primaryKey ? 'PK' : null, c.notNull ? 'NOT NULL' : null, c.defaultValue !== null ? `DEFAULT ${c.defaultValue}` : null]
           .filter((f): f is string => f !== null)
@@ -223,7 +233,9 @@ export function formatSqliteSchema(result: SqliteSchemaResult): string {
       if (t.foreignKeys.length > 0) {
         lines.push('  foreign keys:')
         for (const fk of t.foreignKeys) {
-          lines.push(`    ${fk.from} -> ${fk.table}.${fk.to}`)
+          // A key declared `REFERENCES notes` with no column list reports no target column; print the table alone.
+          const target = fk.to === null || fk.to === undefined || fk.to === '' ? fk.table : `${fk.table}.${fk.to}`
+          lines.push(`    ${displaySafeText(fk.from)} -> ${displaySafeText(target)}`)
         }
       }
       return lines.join('\n')
@@ -250,8 +262,8 @@ export function getSqliteTables(filePath: string): SqliteTableSummary[] {
       const module = virtualTableModule(o.sql)
       let columnCount: number
       try {
-        const cols = db.prepare(`PRAGMA table_info(${quoteIdent(o.name)})`).all() as unknown[]
-        columnCount = cols.length
+        const cols = db.prepare(`PRAGMA table_xinfo(${quoteIdent(o.name)})`).all() as TableInfoRow[]
+        columnCount = cols.filter((c) => c.hidden !== 1).length
       } catch {
         columnCount = 0
       }
