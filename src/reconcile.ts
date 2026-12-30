@@ -16,6 +16,7 @@ import { parserStampCurrent } from './stamp_authority.js'
 import { getDisplayRoot } from './project.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
 import { readGitMark, writeSweepStamp } from './reconcile_stamp.js'
+import { indexVerdictJudge } from './read_deny.js'
 import { projectScopeClause } from './sql_path.js'
 import { countNoun, foldPath, isUnderBlockedRoot } from './util.js'
 
@@ -359,6 +360,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
   const ixCfg = cfg.indexing
   // Read once per sweep, with the same test the worker's drain applies (a project file cannot set it: config_project.ts locks worker.blocked_roots, so this equals the worker's own bare loadConfig()). The worker drops such a path, so queueing one reported the same files as changed at every session start.
   const blockedRoots = cfg.worker.blocked_roots
+  // A file with no row that a host Read rule hides is never indexed (the worker's drain drops it), so it is neither added nor missing. The rules are read at the first rowless file and not before; a check that cannot run leaves the file queued.
+  const readVerdict = indexVerdictJudge({ cwd: projectRoot, projectDir: projectRoot, enabled: cfg.reads?.honor_host_deny !== false })
   const indexed = getProjectFileEntries(projectRoot, dbPath)
   // Read once per sweep: the scan below checks each tracked file against it, so a query per file would cost more than the stat it guards.
   const givenUp = loadGiveUps(dbPath, projectRoot)
@@ -427,7 +430,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
       if (fileIsAbsent(file) || givenUpHeld(givenUp, folded, file, clockMs)) continue
       // The language is read from the file's head, so this runs only for a file with no row: an unchanged project costs no extra reads. A file that already has a row stays in the scan below.
       if (indexSkipsFile(file)) continue
-      if (ixCfg === undefined || !isParseSkipEligible(file, ixCfg, projectRoot)) added.push(file)
+      if ((ixCfg === undefined || !isParseSkipEligible(file, ixCfg, projectRoot)) && readVerdict(file) !== 'denied') added.push(file)
       continue
     }
 

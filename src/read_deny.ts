@@ -499,9 +499,30 @@ export function indexVerdict(target: string, ctx: ReadDenyContext = {}, why: { r
     assertReadAllowed(target, ctx)
     return 'allowed'
   } catch (err) {
-    if (err instanceof ReadDeniedError && !err.couldNotCheck) return 'denied'
-    why.reason = plainText(err instanceof Error ? err.message : String(err))
-    return 'unknown'
+    return verdictOfFailure(err, why)
+  }
+}
+
+function verdictOfFailure(err: unknown, why: { reason?: string }): IndexVerdict {
+  if (err instanceof ReadDeniedError && !err.couldNotCheck) return 'denied'
+  why.reason = plainText(err instanceof Error ? err.message : String(err))
+  return 'unknown'
+}
+
+/** {@link indexVerdict} for a caller that judges many paths of one project: the host rules are read on the first call and not again, so a sweep that never judges a path never reads them. A check that could not run is `unknown` for every path. */
+export function indexVerdictJudge(ctx: ReadDenyContext = {}): (target: string, why?: { reason?: string }) => IndexVerdict {
+  let judge: ((target: string) => void) | undefined
+  let broken: unknown
+  return (target, why = {}) => {
+    try {
+      if (broken !== undefined) throw broken
+      if (judge === undefined) judge = judgeFor(ctx)
+      judge(target)
+      return 'allowed'
+    } catch (err) {
+      if (judge === undefined) broken = err
+      return verdictOfFailure(err, why)
+    }
   }
 }
 

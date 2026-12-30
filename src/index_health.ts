@@ -17,6 +17,7 @@ import { foldPath, isUnderBlockedRoot } from './util.js'
 import { normalizePath, resolveIndexPath } from './paths.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
 import { mtimeEqualsRow } from './fingerprint.js'
+import { indexVerdictJudge } from './read_deny.js'
 
 /** Raw indexed file/symbol counts for `dbPath`, scoped to `rootDir` when given. Extracted from cli_doctor_index.ts's checkSymbolCount (which still owns the human-readable message) so index_status (mcp_server.ts) can report the same numbers as structured JSON instead of duplicating the SQL. Throws on a DB error -- callers that want the doctor-style "could not query" fallback must catch it themselves, matching checkSymbolCount's own try/catch. */
 export function getProjectIndexCounts(dbPath: string, rootDir?: string): { fileCount: number; symbolCount: number } {
@@ -98,6 +99,8 @@ export function getFileIndexCoverage(dbPath: string, rootDir: string, held?: Tra
   const indexed = getProjectFileEntries(projectRoot, dbPath)
   const cfg = loadConfig()
   const walkRootKey = resolveIndexPath(rootDir)
+  // A file with no row that a host Read rule hides is never indexed, so it is not missing: the rules are read at the first such file, and a check that cannot run leaves it counted.
+  const readVerdict = indexVerdictJudge({ cwd: projectRoot, projectDir: projectRoot, enabled: cfg.reads?.honor_host_deny !== false })
   let eligibleFiles = 0
   let indexedFiles = 0
   for (const file of listing.files) {
@@ -105,8 +108,9 @@ export function getFileIndexCoverage(dbPath: string, rootDir: string, held?: Tra
     if (isUnderBlockedRoot(key, cfg.worker.blocked_roots)) continue
     if (detectLanguageOfFile(key) === 'unknown' && !isEmbeddableDocument(key)) continue
     if (!fs.existsSync(key) || isParseSkipEligible(key, cfg.indexing, walkRootKey)) continue
-    eligibleFiles += 1
     const row = indexed.get(foldPath(normalizePath(file)))
+    if (row === undefined && readVerdict(key) === 'denied') continue
+    eligibleFiles += 1
     if (row !== undefined && !changedSinceIndexed(row, key)) indexedFiles += 1
   }
   return { indexedFiles, eligibleFiles }
