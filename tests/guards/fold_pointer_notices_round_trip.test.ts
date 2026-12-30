@@ -4,13 +4,14 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import type { HookEvent } from '../../src/hook_registry.js'
 import { preBashHandler } from '../../src/hooks_bash.js'
 import { postBashHandler } from '../../src/hooks_bash_post.js'
 import { preReadHandler } from '../../src/hooks_read.js'
 import { postReadHandler } from '../../src/hooks_read_post.js'
+import { loadTreeSitterFold } from '../../src/tree_sitter_fold.js'
 import { normalizePath } from '../../src/paths.js'
 import { clearModuleCaches } from '../../src/reset.js'
 import { readSection } from '../../src/section_reader.js'
@@ -27,8 +28,7 @@ void SELF_EXCLUDE_MARKER
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = path.join(HERE, '..', '..', 'src')
 
-// Not anchored to the literal `-- ` prefix: proseFoldNotice builds the pointer into its own variable before splicing it after `-- `, so the two substrings never sit adjacent in the raw source text even though they do in the rendered output. The marker alone is enough to identify a pointer-constructing function without the false negative that anchoring would cause.
-// The Read pointer is for the harness Read tool, which takes the path literally and runs no shell, so the path sits in plain double quotes with displaySafeText inside; quotedArg is shell quoting and turns a path holding `$` and an apostrophe into a placeholder.
+// Not anchored to the literal `-- ` prefix: proseFoldNotice builds the pointer into its own variable before splicing it after `-- `, so the two substrings never sit adjacent in the raw source text even though they do in the rendered output. The marker alone is enough to identify a pointer-constructing function without the false negative that anchoring would cause. The Read pointer is for the harness Read tool, which takes the path literally and runs no shell, so the path sits in plain double quotes with displaySafeText inside; quotedArg is shell quoting and turns a path holding `$` and an apostrophe into a placeholder.
 const READ_OFFSET_MARKER = ['Read "${displaySafeText(shownPath)}" with offset=']
 // A pointer whose heading comes from the document goes through quotedArg (src/hint_suggestion_guard.ts), which single-quotes a heading holding `$`; one with a fixed placeholder keeps its literal double quotes.
 const SECTION_MARKER = ['token-goat section "${shownPath}::', 'token-goat section ${quotedArg(`${shownPath}::']
@@ -85,6 +85,11 @@ const ADJUDICATED: Readonly<Record<string, string>> = {
   'fold_structure.ts::planSourceSkeleton':
     "Its notice's fallback route (`Read \"file\" with offset=1, limit=<rows.length>`) is honestly scoped to the whole file, not to one withheld run, and names a source file for the same reason skeletonGapNotice above round-trips: not separately executed below.",
 }
+
+// The sync Read fold answers "tree-sitter unavailable" until the parse chunk is loaded, as a hook start leaves it; this file calls it directly.
+beforeAll(async () => {
+  await loadTreeSitterFold()
+})
 
 describe('a folded delivery pointer, followed literally, returns the bytes it withheld', () => {
   const tmpFiles: string[] = []

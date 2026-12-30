@@ -42,6 +42,7 @@ import { readEvidenceFileText, recordEvidence } from './evidence_cache.js'
 import { foldDetail } from './code_fold.js'
 import { ALIGNED_LAYOUT_NOTE, type FoldLayout, foldDelivery, foldedSectionsCommand, foldingEnabled, pushWithheld } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton, type StructuralFold } from './fold_structure.js'
+import { clearTreeSitterNeeded, loadTreeSitterFold, throwIfTreeSitterNeeded, TreeSitterNeeded } from './tree_sitter_fold.js'
 import { HERMES_HASH_MAX_BYTES, hermesRereadKey, hermesRereadPathKey, isDiffableSource, isHermesWholeFileRead, isSessionArtifactFile, isSourceExtension, quietContextOutput, recordActualSlice, relPathWithinRoot, rereadDenyText } from './hooks_read.js'
 
 // The bytes this event's file had when the post hook first read them, so the delivered-text check and the snapshot share one read.
@@ -454,6 +455,7 @@ function foldSourceSkeleton(event: HookEvent, respText: string): { output: HookO
   const inputs = structuralFoldInputs(event, respText)
   if (inputs === null) return null
   const fold = planSourceSkeleton(inputs.rows, inputs.normalized, inputs.shown, inputs.originalBytes, inputs.layout)
+  throwIfTreeSitterNeeded()
   return fold === null ? null : emitStructuralFold(inputs, fold)
 }
 
@@ -480,6 +482,7 @@ function foldCodeBodies(event: HookEvent, respText: string): { output: HookOutpu
   const shown = displaySafePath(toDisplayPath(findProject(getCwd(event) ?? process.cwd())?.root, normalized))
   const layout = readLayout(event)
   const folded = foldDelivery(parsed.rows, normalized, shown, sliceWin.isExplicitSlice, layout)
+  throwIfTreeSitterNeeded()
   if (folded === null) return null
   const originalBytes = Buffer.byteLength(respText, 'utf-8')
   // Paragraphs folded under several headings otherwise cost one `section` call per heading to get back.
@@ -526,7 +529,8 @@ function foldCodeBodies(event: HookEvent, respText: string): { output: HookOutpu
 }
 
 /** Public wrapper: the same hint tracking as hooks_read.ts's preReadHandler, plus the served-line elision. The order of these three lines is the whole correctness argument. The elision runs FIRST, before {@link recordReadAsServedOutput} puts this very read into the store it compares against -- otherwise every line matches itself and the entire result is withheld as "already served". It is the same self-contamination shape as a structural guard that scans its own source. It also runs before {@link postReadHandlerInner}, whose structural-navigation hint would otherwise be composed, booked as shown by {@link applyHintTracking}, and then thrown away in favour of the rewrite -- a hint charged to the efficacy ledger that no model ever saw. The flag is a required parameter rather than a defaulted one so no call site can silently take the un-suppressed path the shipping one does not. The rewrite wins over the hint where both apply, because it acts on the bytes instead of asking: a hint is followed a small fraction of the time, and a withheld run is withheld. */
-export function postReadHandler(event: HookEvent): HookOutput {
+export function postReadHandler(event: HookEvent, resumed = false): HookOutput {
+  clearTreeSitterNeeded()
   const deliveredPath = isReadEvent(event) ? getReadTarget(event) : undefined
   // A folder's listing books no read, as the pre hook let it through unbooked; the read rules are asked first, so a forbidden path is never stat'ed.
   if (deliveredPath !== undefined && !hookReadDenied(deliveredPath, getCwd(event)) && isFolderView(normalizePath(deliveredPath), hostPathOfIndexKey(normalizePath(deliveredPath)))) return passOutput()
@@ -535,7 +539,8 @@ export function postReadHandler(event: HookEvent): HookOutput {
     unrecordFailedRead(deliveredPath, toolUseIdOf(event))
     return passOutput()
   }
-  if (deliveredPath !== undefined) confirmFileReadDelivered(deliveredPath, toolUseIdOf(event))
+  // A resumed run is the second pass over a Read whose first pass met the unloaded parse chunk; the first pass booked the delivery.
+  if (deliveredPath !== undefined && !resumed) confirmFileReadDelivered(deliveredPath, toolUseIdOf(event))
   const respText = extractReadOutput(event.raw)
   const elided = elideAlreadyServedLines(event, respText)
   // Only one rewrite may win, and elision goes first: it cuts lines the model already holds, which costs the reader nothing, while a fold withholds lines it has never seen. Running both would also double-count the same bytes in the ledger. The outline replacement runs before the granular fold: it only ever fires on a large, untargeted, many-headinged markdown document, which is a coarser and larger win than the line-level body/comment/prose folds below it would find on the same delivery.
@@ -617,7 +622,18 @@ function forgetFoldedWindow(event: HookEvent): void {
 
 /** The registered handler: an answer that may carry a host's own cut notice loads the notice module, which no other read pays for. */
 export async function postReadCut(event: HookEvent): Promise<HookOutput> {
-  return (event.raw['_tg_harness'] === 'kimi' || /large to|at line|ontinue\.|total lines/.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? postReadHandler(event)
+  return (event.raw['_tg_harness'] === 'kimi' || /large to|at line|ontinue\.|total lines/.test(extractReadOutput(event.raw)) ? (await import('./hooks_read_cut_notice.js')).handleCutNotice(event) : null) ?? (await postReadWithParseChunk(event))
+}
+
+/** The Read fold runs sync and answers "tree-sitter unavailable" while the parse chunk is not loaded; when that answer mattered, load the chunk and run the handler again, so the answer is the one an eager import gives. */
+async function postReadWithParseChunk(event: HookEvent): Promise<HookOutput> {
+  try {
+    return postReadHandler(event)
+  } catch (err) {
+    if (!(err instanceof TreeSitterNeeded)) throw err
+  }
+  await loadTreeSitterFold()
+  return postReadHandler(event, true)
 }
 
 registerHook('post_tool_use', postReadCut, { toolName: 'Read' })

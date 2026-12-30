@@ -18,6 +18,9 @@ try {
   // best-effort
 }
 
+// The Read fold answers "tree-sitter unavailable" until the parse chunk is loaded, as a hook start leaves it; a test that calls the sync fold directly gets the loaded answer, which is what the eager import gave. (HAND-DERIVED: the hook-side load path has its own tests.)
+await (await import('../../src/tree_sitter_fold.js')).loadTreeSitterFold()
+
 // Unique per TEST FILE, not per worker process. setupFiles runs once per test file, but `pool: 'forks'` REUSES a fork across many files, so keying these dirs on process.pid alone handed consecutive files in the same fork one shared global.db. That is cross-file state leakage, not contention: which files land in which fork varies run to run, so different files failed each run and every one passed in isolation. Reproduced deterministically by running `db.test.ts` then `cli_note.test.ts` in a single fork -- the notes db.test.ts left behind made cli_note's `not.toContain('[STALE]')` fail. A per-file suffix restores the isolation this file's docblock already claimed.
 const workerScope = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 

@@ -8,6 +8,7 @@ import { globalDbPath } from '../../src/constants.js'
 import { getDb } from '../../src/db.js'
 import { preReadHandler } from '../../src/hooks_read.js'
 import { postReadHandler } from '../../src/hooks_read_post.js'
+import { loadTreeSitterFold } from '../../src/tree_sitter_fold.js'
 import type { HookEvent } from '../../src/hook_registry.js'
 import { indexFileSync } from '../../src/parser.js'
 import { normalizePath } from '../../src/paths.js'
@@ -176,7 +177,8 @@ function resolve(fx: Fixture): { commands: Array<{ command: string; step: Step; 
   return result
 }
 
-beforeAll(() => {
+beforeAll(async () => {
+  await loadTreeSitterFold()
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-read-hook-commands-'))
   for (const fx of FIXTURES) {
     const dir = path.join(root, fx.name.replace(/[^a-z0-9]+/gi, '-'))

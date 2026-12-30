@@ -12,11 +12,14 @@ const DIST = path.join(ROOT, 'dist')
 /** Module to the reason it has no business in the start-up set. */
 const KEPT_OUT: Readonly<Record<string, string>> = {
   'src/parser.ts': 'the index writer and the regex fallback: the hook folds a read through parser_treesitter_parse.ts, which holds only the tree-sitter half',
+  'src/parser_treesitter_parse.ts': 'the tree-sitter half of the parser: a hook that folds a source read loads it on first need through tree_sitter_fold.ts, and a start does not',
+  'src/parser_treesitter.ts': 'the tree-sitter symbol extractors, reached only through parser_treesitter_parse.ts',
+  'src/parser_refs.ts': 'the reference extractor of the indexer, reached only through parser_treesitter_parse.ts',
   'src/parser_structured.ts': 'the YAML, TOML, JSON, CSS and Markdown symbol extractors of the indexer; the section reader takes its line scanners from structured_line_scan.ts',
 }
 
 /** A module the hook does need, so an empty or misread set cannot pass for a clean one. */
-const MUST_STAY = ['src/hooks_read.ts', 'src/section_reader.ts', 'src/parser_treesitter.ts']
+const MUST_STAY = ['src/hooks_read.ts', 'src/section_reader.ts', 'src/tree_sitter_fold.ts']
 
 /** Chunk filenames `file` imports with a static `import ... from "./..."`; a deferred `import("./...")` is not one. */
 function staticEdges(file: string): string[] {

@@ -9,7 +9,7 @@ import { fingerprintFile } from './fingerprint.js'
 import { enqueueDirtyPathSafe } from './hooks_index.js'
 import { isVirtualIndexedPath } from './indexed_source.js'
 import { getFileEntry, querySymbols } from './index_reader.js'
-import { isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly, treeSitterCoreAvailable } from './parser_treesitter_parse.js'
+import { isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly, treeSitterCoreAvailable, treeSitterWasNeeded } from './tree_sitter_fold.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { globalDbPath } from './constants.js'
 import { detectLanguage } from './parser_types.js'
@@ -169,7 +169,8 @@ function resolveFoldSpans(normalizedPath: string, hasCommentSyntax: boolean, row
     if (entry !== null && entry.sha !== '' && !isVirtualIndexedPath(normalizedPath) && entry.sha === fingerprintFile(hostPathOfIndexKey(normalizedPath)) && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language, treeSitterCoreAvailable)) {
       return querySymbols({ filePath: normalizedPath, limit: BODY_FOLD_SYMBOL_LIMIT })
     }
-    if (hasCommentSyntax) enqueueDirtyPathSafe(normalizedPath)
+    // A premature answer from the unloaded parse chunk is re-run once it loads, and that run enqueues; this one would queue the path twice.
+    if (hasCommentSyntax && !treeSitterWasNeeded()) enqueueDirtyPathSafe(normalizedPath)
   } catch {
     // A missing or locked index is not a reason to fail a read that already succeeded. An unusable index costs the body folds and nothing else: comment blocks are read off the delivered text, so they cannot be stale and do not need the index at all, which is what keeps this working on a file the indexer has never seen.
   }

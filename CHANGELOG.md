@@ -18,6 +18,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - The `token-goat section` command a read hint prints now carries one short hidden option, `--_sr <12 hex digits>-<8 hex digits>`, in place of the two long receipt options, about 35 bytes against 149; the receipt keeps 48 random bits, the session key is accepted only at exactly 8 digits for the session it names, and a hint from an older install that prints `--_section-read-receipt` and `--_section-read-session-key` is still read and credited as before. A malformed value is still ignored and leaves the section eligible for a later hint.
 - An allowed whole-file read of a large Markdown file on Gemini CLI or Qwen Code (files of at most 2,000 lines, which those hosts deliver whole) now gets one `token-goat section` command line instead of the roughly 1.1 KB heading list; a longer file, a read with a line range, and every read on Claude Code or Copilot CLI (the hook has no pre-read limit to judge by there) still get the list, and a refused read keeps its full text.
 
+### Changed
+
+- A hook start no longer loads the tree-sitter parse code (about 96 KB of the start-up set); a Read or shell dump of a large source file loads it on first need and folds exactly as before.
+
 ### Fixed
 
 - A quote mark inside a `#` comment no longer opens a quoted span in the shell guards, so `echo start # don't stop` followed by `git reset --hard` on the next line is now refused instead of read as the echo's text; a `#` inside a word or in quotes is still not a comment, and the text of a comment is still searched for a dangerous command, so a comment that names one is still refused. A `git clean -fdx` whose `-n` or `--dry-run` stands only in a comment is refused too, and an option in a comment no longer counts as an option of `git reset`.
