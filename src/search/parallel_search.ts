@@ -136,6 +136,25 @@ async function searchHeadingChannel(query: string, limit: number, rootDir?: stri
   }
 }
 
+/** The previews of a words-apart file's best lines, from a fresh read redacted whole; a line the file no longer holds a query word on, or a file that changed or vanished, gives no preview. */
+function apartPreviews(filePath: string, indexes: readonly number[], queryWords: readonly string[]): Array<{ line: number; preview: string }> {
+  try {
+    const fresh = readFileText(filePath);
+    if (fresh === null) return [];
+    const stored = sourceLines(fresh);
+    const shown = sourceLines(redactReadText(fresh));
+    const out: Array<{ line: number; preview: string }> = [];
+    for (const index of indexes) {
+      const word = queryWords.find((q) => (stored[index] ?? '').toLowerCase().includes(q));
+      if (word !== undefined) out.push({ line: index + 1, preview: matchPreview(shown[index] ?? '', word) });
+    }
+    return out;
+  } catch {
+    // A file that changed or vanished since the scan is left out of the page, never an error.
+    return [];
+  }
+}
+
 /** Searches textual file contents in parallel with resource bounding. */
 export async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache, scanBudgetBytes: number = MAX_TEXT_SCAN_BYTES): Promise<{ hits: ChannelHit[]; degradedReason?: string; note?: string }> {
   await Promise.resolve();
@@ -159,7 +178,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     let capped = false;
     // A byte budget, not a file count: a count of 300 stopped this repo's scan at src/ while its 1,874 indexed files came to 22.8 MB, read in under 200 ms.
     const PER_FILE_HITS = 3;
-    const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string; copied: Set<string> }> = [];
+    const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string; copied: Set<string>; pending?: () => Array<{ line: number; preview: string }> }> = [];
     // Several words: the files holding every word, noted in the same read and used only when no file holds the whole phrase. Empty for one word, which adds no work to its scan.
     const queryWords = [...new Set(lowerQuery.split(/\s+/).filter((w) => w !== ''))];
     const apartFiles: typeof matched = [];
@@ -206,7 +225,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
         const wordLines: Array<{ index: number; words: number }> = [];
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
-          if (line && queryWords.length > 1) {
+          if (line && queryWords.length > 1 && found.count === 0) {
             const lower = line.toLowerCase();
             const here = queryWords.filter((w) => lower.includes(w));
             for (const w of here) wordsSeen.add(w);
@@ -224,9 +243,8 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
         else if (queryWords.length > 1 && wordsSeen.size === queryWords.length) {
           // The lines with most words first, earlier lines first among equals.
           const best = wordLines.sort((a, b) => b.words - a.words || a.index - b.index).slice(0, PER_FILE_HITS);
-          shownLines ??= sourceLines(redactReadText(content));
-          const apartLines = best.map((w) => ({ line: w.index + 1, preview: matchPreview(shownLines?.[w.index] ?? '', queryWords.find((q) => (lines[w.index] ?? '').toLowerCase().includes(q)) ?? lowerQuery) }));
-          apartFiles.push({ lines: apartLines, count: (best[0]?.words ?? 0) * 1_000_000 + wordLines.length, filePath: fullPath, copied: new Set<string>() });
+          const bestIndexes = best.map((w) => w.index);
+          apartFiles.push({ lines: [], count: (best[0]?.words ?? 0) * 1_000_000 + wordLines.length, filePath: fullPath, copied: new Set<string>(), pending: () => apartPreviews(fullPath, bestIndexes, queryWords) });
         }
       } catch (err: unknown) {
         // A denied file is left out and counted above; a refusal raised here is not a read error.
@@ -244,6 +262,12 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     const hitByPreview = new Map<string, ChannelHit>();
     for (let round = 0; round < PER_FILE_HITS; round++) {
       for (const file of matched) {
+        if (file.pending !== undefined) {
+          // Redacted only for a file that can still reach the page, after the fold above has the earlier lines.
+          if (hits.length >= limit) continue;
+          file.lines = file.pending();
+          delete file.pending;
+        }
         const hit = file.lines[round];
         if (!hit) continue;
         const earlier = hitByPreview.get(hit.preview);
