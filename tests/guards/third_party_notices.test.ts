@@ -139,3 +139,95 @@ describe('third-party notices', () => {
     expect(pkg.files ?? []).toContain('THIRD_PARTY_NOTICES.md')
   })
 })
+
+/** One bundled input file and the directory of the package it comes from, as the generator reads them off the build's metafile. */
+interface BundledInput {
+  readonly input: string
+  readonly dir: string
+}
+
+/** A finished bundle that is allowed in, with the reason a reviewer accepted it. */
+interface ReviewedBundle {
+  readonly file: string
+  readonly reason: string
+}
+
+/** Bundled files reviewed and accepted as finished bundles. A file listed here has been read: its inlined packages are named in the notices through the package itself, or it inlines none. */
+const REVIEWED_BUNDLES: readonly ReviewedBundle[] = [
+  {
+    file: 'node_modules/onnxruntime-web/dist/ort.node.min.mjs',
+    reason: "Read: its only banner is ONNX Runtime Web's own, no @license banner of another package is kept, and none of the names flatbuffers, protobuf or guid-typescript occurs in the file (a minifier may have removed the rest, so this is a reading of the banners, not proof); onnxruntime-common is the sibling it names, and its release has its own section in the notices.",
+  },
+]
+
+const FINISHED_BUNDLE_NAME = /\.(?:min\.(?:js|mjs|cjs)|bundle\.js)$/
+
+/** The bundled inputs that are themselves finished bundles of other packages: a name that says so and an owner package with dependencies. The notices list packages by the folder a file comes from, so what is inlined inside such a file is never listed. */
+function hiddenBundles(inputs: readonly BundledInput[], dependenciesOf: (dir: string) => string[], reviewed: readonly ReviewedBundle[]): string[] {
+  const accepted = new Set(reviewed.map((r) => r.file))
+  const found: string[] = []
+  for (const { input, dir } of inputs) {
+    if (!FINISHED_BUNDLE_NAME.test(input) || accepted.has(input)) continue
+    const dependencies = dependenciesOf(dir)
+    if (dependencies.length > 0) found.push(`${input} (package ${dir} depends on ${dependencies.join(', ')})`)
+  }
+  return found
+}
+
+function dependenciesInManifest(dir: string): string[] {
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO, dir, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> }
+  return Object.keys(manifest.dependencies ?? {})
+}
+
+describe('a bundled file that is itself a bundle', () => {
+  // Fixtures are HAND-DERIVED from the rule in the task: a name ending in .min.js, .min.mjs, .min.cjs or .bundle.js, owned by a package whose package.json lists dependencies.
+  const planted: BundledInput = { input: 'node_modules/planted-pack/dist/planted-pack.min.js', dir: 'node_modules/planted-pack' }
+  const depsByDir: Record<string, string[]> = {
+    'node_modules/planted-pack': ['left-pad-ish', 'right-pad-ish'],
+    'node_modules/leaf-pack': [],
+  }
+  const deps = (dir: string): string[] => depsByDir[dir] ?? []
+
+  it('refuses a finished bundle whose package has dependencies, naming the file and them', () => {
+    const found = hiddenBundles([planted], deps, [])
+    expect(found).toHaveLength(1)
+    expect(found[0]).toContain('node_modules/planted-pack/dist/planted-pack.min.js')
+    expect(found[0]).toContain('left-pad-ish')
+    expect(found[0]).toContain('right-pad-ish')
+  })
+
+  it('refuses each of the four bundle name endings', () => {
+    for (const ending of ['x.min.js', 'x.min.mjs', 'x.min.cjs', 'x.bundle.js']) {
+      const input = { input: `node_modules/planted-pack/dist/${ending}`, dir: 'node_modules/planted-pack' }
+      expect(hiddenBundles([input], deps, []), ending).toHaveLength(1)
+    }
+  })
+
+  it('lets a bundle through when its package lists no dependencies', () => {
+    expect(hiddenBundles([{ input: 'node_modules/leaf-pack/dist/leaf.min.js', dir: 'node_modules/leaf-pack' }], deps, [])).toEqual([])
+  })
+
+  it('lets an ordinary file through even when its package has dependencies', () => {
+    expect(hiddenBundles([{ input: 'node_modules/planted-pack/dist/index.js', dir: 'node_modules/planted-pack' }], deps, [])).toEqual([])
+    expect(hiddenBundles([{ input: 'node_modules/planted-pack/dist/mini.js', dir: 'node_modules/planted-pack' }], deps, [])).toEqual([])
+  })
+
+  it('lets a reviewed file through and only that file', () => {
+    const reviewed = [{ file: planted.input, reason: 'planted for this row' }]
+    expect(hiddenBundles([planted], deps, reviewed)).toEqual([])
+    const other = { input: 'node_modules/planted-pack/dist/other.min.js', dir: 'node_modules/planted-pack' }
+    expect(hiddenBundles([planted, other], deps, reviewed)).toHaveLength(1)
+  })
+
+  it('finds none among the inputs of the shipping build', () => {
+    const script =
+      "import('./scripts/generate-third-party-notices.mjs')" +
+      '.then(async (m) => { process.stdout.write(JSON.stringify(await m.bundledInputs())) })'
+    const inputs = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: REPO, encoding: 'utf8', maxBuffer: 64e6 })) as BundledInput[]
+    expect(inputs.length, 'the build metafile named no third-party input, so this check has nothing to look at').toBeGreaterThan(50)
+    expect(
+      hiddenBundles(inputs, dependenciesInManifest, REVIEWED_BUNDLES),
+      'each of these bundled files is a finished bundle of other packages, which the notices cannot list by folder; bundle the package from source, or review the file and name it in REVIEWED_BUNDLES with the reason',
+    ).toEqual([])
+  })
+})
