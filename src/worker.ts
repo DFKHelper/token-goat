@@ -809,12 +809,15 @@ export function processDirtyBatch(
   },
   cpuGuard?: CpuSaturationGuard,
   onCpuSample?: (sample: CpuSaturationSample) => void,
+  // Receives the count of paths pruned from the index, which the returned indexed count leaves out; the drain adds both so a cycle of only deletions is not taken for an idle one.
+  tally?: { removed: number },
 ): number {
   const blockedRoots = loadConfig().worker.blocked_roots
   const ixCfg = loadConfig().indexing
   // Memoizes findProject(dirname) for this batch only -- findProject re-runs a full ancestor-marker probe (9 markers x existsSync/lstat per level) plus isRepoContainer's readdirSync on every call, and a batch routinely contains many dirty paths under the same directory (or same project tree) that would otherwise repeat that walk once per path for a result (lastKnownProjectRoots) that is only consulted once per PRUNE_EVERY_N_DRAINS drains. Scoped to this function call (not module-level) since a project root learned from one batch's traffic can legitimately go stale by the next batch (e.g. after a project is deleted).
   const projectRootCache = new Map<string, string | null>()
   let indexed = 0
+  let removed = 0
   const persistHandback = (unreached: string[]): void => {
     if (unreached.length === 0 || appendToDirtyQueue(dir, unreached)) return
     let persisted = true
@@ -877,7 +880,10 @@ export function processDirtyBatch(
       forgetAside(p)
       const pruned = pruneDirtyPath(p, remove, dir, requeue)
       if (isIndexLockFailure(pruned) && handleLockFailure(p, i, pruned.error)) break
-      if (pruned === true) recordIndexingProgress(dir)
+      if (pruned === true) {
+        removed += 1
+        recordIndexingProgress(dir)
+      }
       continue
     }
     // Decided from the path and a stat before fingerprintFileWithBytes reads the whole file, as cmdIndex does: a log past large_file_skip_kb was otherwise loaded whole on every drain only to be skipped, and one over 2 GiB failed that read and was requeued as transient until its retries ran out, its stale rows never purged. Counted as indexed for the same reason as makeIndexer's identical branch, which still covers its direct callers.
@@ -951,6 +957,7 @@ export function processDirtyBatch(
     clearInFlight(dir)
     if (asideChanged) writeSetAside(dir, aside())
   }
+  if (tally !== undefined) tally.removed += removed
   return indexed
 }
 
@@ -987,6 +994,7 @@ export function drainOnce(
   const indexFn = index ?? makeIndexer(dbPath)
   const removeFn = remove ?? makeRemover(dbPath)
   let processed = 0
+  const removedTally = { removed: 0 }
   let batchCpuSample: CpuSaturationSample | undefined
   const reportCpuSample = (sample: CpuSaturationSample): void => {
     batchCpuSample = sample
@@ -1063,7 +1071,7 @@ export function drainOnce(
   const freshPick = pickDrainBatch(freshRaw, DRAIN_BATCH_MAX_PATHS)
   if (freshPick.rest.length > 0 && !appendToDirtyQueue(dir, freshPick.rest)) handBackPersistenceFailed = true
   const freshBatch = freshPick.take
-  if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+  if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample, removedTally)
   // Stage (b) gets only what this cycle has left, so both stages together never exceed DRAIN_BATCH_MAX_PATHS.
   const stageBBudget = DRAIN_BATCH_MAX_PATHS - freshBatch.length
   for (const { drainingFile, content: drainingContent } of recoveredDraining) {
@@ -1111,7 +1119,7 @@ export function drainOnce(
         const claimedPick = pickDrainBatch(claimedContent, stageBBudget)
         if (claimedPick.rest.length > 0 && !appendToDirtyQueue(dir, claimedPick.rest)) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
-        processed += processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+        processed += processDirtyBatch(claimedPick.take, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample, removedTally)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
         try {
           const recheck = fs.readFileSync(claimTarget, 'utf8')
@@ -1168,7 +1176,8 @@ export function drainOnce(
   // Touch the heartbeat marker last even when the queue was empty, and keep it fresh during long batches through processDirtyBatch.
   writeDrainHeartbeat(dir, true)
 
-  return processed
+  // Paths pruned from the index are work too: counting only indexed files made a full batch of deletions look idle.
+  return processed + removedTally.removed
 }
 
 /** The drain loop itself. Sleeps between cycles via a Promise + setTimeout so the thread/process stays responsive to termination. `shouldStop` lets callers (and tests) break the loop deterministically; in the worker-thread case it is wired to a message from the parent. */
