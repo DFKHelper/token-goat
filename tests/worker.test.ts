@@ -1373,6 +1373,74 @@ describe('drainOnce', () => {
     }
   })
 
+  describe('the prune sweep backs off while the worker is idle', () => {
+    // HAND-DERIVED: cycle numbers follow PRUNE_EVERY_N_DRAINS = 30; a sweep that finds nothing doubles the wait to the next one, so sweeps land at 30, 90, 210.
+    const idle = (cycles: number): void => {
+      for (let i = 0; i < cycles; i++) drainOnce(DIR)
+    }
+    const index = (name: string): { file: string; norm: string } => {
+      const file = path.join(DIR, name)
+      fs.writeFileSync(file, `export function ${name.replace(/\W/g, '')}Symbol(): number {\n  return 1\n}\n`)
+      const norm = normalizePath(file)
+      writeQueue(DIR, [norm])
+      return { file, norm }
+    }
+    const rowCount = (norm: string): number => countFilesRows(path.join(DIR, 'global.db'), norm)
+
+    it('waits twice as long for the next sweep after one that found nothing', () => {
+      fs.writeFileSync(path.join(DIR, 'package.json'), '{"name":"tg-worker-prune-backoff"}')
+      const gone = index('backoff-a.ts')
+      try {
+        expect(drainOnce(DIR)).toBe(1)
+        idle(29)
+        fs.rmSync(gone.file)
+        idle(30)
+        expect(rowCount(gone.norm), 'the second sweep is 60 cycles after the first, not 30').toBe(1)
+        idle(30)
+        expect(rowCount(gone.norm), 'the sweep at cycle 90 removes the row').toBe(0)
+      } finally {
+        closeDb(path.join(DIR, 'global.db'))
+      }
+    })
+
+    it('goes back to the present cadence after a cycle that did work', () => {
+      fs.writeFileSync(path.join(DIR, 'package.json'), '{"name":"tg-worker-prune-backoff"}')
+      const gone = index('backoff-b.ts')
+      try {
+        expect(drainOnce(DIR)).toBe(1)
+        idle(89)
+        fs.rmSync(gone.file)
+        idle(10)
+        expect(rowCount(gone.norm), 'the sweep after cycle 90 is 120 cycles away while idle').toBe(1)
+        index('backoff-c.ts')
+        expect(drainOnce(DIR)).toBe(1)
+        idle(30)
+        expect(rowCount(gone.norm), 'work at cycle 101 brings the next sweep to within 30 cycles').toBe(0)
+      } finally {
+        closeDb(path.join(DIR, 'global.db'))
+      }
+    })
+
+    it('goes back to the present cadence after a sweep that removed something', () => {
+      fs.writeFileSync(path.join(DIR, 'package.json'), '{"name":"tg-worker-prune-backoff"}')
+      const first = index('backoff-d.ts')
+      try {
+        expect(drainOnce(DIR)).toBe(1)
+        const second = index('backoff-e.ts')
+        expect(drainOnce(DIR)).toBe(1)
+        idle(28)
+        fs.rmSync(first.file)
+        idle(60)
+        expect(rowCount(first.norm), 'the sweep at cycle 90 removes the first row').toBe(0)
+        fs.rmSync(second.file)
+        idle(30)
+        expect(rowCount(second.norm), 'a sweep that removed something is followed by one 30 cycles later').toBe(0)
+      } finally {
+        closeDb(path.join(DIR, 'global.db'))
+      }
+    })
+  })
+
   // Regression: the real drain path must SHA-gate. makeIndexer is handed each file's fingerprint but the buggy version dropped it and reparsed every queued file on every drain. Drive the real default path (no injected callback): index a file, delete its symbol rows to prove a reindex would repopulate, then re-queue the UNCHANGED file. With the gate the stored files.sha matches the fingerprint so indexFileSync is skipped and the rows stay deleted; the buggy version reindexes and repopulates them.
   it('default path skips re-indexing a file whose content is unchanged (sha gate)', () => {
     const src = path.join(DIR, 'cached.ts')

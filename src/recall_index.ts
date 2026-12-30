@@ -2,7 +2,7 @@
 
 import * as fs from 'node:fs'
 
-import { getDb, getReadDb } from './db.js'
+import { getDb, getReadDb, pauseTelemetryAfterBusy, telemetryWritesPaused } from './db.js'
 import { globalDbPath } from './constants.js'
 import { sanitizeFtsQuery } from './index_reader.js'
 import { stripAnsiEscapes } from './render/ansi.js'
@@ -61,6 +61,7 @@ function maskStripped(text: string): string {
 
 /** Persist/refresh one searchable entry keyed by (cacheType, id). Fail-soft: never throws, mirroring disk_cache.ts's `storeBlob` contract, so a recall-indexing failure (e.g. a locked or corrupt index DB) never blocks the cache write it accompanies -- the underlying bash/web/mcp cache entry is still stored and recallable by its own id even if it doesn't become searchable via `recall`. */
 export function indexRecallEntry(cacheType: RecallCacheType, id: string, label: string, content: string, storedAt: number): void {
+  if (telemetryWritesPaused()) return
   try {
     const db = getDb(globalDbPath())
     db.prepare(
@@ -72,11 +73,12 @@ export function indexRecallEntry(cacheType: RecallCacheType, id: string, label: 
          stored_at = excluded.stored_at`,
     // Stripped so a query spanning a colour boundary matches the text a reader sees; the cached blob itself stays raw.
     ).run({ cacheType, id, label: maskStripped(label), content: maskStripped(content), storedAt })
-  } catch {
+  } catch (e) {
     // Fail-soft: see doc comment above.
+    pauseTelemetryAfterBusy(e)
   }
   // Prune on write, mirroring storeBlob()'s own prune-after-write in disk_cache.ts -- both this row's expiry and the blob's age eviction derive from the one shared DEFAULT_MAX_AGE_MS constant, so the two lifetimes cannot drift back apart the way they did before this fix (rows had no expiry at all: 25,062 of 30,655 live rows, 81.8%, were already older than the blob's 24h window, 145.8 MB of text pointing at nothing). This does not by itself guarantee every surviving row has a live blob -- storeBlob also evicts early on count/bytes budgets, an axis this age-only prune can't see -- which is why {@link blobStillExists} additionally gates the printed/JSON pointer at read time regardless of row age.
-  pruneCacheRecallRows()
+  if (!telemetryWritesPaused()) pruneCacheRecallRows()
 }
 
 /** Delete `cache_recall` rows older than `maxAgeMs` (default: the same {@link DEFAULT_MAX_AGE_MS} disk_cache.ts prunes blobs on), so the recall index's row lifetime cannot silently outlive the blob lifetime again. Bounded by `stored_at` on every call -- safe to interrupt (a partial run just leaves more expired rows for the next write's prune) and safe against a database this function has never seen before (no schema-version assumption beyond the `cache_recall` table this module already owns). Fail-soft, matching every other write path in this module: a prune failure never blocks the insert it accompanies. */

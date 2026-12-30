@@ -575,6 +575,29 @@ export function connectionWaitBudgets(): { busyMs: number; walSwitchMs: number }
   return _hookWaits ? { busyMs: HOOK_DB_WAIT_MS, walSwitchMs: HOOK_DB_WAIT_MS } : { busyMs: 15000, walSwitchMs: WAL_SWITCH_DEADLINE_MS }
 }
 
+// A hook that was refused with SQLITE_BUSY drops its other telemetry writes for this long instead of waiting out each one.
+const TELEMETRY_PAUSE_MS = 1000
+// limit: one process-wide mark, not per connection. revisit-when: a hook process serves callers with separate databases.
+let _telemetryPausedUntil = 0
+registerReset(() => {
+  _telemetryPausedUntil = 0
+})
+
+/** True while a hook's telemetry writes (stats, hint resolution, recall rows) are being dropped after a busy refusal. Never true in the CLI or the worker, which wait the patient budget. Index writes, notes and hint state a decision reads never ask. */
+export function telemetryWritesPaused(now: number = Date.now()): boolean {
+  return _hookWaits && now < _telemetryPausedUntil
+}
+
+/** Starts the telemetry pause when `err` is a lock refusal and this process is a hook; any other failure starts none. */
+export function pauseTelemetryAfterBusy(err: unknown, now: number = Date.now()): void {
+  if (_hookWaits && isLockContention(err)) _telemetryPausedUntil = now + TELEMETRY_PAUSE_MS
+}
+
+/** The refusal a telemetry write gets during the pause: the same busy code a real refusal carries, so callers count and retry it alike. */
+export function telemetryPausedError(): Error {
+  return Object.assign(new Error('database is locked (telemetry writes paused after a busy refusal)'), { code: 'SQLITE_BUSY' })
+}
+
 function applyConnectionPerformancePragmas(conn: SqliteDatabase): void {
   conn.pragma('synchronous = NORMAL')
   conn.pragma('cache_size = -64000')
