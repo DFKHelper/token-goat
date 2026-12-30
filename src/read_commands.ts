@@ -84,6 +84,7 @@ import {
   parseLineRange,
   parseReadSpec,
   closeNamesInFile,
+  deniedFileFilter,
   resolveSymbolSpec,
   runLineRange,
   runLineRegion,
@@ -845,7 +846,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
     const resolved = resolveSpecPath(file, opts.projectRoot ?? process.cwd())
     // A file part that does not exist is the miss to report: the file's near paths, and only an exact definition of the name elsewhere, never symbols that merely resemble it.
     if (!fileExists(resolved) && !isVirtualIndexedPath(file)) {
-      return { text: [`File not found: ${echoedValue(file)}`, ...nearPathLines(file), ...formatCrossFileLead('read', symbol, file, opts.projectRoot, undefined, true)].join('\n'), code: 1 }
+      return { text: [`File not found: ${echoedValue(file)}`, ...nearPathLines(file), ...formatCrossFileLead('read', symbol, file, opts.projectRoot, deniedFileFilter(), true)].join('\n'), code: 1 }
     }
     const messages = [`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`]
     messages.push(...formatCrossFileLead('read', symbol, file, opts.projectRoot))

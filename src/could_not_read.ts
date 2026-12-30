@@ -8,13 +8,14 @@ import { canQuoteArg, couldNotRead, echoedValue, quotedArg } from './hint_sugges
 import { displaySafeText } from './paths.js'
 import { suggestPaths } from './path_suggest.js'
 import { resolveProjectRoot } from './project.js'
+import { readDenial } from './read_deny.js'
 import { didYouMeanLines } from './read_suggest.js'
 
 /** Existing paths `file` may have been meant to name, or none when the lookup itself fails: a suggestion that cannot be computed must not replace the error it decorates. None either when the path is there but could not be read (a directory, a denied file): that file is not a misspelling of anything. */
 function nearPaths(file: string): string[] {
   try {
     if (!fileIsAbsent(path.resolve(file))) return []
-    return suggestPaths(file, process.cwd(), resolveProjectRoot())
+    return suggestPaths(file, process.cwd(), resolveProjectRoot()).filter((candidate) => readDenial(candidate) === null)
   } catch {
     return []
   }

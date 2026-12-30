@@ -25,7 +25,7 @@ import { nearPathLines } from './could_not_read.js'
 import type { SymbolEntry } from './parser_types.js'
 import { docCommentLines, fileIsGone, findSpecSeparator, guardText, healStaleResultFiles, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes, warnIfFilesStale } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
-import { closeNamesInFile, fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, soleDefinitionSpec, specScopeRoot } from './read_spec.js'
+import { closeNamesInFile, deniedFileFilter, fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, soleDefinitionSpec, specScopeRoot } from './read_spec.js'
 import { didYouMeanLines, formatBareNameSpecError, formatCrossFileLead, trimBlankLines } from './read_suggest.js'
 import { formatCommandError, formatFailedResultText } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -102,7 +102,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     // A file part that does not exist is the miss to report: the file's near paths, and only an exact definition of the name elsewhere, never symbols that merely resemble it.
     const spec = parseReadSpec(opts.spec)
     if (spec.symbol !== undefined && spec.symbol !== '' && !existsSync(resolveSpecPath(spec.file, opts.projectRoot ?? process.cwd())) && !isVirtualIndexedPath(spec.file)) {
-      const absent = [`File not found: ${echoedValue(spec.file)}`, ...nearPathLines(spec.file), ...formatCrossFileLead('brief', spec.symbol.replace(/@\d+$/, ''), spec.file, opts.projectRoot, undefined, true)]
+      const absent = [`File not found: ${echoedValue(spec.file)}`, ...nearPathLines(spec.file), ...formatCrossFileLead('brief', spec.symbol.replace(/@\d+$/, ''), spec.file, opts.projectRoot, deniedFileFilter(), true)]
       if (opts.json !== true) {
         const missRoot = resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })
         if (isIndexEmptyForProject(globalDbPath(), missRoot)) absent.push(emptyIndexMessage(missRoot))
