@@ -6,7 +6,7 @@ import { eachUnfencedLine } from './markdown_lines.js'
 import { detectLanguage } from './parser_types.js'
 import { fingerprintContent } from './fingerprint.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
-import { findFileSpecSeparator, guardText, healStaleIndex,readFileText, readRedactedFileText, recordReadStat, resolveAgainstProjectRoot, sumFileSizes } from './read_commands.js'
+import { findFileSpecSeparator, guardText, healStaleIndex, readFileText, readRedactedFileText, recordReadStat, resolveAgainstProjectRoot, sumFileSizes } from './read_commands.js'
 import { stripHtmlIdSpelling, parseCrossFileMultiSpec } from './read_spec.js'
 import { didYouMean, filterSimilarHeadings } from './read_suggest.js'
 import { listSections, readSection, type SectionResult } from './section_reader.js'
@@ -27,6 +27,15 @@ function htmlIdSectionFallback(filePath: string, heading: string): SectionResult
   if (text === null) return null
   const lines = sourceLines(text)
   return { heading: hit.name, content: lines.slice(hit.lineStart - 1, hit.lineEnd).join('\n'), lineStart: hit.lineStart, lineEnd: hit.lineEnd }
+}
+
+/** Whether `p` is a folder, or its status cannot be read at all (access denied, busy): either way no heading can come out of it, and the caller says so instead of throwing. A missing entry is neither. */
+function isDirectoryOrUnexaminable(p: string): boolean {
+  try {
+    return fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return true
+  }
 }
 
 export const AMBIGUOUS_HEADING_LIMIT = 10
@@ -170,7 +179,7 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
     const available = filterSimilarHeadings(allHeadings, heading)
     if (available.length > 0) messages.push(didYouMean(available))
     else if (allHeadings.length === 0) {
-      const unreadable = fs.statSync(filePath, { throwIfNoEntry: false })?.isDirectory() === true || baseReader(filePath) === null
+      const unreadable = isDirectoryOrUnexaminable(filePath) || baseReader(filePath) === null
       messages.push(unreadable ? `${quotedArg(specFilePath)} could not be read` : `${quotedArg(specFilePath)} has no headings`)
     }
     else messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
