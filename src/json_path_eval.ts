@@ -178,11 +178,13 @@ function comparedTexts(v: unknown): string[] | null {
   return text === null ? null : [text]
 }
 
-/** Whether `=` holds: the literal's text is one of the value's texts, or a number kept as written equals an unquoted number literal. */
+/** Whether `=` holds: the literal's text is one of the value's texts, or a number kept as written equals an unquoted number literal by its exact value (by double only when an exponent is past the exact limit). */
 function equalsLiteral(texts: readonly string[], val: unknown, lit: CompareCondition['value'], fold: (s: string) => string): boolean {
   const want = fold(lit.text)
   if (texts.some((t) => fold(t) === want)) return true
-  return val instanceof LargeInteger && !isLargeWhole(val) && !lit.quoted && lit.number !== null && lit.number === val.numeric
+  if (!(val instanceof LargeInteger) || isLargeWhole(val) || lit.quoted || lit.number === null) return false
+  const exact = exactOrder(val.digits, lit.text)
+  return exact === null ? lit.number === val.numeric : exact === 0
 }
 
 /** A plain number literal as an exact integer over 10^scale. */
@@ -207,16 +209,23 @@ function exactLiteral(text: string): { value: bigint; scale: number } | null {
   return scale < 0 ? { value: value * pow10(-scale), scale: 0 } : { value, scale }
 }
 
-/** The order of a large whole number against an unquoted number literal, by exact value; null when neither side needs the exact compare. */
+/** The order of two plain decimal texts by exact value; null when either is not a plain decimal or its exponent is past the limit. */
+function exactOrder(a: string, b: string): number | null {
+  const x = exactLiteral(a)
+  const y = exactLiteral(b)
+  if (x === null || y === null) return null
+  const scale = Math.max(x.scale, y.scale)
+  const xs = x.value * pow10(scale - x.scale)
+  const ys = y.value * pow10(scale - y.scale)
+  return xs < ys ? -1 : xs > ys ? 1 : 0
+}
+
+/** The order of a large number, or a safe integer, against an unquoted number literal, by exact value; null when neither side needs the exact compare. */
 function digitsOrder(val: unknown, lit: CompareCondition['value']): number | null {
   if (lit.quoted || lit.number === null) return null
-  const literal = exactLiteral(lit.text)
-  if (literal === null) return null
   if (!(val instanceof LargeInteger) && Number.isSafeInteger(lit.number) && DECIMAL_INTEGER.test(lit.text)) return null
-  const valText = val instanceof LargeInteger ? (isLargeWhole(val) ? val.digits : null) : typeof val === 'number' && Number.isSafeInteger(val) ? String(val) : null
-  if (valText === null) return null
-  const scaled = BigInt(valText) * pow10(literal.scale)
-  return scaled < literal.value ? -1 : scaled > literal.value ? 1 : 0
+  const valText = val instanceof LargeInteger ? val.digits : typeof val === 'number' && Number.isSafeInteger(val) ? String(val) : null
+  return valText === null ? null : exactOrder(valText, lit.text)
 }
 
 /** `=` compares the text of the value, as it always has, so `[x=1]` matches 1 and "1" and `[x=true]` matches true and "true"; `!=` is exactly its complement, so a missing field passes it. The ordering operators compare numbers as numbers when the literal is an unquoted number and the value is one, and as text otherwise; a null, boolean, object or missing value is never ordered. */

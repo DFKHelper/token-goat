@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A JSON path filter now compares a long decimal read from YAML or TOML by its exact digits, so `[v=1234567890123456789.25]` no longer matches `1234567890123456789.5`, and `!=`, `<`, `<=`, `>` and `>=` agree with `=`; an exponent past 400 is still compared as a double.
 - With automatic captions, a line equal to one of the cue before is now kept when it has word times of its own (a "Yes." said twice in a row keeps both); the plain copy a cue carries over from the cue before is still dropped.
 - `pack` and `budget` now pack and count a UTF-16 or UTF-32 text file that starts with its byte order mark (a Windows `.reg` or `.ps1` file) as readable text instead of skipping it as a binary file; an image, a zip, a file with a binary extension and a file with NUL bytes and no such mark are still skipped.
 - A quote mark inside a `#` comment no longer opens a quoted span in the shell guards, so `echo start # don't stop` followed by `git reset --hard` on the next line is now refused instead of read as the echo's text; a `#` inside a word or in quotes is still not a comment, and the text of a comment is still searched for a dangerous command, so a comment that names one is still refused. A `git clean -fdx` whose `-n` or `--dry-run` stands only in a comment is refused too, and an option in a comment no longer counts as an option of `git reset`.
