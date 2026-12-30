@@ -11,6 +11,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `diff` no longer prints a changed line of a private key shown alone: when the file holds a private key block, every hunk that touches it is replaced by a placeholder with its header kept, even when the hunk carries no BEGIN or END line; a file over 16 MiB is not scanned. Upgrading reindexes once, because the parser fingerprint covers a changed file.
+- A private key stored as base64 is now also hidden when the base64 starts after one or two other bytes (a newline before the PEM header, for example); before, only a header on a whole 3-byte group was recognised.
 - After a failed Edit, the advice names the file by its short name again when the working folder is reached through a link or a Windows short name (`RUNNER~1`), instead of a long `../../..` path. A file outside the working folder is named by its full path.
 - `section` and `insert-section` now see a YAML key in single or double quotes (`'on':` in a workflow file) as a heading, stored without its quotes and found with or without them, so the block under it is no longer added to the key before it; a quoted list item or a quoted text value that holds a colon is still no key, and an unquoted key still ends at the next key of the same depth.
 - `section` and `insert-section` on a Python file no longer lose every `def` and `class` after a comment line that holds a triple quote; a `#` inside an open triple-quoted string is still text.

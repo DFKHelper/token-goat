@@ -118,6 +118,54 @@ export function redactHunkSet(hunks: readonly string[]): string[] {
   return split.map((h, i) => (h.hasBody ? `${h.head}\n${bodies[i]}` : h.head))
 }
 
+const KEY_BEGIN_LINE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/
+const KEY_END_LINE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/
+const NEW_SIDE_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
+
+/** The 1-based first and last line of each private-key block in `text`, from a BEGIN line to its END line, or to the last line when no END follows. */
+export function privateKeyBlockLines(text: string): Array<[number, number]> {
+  if (!text.includes('PRIVATE KEY')) return []
+  const lines = text.split('\n')
+  const blocks: Array<[number, number]> = []
+  let open = 0
+  lines.forEach((line, i) => {
+    if (open === 0 && KEY_BEGIN_LINE.test(line)) open = i + 1
+    if (open !== 0 && KEY_END_LINE.test(line)) {
+      blocks.push([open, i + 1])
+      open = 0
+    }
+  })
+  if (open !== 0) blocks.push([open, lines.length])
+  return blocks
+}
+
+/** `diffText` (a zero-context diff of one file) with the lines of every hunk that touches a key block of the file's new text replaced by a placeholder, hunk headers kept; text with no such hunk comes back unchanged. A deletion hunk counts when the lines it removed lay between two lines of a block. */
+export function hideKeyBlockHunks(diffText: string, blocks: ReadonlyArray<readonly [number, number]>): string {
+  if (blocks.length === 0) return diffText
+  const lines = diffText.split('\n')
+  let hiding = false
+  let hidAny = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string
+    if (line.startsWith('diff --git ')) {
+      hiding = false
+      continue
+    }
+    const m = NEW_SIDE_HUNK_HEADER.exec(line)
+    if (m !== null) {
+      const start = parseInt(m[1] as string, 10)
+      const count = m[2] === undefined ? 1 : parseInt(m[2], 10)
+      hiding = blocks.some(([first, last]) => (count === 0 ? first <= start && start < last : start <= last && start + count - 1 >= first))
+      continue
+    }
+    if (hiding && line !== '') {
+      lines[i] = KEY_BLOCK_PLACEHOLDER
+      hidAny = true
+    }
+  }
+  return hidAny ? lines.join('\n') : diffText
+}
+
 /** The keys of a `--json` payload whose array of strings is consecutive lines of one file, so a block spanning several elements has to be redacted across them rather than one element at a time. */
 const LINE_ARRAY_KEYS: ReadonlySet<string> = new Set(['lines'])
 

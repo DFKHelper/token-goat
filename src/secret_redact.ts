@@ -80,10 +80,17 @@ const typedQuotedValue = (quote: string): string =>
 /** The items of a bracketed list after a secret-named key, as in YAML `password: [hunter2]` or a JSON document cut short; a `[REDACTED:` placeholder is refused. */
 const SECRET_LIST_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}\[)(?!REDACTED:)[^\]\n]+`
 
-/** The base64 of `-----BEGIN <label>-----`, cut to whole 3-byte groups: only those characters are the same whatever follows the header. */
+/** The base64 of `-----BEGIN <label>-----` as it starts a run after 0, 1 or 2 other bytes, as alternatives: one, two or three wildcard characters for the group the other bytes share with the header, then only the characters that never change, cut to whole 3-byte groups. */
 const pemHeaderBase64 = (label: string): string => {
-  const encoded = Buffer.from(`-----BEGIN ${label}-----`).toString('base64')
-  return encoded.slice(0, Math.floor(Buffer.byteLength(`-----BEGIN ${label}-----`) / 3) * 4)
+  const header = Buffer.from(`-----BEGIN ${label}-----`)
+  return [0, 1, 2]
+    .map((lead) => {
+      const encoded = Buffer.concat([Buffer.alloc(lead), header]).toString('base64')
+      const fixedFrom = lead === 0 ? 0 : lead + 1
+      const fixed = encoded.slice(fixedFrom, Math.floor((lead + header.length) / 3) * 4).replace(/\+/g, String.raw`\+`)
+      return `${lead === 0 ? '' : `[A-Za-z0-9+/]{${fixedFrom}}`}${fixed}`
+    })
+    .join('|')
 }
 
 /** A base64 run starting with the encoded header of a private key, then any lines folded from it: a following line joins only if it is 16 or more base64 characters, and the encoded END marker makes the last folded line longer than that, so a bare word after an unfolded key is left alone. */

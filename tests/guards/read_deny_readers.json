@@ -660,9 +660,9 @@
     "reason": "guarded at read_commands.ts:readFileText, read_commands.ts:indexFileSyncPinned: assert first"
   },
   "read_git.ts": {
-    "reads": 0,
+    "reads": 1,
     "accessors": 1,
-    "reason": "guarded at read_git.ts:runChanged: dropDeniedRows filters the changed file list"
+    "reason": "guarded at read_git.ts:runChanged: dropDeniedRows filters the changed file list; the one file read, keyBlocksOnDisk, takes the line numbers of private key blocks of a file the symbol lookup already allowed and prints none of its text"
   },
   "read_inspect.ts": {
     "reads": 0,
