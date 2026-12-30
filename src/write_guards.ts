@@ -399,13 +399,13 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   },
   {
     rule: 'destructive-git-reset',
-    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+reset\s+--hard(?=[\s"'`;&|)]|$)/i,
+    find: destructiveGitResetIndex,
     token: 'git reset --hard',
     message: 'git reset --hard can discard uncommitted changes and is blocked.',
   },
   {
     rule: 'destructive-git-clean',
-    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+clean\s+(?=[^\s]*f)(?=[^\s]*d)(?=[^\s]*x)-[^\s]+(?:\s|$)/i,
+    find: destructiveGitCleanIndex,
     token: 'git clean -fdx',
     message: 'git clean -fdx can permanently remove untracked files and is blocked.',
   },
@@ -991,6 +991,124 @@ function recursiveForceOptions(options: string): boolean {
   const recursive = letters.includes('r') || words.includes('--recursive')
   const force = letters.includes('f') || words.includes('--force')
   return recursive && force
+}
+
+/** Git options that take the next word as their value when written without `=`. */
+const GIT_GLOBAL_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source'])
+
+/** The next word of a git command from an offset, read as the shell splits it (quotes group, no quote marks kept); null at a command separator or the end. */
+function nextGitWord(text: string, from: number): { word: string; end: number } | null {
+  let i = from
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i++
+  let word = ''
+  const start = i
+  while (i < text.length) {
+    const c = text[i]!
+    if (c === '"' || c === "'") {
+      // A quote groups its text only when it closes before the command ends; a stray one (the line sits inside a quoted script) is dropped.
+      const close = quoteCloses(text, i + 1, c)
+      if (close >= 0) {
+        word += text.slice(i + 1, close)
+        i = close
+      }
+    } else if (c === ' ' || c === '\t' || c === '\r') break
+    else if (isGitSeparator(c)) break
+    else word += c
+    i++
+  }
+  scanWork++
+  if (i === start) return null
+  return { word, end: i }
+}
+
+function isGitSeparator(c: string): boolean {
+  return c === ';' || c === '&' || c === '|' || c === ')' || c === '\n' || c === '`'
+}
+
+/** Offset of the quote that closes the one opened just before `from`, or -1 when the command ends (a separator or redirect) first. */
+function quoteCloses(text: string, from: number, quote: string): number {
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]!
+    if (c === quote) return i
+    if (isGitSeparator(c) || c === '<' || c === '>') return -1
+  }
+  return -1
+}
+
+/** Reads one git command from just after its `git` word: true when it is `subcommand` and its options, read anywhere before a lone `--`, make it destructive. `end` is where the scan stopped. */
+function gitCommandDestroys(text: string, from: number, subcommand: 'reset' | 'clean'): { hit: boolean; end: number } {
+  let pos = from
+  let next = nextGitWord(text, pos)
+  // Global options come before the subcommand; `-C <dir>` and `-c <k=v>` take the next word.
+  while (next !== null && next.word.startsWith('-')) {
+    pos = next.end
+    if (GIT_GLOBAL_VALUE_OPTIONS.has(next.word)) {
+      const value = nextGitWord(text, pos)
+      if (value === null) return { hit: false, end: pos }
+      pos = value.end
+    }
+    next = nextGitWord(text, pos)
+  }
+  if (next === null) return { hit: false, end: pos }
+  pos = next.end
+  if (next.word.toLowerCase() !== subcommand) return { hit: false, end: pos }
+  const valueLetter = subcommand === 'reset' ? 'U' : 'e'
+  const valueLong = subcommand === 'reset' ? ['--unified', '--inter-hunk-context', '--pathspec-from-file'] : ['--exclude']
+  let letters = ''
+  let hard = false
+  let dryRun = false
+  let paths = false
+  for (let option = nextGitWord(text, pos); option !== null; option = nextGitWord(text, pos)) {
+    pos = option.end
+    const word = option.word
+    if (paths) continue
+    if (word === '--') {
+      paths = true
+    } else if (word.startsWith('--')) {
+      const name = word.split('=')[0]!.toLowerCase()
+      if (subcommand === 'reset' && /^--ha(?:r(?:d)?)?$/.test(name)) hard = true
+      if (subcommand === 'clean' && /^--f(?:o(?:r(?:c(?:e)?)?)?)?$/.test(name)) letters += 'f'
+      if (subcommand === 'clean' && name === '--dry-run') dryRun = true
+      if (valueLong.includes(name) && !word.includes('=')) {
+        const value = nextGitWord(text, pos)
+        if (value !== null) pos = value.end
+      }
+    } else if (word.length > 1 && word.startsWith('-')) {
+      for (let k = 1; k < word.length; k++) {
+        if (word[k] === valueLetter) {
+          if (k === word.length - 1) {
+            const value = nextGitWord(text, pos)
+            if (value !== null) pos = value.end
+          }
+          break
+        }
+        letters += word[k]!.toLowerCase()
+      }
+    }
+  }
+  if (subcommand === 'reset') return { hit: hard, end: pos }
+  dryRun = dryRun || letters.includes('n')
+  return { hit: !dryRun && letters.includes('f') && letters.includes('d') && letters.includes('x'), end: pos }
+}
+
+/** Offset of the first git command on the line that is `subcommand` with destructive options, wherever the options stand among the revision and other options. */
+function destructiveGitIndex(text: string, subcommand: 'reset' | 'clean'): number | null {
+  const gitWord = /\bgit(?:\.exe)?(?=\s)/gi
+  for (let found = gitWord.exec(text); found !== null; found = gitWord.exec(text)) {
+    const scanned = gitCommandDestroys(text, found.index + found[0].length, subcommand)
+    if (scanned.hit) return found.index
+    // The next candidate starts after the words this scan read, so the work stays linear in the line.
+    if (scanned.end > gitWord.lastIndex) gitWord.lastIndex = scanned.end
+  }
+  return null
+}
+
+function destructiveGitResetIndex(text: string): number | null {
+  return destructiveGitIndex(text, 'reset')
+}
+
+function destructiveGitCleanIndex(text: string): number | null {
+  return destructiveGitIndex(text, 'clean')
 }
 
 /** Return the first high-confidence shell or commit-message safety violation. */
