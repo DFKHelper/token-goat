@@ -371,7 +371,7 @@ export async function runDoctorRepair(opts?: {
 
   // 6b. Repair stale or outdated harness hooks and shims
   const { repairHarnessHooks } = await import('./cli_doctor_hooks.js')
-  const hookRepair = repairHarnessHooks(opts?.rootDir, { dev: opts?.dev === true })
+  const hookRepair = repairHarnessHooks(opts?.rootDir, { dev: opts?.dev === true, upgrade: upgradeDriven })
   repairs.push(...hookRepair.repairs)
   errors.push(...hookRepair.errors)
   notices.push(...hookRepair.notices)

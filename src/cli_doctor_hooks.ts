@@ -169,7 +169,7 @@ export function checkHarnessRewriteDue(): DoctorResult | null {
 }
 
 /** Auto-repairs stale hook shims, missing hook events, or outdated hook invocations across all coding agent harnesses currently installed on this machine or in this project. */
-export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?: boolean } = {}): HarnessRepairResult {
+export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?: boolean; upgrade?: boolean } = {}): HarnessRepairResult {
   const repairs: string[] = []
   const errors: string[] = []
   const notices: string[] = []
@@ -394,7 +394,8 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
 
   // 14. VS Code chat.useClaudeHooks duplicate conflict. Same rule as install --vscode: only with token-goat's Claude Code hooks installed and a user-scope VS Code install, since the setting is user-wide and covers every Claude hook in VS Code.
   try {
-    if (vscodeRunsTokenGoatClaudeHooks() && vscodeHooksInstalled()) {
+    // An upgrade never changes it: a person who turned it back on chose that, and only an explicit install or repair may turn it off again.
+    if (opts.upgrade !== true && vscodeRunsTokenGoatClaudeHooks() && vscodeHooksInstalled()) {
       if (disableVscodeClaudeHooks()) {
         repairs.push(VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT)
       }

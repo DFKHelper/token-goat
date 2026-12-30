@@ -182,6 +182,27 @@ describe('install --vscode and chat.useClaudeHooks', () => {
   })
 })
 
+describe('the upgrade sync and chat.useClaudeHooks', () => {
+  // Provenance: HAND-DERIVED. The sync is what `upgrade` runs through the new build (src/cli_upgrade.ts); the setting text is a stand-in for a user who turned it back on.
+  it('leaves a setting the user turned back on alone', async () => {
+    installHooks('user')
+    installVscode()
+    const settings = writeSettings(SETTING_ON)
+    const result = await runCli(['install', '--sync-installed'])
+    expect(result.output).not.toContain('chat.useClaudeHooks')
+    expect(settingValue(settings)).toBe('true')
+  })
+
+  it('still turns it off, and says so, for a plain install over a duplicate', async () => {
+    installHooks('user')
+    installVscode()
+    const settings = writeSettings(SETTING_ON)
+    const result = await runCli(['install'])
+    expect(result.output).toContain('Turned off chat.useClaudeHooks')
+    expect(settingValue(settings)).toBe('false')
+  })
+})
+
 describe('doctor --repair and chat.useClaudeHooks', () => {
   it('does not turn it off without token-goat Claude Code hooks, even with VS Code hooks installed', () => {
     installVscode()

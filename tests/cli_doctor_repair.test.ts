@@ -663,6 +663,32 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(after).toContain('"chat.useClaudeHooks": false')
     })
 
+    // Provenance: same as the test above; TG_SKIP_UPGRADE_IN_REPAIR=1 is the variable performUpgrade sets for the new build's repair run (src/cli_upgrade.ts), HAND-DERIVED setting text.
+    it('leaves a chat.useClaudeHooks the user turned back on alone when the repair is an upgrade\'s', async () => {
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue({
+        mcp: { confine_reads_to_project_root: false },
+        indexing: { cross_project_symbols: true, embeddings_enabled: true },
+        network: { offline: false },
+        gdrive: { enabled: false },
+      } as unknown as Config)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+      vi.stubEnv('TG_SKIP_UPGRADE_IN_REPAIR', '1')
+
+      const { installVscode, vscodeUserSettingsPath } = await import('../src/bridges/vscode_install.js')
+      const { installHooks } = await import('../src/install.js')
+      vi.stubEnv('APPDATA', userHome)
+      installHooks('user')
+      const settings = vscodeUserSettingsPath()
+      fs.mkdirSync(path.dirname(settings), { recursive: true })
+      installVscode({ projectRoot })
+      fs.writeFileSync(settings, '{\n  // custom\n  "chat.useClaudeHooks": true\n}\n', 'utf8')
+
+      const result = await runDoctorRepair({ rootDir: projectRoot })
+      expect(result.repairs.some((r) => r.includes('chat.useClaudeHooks'))).toBe(false)
+      expect(fs.readFileSync(settings, 'utf8')).toContain('"chat.useClaudeHooks": true')
+    })
+
     // Provenance: same as the test above; the unwritable settings directory is HAND-DERIVED.
     it('reports an error, not a repair or silence, when chat.useClaudeHooks cannot be turned off', async ({ skip }) => {
       vi.spyOn(configModule, 'loadConfig').mockReturnValue({

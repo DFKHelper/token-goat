@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `upgrade` and the repair it runs no longer turn the VS Code `chat.useClaudeHooks` setting off again after you turned it back on; a plain `install` or `doctor --repair` over a duplicate still turns it off and says so.
 - The npm audit filter now recognises a low advisory block, which npm prints without a `Severity:` line, and folds it past the tenth block like a moderate one with its dependents; critical, high and moderate blocks, the report title, the closing count and the advice paragraphs are still kept, and a block whose severity cannot be read stays whole.
 - The ruff, rg and tsc filters now say where the findings they drop are, as `path:line` for up to ten places and then a count of the rest; the first findings of each kind are still shown in full.
 - The dependency-list, conda list and bun build trailers no longer tell the reader to rerun the command just run, which the filter cuts the same way; the Python repeated-warning notice now names `TOKEN_GOAT_BASH_COMPRESS=0` as the switch that shows everything.

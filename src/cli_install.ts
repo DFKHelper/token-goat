@@ -650,7 +650,7 @@ export async function cmdInstall(opts: {
     try {
       const { repairHarnessHooks } = await import('./cli_doctor_hooks.js')
       const { repairInstructionGates } = await import('./cli_doctor_guidance.js')
-      const hookRepair = repairHarnessHooks(process.cwd(), { dev: opts.dev === true })
+      const hookRepair = repairHarnessHooks(process.cwd(), { dev: opts.dev === true, upgrade: opts.syncInstalled === true })
       for (const r of hookRepair.repairs) out(`  • Re-established hook: ${r}`)
       for (const r of hookRepair.errors) err(formatCommandError(r))
       for (const r of hookRepair.notices) out(`  • ${r}`)
