@@ -1,6 +1,7 @@
 /** Adapts bash-style heredocs and inline Python scripts with complex quotes for reliable execution under PowerShell (both pwsh 7+ and Windows PowerShell 5.1). Windows PowerShell unescapes/strips quotes when passing arguments to native binaries (like python.exe), causing `SyntaxError: unterminated string literal`. Bash heredocs (`<<'EOF'`) also fail under PowerShell's parser. Carrying heredoc bodies as UTF-8 base64 and inline Python `-c` scripts as UTF-8 hex bypasses shell argument parsing and delivers byte-for-byte exact script text: a heredoc body is decoded and piped into its command (`[System.Text.Encoding]::UTF8.GetString(...) | <cmd>`) or written to its file, and a `-c` script goes to a `-c` loader that decodes and runs it, so its arguments and stdin stay as they were. Every rewritten Python call reads and writes its standard streams in UTF-8, and the result reads and writes the same bytes under Windows PowerShell 5.1, whose file cmdlets and $OutputEncoding otherwise use the ANSI code page and ASCII. A double-quoted `-c` script is encoded at run time from the PowerShell string it is, so PowerShell still expands it, and only top-level code is rewritten, never text inside a string, here-string or comment. */
 
 import { quotePowershellPath } from './process_util.js'
+import { interpreterOptionsOnly } from './tool_filters/helpers.js'
 
 /** Matches the line that opens a bash heredoc, `<cmd> <<[-]?'DELIM' [rest of line]`, preceded by start of command, newline, semicolon, &&, or ||. Its body and closing line are the ones layoutPowerShell found for that `<<`. */
 // Built fresh for each call, since a global regex keeps its lastIndex between calls.
@@ -199,16 +200,6 @@ const inlinePythonRe = (): RegExp => new RegExp(String.raw`(?:^|(?<=[;\r\n]|&&|\
 // eslint-disable-next-line regexp/no-super-linear-backtracking
 const INLINE_PYTHON_PROBE_RE = new RegExp(String.raw`${PYTHON_NAME}\s+[^;&|\r\n]*?-c\s+`, 'i')
 
-// Whether the words before `-c` are all the interpreter's own options: a script path or `-m` ends them, so a later `-c` is the script's or module's argument (`python -m pytest -c setup.cfg`), and only `-X` and `-W` take a separate value.
-function interpreterOptionsOnly(preFlags: string): boolean {
-  const words = preFlags.split(/\s+/).filter((w) => w !== '')
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i] as string
-    if (!/^-[A-Za-z0-9.]+$/.test(w) || w.startsWith('-m')) return false
-    if (w === '-X' || w === '-W') i++
-  }
-  return true
-}
 
 // A Python interpreter word at the start of a command.
 const PYTHON_CALL_RE = new RegExp(String.raw`^${PYTHON_BIN}(?=\s|$)`, 'i')

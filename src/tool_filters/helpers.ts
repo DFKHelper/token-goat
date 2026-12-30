@@ -751,6 +751,8 @@ const PASSTHROUGH_PREFIXES = new Set([
   'sudo', 'doas', 'time', 'nice', 'ionice', 'nohup', 'exec', 'env', 'stdbuf', 'unbuffer', 'script',
 ])
 
+const PYTHON_LAUNCHERS: ReadonlySet<string> = new Set(['python', 'python3', 'py'])
+
 const TWO_TOKEN_PREFIXES: Record<string, ReadonlySet<string>> = {
   python: new Set(['-m']),
   python3: new Set(['-m']),
@@ -814,6 +816,17 @@ const WRAPPER_SHORT_FLAGS_WITH_VALUE = new Map<string, Set<string>>([
   ['env', new Set([...SHORT_FLAGS_WITH_VALUE, '-C'])],
 ])
 
+/** Whether the words are all the interpreter's own options: a script path or `-m` ends them, so a later `-c` or `-m` is the script's or module's argument (`python -m pytest -c setup.cfg`), and only `-X` and `-W` take a separate value. Shared by the PowerShell inline-code rewrite and the module-run unwrap. */
+export function interpreterOptionsOnly(preFlags: string): boolean {
+  const words = preFlags.split(/\s+/).filter((w) => w !== '')
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i] as string
+    if (!/^-[A-Za-z0-9.]+$/.test(w) || w.startsWith('-m')) return false
+    if (w === '-X' || w === '-W') i++
+  }
+  return true
+}
+
 /** Strip pass-through wrappers (sudo/env/nice/...) and resolve multi-token launchers (`python -m pytest`, `uv run pytest`, `npx jest`) to the real binary. Returns a new argv whose first element is the resolved binary. */
 export function stripPrefixes(argv: string[]): string[] {
   if (argv.length === 0) return []
@@ -847,6 +860,12 @@ export function stripPrefixes(argv: string[]): string[] {
   }
   // Resolve two-token launchers (python -m pytest → pytest).
   const stem = pathStem(out[0]!).toLowerCase()
+  // `python -P -m pytest`, `py -3.11 -m pytest`: drop the interpreter's own options so the module flag is second. An option this does not know (or `-c`, whose next word is code) leaves the argv as it was.
+  if (PYTHON_LAUNCHERS.has(stem) && out.length > 3 && out[1] !== '-m') {
+    const at = out.indexOf('-m', 2)
+    const pre = at > 0 ? out.slice(1, at) : []
+    if (at > 0 && !pre.includes('-c') && interpreterOptionsOnly(pre.join(' '))) out = [out[0]!, ...out.slice(at)]
+  }
   const triggers = TWO_TOKEN_PREFIXES[stem]
   if (triggers !== undefined && out.length >= 2) {
     const nextTok = out[1]!

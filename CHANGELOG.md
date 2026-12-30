@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A Python module run behind interpreter options (`python -P -m pytest`, `py -3.11 -m pytest`, `python3 -u -X dev -m pytest`) now reaches the filter of the module; a script whose own arguments hold `-m`, an inline `-c` code option, and an option the filter does not know are still left to the generic filter.
 - The npm audit filter now keeps every critical and high advisory, also after the tenth block, and still collapses the low and moderate ones past the tenth with a true count.
 - The Julia filter no longer reduces a `Pkg.status()` listing to a count: the `Status` line and the rows without a change marker are kept, and only rows marked `+`, `-`, `↑`, `↓` or `~` are counted, while the resolving, precompiling and installed banners still collapse.
 - The pyright filter now drops a repeated error together with its wrapped lines and keys it by the rule on its last line, and the psalm filter drops a repeated diagnostic together with its code line, so no orphan lines are left behind; the first three of each kind are still shown whole, and an error of another rule is never folded into them.
