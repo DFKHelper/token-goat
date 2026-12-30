@@ -142,10 +142,14 @@ function splitArgs(text: string): string[] {
   return args
 }
 
+/** Every line `handleNames` can read a name from holds one of these words, so any other line is skipped before it is stripped. */
+const HANDLE_LINE_HINT = /spawn|fork|execFile|startHost|ChildProcess/
+
 /** Names this file binds to a child process it owns: assigned from a spawning call (spawn, fork, execFile, spawnOwned's `.child`) or typed ChildProcess. Nothing is assumed by name: a `child` that no spawn in the file bound is not a handle. A pid read off one of these is the handle's own. */
 function handleNames(lines: readonly string[]): Set<string> {
   const names = new Set<string>()
   for (const line of lines) {
+    if (!HANDLE_LINE_HINT.test(line)) continue
     const code = codeOf(line)
     for (const m of code.matchAll(/\b([A-Za-z_$][\w$]*)\s*(?::\s*ChildProcess[\w<>]*\s*)?=\s*(?:await\s+)?(?:[A-Za-z_$][\w$]*\.)?(?:spawn|fork|execFile|spawnOwned|startHost)\(/g)) names.add(m[1]!)
     for (const m of code.matchAll(/\b([A-Za-z_$][\w$]*)\s*:\s*ChildProcess\b/g)) names.add(m[1]!)
@@ -166,7 +170,7 @@ function bareTarget(expr: string): string {
 }
 
 /** True for a pid the handle itself holds (`child.pid`, `owned.child.pid`) or this process's own. */
-function isHandlePid(target: string, handles: ReadonlySet<string>): boolean {
+function isHandlePid(target: string, handles: { has(name: string): boolean }): boolean {
   if (target === 'process.pid') return true
   const m = /^([A-Za-z_$][\w$.]*)\.pid$/.exec(target)
   if (m === null) return false
@@ -203,12 +207,15 @@ function taskkillTargets(args: string): string[] {
 /** `process` itself, as a module: `require('node:process')` or `import('node:process')`. */
 const PROCESS_MODULE = String.raw`(?:require|import)\(\s*['"](?:node:)?process['"]\s*\)`
 
+const PROCESS_ALIAS_DECL = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:await\s+)?(?:process|${PROCESS_MODULE})(?:\s+as\s+[\w.]+)?\s*(?:;|$)`, 'g')
+
 /** Names a file binds to the process object: `process` itself, and `const proc = process`, `const proc = require('node:process')`, `import proc from 'node:process'`, `import * as proc from 'node:process'`. A call through one of them is a call on process. */
 function processNames(lines: readonly string[]): string[] {
   const names = new Set<string>(['process'])
   for (const line of lines) {
+    if (!line.includes('process')) continue
     const code = textOf(line)
-    for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:await\s+)?(?:process|${PROCESS_MODULE})(?:\s+as\s+[\w.]+)?\s*(?:;|$)`, 'g'))) names.add(m[1]!)
+    for (const m of code.matchAll(PROCESS_ALIAS_DECL)) names.add(m[1]!)
     for (const m of code.matchAll(/\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*['"](?:node:)?process['"]/g)) names.add(m[1]!)
   }
   return [...names]
@@ -226,6 +233,8 @@ function killAliases(lines: readonly string[], procs: readonly string[]): Set<st
       if (key === 'kill') names.add(local === undefined || local === '' ? key : local)
     }
   }
+  // Every alias spelling below holds the word `kill`, so a file without it binds none.
+  if (!lines.some((line) => line.includes('kill'))) return names
   const source = anyOf(procs)
   const destructure = new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?(?:${source}\b(?!\.)|${PROCESS_MODULE})`, 'g')
   const decl = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*${source}\.kill\s*(?:;|$)`, 'gm')
@@ -251,6 +260,8 @@ function spawnAliases(lines: readonly string[]): string[] {
       if (key !== undefined && SPAWN_NAMES.includes(key) && local !== undefined && local !== '') names.add(local)
     }
   }
+  // An alias comes from the child_process module or from a promisify of a spawn function, so a file with neither binds none.
+  if (!lines.some((line) => line.includes('child_process') || line.includes('promisify'))) return []
   const code = lines.map(textOf).join('\n')
   for (const m of code.matchAll(new RegExp(String.raw`\bimport\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*${CHILD_PROCESS_MODULE}`, 'g'))) fromBraces(m[1]!, /\s+as\s+/)
   for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?(?:require|import)\(\s*${CHILD_PROCESS_MODULE}\s*\)`, 'g'))) fromBraces(m[1]!, /:/)
@@ -377,7 +388,9 @@ function flaggedSites(file: string, source: string): string[] {
 
 function flaggedSitesScan(file: string, source: string): string[] {
   const lines = source.split(/\r?\n/)
-  const handles = handleNames(lines)
+  // Handle names are read the first time a candidate site needs them: most files have no candidate.
+  let handleSet: Set<string> | undefined
+  const handles = { has: (name: string): boolean => (handleSet ??= handleNames(lines)).has(name) }
   const procs = processNames(lines)
   const aliases = killAliases(lines, procs)
   const proc = anyOf(procs)
@@ -393,15 +406,23 @@ function flaggedSitesScan(file: string, source: string): string[] {
     if (args[1] === '0') return
     if (!isHandlePid(bareTarget(args[0] ?? ''), handles)) flag(i)
   }
+  const procKill = new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\(`, 'g')
+  const aliasCalls = [...aliases].map((name) => new RegExp(`(?:^|[^\\w$.])${name.replace(/\$/g, '\\$')}\\(`, 'g'))
+  const procDynamicKey = new RegExp(String.raw`(?:^|[^\w$.])${proc}\[(?!\s*['"\`])[^\]]*\]\(`)
+  const procKeyOpen = new RegExp(String.raw`(?:^|[^\w$.])${proc}\[\s*(['"\`])`, 'g')
+  const procKillMember = new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\.(?:call|apply|bind)\(`)
+  // Every rule below fires only on a line that names a process alias, a kill alias, a spawn function, `kill` or `ProcessTree`; any other line is skipped before it is stripped.
+  const lineHint = new RegExp(`${anyOf([...procs, ...aliases, ...spawnNames])}|kill|ProcessTree`, 'i')
   lines.forEach((line, i) => {
+    if (!lineHint.test(line)) return
     const { code, text } = halvesOf(line)
-    for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\(`, 'g'))) checkKill(i, m.index + m[0].length - 1)
-    for (const name of aliases) {
-      for (const m of code.matchAll(new RegExp(`(?:^|[^\\w$.])${name.replace(/\$/g, '\\$')}\\(`, 'g'))) checkKill(i, m.index + m[0].length - 1)
+    for (const m of code.matchAll(procKill)) checkKill(i, m.index + m[0].length - 1)
+    for (const aliasCall of aliasCalls) {
+      for (const m of code.matchAll(aliasCall)) checkKill(i, m.index + m[0].length - 1)
     }
-    if (new RegExp(String.raw`(?:^|[^\w$.])${proc}\[(?!\s*['"\`])[^\]]*\]\(`).test(code)) flag(i)
+    if (procDynamicKey.test(code)) flag(i)
     // A string key is blank in the code half, so the quote closes where the code half says and the text half names the key.
-    for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])${proc}\[\s*(['"\`])`, 'g'))) {
+    for (const m of code.matchAll(procKeyOpen)) {
       const open = m.index + m[0].length - 1
       const close = code.indexOf(m[1]!, open + 1)
       const tail = close === -1 ? null : /^\s*\]\(/.exec(code.slice(close + 1))
@@ -409,7 +430,7 @@ function flaggedSitesScan(file: string, source: string): string[] {
       // A key of several pieces (`'ki' + 'll'`) is not one literal, so it fails closed as a call of unknown name.
       else if (tail === null && /^(['"`])[^\]]*\]\s*\(/.test(text.slice(open))) flag(i)
     }
-    if (new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\.(?:call|apply|bind)\(`).test(code)) flag(i)
+    if (procKillMember.test(code)) flag(i)
     for (const m of [...code.matchAll(spawnCalls), ...code.matchAll(inPlace)]) {
       const text = callText(lines, i, m.index + m[0].length - 1)
       const literals = stringLiterals(text)

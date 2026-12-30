@@ -102,7 +102,12 @@ function reachesDriveLiteral(node: ts.Node, consts: Map<string, Binding[]>, seen
   return found
 }
 
+const WRITE_CALL_TEXT = new RegExp(`\\b(?:${[...FS_WRITE_CALLS].join('|')})\\b`)
+/** A drive path in source text is `X:` then a separator, or a colon written as an escape (`\x3a`, `\u003a`); a file with neither holds no drive literal. */
+const DRIVE_COLON_TEXT = /:[\\/]|\\x3a|\\u003a|\\u\{0*3a\}/i
+
 function scanSource(file: string, text: string): Finding[] {
+  if (!WRITE_CALL_TEXT.test(text) || !DRIVE_COLON_TEXT.test(text)) return []
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
   const consts = collectConsts(sf)
   const out: Finding[] = []
@@ -131,6 +136,9 @@ describe('a test never writes to a drive-letter path', () => {
       'rmSync(`C:/tgwt/${name}`, { force: true })',
       "await fsp.writeFile('D:/x/a.txt', 'a')",
       "renameSync('a', 'C:/x')",
+      "mkdirSync('C\\x3a/x')",
+      "mkdirSync('C\\u003a/x')",
+      "mkdirSync('C:\\\\x')",
     ]
     for (const src of flagged) {
       expect(scanSource('control.ts', src).map((f) => f.call), `flagged: ${src}`).toHaveLength(1)
