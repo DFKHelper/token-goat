@@ -146,6 +146,17 @@ describe('dist chunks are shared, not duplicated', () => {
     ).toEqual(expect.arrayContaining(['src/git_async.ts', 'src/process_tree.ts', 'src/unbounded_walk.ts']))
   })
 
+  it('leaves the install record and the backup writer out of the hook start-up set', () => {
+    // CAPTURE: markers read from the built bundle. Only install, uninstall, doctor and backup code reads the created-configs ledger, so a hook that loads it at start pays about 21 KB per call for nothing; util.ts used to import it for backupFile, which moved to backup_files.ts.
+    const eager = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'static')].map((c) => path.join(DIST, c))]
+    const held = modulesIn(eager)
+    expect(held.size, 'no src/ module markers found in the hook eager set').toBeGreaterThan(50)
+    expect(
+      ['src/bridges/created_configs.ts', 'src/backup_files.ts'].filter((m) => held.has(m)),
+      'the install record or the backup writer is compiled into the hook start-up set',
+    ).toEqual([])
+  })
+
   it('compiles the embedding pipeline only behind a deferred chunk', () => {
     // CAPTURE: markers read from the built bundle. A hook never embeds: the index writer (parser.ts) and the semantic evidence search reach embeddings.ts through a dynamic import, and the small chunk-vector delete they need sync lives in chunk_vectors.ts. A static import of either puts the model runtime and tokenizer in every hook call's parse.
     const eager = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'static')].map((c) => path.join(DIST, c))]

@@ -1,7 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { backupFile, ensureDirSync, extractErrorMessage } from '../util.js';
+import { ensureDirSync, extractErrorMessage } from '../util.js';
+import { backupFile } from '../backup_files.js';
 import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings } from '../util_config.js';
 import { recordCreatedBy, removeCreatedBackups, removeCreatedBackupsKeepingUserText, removeCreatedIfEmpty, removeCreatedTree } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';

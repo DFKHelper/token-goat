@@ -15,12 +15,12 @@ import { hermesConfigPath, hermesHomeDir } from '../purge.js'
 export { hermesConfigPath, hermesHomeDir }
 import {
   atomicWriteBytes,
-  backupFile,
   ensureDirSync,
   extractErrorMessage,
   removeFileInScope,
-  writeIfDifferent,
 } from '../util.js'
+import { writeIfDifferent } from '../util_config.js'
+import { backupFile } from '../backup_files.js'
 import {
   createdBackupsFor,
   hasCreatedConfig,

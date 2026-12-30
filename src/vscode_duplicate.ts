@@ -4,7 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { readCopilotHooksOwners } from './bridges/copilot_hooks_owners.js'
-import { hasCreatedConfig } from './bridges/created_configs.js'
+import { hasCreatedConfig } from './bridges/created_ledger_read.js'
 import { dataDir } from './constants.js'
 import { copilotCliUserRoot } from './copilot_home.js'
 import type { HookEvent } from './hook_registry.js'

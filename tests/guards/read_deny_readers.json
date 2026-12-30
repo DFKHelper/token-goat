@@ -55,9 +55,14 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/created_configs.ts": {
-    "reads": 8,
+    "reads": 7,
     "accessors": 0,
     "reason": "own state: the created-configs ledger under the token-goat data directory, host and editor config files the installer or doctor edits, never project files"
+  },
+  "bridges/created_ledger_read.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: the created-configs ledger under the token-goat data directory, never project files"
   },
   "bridges/gemini_install.ts": {
     "reads": 1,

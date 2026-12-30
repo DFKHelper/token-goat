@@ -5,13 +5,13 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as Util from '../src/util.js'
+import type * as Util from '../src/util_config.js'
 import { _resetDataDirCacheForTesting } from '../src/constants.js'
 import { installVscode, vscodeInstructionsPath, vscodeMcpPath } from '../src/bridges/vscode_install.js'
 
 const failure = vi.hoisted(() => ({ failPath: '' }))
 
-vi.mock('../src/util.js', async (importOriginal) => {
+vi.mock('../src/util_config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof Util>()
   return {
     ...actual,

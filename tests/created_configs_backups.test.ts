@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createdBackupsFor, recordCreatedBackup, removeCreatedBackups } from '../src/bridges/created_configs.js'
 import { dataDir } from '../src/constants.js'
-import { backupFile } from '../src/util.js'
+import { backupFile } from '../src/backup_files.js'
 
 let TMP: string
 

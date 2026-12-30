@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { buildGuardedCommand } from '../src/hook_guard.js'
 import { HookSelftestError, setHookSelftestRunnerForTesting, verifiedInstall } from '../src/hook_selftest.js'
-import { writeConfigText, writeIfDifferent } from '../src/util.js'
+import { writeConfigText, writeIfDifferent } from '../src/util_config.js'
 
 let dir: string
 let file: string

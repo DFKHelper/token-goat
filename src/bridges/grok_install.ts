@@ -8,7 +8,8 @@ import {
   recordCreatedBy, removeCreatedBackups, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
 import { grokHooksDir, grokConfigPath, referenceReason, removeHookTargetFile } from '../purge.js'
-import { hookCommandFor, hookPowershellCommand, writeIfDifferent } from '../util.js'
+import { hookCommandFor, hookPowershellCommand } from '../util.js'
+import { writeIfDifferent } from '../util_config.js'
 import { assertWriteInScope } from './project_scope_guard.js'
 import { keepEditedHooksCopy } from '../plain_hook_command.js'
 import { installEntryPath, powershellHookLine } from '../process_util.js'

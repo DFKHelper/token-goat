@@ -11,7 +11,9 @@ import {
   recordCreatedBy, removeCreatedBackupsKeepingComments, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
 import { codexHomeDir, codexConfigPath, codexTrustConfigPath, codexUnresolvedHomeDir, removeHookTargetFile } from '../purge.js'
-import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
+import { atomicWriteText, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand } from '../util.js'
+import { stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util_config.js'
+import { backupFile } from '../backup_files.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { installEntryPath, powershellHookLine } from '../process_util.js'
 import { anchoredMarkerPattern, keepChainedHookBackup } from '../install.js'

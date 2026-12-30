@@ -15,7 +15,9 @@ import {
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { kimiHome, kimiConfigPath, removeHookTargetFile } from '../purge.js'
-import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText, writeIfDifferent } from '../util.js'
+import { atomicWriteText, ensureDirSync, extractErrorMessage, hookCommandFor } from '../util.js'
+import { stripDelimitedBlock, upsertDelimitedBlock, writeConfigText, writeIfDifferent } from '../util_config.js'
+import { backupFile } from '../backup_files.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { anchoredMarkerPattern, keepChainedHookBackup } from '../install.js'
 import { isPlainTokenGoatHook } from '../plain_hook_command.js'

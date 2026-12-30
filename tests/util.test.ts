@@ -99,7 +99,9 @@ vi.mock('node:fs', async (importOriginal) => {
 import type * as fs from 'node:fs'
 import * as childProcess from 'node:child_process'
 
-import { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED, atomicWriteBytes, atomicWriteText, backupFile, ensureDirSync, escapeRegExp, gitInvocation, hookCommandFor, isCodeFenceDelimiter, isWithinQuietHours, normalizePathForwardSlash, quoteShellPath, removeFileInScope, requireNonNegativeStrictInt, requirePositiveStrictInt, requireStrictInt, runGit, sanitizeIdForFilename, sleepSync, noWindowCreationFlags, safeSlice, stripDelimitedBlock, stripLower, stripOwnHooksFromMap, stripStaleGroupHooks, takeFailedRemovals, upsertDelimitedBlock, windowsCmdQuoteArg, withFileLock } from '../src/util.js'
+import { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED, atomicWriteBytes, atomicWriteText, ensureDirSync, escapeRegExp, gitInvocation, hookCommandFor, isCodeFenceDelimiter, isWithinQuietHours, normalizePathForwardSlash, quoteShellPath, removeFileInScope, requireNonNegativeStrictInt, requirePositiveStrictInt, requireStrictInt, runGit, sanitizeIdForFilename, sleepSync, noWindowCreationFlags, safeSlice, stripLower, takeFailedRemovals, windowsCmdQuoteArg, withFileLock } from '../src/util.js'
+import { stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock } from '../src/util_config.js'
+import { backupFile } from '../src/backup_files.js'
 import { commandHookFields, type HookEntryLike, isOwnHookEntry } from '../src/util_config.js'
 import { levenshteinDistance } from '../src/util_suggest.js'
 import { ROOT } from './helpers/bundle.js'
