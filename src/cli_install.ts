@@ -97,7 +97,8 @@ function wantsClaudeCodeBase(opts: {
   project?: boolean
   syncInstalled?: boolean
 }): boolean {
-  if (opts.detect === true) return false
+  // `--detect` alone only lists; with `--auto` the detected hosts are installed, Claude Code among them (auto sets `claudecode` only when it is detected).
+  if (opts.detect === true && opts.auto !== true) return false
   // The upgrade's sync refreshes the base only where its hooks are already wired in the scope it writes.
   if (opts.syncInstalled === true) return hasFiringHook(opts.project === true ? 'project' : 'user')
   if (opts.all === true || opts.claudecode === true) return true
