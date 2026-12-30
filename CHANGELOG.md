@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `answer 'where is path/to/file.ts::name defined'` now shows only the definition in the file it names, and its `via:` line carries `--file`; `symbol 'path/to/file.ts::name'` is read as the name plus the file when no symbol carries the whole text and the path is an indexed file, and otherwise still says "No matches". A bare name still lists every definition.
 - `search <word>` no longer names a file the host's `Read(...)` deny rules cover, in text or in `--json`, and a denied file takes none of the three places; `answer` no longer offers such a file as a candidate in an ambiguity refusal. A file no rule covers is still named, and a check that cannot run still refuses.
 - `search <word>` now names up to three indexed files whose name or stem is that word on a first line before the results, and `search --json` carries the same paths in a new `fileNames` field; the ranking is unchanged and a query of several words, or a word no file is called, prints no such line.
 - `search` now counts a file once as a copy of a line however many times it holds that line, and lists its path once; and the symbol channel folds equal definitions of one name (same text, other file) before it cuts to `--limit`, so a name defined forty times no longer leaves the page with one row. Two functions of one name with different text, and two definitions in one file, are still separate rows.

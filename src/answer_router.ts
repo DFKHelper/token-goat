@@ -654,9 +654,10 @@ function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
 
   if (cls.intent === 'callers' || cls.intent === 'impact') return answerGraph(cls.intent, cls.subject, resolved, rootDir)
 
-  // `-p` is not decoration: `symbol` searches the machine-wide index unless the project scope is opted into, while the router always scopes to this project. Without it the pointer named a command whose output includes same-named definitions from every other checkout on the machine -- a `via:` line that does not reproduce its own window is worse than none, since the reader verifies against it and concludes the answer dropped rows.
-  emit(`via: token-goat symbol ${viaArg(displaySafeText(resolved.name))} -p --exclude-vendored`)
-  const r = runSymbol({ name: resolved.name, projectRoot: rootDir, limit: ANSWER_DELEGATE_LIMIT, excludeVendored: true })
+  // `-p` is not decoration: `symbol` searches the machine-wide index unless the project scope is opted into, while the router always scopes to this project. Without it the pointer named a command whose output includes same-named definitions from every other checkout on the machine -- a `via:` line that does not reproduce its own window is worse than none, since the reader verifies against it and concludes the answer dropped rows. A `path::name` subject names one file: the delegate gets it, so the page is that definition and not every definition of the name.
+  const pinnedFile = cls.subject.includes('::') ? toDisplayPath(rootDir, resolved.file) : null
+  emit(`via: token-goat symbol ${viaArg(displaySafeText(resolved.name))} -p --exclude-vendored${pinnedFile === null ? '' : ` --file ${viaArg(displaySafeText(pinnedFile))}`}`)
+  const r = runSymbol({ name: resolved.name, projectRoot: rootDir, limit: ANSWER_DELEGATE_LIMIT, excludeVendored: true, ...(pinnedFile === null ? {} : { file: resolved.file }) })
   if (r.text.length > 0) emit(r.text)
   return routed('symbol', r.code)
 }

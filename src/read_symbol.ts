@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { extractSignature } from './read_signature.js'
 import { isIgnoredIndexPath } from './baseline.js'
 import { isInsideRoot, isNodeModulesPath } from './path_containment.js'
-import { querySymbols, queryRefCounts, countSymbols, distinctSymbolKinds, DEFAULT_QUERY_LIMIT } from './index_reader.js'
+import { getFileEntry, querySymbols, queryRefCounts, countSymbols, distinctSymbolKinds, DEFAULT_QUERY_LIMIT } from './index_reader.js'
 import { CORE_SYMBOL_KINDS } from './graph_traversal.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
 import { formatSymbolLocation } from './indexed_source.js'
@@ -106,8 +106,23 @@ function stableSortCDeclarationsLast<T extends Pick<SymbolEntry, 'filePath' | 'k
   return [...rows].sort((a, b) => Number(isCDeclarationRow(a)) - Number(isCDeclarationRow(b)))
 }
 
+/** The `path::name` spelling `read` takes, split into the file and the name when no symbol carries the whole text and the path half is an indexed file; null otherwise, so a C++ or Rust name that holds `::` itself is always looked up whole first. */
+function splitPathAndName(opts: SymbolOptions): { file: string; name: string } | null {
+  const name = opts.name
+  if (name === undefined || opts.file !== undefined || opts.grep !== undefined) return null
+  const sep = name.lastIndexOf('::')
+  if (sep <= 0 || sep + 2 >= name.length) return null
+  const rootDir = opts.projectRoot
+  if (querySymbols({ name, ...(rootDir !== undefined ? { rootDir } : {}), limit: 1 }).length > 0) return null
+  const file = name.slice(0, sep)
+  if (getFileEntry(resolveSpecPath(file, rootDir ?? process.cwd())) === null) return null
+  return { file, name: name.slice(sep + 2) }
+}
+
 /** Handle ``token-goat symbol <name>``. */
 export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
+  const split = splitPathAndName(opts)
+  if (split !== null) return runSymbol({ ...opts, name: split.name, file: split.file })
   // A limit of 0 (or negative) would translate to SQL `LIMIT 0`, which always returns zero rows regardless of whether the symbol exists -- silently reporting "no matches" for a symbol that's actually indexed. Reject it explicitly instead of querying with it.
   if (opts.limit !== undefined && opts.limit <= 0) {
     return { text: `--limit must be a positive number, got: ${echoedValue(String(opts.limit))}`, code: 1 }
