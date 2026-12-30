@@ -10,7 +10,7 @@ import { shortFingerprint } from './fingerprint.js'
 import { parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
 import { registerReset } from './reset.js'
 import { runGit } from './util.js'
-import { storeBlob, loadBlob, isBlobStale } from './disk_cache.js'
+import { storeBlob, loadBlob, isBlobStale, POINTER_FILE_PREFIX } from './disk_cache.js'
 import { isBuildCommand, isDevServerCommand, isTestRunnerCommand } from './hints/lang_patterns.js'
 import { indexRecallEntry } from './recall_index.js'
 import { maskCredentialFlagValues, redactSecrets } from './secret_redact.js'
@@ -632,6 +632,16 @@ export function storeBashOutputSync(command: string, output: string, exitCode: n
   return persisted ? id : null
 }
 
+/** The blob id a command's pointer is stored under: the command hash behind the pointer prefix, so the folder prune counts pointers apart from outputs. Versions before the prefix stored the pointer under the bare command hash, which {@link getBashOutput} still reads. */
+export function bashPointerId(commandKey: string): string {
+  return `${POINTER_FILE_PREFIX}${commandKey}`
+}
+
+/** Whether `id` is the name of a pointer file, which no reader may address as an output. */
+export function isBashPointerId(id: string): boolean {
+  return id.startsWith(POINTER_FILE_PREFIX)
+}
+
 /** The storeBashOutputSync body; `persisted` is false when storeBlob refused it, so `id` cannot recall. */
 export function storeBashOutputResultSync(command: string, output: string, exitCode: number, cwd: string | null = null): { id: string; persisted: boolean } {
   // The git state costs two git spawns and is the same for the command hash and the fingerprints below, so it is read once, and only if one of them asks for it.
@@ -659,8 +669,8 @@ export function storeBashOutputResultSync(command: string, output: string, exitC
   if (!persisted) return { id, persisted }
   _byId.set(id, entry)
   _byId.set(commandKey, entry)
-  // The redirect carries no body of its own, so refreshing it costs a few dozen bytes and never displaces a cached output under the subdir's byte budget.
-  if (commandKey !== id) storeBlob(BASH_OUTPUT_SUBDIR, commandKey, { latestId: id } satisfies BashOutputRedirect)
+  // The redirect carries no body of its own, so refreshing it costs a few dozen bytes and never displaces a cached output under the subdir's byte budget; it skips its own prune because the output's store just pruned the folder.
+  if (commandKey !== id) storeBlob(BASH_OUTPUT_SUBDIR, bashPointerId(commandKey), { latestId: id } satisfies BashOutputRedirect, { skipPrune: true })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('bash', id, redactedCommand, `${redactedCommand}\n${redactedOutput}`, entry.storedAt)
   return { id, persisted }
@@ -723,10 +733,12 @@ function coerceBashEntry(raw: unknown): BashOutputEntry | null {
 export function getBashOutput(id: string): BashOutputEntry | null {
   const hit = _byId.get(id)
   if (hit !== undefined) return hit
+  if (isBashPointerId(id)) return null
 
-  if (isBlobStale(BASH_OUTPUT_SUBDIR, id)) return null
+  if (isBlobStale(BASH_OUTPUT_SUBDIR, id) || isBlobStale(BASH_OUTPUT_SUBDIR, bashPointerId(id))) return null
 
-  const raw = loadBlob(BASH_OUTPUT_SUBDIR, id)
+  // The pointer by its own name first, then the bare command hash an older version wrote it under.
+  const raw = loadBlob(BASH_OUTPUT_SUBDIR, bashPointerId(id)) ?? loadBlob(BASH_OUTPUT_SUBDIR, id)
   // A redirect stands where a command hash used to address the body directly, so a caller holding only the command still reaches the newest entry. Followed exactly once, never as a chain: only storeBashOutputSync writes redirects and it always points them at a content-addressed id, which holds an entry.
   const target = coerceBashRedirect(raw)
   if (target !== null) {

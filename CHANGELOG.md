@@ -19,6 +19,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The small file that names the newest stored output of a command now has a `ptr_` name of its own and no longer counts against the limit on stored command outputs, so recall ids no longer expire early; pointers have a limit of their own (the same number, oldest first), a store lists the cache folder once instead of twice, a pointer an older version wrote still resolves, and an id typed as `ptr_<hash>` still reaches nothing.
 - The worker waits twice as long for its next sweep for deleted files each time a sweep finds nothing and no work arrives, up to about 15 minutes, and goes back to the usual wait after any work or any sweep that removed rows.
 - The worker remembers for three minutes a reconcile request it refused (a folder in no repository, or in one not indexed on purpose), so a repeat request costs no git call and no second log line.
 - A hook that is refused by a locked stats database now drops its other stats, hint-resolution and recall-index writes for one second instead of waiting out each one; the CLI and the worker, index writes, notes and hint emissions are unchanged, and the stat batch flush still tries on its own retry schedule.

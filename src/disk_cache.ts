@@ -82,7 +82,7 @@ export function storeBlob(
   subdir: string,
   id: string,
   value: unknown,
-  opts: { maxCount?: number; maxAgeMs?: number; maxBytes?: number; maxBytesPerItem?: number } = {},
+  opts: { maxCount?: number; maxAgeMs?: number; maxBytes?: number; maxBytesPerItem?: number; skipPrune?: boolean } = {},
 ): boolean {
   const p = blobPath(subdir, id)
   if (!p) return false
@@ -113,6 +113,7 @@ export function storeBlob(
     return false
   }
   // Protect the blob this call just wrote from its own eviction pass below — a misconfigured (or future) maxBytesPerItem/maxBytes pairing where the per-item ceiling exceeds the total-directory budget must not silently delete the data storeBlob() is about to report as successfully stored.
+  if (opts.skipPrune === true) return true
   pruneBlobs(
     subdir,
     opts.maxCount ?? defaults.maxCount,
@@ -250,6 +251,14 @@ export function pruneBlobs(
   return pruneBlobDir(blobDir(subdir), maxCount, maxAgeMs, maxBytes, protectedPath)
 }
 
+/** Name prefix of a pointer file in the bash-output folder: a few dozen bytes that name the newest output of one command. A pointer is counted against a limit of its own, not the limit on outputs. */
+export const POINTER_FILE_PREFIX = 'ptr_'
+
+/** The prefix that marks pointer files in `dir`, or null for a folder that keeps none apart. */
+function pointerPrefixOfDir(dir: string): string | null {
+  return path.basename(dir) === 'bash_outputs' ? POINTER_FILE_PREFIX : null
+}
+
 /** Same policy as {@link pruneBlobs}, but against an absolute directory rather than a subdir of the current {@link tokenGoatHome}. Lets a sweep reach cache directories under a *second* root (see {@link sweepCacheRoots}) without pretending they live under this process's home. The age cutoff applies to every file in the directory, not only `.json` blobs: a cache dir also accumulates companions and debris that no blob id addresses -- `.txt`/`.gz` payloads written by older versions, `.tmp` files from an interrupted atomic write, `.lock` files whose holder died. None of those were ever removed by anything, so they survived every prune forever. The count and byte budgets still consider only `.json` entries, since those are the addressable blobs the budgets are expressed in. */
 export function pruneBlobDir(
   dir: string,
@@ -263,6 +272,8 @@ export function pruneBlobDir(
     if (!fs.existsSync(dir)) return 0
     const cutoff = Date.now() - maxAgeMs
     let kept: Array<[string, number, number]> = []
+    const keptPointers:Array<[string, number, number]> = []
+    const pointerPrefix = pointerPrefixOfDir(dir)
     // The blob just written by this storeBlob() call, if any — never a candidate for eviction in this pass, no matter how the age/count/byte-budget policies below would otherwise treat it.
     let protectedEntry: [string, number, number] | undefined
     for (const file of fs.readdirSync(dir)) {
@@ -286,16 +297,19 @@ export function pruneBlobDir(
           continue
         }
       } else if (file.endsWith('.json')) {
-        kept.push([full, stat.mtimeMs, stat.size])
+        const row: [string, number, number] = [full, stat.mtimeMs, stat.size]
+        if (pointerPrefix !== null && file.startsWith(pointerPrefix)) keptPointers.push(row)
+        else kept.push(row)
       }
     }
-    // The protected entry still occupies one of the maxCount slots.
-    const countBudget = protectedEntry ? Math.max(0, maxCount - 1) : maxCount
-    if (kept.length > countBudget) {
-      kept.sort((a, b) => a[1] - b[1])
-      const excess = kept.slice(0, kept.length - countBudget)
-      kept = kept.slice(kept.length - countBudget)
-      for (const [full] of excess) {
+    // The protected entry still occupies one of the maxCount slots of its own kind.
+    const protectedIsPointer = protectedEntry !== undefined && pointerPrefix !== null && path.basename(protectedEntry[0]).startsWith(pointerPrefix)
+    const countBudget = protectedEntry && !protectedIsPointer ? Math.max(0, maxCount - 1) : maxCount
+    const pointerBudget = protectedEntry && protectedIsPointer ? Math.max(0, maxCount - 1) : maxCount
+    for (const [list, budget] of [[kept, countBudget], [keptPointers, pointerBudget]] as const) {
+      if (list.length <= budget) continue
+      list.sort((a, b) => a[1] - b[1])
+      for (const [full] of list.splice(0, list.length - budget)) {
         try {
           fs.unlinkSync(full)
           removed++
@@ -304,6 +318,7 @@ export function pruneBlobDir(
         }
       }
     }
+    kept = kept.concat(keptPointers)
     if (Number.isFinite(maxBytes)) {
       kept.sort((a, b) => a[1] - b[1])
       let total = kept.reduce((sum, [, , size]) => sum + size, 0) + (protectedEntry ? protectedEntry[2] : 0)
