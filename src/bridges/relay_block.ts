@@ -143,11 +143,18 @@ function raceBudget(promise, start) {
   return Promise.race([promise, bound]).finally(() => clearTimeout(timer));
 }
 
-// The baked entry runs first via process.execPath; PATH needs shell: true so a Windows .cmd shim resolves.
+// True when process.execPath is Node or Bun; in a compiled host (opencode) it is the host itself, which cannot run the entry.
+function execPathRunsEntry() {
+  const p = String(process.execPath || "");
+  const base = p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf(String.fromCharCode(92))) + 1);
+  return /^(node|bun)(\\.exe)?$/i.test(base);
+}
+
+// The baked entry runs first via process.execPath (only when that is Node or Bun); PATH needs shell: true so a Windows .cmd shim resolves.
 // A failed or silent entry run (a directory, a broken bundle) falls back to PATH inside the same budget.
 function callHookViaSpawn(event, payload, start, deadlineAt) {
   const entryPath = resolveEntryPath();
-  if (entryPath) {
+  if (entryPath && execPathRunsEntry()) {
     const spent = budgetSpent(start);
     if (spent >= SHIM_FALLBACK_TIMEOUT_MS) return null;
     const answer = runHookSpawn(entryPath, event, payload, spent, deadlineAt);

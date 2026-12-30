@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The opencode and OpenClaw plugins no longer start `process.execPath` with the token-goat entry when that program is not Node or Bun (in opencode builds it is opencode itself, so the start could never work); they go straight to the `token-goat` command on PATH, and a plain Node or Bun still starts the entry first. Pi keeps its own copy of this logic and is unchanged. An installed plugin picks this up when `doctor` or an upgrade rewrites it, because the stale-plugin check compares the file with the new template.
 - The small file that names the newest stored output of a command now has a `ptr_` name of its own and no longer counts against the limit on stored command outputs, so recall ids no longer expire early; pointers have a limit of their own (the same number, oldest first), a store lists the cache folder once instead of twice, a pointer an older version wrote still resolves, and an id typed as `ptr_<hash>` still reaches nothing.
 - The worker's stats maintenance pass now removes skill version rows whose nudge was sent more than 180 days ago, and rows beyond the newest 2000 sessions (at most 1000 a pass), so that table no longer grows with every session; a session older than that many newer ones can lose its skill update nudge.
 - The worker waits twice as long for its next sweep for deleted files each time a sweep finds nothing and no work arrives, up to about 15 minutes, and goes back to the usual wait after any work or any sweep that removed rows.
