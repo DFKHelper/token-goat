@@ -442,7 +442,7 @@ const hookGitTemplate = (): string => {
     // The secrets leg scans HEAD's tree, so the commit carries the repo's gitleaks config (the leg fails without it).
     copyFileSync(fileURLToPath(new URL('../.gitleaks.toml', import.meta.url)), path.join(tpl, '.gitleaks.toml'))
     expect(spawnSync('git', ['add', '--', '.gitleaks.toml'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
-    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
+    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
   } catch (e) {
     // A failed init or commit leaves hookGitDir unset, so the afterAll below would never remove this directory.
     rmSync(tpl, { recursive: true, force: true })

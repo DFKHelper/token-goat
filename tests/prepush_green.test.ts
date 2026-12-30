@@ -18,7 +18,7 @@ let root = ''
 let store = ''
 
 function git(...args: string[]): string {
-  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'gc.auto=0', ...args], { cwd: root, encoding: 'utf8' }).trim()
+  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args], { cwd: root, encoding: 'utf8' }).trim()
 }
 
 function write(rel: string, text: string): void {
@@ -185,7 +185,7 @@ describe('snapshotTree', () => {
     const fwd = (p: string): string => p.replace(/\\/g, '/')
     const shPath = (p: string): string => `'${fwd(p).replace(/^([A-Za-z]):/, (_, d: string) => `/${d}`)}'`
     const gitAt = (cwd: string, ...args: string[]): string =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8' }).trim()
     const remote = path.join(dir, 'remote')
     const local = path.join(dir, 'local')
     const stall = path.join(dir, 'stall.mjs')
