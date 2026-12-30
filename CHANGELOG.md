@@ -15,6 +15,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A file named by its short path in a compaction summary, or in a later shell command in `waste`, is now matched when the working folder is a link to the folder that holds it.
 - The near-name and exact-name suggestions after a missed `read`, and the project path and note keys in the `payloads` listing, now mask a name that is itself a secret (a GitHub token used as a symbol name or a note key); a normal name prints as before. The key names of a JSON, YAML or XML outline were already masked.
 - A class-valued property of `module.exports = { Name: class {} }` now gets its own class row; function-valued and method properties of that object already had method rows and still have exactly one, and an object that is not `module.exports`, a nested object and an assignment inside a function get no class row.
 - A one-line PHP class such as `class A { public $a, $b; }` now lists every variable of the property declaration, each with that line as its span; the multi-line form is unchanged.

@@ -12,7 +12,7 @@ import { ensureDirSync, foldPath } from './util.js'
 import type { HookOutput } from './types.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { loadConfig } from './config.js'
-import { normalizePath } from './paths.js'
+import { normalizePath, realSpelling } from './paths.js'
 import { BUDGET_ESCALATION_MARKER, MANIFEST_PREAMBLE, MANIFEST_RECOVERY_PREAMBLE, buildManifest, buildRecoveryManifest, manifestPrintedPaths, summaryBudgetDirective } from './manifest.js'
 import { dropsPreCompactContext } from './harness_channels.js'
 import { MAX_PENDING_CONTEXT_BYTES, queuePendingContext, replacePendingContextBlock } from './pending_context.js'
@@ -92,7 +92,7 @@ export function postCompactHandler(event: HookEvent): HookOutput {
   const spell = (p: string): string => foldPath(p.replaceAll('\\', '/'))
   const haystack = spell(summary)
   const kept = sample.filter((p) => {
-    const rel = path.relative(cwd, p)
+    const rel = path.relative(realSpelling(cwd), realSpelling(p))
     const forms = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) ? [p, rel] : [p]
     return forms.some((f) => haystack.includes(spell(f)))
   })

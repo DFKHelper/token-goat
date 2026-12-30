@@ -8,6 +8,7 @@ import { projectTranscriptsDir } from './claude_config_dir.js'
 import { estimateTokens } from './overflow_guard.js'
 import { commandHash, getBashOutput, normalizeCommandForCacheKey, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { resolveBashCall } from './hooks_bash_commands.js'
+import { realSpelling } from './paths.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import {
   accumulateResidentLine,
@@ -303,7 +304,7 @@ function pathSpellings(filePath: string, cwd: string | null): string[] {
     }
   }
   if (cwd !== null) {
-    const rel = path.relative(cwd, filePath).replace(/\\/g, '/')
+    const rel = path.relative(realSpelling(cwd), realSpelling(filePath)).replace(/\\/g, '/')
     if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) bases.add(rel)
   }
   const forms = new Set<string>([JSON.stringify(filePath).slice(1, -1)])
