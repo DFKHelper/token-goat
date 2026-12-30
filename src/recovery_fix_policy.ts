@@ -1,7 +1,7 @@
 /** What a recovery pair may store and replay (recovery_pairs.ts). A stored fix is shown to the model in a later session, and the error text that led to it is attacker-influenced, so the gate is an allowlist of the repo's own build, test and install verbs, not a list of known-bad commands. A part names no package (the package name would come from the error text), pipes nothing, redirects nothing and sets no environment variable outside a short allowlist and names no path outside the working directory. Every command kept anywhere on disk must also be free of credentials. */
 
 import { stripLeadingAssignments } from './bash_extractors.js'
-import { hasPreciseSecret, redactSecrets } from './secret_redact.js'
+import { CREDENTIAL_FLAG_NAMES, hasPreciseSecret, redactSecrets } from './secret_redact.js'
 
 /** The flags a replayed fix may carry, by name: switches that change how much is printed, whether the network is touched or which build profile runs, never one that names a file, a directory, a program or a script to run (`--prefix`, `--userconfig`, `--script-shell`, `--cwd`, `--config`, `--manifest-path`, `-exec`, `-toolexec`, `-s`). A value is allowed only as digits or `true`/`false`. */
 const SAFE_FLAG_NAMES: readonly string[] = [
@@ -142,7 +142,7 @@ export function fixIsAllowed(fix: string, wrappers: RegExp): boolean {
 }
 
 const CREDENTIAL_PATTERNS: readonly RegExp[] = [
-  /(?:^|\s)--?(?:password|passwd|passphrase|pass|pwd|pw|token|api[-_]?key|secret|access[-_]?key|client[-_]?secret|auth|cookie|credentials?)(?:=|\s+)\S/i,
+  new RegExp(`(?:^|\\s)--?(?:${CREDENTIAL_FLAG_NAMES})(?:=|\\s+)\\S`, 'i'),
   /(?:^|\s)(?:-u|--user)\s+\S*:\S/,
   /\b(?:mysql|mysqldump|mysqladmin|psql|pg_dump|pg_restore|mongo\w*|redis-cli|sqlcmd)\b[^|;&]*\s-(?:p\S|W\s+\S)/i,
   /(?:^|[\s;&|])(?:[A-Za-z_]\w*)?(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|PASSPHRASE|PASS|PWD|PAT|CRED|CREDENTIALS?|AUTH)=/i,

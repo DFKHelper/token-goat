@@ -13,7 +13,7 @@ import { runGit } from './util.js'
 import { storeBlob, loadBlob, isBlobStale } from './disk_cache.js'
 import { isBuildCommand, isDevServerCommand, isTestRunnerCommand } from './hints/lang_patterns.js'
 import { indexRecallEntry } from './recall_index.js'
-import { redactSecrets } from './secret_redact.js'
+import { maskCredentialFlagValues, redactSecrets } from './secret_redact.js'
 
 /** Bound for the git calls of the state fingerprint: a stuck git must not hold the hook server, and a timeout reads as an unknown state. */
 const GIT_STATE_TIMEOUT_MS = 5000
@@ -70,7 +70,7 @@ const COMMAND_PATTERNS: Record<string, RegExp> = {
   gitPush: /^\s*git\s+push\b/i,
   lintCommand: /^\s*(?:(?:npx\s+)?eslint|(?:uv\s+run\s+)?ruff)\b/i,
   npmRunScript: /^\s*npm\s+run(?:-script)?\b/i,
-  sourceStateTool: /^\s*(?:(?:npx\s+)?prettier\b|node\s+(?:\.\/)?scripts\/)/i,
+  sourceStateTool: /^\s*(?:(?:npx\s+)?prettier\b|node\s+(?:\.\/)?scripts\/|(?:token-goat|tg)\s+(?:--cwd\s+\S+\s+)?(?:outline|section|symbol)\b)/i,
   catCommand: /^\s*cat\b/i,
 }
 
@@ -643,7 +643,7 @@ export function storeBashOutputResultSync(command: string, output: string, exitC
   // Redact once and reuse everywhere -- storeBlob() applies its own defense-in-depth redaction pass to the JSON it writes to disk, but the in-memory _byId cache and the recall index write below both bypassed that pass entirely (served/indexed raw output), leaking secrets via same-process reads and `token-goat recall`/FTS search. Redacting here keeps disk, in-memory, and the recall index all consistent.
   const redactedOutput = redactSecrets(output).text
   // The command line itself can carry a secret too (e.g. `curl -H "Authorization: Bearer sk-ant-..."`), not just its output. storeBlob()'s whole-JSON redaction pass would strip it from the on-disk blob's `command` field, but the in-memory `entry.command` below and the recall index write both bypassed that pass entirely for the command text specifically -- only the output half of this same fix was ever applied. Redacting here closes that gap the same way the output redaction above already did.
-  const redactedCommand = redactSecrets(command).text
+  const redactedCommand = redactSecrets(maskCredentialFlagValues(command)).text
   const entry: BashOutputEntry = {
     id,
     command: redactedCommand,

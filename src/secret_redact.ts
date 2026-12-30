@@ -730,3 +730,19 @@ export function redactSerializedJson(
 export function hideErrorText(text: string): string {
   return displaySafeText(redactSecrets(text).text)
 }
+
+/** The flag names (without their dashes) whose value is a credential; the recovery policy builds its credential check from the same list. */
+export const CREDENTIAL_FLAG_NAMES = 'password|passwd|passphrase|pass|pwd|pw|token|api[-_]?key|secret|access[-_]?key|client[-_]?secret|auth|cookie|credentials?'
+
+const FLAG_MASK = '[REDACTED:credential_flag]'
+// A value is a double-quoted, a single-quoted (an unterminated quote runs to the end, so one pass reads the text once) or a bare word; a value already redacted is left as it is.
+const CREDENTIAL_FLAG_VALUE_RE = new RegExp(`(^|\\s)(--?(?:${CREDENTIAL_FLAG_NAMES})(?:=|\\s+))(?!\\[REDACTED)(?:"[^"]*"?|'[^']*'?|\\S+)`, 'gi')
+// `-u user:pw`, `--user user:pw`, `--user=user:pw` and a curl bundle ending in u (`-su user:pw`): the name stays, the password goes.
+const CREDENTIAL_USER_VALUE_RE = /(^|\s)((?:--user|-[A-Za-z]*u)(?:=|\s+)\S*?:)(?!\[REDACTED)\S+/g
+
+/** Masks the value given to a credential flag in a command line (`--password x`, `--token=x`, `-u name:pw`), leaving the flag, the user name and every other word. */
+export function maskCredentialFlagValues(text: string): string {
+  return text
+    .replace(CREDENTIAL_FLAG_VALUE_RE, (_all, lead: string, flag: string) => `${lead}${flag}${FLAG_MASK}`)
+    .replace(CREDENTIAL_USER_VALUE_RE, (_all, lead: string, flag: string) => `${lead}${flag}${FLAG_MASK}`)
+}

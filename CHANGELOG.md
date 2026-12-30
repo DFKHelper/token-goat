@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The command stored with a Bash output (and shown by `recall` and `bash-history`) now masks a password given to a flag (`--password x`, `--token=x`, `-u name:pw`, `-su name:pw`, quoted values included) and keeps the flag and the user name; a repeat of the same command still finds its output, and two commands that differ only in the secret are never shown each other's output; a command run with `--password` that was typed in some other form (an environment variable, a config file) is not covered. Upgrading reindexes, because the redaction code is part of what the index records.
+- `token-goat outline`, `section` and `symbol` output now goes stale when the working tree changes, like a lint run's, so a stored answer is no longer served after an edit.
 - A repeated `curl` download that sends data or credentials in a bundled short flag (`-fsSX POST`, `-sSd '{}'`, `-su name:pw`, `-dfoo=bar`) is no longer refused as already downloaded, and a plain download (`curl -fsSL -o file url`) is still refused; a short flag the check does not know counts as not plain, so that repeat is allowed.
 - `upgrade` and the repair it runs no longer turn the VS Code `chat.useClaudeHooks` setting off again after you turned it back on; a plain `install` or `doctor --repair` over a duplicate still turns it off and says so.
 - `doctor --fix` that upgraded token-goat now prints one report with the new build's repair result instead of also running the old build's checks; a failed, skipped or unfinished upgrade, and a repair that failed, still print the full report and exit non-zero.
