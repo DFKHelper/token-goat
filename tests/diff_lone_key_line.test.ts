@@ -7,6 +7,7 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { hasBodyShapedChange, hideBodyShapedLines } from '../src/fence_cap.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runDiff, runLog } from '../src/read_git.js'
@@ -144,6 +145,33 @@ describe('a changed line of a private key shown alone in a zero-context diff', (
     expect(code).toBe(0)
     expect(out).not.toContain(lines[5] as string)
     expect(out).not.toContain(changed[5] as string)
+  })
+
+  it('masks one body line changed between two commits, from the end revision of the range', () => {
+    const lines = shortTailKeyLines()
+    const file = path.join(root, 'k.ts')
+    fs.writeFileSync(file, fnText(lines))
+    commitAll('first')
+    const changed = [...lines]
+    changed[4] = otherLine(lines[4] as string)
+    fs.writeFileSync(file, fnText(changed))
+    commitAll('second')
+    indexFileSync(normalizePath(file))
+    const { code, out } = capture(() => runDiff({ spec: `${file}::keyFn`, projectRoot: root, ref: 'HEAD~1..HEAD' }))
+    expect(code).toBe(0)
+    expect(out).not.toContain(lines[4] as string)
+    expect(out).not.toContain(changed[4] as string)
+  })
+
+  it('hides every changed line shaped like a key body when the file text cannot be read, and no other line', () => {
+    const body = `${'A'.repeat(64)}`
+    const diff = `@@ -1,2 +1,2 @@\n-${body}\n+${otherLine(body)}\n+  return 1\n- text with spaces\n`
+    expect(hasBodyShapedChange(diff)).toBe(true)
+    const hidden = hideBodyShapedLines(diff)
+    expect(hidden).not.toContain(body)
+    expect(hidden).toContain('+  return 1')
+    expect(hidden).toContain('- text with spaces')
+    expect(hasBodyShapedChange('@@ -1 +1 @@\n-  return 1\n+  return 2\n')).toBe(false)
   })
 
   it('masks a key file whose bytes are read as binary by git', () => {
