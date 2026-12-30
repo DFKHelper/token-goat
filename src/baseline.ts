@@ -158,6 +158,10 @@ const MAX_EXPORT_SCAN_FILES = 1000
 const MAX_EXCLUDED_PAIRS = 2000
 /** Export forms the name-level read does not model: CommonJS, `export =`, `export { x as default }`. Any match keeps every candidate of that file. */
 const EXPORT_SURFACE_DOUBT_RE = /\bexports\b|export\s*=|\bas\s+default\b/
+/** Any sign the file is a module: an import, an export or a require call. */
+const MODULE_MARKER_RE = /\bimport\b|\bexport\b|\brequire\s*\(/
+/** `export default wrap(Name)`: the exported name is an argument, not the declaration. */
+const WRAPPED_DEFAULT_EXPORT_RE = /\bexport\s+default\s+(?!function\b|class\b|async\b)[\w$.]+\s*[(<]/
 /** A file-private definition: `name` is defined in `filePath` and not exported from it, so no other file can reach it. */
 interface ExcludedSymbol {
   filePath: string
@@ -256,7 +260,7 @@ function fetchTopSymbols(limit: number, dbPath: string, rootDir: string): { symb
 }
 
 /** Blank JS/TS comments for the export doubt check only. A regex literal is copied through whole, so a comment opener inside one (`/[/*]/`, `/[//]/`) starts no comment; quoted strings keep scanQuotedStringEnd's span. `unterminated` is set when a block comment runs to end of file. */
-function blankJsCommentsForDoubt(text: string): { blanked: string; unterminated: boolean } {
+function blankJsCommentsForDoubt(text: string, blankStrings = false): { blanked: string; unterminated: boolean } {
   const n = text.length
   let out = ''
   let lastSig = -1
@@ -292,7 +296,7 @@ function blankJsCommentsForDoubt(text: string): { blanked: string; unterminated:
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       const end = scanQuotedStringEnd(text, i)
-      out += text.slice(i, end)
+      out += blankStrings ? text.slice(i, end).replace(/[^\n]/g, ' ') : text.slice(i, end)
       lastSig = end - 1
       i = end
       continue
@@ -305,7 +309,7 @@ function blankJsCommentsForDoubt(text: string): { blanked: string; unterminated:
 }
 
 /** Read a candidate file's exported names, or null when its exports cannot be read exactly and every candidate must be kept (keep on doubt). */
-function readExportedNames(filePath: string): Set<string> | null {
+function readExportedNames(filePath: string): { names: Set<string>; script: boolean } | null {
   if (/\.d\.[cm]?ts$/.test(filePath)) return null
   let text: string
   try {
@@ -317,7 +321,12 @@ function readExportedNames(filePath: string): Set<string> | null {
   // Doubt is read from code only: prose in a comment such as "as default" must not keep a file whole. An unterminated block comment cannot be told from code, so the raw text is read instead (keep on doubt).
   const stripped = blankJsCommentsForDoubt(text)
   if (EXPORT_SURFACE_DOUBT_RE.test(stripped.unterminated ? text : stripped.blanked)) return null
-  return new Set(extractExportNames(text, path.extname(filePath)))
+  // A default export wrapped in a call hides its name from the name-level read, and a script with no module marker shares its top-level names with every other script: neither proves a name private. Comments and strings never count as markers.
+  const code = stripped.unterminated ? text : blankJsCommentsForDoubt(text, true).blanked
+  if (WRAPPED_DEFAULT_EXPORT_RE.test(code)) return null
+  const names = new Set(extractExportNames(text, path.extname(filePath)))
+  // A marker-less script still hides its plain functions (helpers), but a class or interface it declares is the global other scripts use, so the caller keeps those.
+  return { names, script: !MODULE_MARKER_RE.test(code) }
 }
 
 /** Top-level TS/JS definitions not exported from their own file, read from disk once per file. Methods and nested definitions are never candidates. */
@@ -325,18 +334,18 @@ function filePrivateExclusions(db: ReturnType<typeof getDb>, rootDir: string): E
   const scope = projectScopeClause('s.file_path')
   const candidates = db
     .prepare(
-      `SELECT DISTINCT s.file_path AS file_path, s.name AS name
+      `SELECT DISTINCT s.file_path AS file_path, s.name AS name, s.kind AS kind
        FROM symbols s JOIN files f ON f.path = s.file_path
        WHERE f.language IN ('typescript', 'javascript') AND s.kind IN ('class', 'function', 'interface')
          AND COALESCE(s.parent, '') = '' AND SUBSTR(COALESCE(s.body, ''), 1, 7) <> 'export '
          AND ${scope.clause}
        ORDER BY s.file_path`,
     )
-    .all(...scope.params(rootDir)) as Array<{ file_path: string; name: string }>
-  const namesByFile = new Map<string, string[]>()
+    .all(...scope.params(rootDir)) as Array<{ file_path: string; name: string; kind: string }>
+  const namesByFile = new Map<string, Array<{ name: string; kind: string }>>()
   for (const row of candidates) {
     const names = namesByFile.get(row.file_path) ?? []
-    names.push(row.name)
+    names.push({ name: row.name, kind: row.kind })
     namesByFile.set(row.file_path, names)
   }
   const excluded: ExcludedSymbol[] = []
@@ -346,8 +355,9 @@ function filePrivateExclusions(db: ReturnType<typeof getDb>, rootDir: string): E
     filesRead += 1
     const exported = readExportedNames(filePath)
     if (exported === null) continue
-    for (const name of names) {
-      if (!exported.has(name)) excluded.push({ filePath, name })
+    for (const { name, kind } of names) {
+      if (exported.script && kind !== 'function') continue
+      if (!exported.names.has(name)) excluded.push({ filePath, name })
       if (excluded.length >= MAX_EXCLUDED_PAIRS) return excluded
     }
   }
