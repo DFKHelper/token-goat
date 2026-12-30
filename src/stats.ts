@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
 import { closeTelemetryDb } from './db.js'
-import { getDb, getTelemetryDb, isReadOnlyDb, SHORT_WRITE_BUSY_TIMEOUT_MS, withHookDbWaits, writeMarkDirFor } from './db.js'
+import { getDb, getTelemetryDb, isReadOnlyDb, pauseTelemetryAfterBusy, SHORT_WRITE_BUSY_TIMEOUT_MS, telemetryPausedError, telemetryWritesPaused, withHookDbWaits, writeMarkDirFor } from './db.js'
 import { isLockContention, keepNewestHalf, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
@@ -920,9 +920,15 @@ export { recordStatWriteFailure }
 
 const STATS_WRITE_BUSY_TIMEOUT_MS = SHORT_WRITE_BUSY_TIMEOUT_MS
 
-/** Ensures the stats schema and writes through a separately cached short-wait connection. */
-export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void {
-  getGlobalDb()
+/** Ensures the stats schema and writes through a separately cached short-wait connection. During a hook's busy pause the write is refused at once; the stat batch flush passes `honorPause: false`, since it keeps its rows and spaces its own retries. */
+export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void, options: { honorPause: boolean } = { honorPause: true }): void {
+  if (options.honorPause && telemetryWritesPaused()) throw telemetryPausedError()
+  try {
+    getGlobalDb()
+  } catch (error) {
+    pauseTelemetryAfterBusy(error)
+    throw error
+  }
   const dbPath = path.join(dataDir(), 'global.db')
   // Served read-only: the row has nowhere to go and stats are already off.
   if (isReadOnlyDb(dbPath)) return
@@ -931,6 +937,7 @@ export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void 
     write(db)
   } catch (error) {
     closeTelemetryDb(dbPath)
+    pauseTelemetryAfterBusy(error)
     throw error
   }
 }
@@ -1084,7 +1091,7 @@ export function flushStatBatch(options: FlushStatBatchOptions = {}): void {
         db.transaction(() => {
           for (const row of rows) writeStatRow(db, row)
         }).immediate()
-      }),
+      }, { honorPause: false }),
     )
     succeeded = true
   } catch (e) {
