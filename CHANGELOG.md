@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A wrapped Bash command off Windows now runs under your own bash or zsh (`$SHELL`), else the first bash found at `/bin/bash` or on PATH, so `pytest tests/test_{a,b}.py` and `time npm test` behave as in your terminal on Debian and Ubuntu, where `/bin/sh` is dash; `/bin/sh` is still used only when no bash or zsh exists, and Windows picks the same shell as before.
 - `token-goat run --cwd C:/x npm test` now runs the command after the `--cwd` value instead of taking that value for the program, so the wrapped command keeps its directory.
 - `prune-cache --max-age-hours` now refuses an age that is not wholly a number of zero or more (`7d`, `-5`, an empty value) with a message naming a valid form such as 24 or 0.5, and deletes nothing; plain numbers like `0`, `24` and `0.5` are still accepted.
 - `cache-audit` now treats hooks at either user or project scope as enough, so an install with project hooks only no longer shows an issue; it still reports an issue when neither scope has them.

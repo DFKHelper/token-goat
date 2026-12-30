@@ -74,7 +74,7 @@ describe('shell resolution by platform', () => {
   // POSIX-only assertions, so on Windows this is a skip rather than a body that runs to the end having asserted nothing.
   it.skipIf(isWin)('off Windows: resolveWindowsBash is null and the wrapper uses the POSIX shell', () => {
     expect(resolveWindowsBash()).toBeNull()
-    expect(wrappedShell()).toBe(true)
+    expect(wrappedShell({ env: {}, isExe: () => false })).toBe(true)
     expect(canRunWrappedShell()).toBe(true)
   })
 

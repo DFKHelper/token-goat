@@ -1,6 +1,6 @@
 // Resolve the shell used to run wrapped bash commands (`token-goat compress`).
 //
-// The pre-bash hook rewrites a Bash tool call into `token-goat compress -c '<cmd>'`, which re-runs <cmd> via spawnSync. On POSIX, spawnSync's `shell: true` uses /bin/sh — correct. On Windows, `shell: true` uses cmd.exe (ComSpec), which cannot run the bash the harness wrote: $VAR expansion, $(...), 2>/dev/null redirects, and quoting all differ, so the command either fails ("The system cannot execute the specified program") or returns silently wrong output. This module locates the harness's bash so the wrapper runs <cmd> under the same interpreter that produced it.
+// The pre-bash hook rewrites a Bash tool call into `token-goat compress -c '<cmd>'`, which re-runs <cmd> via spawnSync. On POSIX, spawnSync's `shell: true` uses /bin/sh, which is dash on Debian and Ubuntu and lacks brace expansion and `time`, so the wrapper runs the command under the user's bash or zsh instead. On Windows, `shell: true` uses cmd.exe (ComSpec), which cannot run the bash the harness wrote: $VAR expansion, $(...), 2>/dev/null redirects, and quoting all differ, so the command either fails ("The system cannot execute the specified program") or returns silently wrong output. This module locates the harness's bash so the wrapper runs <cmd> under the same interpreter that produced it.
 //
 // Target is Git-Bash / MSYS bash.exe, never the WSL launcher (System32\bash.exe or the WindowsApps alias): WSL bash runs in the Linux filesystem and would resolve the Windows cwd against the WSL root, behaving nothing like the harness. These functions run once per process (one compress invocation, or one PreToolUse hook), so the PATH scan is not memoized.
 
@@ -101,10 +101,40 @@ export function resolveWindowsBash(): string | null {
   return null
 }
 
-// The value for spawnSync's `shell` option when running a wrapped command. POSIX: `true` (/bin/sh). Windows: the resolved bash.exe, or `true` (cmd.exe) as a last resort when no bash is found — the rewrite hook declines in that case (see canRunWrappedShell), so the last-resort branch only applies to a direct `token-goat compress` invocation.
-export function wrappedShell(): string | boolean {
-  if (process.platform !== 'win32') return true
-  return resolveWindowsBash() ?? true
+/** What wrappedShell reads, injectable so every platform's rows run anywhere. */
+export interface WrappedShellInputs {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  isExe?: (p: string) => boolean
+  windowsBash?: () => string | null
+}
+
+// The bash or zsh the user's own shell is: $SHELL when absolute, named bash or zsh, and present. Anything else (unset, relative, fish, dash, missing) falls through to the next choice.
+function userShellFromEnv(env: NodeJS.ProcessEnv, isExe: (p: string) => boolean): string | null {
+  const own = env['SHELL']
+  if (!own || !own.startsWith('/')) return null
+  const name = own.slice(own.lastIndexOf('/') + 1)
+  return (name === 'bash' || name === 'zsh') && isExe(own) ? own : null
+}
+
+// A bash that exists: /bin/bash, then the first absolute PATH entry holding one.
+function findPosixBash(env: NodeJS.ProcessEnv, isExe: (p: string) => boolean): string | null {
+  if (isExe('/bin/bash')) return '/bin/bash'
+  for (const dir of (env['PATH'] ?? '').split(':')) {
+    if (!dir.startsWith('/')) continue
+    const cand = path.posix.join(dir, 'bash')
+    if (isExe(cand)) return cand
+  }
+  return null
+}
+
+// The value for spawnSync's `shell` option when running a wrapped command. POSIX: $SHELL when it is an existing bash or zsh, else a bash that exists (/bin/bash, then PATH), else `true` (/bin/sh, which is dash on Debian and Ubuntu and so lacks brace expansion). Windows: the resolved bash.exe, or `true` (cmd.exe) as a last resort when no bash is found — the rewrite hook declines in that case (see canRunWrappedShell), so the last-resort branch only applies to a direct `token-goat compress` invocation.
+export function wrappedShell(inputs: WrappedShellInputs = {}): string | boolean {
+  const platform = inputs.platform ?? process.platform
+  if (platform === 'win32') return (inputs.windowsBash ?? resolveWindowsBash)() ?? true
+  const env = inputs.env ?? process.env
+  const isExe = inputs.isExe ?? isExecutable
+  return userShellFromEnv(env, isExe) ?? findPosixBash(env, isExe) ?? true
 }
 
 // Whether the compress-rewrite can run the inner command under a bash-compatible shell. POSIX always can (/bin/sh); Windows only when a bash.exe is resolvable. The rewrite hook gates on this so it never rewrites a command into a form that would run under cmd.exe.
