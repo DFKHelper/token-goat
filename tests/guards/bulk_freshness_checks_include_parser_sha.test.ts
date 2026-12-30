@@ -111,6 +111,47 @@ function callsFileFingerprint(body: string, bindings: FingerprintBindings): bool
   return found
 }
 
+const STAMP_MENTION = /parserSha|parser_sha|PARSER_FINGERPRINT/
+
+// Each fingerprint call is judged in its own scope: the nearest enclosing loop, else the whole function. A mention elsewhere in the function does not cover a second pass; a loop covers itself by naming the stamp or by calling a local arrow function whose own text does. limit: finds calls by their direct name (and member or string-keyed name) only, not through a variable alias; revisit when a gating function reaches fingerprintFile through a local alias inside a loop.
+function passesMissingStamp(body: string, bindings: FingerprintBindings): string[] {
+  const source = ts.createSourceFile('fingerprint-pass.ts', body, ts.ScriptTarget.Latest, true)
+  const helpers = new Map<string, string>()
+  const collect = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) {
+      helpers.set(node.name.text, node.initializer.getText(source))
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(source)
+  const isLoop = (node: ts.Node): boolean =>
+    ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)
+  const judges = (scope: ts.Node): boolean => {
+    if (STAMP_MENTION.test(scope.getText(source))) return true
+    let covered = false
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const helper = helpers.get(node.expression.text)
+        if (helper !== undefined && STAMP_MENTION.test(helper)) covered = true
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(scope)
+    return covered
+  }
+  const missing: string[] = []
+  const walk = (node: ts.Node, loop: ts.Node | undefined): void => {
+    const here = isLoop(node) ? node : loop
+    if (ts.isCallExpression(node)) {
+      const name = callTargetName(node.expression)
+      if (name !== undefined && bindings.functions.has(name) && !judges(here ?? source)) missing.push(node.getText(source))
+    }
+    ts.forEachChild(node, (child) => walk(child, here))
+  }
+  walk(source, undefined)
+  return missing
+}
+
 function sites(): readonly Site[] {
   const out: Site[] = []
   ;(function walk(dir: string) {
@@ -365,6 +406,53 @@ function unrelatedComputedCall() { values[Symbol.iterator]() }
         `${name} is classified as gating on parser_sha but its body no longer mentions ` +
           'parserSha/parser_sha/PARSER_FINGERPRINT at all -- the classification is stale.',
       ).toBe(true)
+      const bindings = fingerprintBindingsForModule(src, abs)
+      expect(
+        passesMissingStamp(fn!.body, bindings),
+        `${name} fingerprints a file in a loop (a pass) whose body never judges the parser stamp, directly or through a local helper; ` +
+          'another pass mentioning it does not cover this one.',
+      ).toEqual([])
     }
+  })
+
+  // Negative controls for the per-pass judgment, one per way a pass can be covered or missed.
+  describe('passesMissingStamp', () => {
+    const bindings: FingerprintBindings = { functions: FINGERPRINT_FUNCTION_NAMES, namespaces: new Set<string>() }
+
+    it('reports a second pass that fingerprints without judging the stamp although the first pass does', () => {
+      const body = `{
+        for (const e of tracked) { if (e.parserSha !== cur) continue; fingerprintFile(e.path) }
+        for (const e of untracked) { fingerprintFile(e.path) }
+      }`
+      expect(passesMissingStamp(body, bindings)).toEqual(['fingerprintFile(e.path)'])
+    })
+
+    it('accepts two passes that both call one local helper naming the stamp', () => {
+      const body = `{
+        const settle = (e) => e.parserSha !== cur
+        for (const e of tracked) { if (settle(e)) continue; fingerprintFile(e.path) }
+        for (const e of untracked) { if (settle(e)) continue; fingerprintFile(e.path) }
+      }`
+      expect(passesMissingStamp(body, bindings)).toEqual([])
+    })
+
+    it('does not accept a helper call whose own text never names the stamp', () => {
+      const body = `{
+        const settle = (e) => e.sha !== cur
+        const other = (e) => e.parserSha
+        for (const e of tracked) { if (settle(e)) continue; fingerprintFile(e.path) }
+      }`
+      expect(passesMissingStamp(body, bindings)).toEqual(['fingerprintFile(e.path)'])
+    })
+
+    it('judges a call outside any loop against the whole function, as before', () => {
+      expect(passesMissingStamp('{ const ok = entry.parserSha; fingerprintFile(p) }', bindings)).toEqual([])
+      expect(passesMissingStamp('{ fingerprintFile(p) }', bindings)).toEqual(['fingerprintFile(p)'])
+    })
+
+    it('reports a member and a string-keyed fingerprint call in a pass with no stamp', () => {
+      const body = "{ for (const e of rows) { api.fingerprintFile(e.p); api['fingerprintFileWithBytes'](e.p) } }"
+      expect(passesMissingStamp(body, bindings)).toHaveLength(2)
+    })
   })
 })

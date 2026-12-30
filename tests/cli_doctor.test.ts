@@ -569,6 +569,25 @@ describe('cli_doctor', () => {
       expect(result.message).toContain('4 of 4')
     })
 
+    // Fixture provenance: HAND-DERIVED. The expected commands are the ones suggestedIndexCommand (src/index_health.ts) gives; the probe that plain `token-goat index .` reparses an untracked stale row too was run on a scratch repo with a scratch home.
+    it('names the index command that fits the project: --walk outside a git checkout, plain inside one', () => {
+      const dbPath = path.join(tempDir, 'global.db')
+      const db = getDb(dbPath)
+      const gitRoot = normalizePath(path.join(tempDir, 'proj-git'))
+      const plainRoot = normalizePath(path.join(tempDir, 'proj-plain'))
+      fs.mkdirSync(path.join(gitRoot, '.git'), { recursive: true })
+      fs.mkdirSync(plainRoot, { recursive: true })
+      for (const root of [gitRoot, plainRoot]) for (let i = 0; i < 4; i++) insertParsed(db, `${root}/src/f${i}.ts`, 'aaaaaaaaaaaaaaaa')
+
+      const inGit = checkParserFreshness(dbPath, gitRoot)
+      const outside = checkParserFreshness(dbPath, plainRoot)
+
+      expect(inGit.status).toBe('warn')
+      expect(inGit.message).toContain(`token-goat index "${gitRoot}"`)
+      expect(inGit.message).not.toContain('--walk')
+      expect(outside.message).toContain(`token-goat index "${plainRoot}" --walk`)
+    })
+
     it('returns ok (no indexed files yet) on an empty index rather than dividing by zero', () => {
       const dbPath = path.join(tempDir, 'global.db')
       getDb(dbPath)

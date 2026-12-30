@@ -531,8 +531,8 @@ export function checkParserFreshness(dbPath: string, rootDir?: string): DoctorRe
         message:
           `${stale} of ${countNoun(indexedFiles, 'indexed file')} (${pct}%) were parsed by a different build of the ` +
           `extraction logic, so their symbols are whatever that build extracted — 'symbol', 'read', 'outline' and ` +
-          `'skeleton' answer from those rows, and the read-hook body fold declines on them. Run \`token-goat index\` ` +
-          `in this project to reparse them; --force is not needed, a parser mismatch reindexes on its own`,
+          `'skeleton' answer from those rows, and the read-hook body fold declines on them. Run ${fencedCommand(suggestedIndexCommand(rootDir ?? process.cwd()))} ` +
+          `to reparse them; --force is not needed, a parser mismatch reindexes on its own`,
       }
     }
     return {

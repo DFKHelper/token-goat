@@ -10,6 +10,7 @@ import { enqueueDirtyPathsSafe } from './hooks_index.js'
 import { fileIsAbsent, fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { indexSkipsFile } from './index_eligibility.js'
 import { getProjectFileEntries } from './index_reader.js'
+import type { FileIndexEntry } from './parser_types.js'
 import { normalizePath, resolveIndexPath, toDisplayPath, displaySafeJson } from './paths.js'
 import { indexedPathSpellingIsStale, isParseSkipEligible, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
@@ -409,6 +410,33 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
   let deletionsIncomplete = false
   let lastScanned: string | null = null
 
+  // The freshness keys a row owes, shared by both passes so a row git does not list is held to the same checks as a tracked one. Returns true when the row was dealt with (held back, deferred or queued in `changed`) and the caller must go no further; false means every key is current and the content checks may run. `queuePath` is the spelling pushed to `changed`.
+  const settleFreshnessKeys = (entry: FileIndexEntry, folded: string, queuePath: string, clockMs: number): boolean => {
+    // A given-up row holds its file back before the checks below; givenUpHeld stats only a file with a stamp.
+    if (givenUpHeld(givenUp, folded, queuePath, clockMs)) return true
+
+    // Checked before the mtime shortcut below, and unconditionally: a parser upgrade changes what gets extracted from content that never moved, so the mtime/content diff below -- which only ever compares this file's bytes against themselves -- can never notice it. Without this, a file nobody edits after a parser bump keeps the old parser's rows forever (this is the same failure shape files.parser_sha exists to close on the per-file gates in worker.ts/cli.ts; reconcileProject is the sweep that is supposed to find drift nothing edited, so it is the one place a content-only key silently misses this bucket entirely). An empty parserSha is a row written before the column existed and is correctly stale, same as the per-file gates. The expected stamp is the one for the language the row itself records, so a fix to one adapter sweeps that language's files back into the queue and leaves every other language's rows alone.
+    if (!parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable)) {
+      changed.push(queuePath)
+      parserStale++
+      return true
+    }
+
+    // Same shape one freshness key over: chunks with no embed_sha are vectors ensureEmbeddingProvenance kept serving after a chunker change (or that a reparse left behind older content), and the content checks below compare bytes that never moved, so without this a file nobody edits keeps its old chunks forever.
+    if (entry.embedSha === '' && chunked().has(folded) && !embedsAreRefused()) {
+      // Only this kind of drift is paced: a really added, changed or deleted file is never held back. A file left here is found again by a later sweep, which resumes after the last one queued.
+      if (embedStale >= EMBED_BACKLOG_BATCH) {
+        embedDeferred++
+        return true
+      }
+      changed.push(queuePath)
+      embedStale++
+      lastOwedQueued = queuePath
+      return true
+    }
+    return false
+  }
+
   for (const file of scanOrder) {
     // Checked before the work rather than after, so the budget bounds what this function does rather than merely reporting that it overran, and the check is a clock read that hoisting out of the loop would remove. Not before the first file: a sweep that may stop having examined nothing saves no resume point, so a machine slow enough to spend the budget before the first stat (or a budget of 0) repeated the same empty sweep every session and never checked the project. One file is the floor, so the cursor advances every sweep and the laps complete; it is a count, not a time, and the budget still bounds everything after it.
     const clockMs = Date.now()
@@ -434,28 +462,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
       continue
     }
 
-    // A given-up row holds its file back before the checks below; givenUpHeld stats only a file with a stamp.
-    if (givenUpHeld(givenUp, folded, file, clockMs)) continue
-
-    // Checked before the mtime shortcut below, and unconditionally: a parser upgrade changes what gets extracted from content that never moved, so the mtime/content diff below -- which only ever compares this file's bytes against themselves -- can never notice it. Without this, a file nobody edits after a parser bump keeps the old parser's rows forever (this is the same failure shape files.parser_sha exists to close on the per-file gates in worker.ts/cli.ts; reconcileProject is the sweep that is supposed to find drift nothing edited, so it is the one place a content-only key silently misses this bucket entirely). An empty parserSha is a row written before the column existed and is correctly stale, same as the per-file gates. The expected stamp is the one for the language the row itself records, so a fix to one adapter sweeps that language's files back into the queue and leaves every other language's rows alone.
-    if (!parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable)) {
-      changed.push(file)
-      parserStale++
-      continue
-    }
-
-    // Same shape one freshness key over: chunks with no embed_sha are vectors ensureEmbeddingProvenance kept serving after a chunker change (or that a reparse left behind older content), and the content checks below compare bytes that never moved, so without this a file nobody edits keeps its old chunks forever.
-    if (entry.embedSha === '' && chunked().has(folded) && !embedsAreRefused()) {
-      // Only this kind of drift is paced: a really added, changed or deleted file is never held back. A file left here is found again by a later sweep, which resumes after the last one queued.
-      if (embedStale >= EMBED_BACKLOG_BATCH) {
-        embedDeferred++
-        continue
-      }
-      changed.push(file)
-      embedStale++
-      lastOwedQueued = file
-      continue
-    }
+    // The give-up hold, the parser stamp and the embed stamp are judged for every row, before the mtime shortcut; see settleFreshnessKeys.
+    if (settleFreshnessKeys(entry, folded, file, clockMs)) continue
 
     // A case-only rename leaves the bytes as they were, and `git mv` leaves the mtime too, so the checks below pass and the row keeps a spelling the file no longer has, which nothing else revisits: the drain and `token-goat index` correct it only for a file that reaches them. git spelling the path differently from the row is the cheap signal, compared below the project root so that a working directory typed in another case than the one the index was built from does not send the whole project back through the drain. The filesystem decides, as it does for those two (see indexedPathSpellingIsStale), because git keeps the old name until a rename is staged.
     if (normalizePath(entry.filePath).slice(projectRoot.length) !== normalized.slice(projectRoot.length) && indexedPathSpellingIsStale(entry.filePath, file)) {
@@ -523,7 +531,9 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
         continue
       }
       // A live row git does not list is still compared against its content, as the scan above compares a tracked one: nothing else revisits an untracked file rewritten outside an edit, such as one a formatter or `git stash pop` changed past the post-bash sweep's cap.
-      if (st === null || mtimeProvesUnchanged(entry, st.mtimeMs)) continue
+      if (st === null) continue
+      if (settleFreshnessKeys(entry, folded, entry.filePath, clockMs)) continue
+      if (mtimeProvesUnchanged(entry, st.mtimeMs)) continue
       const clockSec = clockMs / 1000
       const diskSha = fingerprintFile(entry.filePath)
       if (diskSha === entry.sha) {
