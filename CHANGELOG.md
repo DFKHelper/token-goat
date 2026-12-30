@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `coverage-gaps` now asks the index about each distinct function name once instead of once per symbol, which cuts its run time on a large project; the list it prints is unchanged.
+- `scope --json` no longer carries each symbol's body (80 KB for a few functions where the text answer is 56 bytes); the name, kind, file, lines and the other fields stay, and the text output is unchanged. Use `read "file::symbol"` for the code.
+- `ask` with `TOKEN_GOAT_ASK_BACKEND=claude` now passes `--bare` to `claude` only when `ANTHROPIC_API_KEY` is set and not blank, because `--bare` never reads a subscription login; otherwise it passes `--safe-mode`, which keeps hooks, CLAUDE.md and plugins out of the call and leaves the login working.
 - `call-chain` now shows a caller that runs at module scope as a `(module scope) <file>` row instead of reporting no callers, and `--top <n>` (default 20, as `impact` uses) stops the walk after n chains and says on stderr that more exist and prints the `--top` command to see more; `--json` carries `truncated` and `top` when it was cut, and the number of withheld chains is never claimed because the walk does not count them.
 - `impact` now prints the file of each caller beside its name (and a `file` field in `--json`), so two callers with the same name in two files can be told apart; module-scope rows still name their file in the row itself.
 - `deps`, `deps --importers`, `test-for`, `arch` cycles, `call-chain` and `impact` now print file and symbol names with escape sequences and line breaks made visible, as other project text is; ordinary names print unchanged.

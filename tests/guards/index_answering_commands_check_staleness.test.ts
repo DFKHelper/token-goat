@@ -37,7 +37,7 @@ function commandSites(): readonly CommandSite[] {
     const src = fs.readFileSync(file, 'utf8')
     for (const fn of parseTopLevelFunctions(src)) {
       const body = stripComments(fn.body)
-      if (/\bqueryRefs\s*\(|\bsearchSymbolsFts\s*\(|\bcollectRefs\s*\(|\bresolveCallers\s*\(|\bforEachAllowedSymbol\s*\(|\benclosingLine\b|\bkind:\s*k\b/.test(body)) {
+      if (/\bqueryRefs\s*\(|\bcountRefsByFile\s*\(|\bsearchSymbolsFts\s*\(|\bcollectRefs\s*\(|\bresolveCallers\s*\(|\bforEachAllowedSymbol\s*\(|\benclosingLine\b|\bkind:\s*k\b/.test(body)) {
         out.push({ file: name, name: fn.name, body })
       }
     }
@@ -135,6 +135,13 @@ const CLASSIFICATION: ReadonlyMap<string, { bucket: Bucket; reason: string }> = 
     {
       bucket: 'metadata-only-output-no-body-content-rendered',
       reason: 'internal boolean predicate over queryRefs results (does an ancestor method have a dispatch ref); never reads or renders body text.',
+    },
+  ],
+  [
+    'graph_commands.ts::allowedRefTotal',
+    {
+      bucket: 'metadata-only-output-no-body-content-rendered',
+      reason: 'internal helper that returns one number, the count of a name\'s references outside denied files; runCallers is its only caller and carries its own staleness check; it reads and renders no body text.',
     },
   ],
   [

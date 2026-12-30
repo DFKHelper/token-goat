@@ -627,6 +627,12 @@ function startErrorCode(err: unknown): string {
   return displaySafeText(typeof code === 'string' ? code : 'unknown error')
 }
 
+/** The arguments `ask` gives the claude backend. `--bare` never reads a subscription login (`claude --help`), so it goes on only with an API key; without one `--safe-mode` keeps hooks, CLAUDE.md and plugins out and leaves the login working. */
+export function claudeAskArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+  const keyed = (env['ANTHROPIC_API_KEY'] ?? '').trim() !== ''
+  return ['--print', keyed ? '--bare' : '--safe-mode', '--no-session-persistence']
+}
+
 // Runs the backend through spawnOwned, so a timeout, an overflow or a signal ends the whole tree, not only the process the shell started. The prompt goes on stdin.
 function runAskBackend(backendPath: string, args: string[], prompt: string, limitMs: number): Promise<AskBackendRun> {
   return new Promise((resolve) => {
@@ -742,7 +748,7 @@ export async function runAsk(opts: AskOptions): Promise<number> {
       codexOutPath = path.join(os.tmpdir(), `tg-ask-${process.pid}-${randomUUID()}.txt`)
       askArgs = ['exec', '--ephemeral', '--output-last-message', codexOutPath]
     } else {
-      askArgs = ['--print', '--bare', '--no-session-persistence']
+      askArgs = claudeAskArgs()
     }
     const run = await runAskBackend(backendPath, askArgs, prompt, limitMs)
     if (run.kind === 'timeout') return degrade(`${BACKEND_ENV}=${backendLabel} did not answer within its time limit, so the backend was stopped`)

@@ -582,7 +582,8 @@ export function runScope(opts: ScopeOptions): number {
   if (opts.json === true) {
     emit(
       redactReadJson(
-        enclosing.map((s) => ({ ...s, filePath: toDisplayPath(scopeDisplayRoot, s.filePath), ...(scopeStale ? { stale: true } : {}) }))),
+        // The body stays out of the answer: scope names where a line sits, and `read` fetches the code.
+        enclosing.map(({ body: _body, ...s }) => ({ ...s, filePath: toDisplayPath(scopeDisplayRoot, s.filePath), ...(scopeStale ? { stale: true } : {}) }))),
     )
     return 0
   }

@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { extractImports, importsExtensionFor } from './import_export_extract.js'
-import { querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
+import { countRefsByFile, querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
 import { displaySafeText, normalizePath, toDisplayPath, displaySafeJson } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -308,6 +308,9 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
   const gaps: Array<{ name: string; kind: string; file: string; line: number }> = []
   // A language whose indexer records no references (outside REF_LANGUAGES) cannot show a test calling anything, so its functions are left out rather than all reported as untested.
   const leftOut = new Set<string>()
+  // Same-named symbols share one reference query, and a file is judged a test file once.
+  const testRefByName = new Map<string, boolean>()
+  const testVerdictByFile = new Map<string, boolean>()
 
   for (const sym of candidates) {
     if (!opts.includePrivate && sym.name.startsWith('_')) continue
@@ -316,8 +319,18 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
       leftOut.add(languageLabel(detectLanguage(sym.filePath)))
       continue
     }
-    const refs = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
-    const hasTestRef = refs.some((r) => isTestFile(toDisplayPath(rootDir, r.filePath)))
+    let hasTestRef = testRefByName.get(sym.name)
+    if (hasTestRef === undefined) {
+      hasTestRef = countRefsByFile({ name: sym.name, rootDir }).some(({ file }) => {
+        let isTest = testVerdictByFile.get(file)
+        if (isTest === undefined) {
+          isTest = isTestFile(toDisplayPath(rootDir, file))
+          testVerdictByFile.set(file, isTest)
+        }
+        return isTest
+      })
+      testRefByName.set(sym.name, hasTestRef)
+    }
     if (!hasTestRef) gaps.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
   }
   const leftOutList = [...leftOut].sort()
