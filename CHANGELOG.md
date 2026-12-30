@@ -20,6 +20,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `refs` no longer misses uses of a Python name that a function declares `global` or `nonlocal`: such a name is no longer treated as a local of that function, so its uses stay listed; a name the function assigns without that declaration is still dropped as a local.
+- The default export of a `.tsx` or `.jsx` file (also in upper case, such as `.TSX`) is now read in JSX mode, so a `/*` or a lone backtick in text before it no longer hides an `export default`; a `.ts` or `.js` file is still read as a script.
+- `refs` on an unused name, `dead`, `callers`, `todo` and the text search of `search` now build the read-rule check once per call instead of once per file; a file a read rule denies is still left out and still counted.
+- `doctor --fix` no longer removes the only full token-goat gate from `.github/copilot-instructions.md` as a duplicate after a Visual Studio project install added its short block; that short block does not count as a full gate, and a full gate written by another host (VS Code or Codex) still does.
 - `json-query`, `yaml-query`, `xml-query` and `config-get` no longer start a result over 30,000 bytes with the `[token-goat: N lines, M bytes]` size line on stdout, so their output pipes into another program as plain data; the line now goes to stderr (an MCP answer still shows it), a result that was cut keeps its cut notice, and `read`, `section` and the other text commands keep the line on stdout.
 - A stored MCP result is no longer served again after an edit when the shared cache had dropped the session's held marker: the marker is now written on every store, and a repeat of an unchanged call with no edit in between is still answered from the store.
 - A command wrapped for Copilot CLI now runs under bash (its `COPILOT_BASH_PATH` when set and present, else `/bin/bash` or the first bash on `PATH`) even when `$SHELL` is zsh, so an unquoted `--include=*.ts` no longer fails with "no matches found"; Claude Code and every other host keep `$SHELL`, and Windows is unchanged.
