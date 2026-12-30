@@ -55,7 +55,7 @@ describe('mcp tool responses rewrite CLI-only affordances into tool-call guidanc
 
   it('an ambiguous read result does not leak a literal shell retry command', async () => {
     // Two distinct definitions of the same method name in the same file -> genuine same-file ambiguity (formatAmbiguity's non-multiFile branch), which is what emits the CLI retry command this test targets.
-    querySymbolsMock.mockReturnValue([candidate('a.ts', 10, 12), candidate('a.ts', 30, 32)])
+    querySymbolsMock.mockReturnValue([candidate('a.ts', 10, 60), candidate('a.ts', 70, 120)])
 
     const { client, close } = await connectedClient()
     try {

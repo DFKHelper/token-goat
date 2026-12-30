@@ -68,12 +68,13 @@ describe('keys under a dotted TOML table', () => {
   })
 
   it('every qualified retry an ambiguity refusal prints resolves to its own key', () => {
-    const refusal = runRead({ spec: 'pyproject.toml::line-length', projectRoot: dir })
-    expect(refusal.code).toBe(1)
-    const retries = [...refusal.text.matchAll(/token-goat read "([^"]+)"/g)].map((m) => m[1]!)
-    expect(retries).toHaveLength(2)
+    // Two one-line keys are short enough that `read` answers the ambiguous name with both bodies, each under a `file::name@LINE` header; every such header must itself resolve to its own key.
+    const answer = runRead({ spec: 'pyproject.toml::line-length', projectRoot: dir })
+    expect(answer.code).toBe(0)
+    const headers = [...answer.text.matchAll(/^# (\S+::line-length@\d+) /gm)].map((m) => m[1]!)
+    expect(headers).toHaveLength(2)
     const values: string[] = []
-    for (const spec of retries) {
+    for (const spec of headers) {
       const r = runRead({ spec, projectRoot: dir })
       expect(r.code, spec).toBe(0)
       values.push(r.text)
