@@ -199,6 +199,30 @@ const HASH_COMMENT_EXTS = new Set(['.rb', '.sh', '.bash', '.zsh', '.fish', '.r',
 /** Which quote character (if any) is currently open, tracked as a single mutually-exclusive state rather than independent per-quote-kind toggles -- a line of code is inside at most one kind of string at a time, since a `'`/`` ` `` can't open while a `"`-delimited string is already open (and vice versa). Independent toggles misread e.g. an apostrophe inside a double-quoted string (`"don't panic"`) as opening a single-quoted string that the double-quote's own closer never closes, permanently corrupting every subsequent line's quote state (see languages/common.ts's isInsideStringLiteral, which uses this same single-state approach for the same reason). */
 interface QuoteState {
   open: '"' | "'" | '`' | null
+  /** True while `open` is a triple-quoted string (a Python triple string, a Java text block), which only its own triple closes. */
+  triple?: boolean
+}
+
+/** One quote character at `i` in a scan that has already ruled out an escape: opens, closes or leaves `state`, and returns the index of the last character it used (`i + 2` for a triple quote). The three scans below share it so a triple-quoted string is read the same way in each. */
+function stepQuote(text: string, i: number, state: QuoteState): number {
+  const ch = text[i] as '"' | "'" | '`'
+  const tripleCapable = ch === '"' || ch === "'"
+  if (state.triple === true) {
+    if (ch === state.open && text.startsWith(ch.repeat(3), i)) {
+      state.open = null
+      state.triple = false
+      return i + 2
+    }
+    return i
+  }
+  if (state.open === null) {
+    state.open = ch
+    if (tripleCapable && text.startsWith(ch.repeat(3), i)) {
+      state.triple = true
+      return i + 2
+    }
+  } else if (state.open === ch) state.open = null
+  return i
 }
 
 /** Advances `state` across `text[from, to)`, opening/closing `state.open` on each unescaped quote character. A backslash is only treated as an escape while immediately followed by another character (mirroring `countUnescapedQuotes`'s consecutive-backslash-parity rule), and is otherwise passed through untouched. */
@@ -210,10 +234,7 @@ function advanceQuoteState(text: string, from: number, to: number, state: QuoteS
       backslashes++
       continue
     }
-    if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) {
-      if (state.open === null) state.open = ch
-      else if (state.open === ch) state.open = null
-    }
+    if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) i = stepQuote(text, i, state)
     backslashes = 0
   }
   return state
@@ -257,13 +278,12 @@ function computeLineStartQuoteStates(content: string, syntax: CommentSyntax): Qu
   let backslashes = 0
   let inLine = false
   let inBlock = false
-  let tripleSingle = false
   for (let i = 0; i < content.length; i++) {
     const ch = content[i]!
     if (ch === '\n') {
       inLine = false
       // An apostrophe in JSX text or a Rust lifetime opens no string: where a single-quoted string ends at its line, it closes here unless a backslash continues it.
-      if (state.open === "'" && !tripleSingle && backslashes % 2 === 0 && singleQuoteEndsAtNewline(syntax)) state.open = null
+      if (state.open === "'" && state.triple !== true && backslashes % 2 === 0 && singleQuoteEndsAtNewline(syntax)) state.open = null
       backslashes = 0
       states.push({ ...state })
       continue
@@ -293,19 +313,8 @@ function computeLineStartQuoteStates(content: string, syntax: CommentSyntax): Qu
       continue
     }
     if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) {
-      // Dart, Groovy and Python let a triple-single-quoted string run over lines, so one is told apart from a lone apostrophe and closed only by its own triple.
-      if (ch === "'" && state.open === null && content.startsWith("'''", i)) {
-        state.open = "'"
-        tripleSingle = true
-        i += 2
-      } else if (ch === "'" && tripleSingle) {
-        if (content.startsWith("'''", i)) {
-          state.open = null
-          tripleSingle = false
-          i += 2
-        }
-      } else if (state.open === null) state.open = ch
-      else if (state.open === ch) state.open = null
+      // Dart, Groovy, Python and Java let a triple-quoted string run over lines, so one is told apart from a lone quote and closed only by its own triple.
+      i = stepQuote(content, i, state)
     }
     backslashes = 0
   }
@@ -595,10 +604,7 @@ function opensAfterLineComment(text: string, offset: number, lineStates: QuoteSt
       backslashes++
       continue
     }
-    if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) {
-      if (state.open === null) state.open = ch
-      else if (state.open === ch) state.open = null
-    }
+    if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) i = stepQuote(text, i, state)
     backslashes = 0
   }
   return false
