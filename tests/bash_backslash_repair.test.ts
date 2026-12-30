@@ -439,7 +439,8 @@ describe.skipIf(process.platform !== 'win32')('preBashHandler -- repairs a damag
       // The damage is length alone: blanks between the words push the command past the bound.
       const sourced = sourcedCommand(preBashHandler(bashEvent(box, `cd${' '.repeat(MSYS_SAFE_COMMAND_CHARS)}'${dir}'`)))
       const run = await runInGitBash(`${sourced}; pwd -W`)
-      expect(run.stdout.trim().toLowerCase()).toBe(dir.toLowerCase())
+      // `pwd -W` prints the folder behind a linked temp directory.
+      expect(run.stdout.trim().toLowerCase()).toBe(normalizePath(fs.realpathSync.native(dir)).toLowerCase())
       expect(listScripts(box)).toEqual([])
     })
 
