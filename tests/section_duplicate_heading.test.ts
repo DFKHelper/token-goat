@@ -167,3 +167,32 @@ describe('didYouMean', () => {
     expect(didYouMean(['Beta', 'Alpha', 'Beta'])).toBe('Did you mean:\n  - Beta\n  - Alpha')
   })
 })
+
+describe('section with a repeated heading that holds a #', () => {
+  let hashFile: string
+
+  beforeEach(() => {
+    hashFile = join(tmpDir, 'LANGS.md')
+    // HAND-DERIVED: two identical headings whose text holds a `#`; `section --list` numbers them `C# Example#1` and `C# Example#2`.
+    writeFileSync(hashFile, ['# Langs', '', '## C# Example', 'first body', '', '## C# Example', 'second body', ''].join('\n'))
+  })
+
+  it('opens the second occurrence by the name the list prints', () => {
+    const { text, code } = runSection({ spec: `${hashFile}::C# Example#2`, suppressStat: true })
+    expect(code, text).toBe(0)
+    expect(text).toContain('second body')
+    expect(text).not.toContain('first body')
+  })
+
+  it('opens the first occurrence by its ordinal too', () => {
+    const { text, code } = runSection({ spec: `${hashFile}::C# Example#1`, suppressStat: true })
+    expect(code, text).toBe(0)
+    expect(text).toContain('first body')
+  })
+
+  it('reports an ordinal past the end for a heading that holds a #', () => {
+    const { text, code } = runSection({ spec: `${hashFile}::C# Example#9`, suppressStat: true })
+    expect(code, text).toBe(1)
+    expect(text).toContain('has 2 occurrences')
+  })
+})

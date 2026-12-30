@@ -1,3 +1,4 @@
+import { join, sep } from 'node:path'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import * as embeddings from '../src/embeddings.js'
 import * as semanticQuery from '../src/semantic_query.js'
@@ -733,6 +734,20 @@ describe('embeddings module', () => {
       // dist/ hit has the lower raw distance but is demoted by the generated-path penalty.
       expect(out[0].filePath).toBe('src/auth.ts')
       expect(out.map((h) => h.distance)).toContain(0.4) // hit is reordered, not dropped; raw distance preserved
+    })
+
+    it('judges the path inside the project, so a project kept under a folder named old is not demoted', () => {
+      // HAND-DERIVED: `old` is an archive segment and `docs` a docs segment, so the absolute path of a hit under /old/proj holds one; the project-relative path does not.
+      const root = join(sep, 'work', 'old', 'proj')
+      const hits = [
+        { ...mk(join(root, 'src', 'a.ts'), 0.4, 'some code'), kind: 'window' as const },
+        mk(join(root, 'docs', 'guide.md'), 0.3, 'some prose'),
+      ]
+      const out = semanticQuery.rerankHits(hits, 'authenticate', 8, root)
+      const src = out.find((h) => h.filePath.endsWith('a.ts'))
+      const doc = out.find((h) => h.filePath.endsWith('guide.md'))
+      expect(src?.adjustedDistance, 'a source file inside the project was demoted for the folder the project sits in').toBeCloseTo(0.4, 10)
+      expect(doc?.adjustedDistance, 'a docs file inside the project lost its docs penalty').toBeGreaterThan(0.3)
     })
 
     it('demotes hits under capitalized generated/build directories the same as lowercase', () => {

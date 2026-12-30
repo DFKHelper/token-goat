@@ -16,6 +16,7 @@ import {
 } from './embeddings.js'
 import { ownProjectScope } from './nested_worktrees.js'
 import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
+import { toDisplayPath } from './paths.js'
 
 // Path-segment fragments that mark generated/build/vendored output. The shared generated-output names plus the cache and vendor trees only the ranking penalises.
 const _GENERATED_PATH_SEGMENTS = new Set([...GENERATED_OUTPUT_DIRS, '.turbo', '.cache', 'vendor', '.tox', 'bower_components'])
@@ -225,11 +226,11 @@ export async function searchSemantic(
     }
   }
 
-  return rerankHits(hits, query, topK)
+  return rerankHits(hits, query, topK, rootDir)
 }
 
 /** Re-rank semantic hits by verbatim-token overlap, a generated-path penalty, and a path-priority multiplier, then truncate to `topK`. Distance is an L2 distance over unit-length vectors (smaller = closer), so lower adjusted score ranks higher: a chunk whose text contains query identifiers is pulled up by a bounded boost; a chunk under a generated/build directory is pushed down additively; a chunk under an archival/superseded path (archive/, plans/, CHANGELOG*, ...) or general docs path is pushed down via `_pathPriorityPenalty` (semantic.archive_weight / semantic.docs_weight) so live source wins ties/near-ties without ever excluding a genuinely much better archival or docs match. Each returned hit keeps its raw `distance` but also gets `adjustedDistance` stamped with the rerank score, so downstream code that resorts hits (e.g. mergeNearbyHits) can preserve this ordering instead of silently reverting to raw-distance order. */
-export function rerankHits(hits: SearchHit[], query: string, topK: number): SearchHit[] {
+export function rerankHits(hits: SearchHit[], query: string, topK: number, rootDir?: string): SearchHit[] {
   const queryTokens = _extractQueryTokens(query)
   const scored = hits.map((hit, index) => {
     let boost = 0
@@ -243,9 +244,11 @@ export function rerankHits(hits: SearchHit[], query: string, topK: number): Sear
       }
       boost = Math.min(matches * _VERBATIM_TOKEN_BOOST, _MAX_VERBATIM_BOOST)
     }
-    const penalty = _isGeneratedPath(hit.filePath) ? _GENERATED_PATH_PENALTY : 0
+    // Judged inside the project: the folder a project is kept under says nothing about the file.
+    const judgedPath = toDisplayPath(rootDir, hit.filePath)
+    const penalty = _isGeneratedPath(judgedPath) ? _GENERATED_PATH_PENALTY : 0
     // pathPriority is a similarity-score multiplier in (0, 1] (< 1 = penalty). Distance is the inverse of similarity (smaller = closer), so applying it as a divisor here has the same deprioritizing effect a multiplier would have on a similarity score: a smaller weight divides the distance up (worse rank) without ever excluding the hit.
-    const pathPenalty = _pathPriorityPenalty(hit.filePath)
+    const pathPenalty = _pathPriorityPenalty(judgedPath)
     return { hit, index, adjusted: hit.distance - boost + penalty + pathPenalty }
   })
   scored.sort((a, b) => a.adjusted - b.adjusted || a.index - b.index)

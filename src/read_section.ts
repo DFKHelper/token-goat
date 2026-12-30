@@ -92,7 +92,7 @@ function filterBodyByGrep(content: string, pattern: string): { content: string; 
 }
 
 export function literalHeadingExists(filePath: string, heading: string, readCache?: SectionReadCache): boolean {
-  const ordinalMatch = /^([^#\r\n]+)#(\d+)$/.exec(heading)
+  const ordinalMatch = /^([^\r\n]+)#(\d+)$/.exec(heading)
   const base = (ordinalMatch?.[1] ?? heading).trim().toLowerCase()
   if (base.length === 0) return false
   return listSections(filePath, readCache === undefined ? readRedactedFileText : (p) => readCache.text(p)).some((h) => h.trim().toLowerCase() === base)

@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `section` now opens a repeated heading whose text holds a `#`, such as `C# Example#2`, the name `section --list` prints for it; only a trailing `#<digits>` is read as the number, and the text before it may hold any `#`.
+- `semantic` now judges a hit's path inside the project when it ranks results, so a project kept under a folder named `old`, `docs` or `build` no longer has every hit ranked down; archive, docs and generated folders inside the project are still ranked down as before.
 - The "IS indexed" line of `symbol`, the `# body:` header of `trace --bodies` and the parse error of `manifest-sweep` now print control characters and escape sequences from a stored path or name as visible `\x1b`-style escapes, and the parse error hides a credential the JSON parser quotes; ordinary names and paths print unchanged, and a credential the parser cuts short is not recognizable, so it is still shown in part.
 - `image-text --lang` now gives the first download of a language that is not in the cache the same time a first English run gets (the recognition limit plus the download allowance) instead of only the recognition limit, and a download that runs out of time is reported as the download, not the recognition. A model that is cached is never downloaded again, so its run keeps the shorter limit.
 - An OCR engine that exits before it has read the image no longer ends the run with an uncaught write error; the image is skipped with the usual failure text.

@@ -46,7 +46,7 @@ function parseHeadingSpec(
   spec: string,
   headers?: readonly SectionHeader[],
 ): { base: string; ordinal: number | null } {
-  const m = /^([^#\r\n]+)#(\d+)$/.exec(spec)
+  const m = /^([^\r\n]+)#(\d+)$/.exec(spec)
   if (m !== null && m[1] !== undefined && m[2] !== undefined) {
     // A trailing #<digits> is normally an ordinal disambiguator (e.g. "Install#2"). But if a real heading text matches the full spec verbatim, the digits are part of the heading itself (e.g. "Issue #42") -- use the spec as-is rather than splitting off an ordinal.
     const specLower = spec.trim().toLowerCase()
