@@ -7,7 +7,7 @@ import * as minimatch from 'minimatch/raw'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { noteOmitted, readDenial } from './read_deny.js'
 import { statThroughHandle } from './handle_stat.js'
-import { decodeSource, countContentLines, countNoun } from './util.js'
+import { decodeSource, detectSourceEncoding, countContentLines, countNoun } from './util.js'
 import { estimateTokens } from './overflow_guard.js'
 import { isImagePath, NON_TEXT_ASSET_EXTENSIONS } from './asset_extensions.js'
 import { probeBufferMeta } from './image_engine.js'
@@ -820,9 +820,16 @@ function imageVisualTokens(data: Buffer): number | null {
   return visionTokens(meta.width, meta.height, loadConfig().image_shrink.vision_tier)
 }
 
-/** A file whose bytes are not text: a known binary extension, or a NUL byte in the first 8 KB. */
+/** A UTF-16 or UTF-32 file that starts with its byte order mark: it holds NUL bytes but decodeSource reads it as text. */
+function hasWideTextMark(data: Buffer): boolean {
+  const encoding = detectSourceEncoding(data)
+  return encoding !== 'utf8' && encoding !== 'utf8-bom'
+}
+
+/** A file whose bytes are not text: a known binary extension, or a NUL byte in the first 8 KB of a file with no UTF-16 or UTF-32 byte order mark. */
 function looksBinary(p: string, data: Buffer): boolean {
-  return NON_TEXT_ASSET_EXTENSIONS.has(path.extname(p).toLowerCase()) || data.subarray(0, 8000).includes(0)
+  if (NON_TEXT_ASSET_EXTENSIONS.has(path.extname(p).toLowerCase())) return true
+  return !hasWideTextMark(data) && data.subarray(0, 8000).includes(0)
 }
 
 export function collectFiles(
@@ -1165,9 +1172,10 @@ export function estimateBudget(
           result.skipped.push(`${rel} (binary file, not counted)`)
           continue
         }
-        lines = countContentLines(data)
+        const wide = hasWideTextMark(data)
+        lines = wide ? countContentLines(decodeSource(data)) : countContentLines(data)
         const tokenSampleSize = Math.min(100000, data.length)
-        const text = data.toString('utf8', 0, tokenSampleSize)
+        const text = wide ? decodeSource(data.subarray(0, tokenSampleSize)) : data.toString('utf8', 0, tokenSampleSize)
         const sampleTokens = estimateTokens(text)
         // Extrapolate the same way `lines` does above -- estimateTokens only saw the first tokenSampleSize bytes, so for a file bigger than that sample this must be scaled up by the truncation ratio or large files silently report a tiny fraction of their real token count (e.g. a 1MB file capped at ~25000 tokens instead of ~255000).
         tokens = data.length > tokenSampleSize ? Math.ceil(sampleTokens * (data.length / tokenSampleSize)) : sampleTokens
