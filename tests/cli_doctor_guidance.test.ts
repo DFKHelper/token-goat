@@ -220,6 +220,22 @@ describe('cli_doctor_guidance', () => {
       expect(listTree(project)).toEqual(['.github', '.github/copilot-instructions.md'])
     })
 
+    it('the short Visual Studio block is not a full gate: a second --fix keeps the only full gate', () => {
+      // HAND-DERIVED: marker text from src/bridges/visualstudio_install.ts; the short block is a pointer, not a routing gate.
+      const file = path.join(project, '.github', 'copilot-instructions.md')
+      fs.mkdirSync(path.dirname(file))
+      fs.writeFileSync(file, '# Team rules\n')
+      expect(repairInstructionGates(project).repairs).toHaveLength(1)
+      const withGate = fs.readFileSync(file, 'utf8')
+      const shortBlock = '<!-- token-goat-visualstudio-begin -->\nUse token-goat in Visual Studio.\n<!-- token-goat-visualstudio-end -->'
+      fs.writeFileSync(file, `${withGate}\n${shortBlock}\n`)
+
+      const res = repairInstructionGates(project)
+
+      expect(res).toEqual({ repairs: [], errors: [] })
+      expect(fs.readFileSync(file, 'utf8')).toBe(`${withGate}\n${shortBlock}\n`)
+    })
+
     it('a generic block that doctor did not write is left alone beside another host block', () => {
       const file = path.join(project, '.github', 'copilot-instructions.md')
       fs.mkdirSync(path.dirname(file))

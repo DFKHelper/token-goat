@@ -204,7 +204,7 @@ function removeOwnDuplicateGate(c: InstructionGateCandidate, gdrive: boolean, ro
   if (begin < 0) return false
   const endAt = content.indexOf(c.endMarker, begin)
   if (endAt < 0 || content.slice(begin, endAt + c.endMarker.length) !== doctorGateBlock(c, gdrive).replace(/\r\n/g, '\n')) return false
-  if (!textHasGate(content, ALL_GATE_MARKERS.filter(([b]) => b !== c.beginMarker))) return false
+  if (!textHasGate(content, ALL_GATE_MARKERS.filter(([b]) => b !== c.beginMarker && b !== VISUALSTUDIO_GUIDANCE_BEGIN))) return false
   assertProjectScopeTarget(c.fullPath, rootDir)
   return stripDelimitedBlock(c.fullPath, c.beginMarker, c.endMarker)
 }
