@@ -256,6 +256,8 @@ report_slowest() {
 report_failure() {
   local name=$1 log total start pat first n end
   log="$LOG_DIR/$name.log"
+  # The failing tests first; a log with no readable name, or a missing node or script, prints nothing here.
+  cap_bounded node "$ROOT_DIR/scripts/test-durations.mjs" "$log" --failed-names 20 2>/dev/null || true
   echo "pre-push: $name FAILED (last 120 lines; full log: $log)"
   total=$(awk 'END { print NR }' "$log" 2>/dev/null || :)
   total=${total:-0}

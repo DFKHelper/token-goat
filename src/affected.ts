@@ -43,7 +43,6 @@ export interface AffectedResult {
   notTraced?: string
 }
 
-/** Reverse-BFS the import graph from `opts.files`. Seeds are matched case-folded, since a changed-file list from `git diff` can spell a path differently from the tracked entry on a case-insensitive filesystem, and an unmatched seed would otherwise be silently reported as affecting nothing. */
 /** The one place `--filter` becomes a RegExp. Shared so the check and the use cannot drift apart. */
 function guardedFilter(filter: string): RegExp {
   const guarded = compileGuardedRegex(filter)
@@ -51,6 +50,7 @@ function guardedFilter(filter: string): RegExp {
   return guarded.re
 }
 
+/** Reverse-BFS the import graph from `opts.files`. Seeds are matched case-folded, since a changed-file list from `git diff` can spell a path differently from the tracked entry on a case-insensitive filesystem, and an unmatched seed would otherwise be silently reported as affecting nothing. */
 export function computeAffected(opts: AffectedOptions): AffectedResult {
   return walkAffected(opts).result
 }

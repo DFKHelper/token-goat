@@ -49,10 +49,10 @@ export async function bundledPackages(repoRoot = process.cwd()) {
   return [...new Set((await bundledPackageDirs(repoRoot)).map((p) => p.name))].sort()
 }
 
-/** Every third-party package directory the shipping build inlines code from, sorted by name and then directory. `write: false` because this only needs the metafile: the generator must never be able to overwrite a real dist/ as a side effect of describing it. */
-export async function bundledPackageDirs(repoRoot = process.cwd()) {
+/** The shipping build run to its metafile only, so the package list and the input list read one build. */
+async function buildMetafile(repoRoot) {
   const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
-  const result = await esbuild.build({
+  return esbuild.build({
     absWorkingDir: repoRoot,
     metafile: true,
     write: false,
@@ -69,6 +69,19 @@ export async function bundledPackageDirs(repoRoot = process.cwd()) {
     external: EXTERNAL_NATIVE_DEPS,
     define: buildDefines(pkg),
   })
+}
+
+/** Every third-party input file the shipping build reads, with the directory of the package it belongs to, in the metafile's order. */
+export async function bundledInputs(repoRoot = process.cwd()) {
+  const result = await buildMetafile(repoRoot)
+  return Object.keys(result.metafile.inputs)
+    .filter((input) => packageOf(input) !== null)
+    .map((input) => ({ input: input.replaceAll('\\', '/'), dir: packageDirOf(input) }))
+}
+
+/** Every third-party package directory the shipping build inlines code from, sorted by name and then directory. `write: false` because this only needs the metafile: the generator must never be able to overwrite a real dist/ as a side effect of describing it. */
+export async function bundledPackageDirs(repoRoot = process.cwd()) {
+  const result = await buildMetafile(repoRoot)
 
   const dirs = new Map()
   for (const input of Object.keys(result.metafile.inputs)) {

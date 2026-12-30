@@ -15,6 +15,7 @@ import type { Identity } from './kill_verdict.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
+import { redactSecrets } from './secret_redact.js'
 import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutHookDeadline, withoutOwnerToken } from './resident_process.js'
 import type { RetireReport } from './stray_residents.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
@@ -347,10 +348,10 @@ function writeWorkerErrorLine(logPath: string, oneLine: string): void {
   errorLogFolds.set(logPath, { head: body, message, count: 1, lineStart, size })
 }
 
-/** Append one failure line to the error log for `dir`. Best-effort: a failure to write the log itself must not throw back out of the indexer's own catch handler. */
+/** Append one failure line to the error log for `dir`, with any secret in it masked: every writer of this log passes here, and the lines carry git's and a child's own words, which repeat remote addresses and tokens. Best-effort: a failure to write the log itself must not throw back out of the indexer's own catch handler. */
 export function appendWorkerErrorLog(dir: string, line: string): void {
   try {
-    writeWorkerErrorLine(workerErrorLogPath(dir), oneLogLine(line))
+    writeWorkerErrorLine(workerErrorLogPath(dir), oneLogLine(redactSecrets(line).text))
   } catch {
     // best-effort: nothing more we can do if even the log write itself fails.
   }

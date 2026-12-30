@@ -36,6 +36,34 @@ export function parseFailedFiles(text) {
   return [...files]
 }
 
+const FAIL_NAME_LINE = /^ FAIL +(\S+\.(?:test|spec)\.[cm]?[jt]sx?.*?)\s*$/
+
+/** @param {string} text a vitest log @returns {{name: string, error: string}[]} each failing test's `file > suite > test` name with the first non-empty line after its FAIL line, in first-seen order */
+export function parseFailedTests(text) {
+  const lines = text.replace(ANSI, '').split(/\r?\n/)
+  const seen = new Map()
+  for (let i = 0; i < lines.length; i++) {
+    const m = FAIL_NAME_LINE.exec(lines[i].trimEnd())
+    if (!m || seen.has(m[1])) continue
+    let error = ''
+    for (let j = i + 1; j < lines.length && j <= i + 3; j++) {
+      if (lines[j].trim() !== '') { error = lines[j].trim(); break }
+    }
+    seen.set(m[1], error)
+  }
+  return [...seen].map(([name, error]) => ({ name, error }))
+}
+
+/** @param {string} text a vitest log @param {number} max how many tests to name @returns {string} a count line then one name and first error line per failing test (at most max, then an "and N more" line), or an empty string when the log names no failing test */
+export function formatFailedTests(text, max = 20) {
+  const tests = parseFailedTests(text)
+  if (tests.length === 0) return ''
+  const out = [tests.length + ' failing test(s):']
+  for (const t of tests.slice(0, max)) out.push(t.error ? '  ' + t.name + ': ' + t.error : '  ' + t.name)
+  if (tests.length > max) out.push('  and ' + (tests.length - max) + ' more')
+  return out.join('\n') + '\n'
+}
+
 const SUMMARY_FAILED = /^ Test Files +(\d+) failed\b/
 const CRASH_MARKER = /^(?:⎯+ )?Unhandled (?:Errors?|Rejections?)\b|^Vitest caught \d+ unhandled error|^\[vitest-pool\]:|^Error: Worker exited|^Unhandled Rejection/
 
@@ -169,6 +197,12 @@ if (isMain) {
     const entries = parseDurations(readFileSync(log, 'utf8'))
     recordDurations(durationsPath(store), leg, entries)
     process.stdout.write(`recorded ${entries.length} test file timing(s) for ${leg}\n`)
+    process.exit(0)
+  }
+  const namesAt = args.indexOf('--failed-names')
+  if (namesAt >= 0) {
+    const max = Number(args[namesAt + 1])
+    process.stdout.write(formatFailedTests(readFileSync(log, 'utf8'), Number.isInteger(max) && max > 0 ? max : 20))
     process.exit(0)
   }
   if (failedOnly) {

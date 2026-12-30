@@ -70,11 +70,18 @@ export function repoRoot(cwd) {
 
 const splitNul = (data) => data.toString('utf8').split('\0').filter((token) => token !== '')
 
-/** Tracked paths only, never a filesystem walk: the list is the same on every machine. */
-function listTracked(root) {
-  const out = runGit(root, ['ls-files', '-z'])
+/** Tracked paths, plus the untracked paths git does not ignore, in one git start; `untracked` is the second kind. Never a filesystem walk. */
+function listWorktreeFiles(root) {
+  const out = runGit(root, ['ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard'])
   if (out === null) throw new ArchDocError('not inside a git work tree (git ls-files failed)')
-  return [...new Set(splitNul(out))]
+  const files = new Set()
+  const untracked = new Set()
+  for (const token of splitNul(out)) {
+    const file = token.slice(2)
+    files.add(file)
+    if (token.startsWith('? ')) untracked.add(file)
+  }
+  return { files: [...files], untracked }
 }
 
 /** Contents of a regular file inside the repo, or null when it is missing or is a symlink or directory. */
@@ -220,11 +227,13 @@ export function headReader(root) {
 /** The working tree: tracked files, renames between HEAD and the tree (staged or not), and on-disk contents. */
 export function worktreeSource(root) {
   const headFiles = headReader(root)
+  const listed = listWorktreeFiles(root)
   let renames
   return {
     name: 'working tree',
     docMissingSuffix: '',
-    files: listTracked(root),
+    files: listed.files,
+    untracked: listed.untracked,
     // Read on first use: the diff is a git start that only a documented module gone from the tree can need.
     get renames() {
       if (renames === undefined) {

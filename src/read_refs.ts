@@ -658,12 +658,12 @@ function groupRefsByFile(refs: RefEntry[]): FileRefCount[] {
     .sort((a, b) => b.count - a.count || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
 }
 
-/** Renders the `--top N` grouped-by-file summary: a header line with total refs/files, then one `count  file` line per shown file, then an elision note naming exactly how many files and refs were dropped (never a silent truncation -- see this repo's no-silent-caps convention). `suppressed`, when > 0, appends an additive note naming how many test-file references `--exclude-tests` hid -- omitted entirely (byte-identical to today) whenever it's 0/undefined. */
 /** The `--limit` that capped a `--top` scan, when the scan filled it: the file counts then cover only that window, not every reference. */
 function topWindowLimit(opts: RefsOptions, rows: number): number | undefined {
   return opts.top !== undefined && opts.limit !== undefined && rows >= opts.limit ? opts.limit : undefined
 }
 
+/** Renders the `--top N` grouped-by-file summary: a header line with total refs/files, then one `count  file` line per shown file, then an elision note naming exactly how many files and refs were dropped (never a silent truncation -- see this repo's no-silent-caps convention). `suppressed`, when > 0, appends an additive note naming how many test-file references `--exclude-tests` hid -- omitted entirely (byte-identical to today) whenever it's 0/undefined. */
 function renderTopFilesSummary(refs: RefEntry[], topN: number, suppressed?: number, windowLimit?: number): string[] {
   const grouped = groupRefsByFile(refs)
   const shown = grouped.slice(0, topN)

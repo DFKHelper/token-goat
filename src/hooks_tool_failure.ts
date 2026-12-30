@@ -303,7 +303,7 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
         const lineList = matchLines.slice(0, 5).join(', ')
         const overflow = matchLines.length > 5 ? ` (+${matchLines.length - 5} more)` : ''
         const head = `[token-goat] Edit failed: string matched ${matchLines.length} times in ${relDisplay} on lines ${lineList}${overflow}. Include 2-3 lines of surrounding context to make old_str unique.`
-        const spans = nearMissLib?.describeDuplicateSpans(fileContent, relDisplay, firstMatches) ?? null
+        const spans = nearMissLib?.describeDuplicateSpans(fileContent, relDisplay, firstMatches, absPath) ?? null
         return spans === null ? head : `${head}\n${spans}`
       }
     }
@@ -316,12 +316,12 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
       }
 
       const nearMiss = nearMissLib?.findNearMiss(fileContent, oldString) ?? null
-      const nearAdvice = nearMiss === null ? null : nearMissLib?.describeNearMiss(fileContent, relDisplay, nearMiss) ?? null
+      const nearAdvice = nearMiss === null ? null : nearMissLib?.describeNearMiss(fileContent, relDisplay, nearMiss, absPath) ?? null
       if (nearAdvice !== null) return nearAdvice
 
       const similarLines = similarLineNumbers(fileContent, oldString)
       if (similarLines.length > 0) {
-        const spans = nearMissLib?.describeSimilarSpans(fileContent, relDisplay, similarLines, countLines(oldString)) ?? null
+        const spans = nearMissLib?.describeSimilarSpans(fileContent, relDisplay, similarLines, countLines(oldString), absPath) ?? null
         const found = `[token-goat] Edit failed: string not found in ${relDisplay}. A similar line was found on line ${similarLines.join(', ')}`
         return spans === null ? `${found} — view that range to copy exact text.` : `${found}.\n${spans}`
       }

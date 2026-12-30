@@ -303,7 +303,6 @@ function wholeFileRange(
   }
 }
 
-/** pre_tool_use handler for the Bash tool. Emits a recall hint when the command is a known build tool and its output was already captured this session. Passes through for all other commands. */
 /** The answers about how a command is written rather than a file it reads, which preBashHandler's Read-rule gate leaves standing. */
 const SYNTAX_OUTPUTS = new WeakSet<HookOutput>()
 function syntaxOutput(output: HookOutput): HookOutput {
@@ -311,6 +310,7 @@ function syntaxOutput(output: HookOutput): HookOutput {
   return output
 }
 
+/** pre_tool_use handler for the Bash tool. Emits a recall hint when the command is a known build tool and its output was already captured this session. Passes through for all other commands. */
 function preBashHandlerInner(event: HookEvent): HookOutput {
   const rawCmd = extractCommand(event)
   if (rawCmd === undefined) return passOutput()

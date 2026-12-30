@@ -1,0 +1,46 @@
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m<root>[39m
+
+ [31m❯[39m sample.test.ts [2m([22m[2m3 tests[22m[2m | [22m[31m2 failed[39m[2m)[22m[32m 4[2mms[22m[39m
+   [31m❯[39m arithmetic [2m(2)[22m
+[31m     [31m×[31m subtracts wrongly[39m[32m 3[2mms[22m[39m
+[31m   [31m×[31m throws at top level[39m[32m 0[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m sample.test.ts[2m > [22marithmetic[2m > [22msubtracts wrongly
+[31m[1mAssertionError[22m: expected 2 to be 5 // Object.is equality[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 5[39m
+[31m+ 2[39m
+
+[36m [2m❯[22m sample.test.ts:[2m4:49[22m[39m
+    [90m  2|[39m [34mdescribe[39m([32m'arithmetic'[39m[33m,[39m () [33m=>[39m {
+    [90m  3|[39m   [34mit[39m([32m'adds'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34m1[39m [33m+[39m [34m1[39m)[33m.[39m[34mtoBe[39m([34m2[39m) })
+    [90m  4|[39m   [34mit[39m([32m'subtracts wrongly'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34m3[39m [33m-[39m [34m1[39m)[33m.[39m[34mtoBe[39m([34m5[39m) })
+    [90m   |[39m                                                 [31m^[39m
+    [90m  5|[39m })
+    [90m  6|[39m [34mit[39m([32m'throws at top level'[39m[33m,[39m () [33m=>[39m { [35mthrow[39m [35mnew[39m [33mError[39m([32m'boom here'[39m) })
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m sample.test.ts[2m > [22mthrows at top level
+[31m[1mError[22m: boom here[39m
+[36m [2m❯[22m sample.test.ts:[2m6:41[22m[39m
+    [90m  4|[39m   [34mit[39m([32m'subtracts wrongly'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34m3[39m [33m-[39m [34m1[39m)[33m.[39m[34mtoBe[39m([34m5[39m) })
+    [90m  5|[39m })
+    [90m  6|[39m [34mit[39m([32m'throws at top level'[39m[33m,[39m () [33m=>[39m { [35mthrow[39m [35mnew[39m [33mError[39m([32m'boom here'[39m) })
+    [90m   |[39m                                         [31m^[39m
+    [90m  7|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[1m[32m1 passed[39m[22m[90m (3)[39m
+[2m   Start at [22m 06:08:21
+[2m   Duration [22m 97ms[2m (transform 44%, import 28%, tests 18%, worker 9%)[22m
+

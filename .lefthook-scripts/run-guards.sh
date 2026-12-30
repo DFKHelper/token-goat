@@ -16,6 +16,8 @@ if node scripts/prepush-green.mjs run guards --publish index -- npm run test:gua
   exit 0
 fi
 
+# The failing tests come first, so a long log does not bury them; a log with no readable name, or a missing node, prints nothing here.
+node "$(git rev-parse --show-toplevel)/scripts/test-durations.mjs" "$LOG" --failed-names 20 2>/dev/null || true
 # Kept on disk as well as printed, so a failed commit's log stays inspectable after the hook run.
 echo "pre-commit: guards FAILED (full output below; log: $LOG)"
 cat "$LOG"

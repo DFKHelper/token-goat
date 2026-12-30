@@ -357,7 +357,6 @@ export function batchSkipNote(label: string): string {
   return ` (skipped ${hit}: a batch file cannot be spawned without a shell)`
 }
 
-/** Run `resolved`, a program {@link resolveOnPath} found, with `args` and no shell. A Windows `.cmd` or `.bat` shim, which is what a global npm install puts on PATH, cannot be spawned directly (Node refuses batch files with EINVAL since 20.12 and 21.7), so it runs through System32's cmd.exe by absolute path, never a bare `cmd.exe` the current directory could supply. `/s /c` strips the first and last quote on the line and runs the rest, so the line is quoted whole around words each encoded by {@link windowsCmdQuoteArg} and passed verbatim; passed as separate arguments instead, the two quotes stripped were the ones around the shim's path, and a shim in a directory with a space in its path ran as the path up to the space. */
 /** The file, argv and verbatim-arguments flag that run `program` with `args` and no shell: a Windows `.cmd` or `.bat` shim goes through System32's cmd.exe with the line quoted once (see spawnResolvedSync), any other program runs as given. */
 export function spawnCommandFor(program: string, args: readonly string[]): { file: string; args: string[]; windowsVerbatimArguments: boolean } {
   if (!isWindows() || !BATCH_FILE.test(program)) return { file: program, args: [...args], windowsVerbatimArguments: false }
@@ -366,6 +365,7 @@ export function spawnCommandFor(program: string, args: readonly string[]): { fil
   return { file: existsSync(comspec) ? comspec : 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
 }
 
+/** Run `resolved`, a program {@link resolveOnPath} found, with `args` and no shell. A Windows `.cmd` or `.bat` shim, which is what a global npm install puts on PATH, cannot be spawned directly (Node refuses batch files with EINVAL since 20.12 and 21.7), so it runs through System32's cmd.exe by absolute path, never a bare `cmd.exe` the current directory could supply. `/s /c` strips the first and last quote on the line and runs the rest, so the line is quoted whole around words each encoded by {@link windowsCmdQuoteArg} and passed verbatim; passed as separate arguments instead, the two quotes stripped were the ones around the shim's path, and a shim in a directory with a space in its path ran as the path up to the space. */
 export function spawnResolvedSync(resolved: string, args: readonly string[], callerOptions: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
   // The kill signal is forced after the caller's options, so a timed call always ends its child with SIGKILL.
   const options = { ...callerOptions, killSignal: 'SIGKILL' as const }

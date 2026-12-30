@@ -138,7 +138,6 @@ function readTaskList(attachment: Record<string, unknown>, bytes: number): TaskL
   return snapshot
 }
 
-/** Fold one already-parsed transcript line into `acc`. `bytes` is the size of the raw line the object came from, passed in rather than recomputed: every caller already has the string, and re-serializing to measure it would both cost more and report a different number than the file actually holds. Never throws. The shapes above are undocumented and can change without notice, and one of this function's two callers is a hook on the user's turn. */
 /** Fold an `invoked_skills` attachment's bodies into the skill accumulator. Each entry is `{name, path, content}`. The name is taken from `name` when present and otherwise from the last segment of `path`, which is the same rule {@link skillNameFromBody} uses for the slash-expansion channel -- both end up keyed on the name the user types after the slash, so the two channels aggregate together instead of splitting one skill across two labels. Applies the same size floor as the other channel. A body arriving here is often truncated by the harness to a fixed cap, so it is the injection COUNT that carries the signal, not the length. */
 function collectInvokedSkills(acc: ResidentContextStats, record: Record<string, unknown>): void {
   const skills = record['skills']
@@ -164,6 +163,7 @@ function skillName(skill: Record<string, unknown>): string | null {
   return last === undefined || last === '' ? null : last
 }
 
+/** Fold one already-parsed transcript line into `acc`. `bytes` is the size of the raw line the object came from, passed in rather than recomputed: every caller already has the string, and re-serializing to measure it would both cost more and report a different number than the file actually holds. Never throws. The shapes above are undocumented and can change without notice, and one of this function's two callers is a hook on the user's turn. */
 export function accumulateResidentLine(acc: ResidentContextStats, parsed: unknown, bytes: number): void {
   try {
     if (parsed === null || typeof parsed !== 'object') return

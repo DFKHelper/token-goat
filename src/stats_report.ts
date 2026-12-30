@@ -173,7 +173,6 @@ function _daysWithinLast<T extends { date: string }>(byDay: readonly T[], days: 
   return byDay.filter((d) => d.date >= first)
 }
 
-/** Build the StatsData payload consumed by the rich TTY renderer from a StatsSummary. */
 /** Test seam for the builder: exported so a test can pin summarize -> build -> render as one chain. */
 export const _buildStatsDataForTest = (summary: StatsSummary, windowDays: number, rootDir?: string): StatsData =>
   _buildStatsData(summary, windowDays, rootDir)
@@ -187,6 +186,7 @@ function _gateMissing(rootDir: string | undefined): boolean {
   }
 }
 
+/** Build the StatsData payload consumed by the rich TTY renderer from a StatsSummary. */
 function _buildStatsData(summary: StatsSummary, windowDays: number, rootDir?: string): StatsData {
   const now = new Date()
   const periodStart =

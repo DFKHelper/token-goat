@@ -16,6 +16,7 @@ import { isInsideRoot } from './path_containment.js'
 import { findProject, isUnderSystemTemp } from './project.js'
 import { recordFileEdit } from './session.js'
 import type { GitResult } from './util.js'
+import { redactSecrets } from './secret_redact.js'
 import { appendWorkerErrorLog } from './worker_lifecycle.js'
 
 /** Files a command wrote or created (`written`) and files it deleted or moved away (`removed`), as typed on the command line: relative to the directory the command ran in, unresolved. */
@@ -961,7 +962,7 @@ function extractGitRestorePathspecs(cmd: string): string[] {
 function reconcileIfGitTimedOut(result: GitResult, gitDir: string, what: string, gitCommand: string): void {
   if (!result.unfinished) return
   const recorded = requestReconcileSafe(gitDir)
-  appendWorkerErrorLog(dataDir(), `${new Date().toISOString()} post-bash ${what} in ${gitDir}: ${gitCommand} did not answer in time (${result.stderr.trim().slice(0, 200)}); ${recorded ? 'asked the worker to reconcile the project' : 'could not record a reconcile request, so the index may stay stale until the next index run'}\n`)
+  appendWorkerErrorLog(dataDir(), `${new Date().toISOString()} post-bash ${what} in ${gitDir}: ${gitCommand} did not answer in time (${redactSecrets(result.stderr).text.trim().slice(0, 200)}); ${recorded ? 'asked the worker to reconcile the project' : 'could not record a reconcile request, so the index may stay stale until the next index run'}\n`)
 }
 
 /** Expand `git restore` pathspecs (which may be `.`, a directory, or a glob) into the concrete tracked files git itself matches, repo-root-relative. */
