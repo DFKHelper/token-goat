@@ -21,7 +21,9 @@ export async function noteFailedVerificationHandler(event: HookEvent): Promise<H
   const executed = getToolInput(event)['command']
   // A command the pre-hook rewrote into a `token-goat compress` wrapper arrives as that wrapper; the check is the command inside it.
   const command = typeof executed === 'string' ? (unwrapCompressCommand(executed) ?? executed) : null
-  if (getToolName(event)?.toLowerCase() === 'bash' && command !== null && mayBeVerificationCommand(command)) {
+  // The tools the pass path registers for (Bash and PowerShell), so a failed run there supersedes an older pass too.
+  const tool = getToolName(event)?.toLowerCase()
+  if ((tool === 'bash' || tool === 'powershell') && command !== null && mayBeVerificationCommand(command)) {
     const [failure, verification] = await Promise.all([import('./hooks_tool_failure.js'), import('./verification_state.js')])
     const errorText = failure.extractFailureText(event.raw)
     const interrupted = event.raw['is_interrupt'] === true
@@ -29,7 +31,7 @@ export async function noteFailedVerificationHandler(event: HookEvent): Promise<H
       // The directory the command ran in: its own leading `cd` applied to where the call started, which the pre hook held under this call's id (left held here, the failed-call handler after this one consumes it).
       const toolUseId = event.raw['tool_use_id']
       const startCwd = (typeof toolUseId === 'string' && toolUseId !== '' ? peekBashStartCwd(toolUseId) : null) ?? getCwd(event) ?? null
-      verification.noteFailedVerificationRun(command, errorText, interrupted, startCwd ?? undefined, Date.now(), resolveBashCall(command, startCwd).runDir ?? undefined)
+      verification.noteFailedVerificationRun(command, errorText, interrupted, startCwd ?? undefined, Date.now(), resolveBashCall(command, startCwd, tool === 'powershell' || (process.platform === 'win32' && (event.raw['_tg_harness'] === 'codex' || event.raw['_tg_harness'] === 'copilot_cli'))).runDir ?? undefined)
     }
   }
   return passOutput()

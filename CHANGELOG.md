@@ -20,6 +20,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A failed test, lint or build run in the PowerShell tool now counts as a failed run, as one in Bash does, so an older pass no longer stands over it.
+
 - `doctor` now tells you to run `token-goat uninstall --jetbrains` (with `--project` for a project file) to remove a JetBrains MCP entry whose Node or bundle is gone, because `install --jetbrains` writes no file; the Cursor and VS Code advice is unchanged.
 - `doctor` no longer counts the short Visual Studio addendum block (the one that only points at a gate elsewhere in the file) as a routing gate, so a file holding only that block is reported missing and `doctor --fix` adds the gate; the full Visual Studio gate, and the Kimi and Aider gates, still count.
 - The note token-goat keeps of a background command's folder is now stored in its own `bgrun_records` folder, so it no longer takes a place under the bash-output file limit and pushes out older cached outputs; a note an older version wrote into the bash-output folder is no longer read, so the folder reconcile for a command already running at upgrade is skipped once.
