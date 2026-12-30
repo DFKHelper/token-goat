@@ -37,6 +37,63 @@ const ENV_ASSIGNMENT_PREFIX = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/
 // A lone `&` backgrounds what precedes it; `2>&1`, `&>log`, `>&2`, `|&` and `&&` are not that.
 const COMMAND_SEPARATOR = /(&&|\|\||[;|\n]|(?<![>&|])&(?![>&]))/
 
+/** A string that follows `-c` or `eval` is a script the shell runs, so its separators stay. */
+const RUNS_ITS_ARGUMENT = /(?:\s-[A-Za-z]*c|\beval)\s+$/
+
+/** The command with every character of a quoted string, a backslash-escaped character and a comment replaced by a space, same length; null when a quote never closes. A string the shell runs (after `-c` or `eval`, or holding a `$(` or backtick substitution) is left as typed. */
+function maskQuotedText(command: string): string | null {
+  const out = command.split('')
+  let quote = ''
+  let start = 0
+  let runs = false
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string
+    if (quote !== '') {
+      if (quote === '"' && ch === '\\' && i + 1 < command.length) {
+        out[i] = out[i + 1] = ' '
+        i++
+        continue
+      }
+      out[i] = ' '
+      if (ch === quote) {
+        quote = ''
+        const body = command.slice(start, i + 1)
+        if (runs || (body.startsWith('"') && /\$\(|`/.test(body))) for (let j = start; j <= i; j++) out[j] = command[j] as string
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+      start = i
+      runs = RUNS_ITS_ARGUMENT.test(command.slice(0, i))
+      out[i] = ' '
+    } else if (ch === '\\' && i + 1 < command.length && command[i + 1] !== '\n') {
+      out[i] = out[i + 1] = ' '
+      i++
+    } else if (ch === '#' && (i === 0 || /[\s;&|(]/.test(command[i - 1] as string))) {
+      while (i < command.length && command[i] !== '\n') out[i++] = ' '
+      i--
+    }
+  }
+  if (quote === '') return out.join('')
+  // An open string the shell runs keeps its separators (the closing quote may have been stripped as framing); any other open string is unclear, so nothing in it is split.
+  if (!runs && !(quote === '"' && /\$\(|`/.test(command.slice(start)))) return null
+  for (let j = start; j < command.length; j++) out[j] = command[j] as string
+  return out.join('')
+}
+
+/** `command.split(COMMAND_SEPARATOR)` for separators outside quotes only: segments at even indexes, the separators between them at odd ones. A quote that never closes leaves the whole command as one segment, so nothing in it is read as a check. */
+function splitCommand(command: string): string[] {
+  const masked = maskQuotedText(command)
+  if (masked === null) return [command]
+  const parts: string[] = []
+  let from = 0
+  for (const match of masked.matchAll(new RegExp(COMMAND_SEPARATOR.source, 'g'))) {
+    parts.push(command.slice(from, match.index), command.slice(match.index, match.index + match[0].length))
+    from = match.index + match[0].length
+  }
+  parts.push(command.slice(from))
+  return parts
+}
+
 function isRunnerCheck(trimmed: string): boolean {
   if (isTestRunnerCommand(trimmed) || isLintCommand(trimmed)) return true
   return OTHER_VERIFICATION_PATTERNS.some((re) => re.test(trimmed))
@@ -77,12 +134,12 @@ function withoutSubshell(command: string): string {
 
 /** True when any segment is a check itself rather than a launcher carrying one. */
 function hasDirectCheck(command: string): boolean {
-  return withoutInlineScriptBodies(command).split(COMMAND_SEPARATOR).some(isDirectVerificationSegment)
+  return splitCommand(withoutInlineScriptBodies(command)).some(isDirectVerificationSegment)
 }
 
 /** True when any segment of `command` is a test, lint, typecheck or build invocation. */
 export function isVerificationCommand(command: string): boolean {
-  return withoutInlineScriptBodies(command).split(COMMAND_SEPARATOR).some(isVerificationSegment)
+  return splitCommand(withoutInlineScriptBodies(command)).some(isVerificationSegment)
 }
 
 /** The shell options a `set` statement turns on (true) or off (false); null when the statement is not made only of option switches. Handles `set -e`, `set -eu`, `set -o pipefail`, `set -eo pipefail`, `set -e -o pipefail` and `set +o errexit`. */
@@ -130,7 +187,7 @@ export function exitStatusIsCheckVerdict(
   purpose: StatusPurpose = 'pass',
 ): boolean {
   // A trailing separator ends the command with no segment after it.
-  const parts = command.replace(/[;\s]+$/, '').split(COMMAND_SEPARATOR)
+  const parts = splitCommand(command.replace(/[;\s]+$/, ''))
   const first = parts.findIndex(isCheck)
   const failure = purpose === 'failure'
   const { pipefail, errexit } = shellOptionsBefore(parts, first)
@@ -165,8 +222,7 @@ function carriedOrSelf(segment: string): string {
 
 /** The command as the session blob keeps it: only the check segments, without their leading `NAME=value` assignments, whitespace collapsed, each cut down to what {@link allowListed} lets through, then capped. The rest of the line (`export GH_PAT=...`, `mysqldump -p...`, `sshpass -p ...`, a curl header) and every argument the allow-list does not know never reach disk or the model, whatever their spelling, which a list of secret shapes cannot promise. redactSecrets still runs last over what was kept, for a path-like word shaped like a known token. Two runs of one command must collapse to one entry, so this is also the identity. */
 function storedCommand(command: string, isCheck: (segment: string) => boolean = isVerificationSegment): string {
-  const checks = command
-    .split(COMMAND_SEPARATOR)
+  const checks = splitCommand(command)
     .filter((_part, i) => i % 2 === 0)
     .map((segment) => segment.trim())
     .filter(isCheck)
@@ -225,8 +281,7 @@ function isFailureCheckSegment(segment: string): boolean {
 /** True when a call's only check is a checking script given `.md` documents as positionals (`python scripts/run_self_tests.py README.md`), with its exit status as the verdict. Such a call is recorded only as a failure: its documents are never check inputs, so a pass on them clears nothing. */
 function isDocumentOnlyFailure(command: string): boolean {
   const bare = (part: string): string => part.trim().replace(ENV_ASSIGNMENT_PREFIX, '')
-  const documentOnly = command
-    .split(COMMAND_SEPARATOR)
+  const documentOnly = splitCommand(command)
     .some((part, i) => i % 2 === 0 && isDocumentOnlyScriptCheckSegment(bare(part)))
   return exitStatusIsCheckVerdict(command, isFailureCheckSegment, 'failure') && documentOnly
 }
@@ -340,7 +395,7 @@ function withoutHeredocFraming(command: string): string {
     if (dropped.has(i)) continue
     const line = lines[i] as string
     for (const opener of line.matchAll(HEREDOC_OPENER)) {
-      const own = (line.slice(0, opener.index).split(COMMAND_SEPARATOR).pop() ?? '')
+      const own = (splitCommand(line.slice(0, opener.index)).pop() ?? '')
         .trim()
         .replace(ENV_ASSIGNMENT_PREFIX, '')
       const end = lines.findIndex((text, j) => j > Math.max(i, cursor - 1) && text.trim() === opener[2])
@@ -371,7 +426,7 @@ function enteredDirectory(from: string | undefined, operand: string): string | n
 
 /** A `&&` chain (or a `set -e` list) blames its check only if the check is what ends it and the earlier operands are checks, a `cd` shown to have succeeded, a `set` or, under `set -e`, a statement that cannot fail. */
 function andChainEndsInCheck(command: string, isCheck: (segment: string) => boolean, cwd?: string): boolean {
-  const parts = command.replace(/[;\s]+$/, '').split(COMMAND_SEPARATOR)
+  const parts = splitCommand(command.replace(/[;\s]+$/, ''))
   const first = parts.findIndex(isCheck)
   const errexit = shellOptionsBefore(parts, first).errexit
   if (!parts.includes('&&') && !errexit) return true
