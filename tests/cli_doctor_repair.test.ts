@@ -1087,6 +1087,72 @@ describe('doctor auto-repair and embedding model checks', () => {
     })
   })
 
+  describe('the report after doctor --fix upgraded', () => {
+    // HAND-DERIVED: the new build's own `doctor --repair` (spawned by performUpgrade, src/cli_upgrade.ts) already printed the report, so the old build prints no second one when that run exited 0. Each other outcome of performUpgrade (UpgradeOutcome) keeps the full report and the exit code. The decision is stubbed because this suite runs from a development checkout.
+    let removeStandIn: (() => void) | undefined
+    afterEach(() => { removeStandIn?.(); removeStandIn = undefined })
+
+    async function fixWith(outcome: cliUpgrade.UpgradeOutcome | Error | null): Promise<{ out: string; code: number | undefined; err: unknown }> {
+      removeStandIn = tokenGoatOnPath('9.8.7')
+      seedUpdateCheck('99.0.0')
+      const config = configModule.defaultConfig()
+      config.network.offline = false
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue(config)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => [])
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+      vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
+      if (outcome !== null) {
+        vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
+        const perform = vi.spyOn(cliUpgrade, 'performUpgrade')
+        if (outcome instanceof Error) perform.mockRejectedValue(outcome)
+        else perform.mockResolvedValue(outcome)
+      }
+      const lines: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')) })
+      let code: number | undefined
+      const err = await runDoctorAndExit({ rootDir: projectRoot, processes: [], fix: true }).then((c) => { code = c; return undefined }, (e: unknown) => e)
+      return { out: lines.join('\n'), code, err }
+    }
+
+    it('prints no second report and exits 0 when the upgrade and the new build\'s repair succeeded', async () => {
+      const { out, code, err } = await fixWith({ ok: true })
+      expect(err).toBeUndefined()
+      expect(out).toContain('Upgraded token-goat')
+      expect(out).not.toContain('Installation')
+      expect(code).toBe(0)
+    })
+
+    it('still prints the full report and fails when the upgrade failed', async () => {
+      const { out, err } = await fixWith({ ok: false, message: 'npm install failed' })
+      expect(out).toContain('Installation')
+      expect(formatCommandError(err)).toContain('Upgrade to v99.0.0 failed: npm install failed')
+    })
+
+    it('still prints the full report and fails when the upgrade was skipped for want of npm', async () => {
+      const { out, err } = await fixWith({ ok: false, message: 'npm was not found', noNpm: true })
+      expect(out).toContain('Installation')
+      expect(formatCommandError(err)).toContain('Upgrade to v99.0.0 failed: npm was not found')
+    })
+
+    it('still prints the full report and fails when the new build\'s repair run returned non-zero', async () => {
+      const { out, err } = await fixWith({ ok: true, repairUnfinished: true })
+      expect(out).toContain('Installation')
+      expect(formatCommandError(err)).toContain('its repair did not finish')
+    })
+
+    it('still prints the full report and fails when the upgrade could not start', async () => {
+      const { out, err } = await fixWith(new Error('spawn EPERM'))
+      expect(out).toContain('Installation')
+      expect(formatCommandError(err)).toContain('Upgrade check failed: spawn EPERM')
+    })
+
+    it('still prints the full report when no upgrade ran, a development checkout', async () => {
+      const { out, err } = await fixWith(null)
+      expect(out).toContain('Installation')
+      expect(err).toBeUndefined()
+    })
+  })
+
   describe('a wired host that has not been used, under --repair', () => {
     // HAND-DERIVED: a wiring a day past the window and no call from its harness is the silence checkWiredHostSilence reports; the broken row is a wiring the host cannot run, which a repair can mend.
     let removeStandIn: (() => void) | undefined

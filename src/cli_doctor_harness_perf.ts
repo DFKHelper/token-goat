@@ -148,9 +148,16 @@ export function startWindowsDefenderExclusionQuery(): Promise<string[] | null> {
   if (process.platform !== 'win32') return Promise.resolve(null)
   return new Promise((resolve) => {
     let out = ''
+    let settled = false
     const finish = (paths: string[] | null): void => {
+      settled = true
       clearTimeout(timer)
       resolve(paths)
+    }
+    // An answer whose first line starts with `N/A:` is the query saying it could not read the list, so it is unknown and never a list of paths.
+    const answerOf = (code: number | null): string[] | null => {
+      const lines = code === 0 ? out.split(/\r?\n/).map((l) => l.trim().toLowerCase()).filter(Boolean) : []
+      return lines.length === 0 || lines[0]!.startsWith('n/a:') ? null : lines
     }
     let owned: OwnedChild
     try {
@@ -164,16 +171,25 @@ export function startWindowsDefenderExclusionQuery(): Promise<string[] | null> {
       resolve(null)
       return
     }
+    // The limit can fire while synchronous rows held the loop and a finished child's output and exit still wait to be heard, so the verdict is taken after this turn's pending events: a child that finished by then keeps its answer, one still running is ended with its tree.
     const timer = setTimeout(() => {
-      owned.kill()
-      finish(null)
+      setImmediate(() => {
+        if (settled) return
+        const exited = owned.child.exitCode
+        if (exited !== null) {
+          finish(answerOf(exited))
+          return
+        }
+        owned.kill()
+        finish(null)
+      })
     }, DEFENDER_QUERY_TIMEOUT_MS)
     owned.child.stdout?.setEncoding('utf-8').on('data', (chunk: string) => {
       out += chunk
     })
     owned.child.once('error', () => finish(null))
     owned.child.once('close', (code) => {
-      finish(code === 0 && out ? out.split(/\r?\n/).map((l) => l.trim().toLowerCase()).filter(Boolean) : null)
+      finish(answerOf(code))
     })
   })
 }

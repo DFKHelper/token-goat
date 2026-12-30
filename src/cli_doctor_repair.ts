@@ -45,6 +45,8 @@ export interface DoctorRepairResult {
   readonly errors: string[]
   readonly notices: string[]
   readonly checkedIntegrity?: IntegrityCheckResult
+  /** Set when this run upgraded token-goat and the new build's own repair run exited 0, so that run already printed the report. */
+  readonly upgradedAndRepaired?: true
 }
 
 /** The repair row for an automatic embeddings reclaim. The figure is the one `reclaim-index` prints (comparableSizes), so a reader-blocked checkpoint that left the DB+WAL total larger reads as no space released instead of a saving. "compacted" is said only when VACUUM ran and the checkpoint was not blocked, and the VACUUM-skipped and checkpoint-busy notes are the ones `reclaim-index` prints. */
@@ -423,6 +425,7 @@ export async function runDoctorRepair(opts?: {
 
   // 7. Check for pending updates and upgrade if available; a dev checkout is reported, never replaced. Skipped when invoked by performUpgrade() itself so upgrade -> doctor --repair cannot recurse.
   let upgradeRan = false
+  let upgradedAndRepaired = false
   if (!upgradeDriven) {
     try {
       const upgrade = await import('./cli_upgrade.js')
@@ -439,6 +442,7 @@ export async function runDoctorRepair(opts?: {
         if (outcome.ok === false && (outcome.noNpm === true || outcome.refused === true)) upgradeRan = false
         if (outcome.ok) {
           repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
+          upgradedAndRepaired = outcome.repairUnfinished !== true
           if (outcome.repairUnfinished === true) errors.push(`The upgrade to v${update.latest} installed, but its repair did not finish. Run \`${commandForEntry('token-goat doctor --repair')}\` to finish.`)
         } else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
       }
@@ -458,5 +462,5 @@ export async function runDoctorRepair(opts?: {
     }
   }
 
-  return { repairs, errors, notices, ...(checkedIntegrity === undefined ? {} : { checkedIntegrity }) }
+  return { repairs, errors, notices, ...(checkedIntegrity === undefined ? {} : { checkedIntegrity }), ...(upgradedAndRepaired ? { upgradedAndRepaired: true as const } : {}) }
 }

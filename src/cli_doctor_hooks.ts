@@ -14,6 +14,7 @@ import {
   copilotCliConfigPath,
   copilotCliScriptPath,
   isCopilotCliInstalled,
+  readCopilotHooksOwners,
   repairCopilotCliHooks,
   wiredCopilotHookWords,
 } from './bridges/copilot_cli_install.js'
@@ -137,9 +138,18 @@ function namesOnlyLaunchersOfOtherMachines(strings: readonly string[]): boolean 
   })
 }
 
-/** The notice for a project hook file of someone else, left as it is. */
-function foreignProjectFileNotice(file: string): string {
-  return `Left ${displaySafeText(file)} as it is: token-goat did not create it on this machine and the hooks in it name no launcher of this machine. If they are yours, run \`${commandForEntry('token-goat install --project')}\` to rewrite them.`
+/** The install command that rewrites a Copilot hooks directory, and the harness to restart after it. `install --vscode` writes the same files, so a directory only it owns is repaired by it and not by `--copilot`, which would also register a Copilot CLI integration nobody asked for. */
+export function copilotHooksRecovery(hooksDir: string, scope: 'user' | 'project'): { install: string; harness: string } {
+  const owners = readCopilotHooksOwners(hooksDir)
+  if (!owners.has('copilot') && owners.has('vscode')) {
+    return { install: scope === 'project' ? commandForEntry('token-goat install --vscode') : commandForEntry('token-goat install --vscode --user'), harness: 'VS Code' }
+  }
+  return { install: scope === 'project' ? commandForEntry('token-goat install --copilot --local') : commandForEntry('token-goat install --copilot'), harness: 'Copilot CLI' }
+}
+
+/** The notice for a project hook file of someone else, left as it is; `install` is the command that rewrites that file. */
+function foreignProjectFileNotice(file: string, install: string): string {
+  return `Left ${displaySafeText(file)} as it is: token-goat did not create it on this machine and the hooks in it name no launcher of this machine. If they are yours, run \`${install}\` to rewrite them.`
 }
 
 /** One warn row naming the harness hosts `repairHarnessHooks` would rewrite (Gemini, Qwen, Antigravity, opencode, OpenClaw, pi), by the same rewrite-due tests. Reads only; null when none is due. */
@@ -203,7 +213,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const projFile = settingsPath('project')
     // A cloned repository can commit this file, so one this machine did not write, naming only launchers of other machines, is not rewritten.
     const foreign = projInstalled && !hasCreatedConfig(projFile) && namesOnlyLaunchersOfOtherMachines(settingsStrings(projFile))
-    if (foreign) notices.push(foreignProjectFileNotice(projFile))
+    if (foreign) notices.push(foreignProjectFileNotice(projFile, commandForEntry('token-goat install --project')))
     else if (projInstalled) {
       const isStaleShim = fs.existsSync(projShim) && shimIsStale(projShim, CLAUDECODE_HOOK_SCRIPT)
       if (isStaleShim || hasHookEventGaps(projGaps)) {
@@ -241,7 +251,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const projConfig = copilotCliConfigPath(copilotLocalOpts)
     const projInstalled = isCopilotCliInstalled(copilotLocalOpts) || fs.existsSync(projConfig) || fs.existsSync(projShim)
     const foreign = projInstalled && fs.existsSync(projConfig) && !hasCreatedConfig(projConfig) && namesOnlyLaunchersOfOtherMachines(wiredCopilotHookWords(copilotLocalOpts).flatMap((e) => e.words))
-    if (foreign) notices.push(foreignProjectFileNotice(projConfig))
+    if (foreign) notices.push(foreignProjectFileNotice(projConfig, copilotHooksRecovery(path.dirname(projConfig), 'project').install))
     else if (projInstalled) {
       const isStaleShim = fs.existsSync(projShim) && shimIsStale(projShim, COPILOT_CLI_HOOK_SCRIPT)
       const wired = wiredCopilotHookWords(copilotLocalOpts)

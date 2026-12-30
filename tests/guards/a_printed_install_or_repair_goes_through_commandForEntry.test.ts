@@ -48,7 +48,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   'src/cli.ts': { count: 2, reason: THE_ROUTER },
   'src/install_entry.ts': { count: 1, reason: THE_ROUTER },
   'src/entry_command.ts': { count: 2, reason: THE_ROUTER },
-  'src/cli_doctor_native.ts': { count: 8, reason: ROUTED_AT_USE },
+  'src/cli_doctor_native.ts': { count: 6, reason: ROUTED_AT_USE },
   'src/cli_cmd_integrations.ts': { count: 1, reason: 'help text describing what install writes' },
   'src/bridges/codex.ts': { count: 1, reason: COMMENT_IN_SHIM },
   'src/bridges/copilot_cli.ts': { count: 1, reason: COMMENT_IN_SHIM },

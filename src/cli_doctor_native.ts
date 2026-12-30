@@ -7,7 +7,7 @@ import { copilotCliConfigPath, wiredCopilotHookWords } from './bridges/copilot_c
 import { wiredGrokHookWords } from './bridges/grok_install.js'
 import { hermesConfigPath, wiredHermesHookWords } from './bridges/hermes_install.js'
 import { wiredKimiHookWords } from './bridges/kimi_install.js'
-import { SHIM_FILE_WORD } from './cli_doctor_hooks.js'
+import { copilotHooksRecovery, SHIM_FILE_WORD } from './cli_doctor_hooks.js'
 import { nativeHooksEnabled } from './config.js'
 import { getDb } from './db.js'
 import type { DoctorResult } from './doctor_result.js'
@@ -97,8 +97,8 @@ export function nativeWirings(): NativeWiring[] {
     { label: 'Grok CLI', install: 'token-goat install --grok', harnesses: ['grok'], entries: wiredGrokHookWords(), wiringFile: grokConfigPath() },
     { label: 'Kimi Code', install: 'token-goat install --kimi', harnesses: ['kimi'], entries: wiredKimiHookWords(), wiringFile: kimiConfigPath() },
     { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], ...wiredHermesHookWords(), wiringFile: hermesConfigPath() },
-    { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords(), wiringFile: copilotCliConfigPath() },
-    { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }), wiringFile: copilotCliConfigPath({ local: true }) },
+    { label: 'Copilot CLI (user)', install: copilotHooksRecovery(path.dirname(copilotCliConfigPath()), 'user').install, harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords(), wiringFile: copilotCliConfigPath() },
+    { label: 'Copilot CLI (project)', install: copilotHooksRecovery(path.dirname(copilotCliConfigPath({ local: true })), 'project').install, harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }), wiringFile: copilotCliConfigPath({ local: true }) },
   ].map((w) => ({ ...w, install: commandForEntry(w.install) }))
 }
 

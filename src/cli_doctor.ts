@@ -27,7 +27,7 @@ import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
 import { lastDownloadFailure, RUNTIME_DOWNLOAD_HOST } from './model_download_gate.js'
 import { runContextStats } from './cli_context_stats.js'
 import { extractCompactFromMarker, safeSkillName, skillOutputsDir } from './skill_cache.js'
-import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
+import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
 import { GUARD_VERSION } from './hook_guard.js'
@@ -55,7 +55,7 @@ import { HOOK_PROBE_ENV, firstReceiptShownAt, patternCoverage, readUnmappedTools
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
 import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
-import { checkHarnessRewriteDue, shimIsCurrent } from './cli_doctor_hooks.js'
+import { checkHarnessRewriteDue, copilotHooksRecovery, shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
 import { commandForEntry } from './entry_command.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
@@ -655,15 +655,6 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
 }
 
 /** Does the shim installed at `scriptPath` match the one this build writes? A shim that launches and answers is not necessarily current: install writes it and only the next install rewrites it, so a token-goat upgrade without a reinstall leaves the old one running, and every fix to the shim itself stays off that machine. On the machine this was found on, the Copilot shim was 153 lines behind and dropped every pre-tool note, the Claude Code one 92 lines, and doctor reported both as fine. Line endings are normalized so an editor's CRLF conversion is not reported as drift. */
-/** The install command that rewrites a Copilot hooks directory, and the harness to restart after it. `install --vscode` writes the same files, so a directory only it owns is repaired by it and not by `--copilot`, which would also register a Copilot CLI integration nobody asked for. */
-function copilotHooksRecovery(hooksDir: string, scope: 'user' | 'project'): { install: string; harness: string } {
-  const owners = readCopilotHooksOwners(hooksDir)
-  if (!owners.has('copilot') && owners.has('vscode')) {
-    return { install: scope === 'project' ? commandForEntry('token-goat install --vscode') : commandForEntry('token-goat install --vscode --user'), harness: 'VS Code' }
-  }
-  return { install: scope === 'project' ? commandForEntry('token-goat install --copilot --local') : commandForEntry('token-goat install --copilot'), harness: 'Copilot CLI' }
-}
-
 /** Which hook shim files the given hook commands (or whole config text) run: the current `.cjs`, the pre-rename `.js`, or both. */
 function hookShimFilesNamed(texts: readonly string[]): { current: boolean; legacy: boolean } {
   const joined = texts.join('\n')
@@ -1348,6 +1339,12 @@ export async function runDoctorAndExit(opts?: string | {
     const oldCopyLines = options.fix === true ? fixOldPackageFolders() : []
     for (const line of oldCopyLines) console.log(displaySafeText(line))
     if (oldCopyLines.length > 0) console.log()
+
+    // The new build's own repair run printed its report and exited 0; this older build's checks would call the new hook scripts old, so only an error of this run still counts.
+    if (repairResult.upgradedAndRepaired === true) {
+      if (repairErrors.length > 0) throw new CliError([`${countNoun(repairErrors.length, 'repair')} failed:`, ...repairErrors.map((e) => `  ✕ ${displaySafeText(e)}`)])
+      return 0
+    }
   }
 
   const processes = options.processes ?? (options.fast === true ? [] : undefined)
