@@ -38,7 +38,7 @@ interface Frame {
 
 /** A MASM procedure opens with `name PROC` and ends with `name ENDP`, name first as `name MACRO` is, so a MASM file keeps its procedures when it is not read as HLASM. */
 const MASM_PROC_RE = /^[ \t]*([A-Za-z_$?@][A-Za-z0-9_$?@]*)[ \t]+PROC(?:[ \t]|$)/i
-const MASM_ENDP_RE = /^[ \t]*[A-Za-z_$?@][A-Za-z0-9_$?@]*[ \t]+ENDP(?:[ \t]|$)/i
+const MASM_ENDP_RE = /^[ \t]*([A-Za-z_$?@][A-Za-z0-9_$?@]*)[ \t]+ENDP(?:[ \t]|$)/i
 
 /** Strip the comment part of one GAS or NASM line, carrying block-comment state across lines. */
 function stripComment(line: string, inBlock: boolean): { code: string; inBlock: boolean } {
@@ -87,6 +87,19 @@ function stripComment(line: string, inBlock: boolean): { code: string; inBlock: 
 }
 
 /** GAS and NASM: labels, macro definitions, NASM structures, and `.include`/`%include` targets. */
+/** The last line number of each `name ENDP`, by lower-cased name, in one pass; a `name PROC` is a procedure only when one follows it, so `call proc` and `global proc` list nothing. */
+function lastEndpLines(rawLines: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>()
+  let inBlock = false
+  for (let i = 0; i < rawLines.length; i++) {
+    const stripped = stripComment(rawLines[i]!, inBlock)
+    inBlock = stripped.inBlock
+    const endp = MASM_ENDP_RE.exec(stripped.code)
+    if (endp) out.set(endp[1]!.toLowerCase(), i + 1)
+  }
+  return out
+}
+
 function extractGasNasm(rawLines: readonly string[], spans: SpanCollector, imports: AdapterImport[]): void {
   const stack: Frame[] = []
   let label: number | undefined
@@ -96,6 +109,8 @@ function extractGasNasm(rawLines: readonly string[], spans: SpanCollector, impor
     spans.close(label, end)
     label = undefined
   }
+
+  const lastEndp = lastEndpLines(rawLines)
 
   for (let i = 0; i < rawLines.length; i++) {
     const line = i + 1
@@ -123,7 +138,7 @@ function extractGasNasm(rawLines: readonly string[], spans: SpanCollector, impor
       continue
     }
     const proc = MASM_PROC_RE.exec(code)
-    if (proc) {
+    if (proc && (lastEndp.get(proc[1]!.toLowerCase()) ?? 0) > line) {
       endLabel(line - 1)
       stack.push({ index: spans.open(proc[1]!, 'function', line, parent()), kind: 'proc' })
       continue
