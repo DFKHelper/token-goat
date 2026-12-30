@@ -24,7 +24,7 @@ const WRITTEN_ONLY: string[] = [
   `git commit --message="say why ${PHRASE} is refused"`,
   `git -C repo commit -m "say why ${PHRASE} is refused"`,
   `git -C repo -c user.name=x -c user.email=x@example.invalid commit -m 'say why ${PHRASE} is refused'`,
-  `git -c k=v -C "my repo" commit -m "say why ${PHRASE} is refused"`,
+  `git -c color.ui=never -C "my repo" commit -m "say why ${PHRASE} is refused"`,
   `git -C repo grep "${PHRASE}"`,
 ]
 
