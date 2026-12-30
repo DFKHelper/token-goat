@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT_PREFIX = 'tg-test-cfg-'
+const OWNER_FILE = '.owner'
 const STALE_ROOT_MS = 24 * 60 * 60 * 1000
 
 // The dirty queue refuses anything under the OS temp dir (see src/project.ts::isUnderSystemTemp), so a fixture whose files must reach the index lives under the repo's gitignored .tmp/ instead.
@@ -13,23 +14,41 @@ const INDEXABLE_BASE = path.join(path.dirname(fileURLToPath(import.meta.url)), '
 const roots = new Map<string, string>()
 let counter = 0
 
-/** Best-effort removal of roots left behind by runs whose workers were killed before the exit hook fired. A day-old cutoff keeps this from touching a concurrently running suite. */
-function sweepStaleRoots(base: string): void {
+/** Best-effort removal of roots left behind by runs whose workers were killed before the exit hook fired. Age is read from the file system (the mtime of `clockRoot`, a root made a moment ago), never from `Date.now()`, which a fake timer can move a day ahead and so make a live neighbour look stale; a root whose owner process is still alive is never touched. */
+export function sweepStaleRoots(base: string, clockRoot: string): void {
   let entries: string[]
+  let cutoff: number
   try {
     entries = fs.readdirSync(base)
+    cutoff = fs.statSync(clockRoot).mtimeMs - STALE_ROOT_MS
   } catch {
     return
   }
-  const cutoff = Date.now() - STALE_ROOT_MS
   for (const name of entries) {
     if (!name.startsWith(ROOT_PREFIX)) continue
     const full = path.join(base, name)
+    if (full === clockRoot || ownerIsAlive(full)) continue
     try {
       if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true })
     } catch {
       /* another run may be using or removing it */
     }
+  }
+}
+
+function ownerIsAlive(root: string): boolean {
+  let pid: number
+  try {
+    pid = Number(fs.readFileSync(path.join(root, OWNER_FILE), 'utf8'))
+  } catch {
+    return false
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
 
@@ -53,8 +72,9 @@ function dirUnder(base: string): string {
   if (root === undefined) {
     fs.mkdirSync(base, { recursive: true })
     root = fs.mkdtempSync(path.join(base, ROOT_PREFIX))
+    fs.writeFileSync(path.join(root, OWNER_FILE), String(process.pid))
     roots.set(base, root)
-    sweepStaleRoots(base)
+    sweepStaleRoots(base, root)
   }
   const dir = path.join(root, String(counter++))
   fs.mkdirSync(dir, { recursive: true })
