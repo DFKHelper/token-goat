@@ -1,4 +1,4 @@
-/** The suite's two retry mechanisms (vitest's CI-only `retry: 1` and the workflow's nick-fields/retry around the whole run) are deliberate, but both hide flakes by construction: a test that fails and then passes is reported exactly like one that passed first time. Two consecutive green CI runs were audited and neither consumed a retry, so nothing is currently masked -- but nothing would have SAID so if one had been, which is the gap this closes. The reporter is deliberately non-fatal: failing the build on a consumed retry would re-create the exact problem the retry was added to solve. The end-to-end test at the bottom is the load-bearing one. The first draft of this reporter guessed the vitest API (`onFinished`, `result.retryCount`, `state === 'pass'`) and every hand-built-task-tree unit test passed against that guess while the reporter never fired on a real retry -- the injected-seam trap CLAUDE.md warns about, where the test supplies the very shape the shipping path gets wrong. Spawning a genuinely flaky test is what catches that. */
+/** The suite's retry (vitest's CI-only `retry: 1`; the workflow no longer re-runs the whole suite) is deliberate, but it hides flakes by construction: a test that fails and then passes is reported exactly like one that passed first time. Two consecutive green CI runs were audited and neither consumed a retry, so nothing is currently masked -- but nothing would have SAID so if one had been, which is the gap this closes. The reporter is deliberately non-fatal: failing the build on a consumed retry would re-create the exact problem the retry was added to solve. The end-to-end test at the bottom is the load-bearing one. The first draft of this reporter guessed the vitest API (`onFinished`, `result.retryCount`, `state === 'pass'`) and every hand-built-task-tree unit test passed against that guess while the reporter never fired on a real retry -- the injected-seam trap CLAUDE.md warns about, where the test supplies the very shape the shipping path gets wrong. Spawning a genuinely flaky test is what catches that. */
 import { spawnSync } from 'node:child_process'
 import * as path from 'node:path'
 
@@ -94,6 +94,71 @@ describe('RetryVisibilityReporter', () => {
       if (prev === undefined) delete process.env.GITHUB_STEP_SUMMARY
       else process.env.GITHUB_STEP_SUMMARY = prev
     }
+  })
+})
+
+describe('RetryVisibilityReporter workflow annotations', () => {
+  // FORMAT-DERIVED: the escapes are read off @actions/toolkit packages/core/src/command.ts (escapeData: % CR LF; escapeProperty adds : and ,), fetched from raw.githubusercontent.com this run.
+  /** Run the reporter on the given modules with GITHUB_ACTIONS set (or unset) and stdout captured. */
+  function annotations(modules: Array<Record<string, unknown>>, onActions: boolean): string {
+    const prev = process.env.GITHUB_ACTIONS
+    if (onActions) process.env.GITHUB_ACTIONS = 'true'
+    else delete process.env.GITHUB_ACTIONS
+    let out = ''
+    const origOut = process.stdout.write.bind(process.stdout)
+    const origErr = process.stderr.write.bind(process.stderr)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(process.stdout as any).write = (s: string) => { out += s; return true }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(process.stderr as any).write = () => true
+    try {
+      new RetryVisibilityReporter().onTestRunEnd(modules)
+    } finally {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(process.stdout as any).write = origOut
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(process.stderr as any).write = origErr
+      if (prev === undefined) delete process.env.GITHUB_ACTIONS
+      else process.env.GITHUB_ACTIONS = prev
+    }
+    return out
+  }
+
+  function manyRetried(count: number): Array<Record<string, unknown>> {
+    const tests = Array.from({ length: count }, (_, i) => ({ name: `flaky ${i}`, diagnostic: () => ({ retryCount: 1, flaky: true }) }))
+    return [{ relativeModuleId: 'tests/many.test.ts', children: { allTests: () => tests } }]
+  }
+
+  it('prints one warning line per retried test on GitHub Actions, naming the file', () => {
+    const out = annotations(mod(true, 1, 'the flaky one'), true)
+    const lines = out.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^::warning title=[^,]*,file=tests\/example\.test\.ts::.*the flaky one/)
+  })
+
+  it('escapes percent, CR and LF in the message and colon and comma in the properties', () => {
+    const modules = [
+      {
+        relativeModuleId: 'tests/a:b,c.test.ts',
+        children: {
+          allTests: () => [{ name: '100% line\r\nnext', diagnostic: () => ({ retryCount: 1, flaky: true }) }],
+        },
+      },
+    ]
+    const out = annotations(modules, true)
+    expect(out.trimEnd().split('\n')).toHaveLength(1)
+    expect(out).toContain('file=tests/a%3Ab%2Cc.test.ts::')
+    expect(out).toContain('100%25 line%0D%0Anext')
+  })
+
+  it('caps the lines and says how many more tests were retried', () => {
+    const lines = annotations(manyRetried(13), true).split('\n').filter((l) => l !== '')
+    expect(lines.filter((l) => l.startsWith('::warning'))).toHaveLength(10)
+    expect(lines[lines.length - 1]).toMatch(/^::notice .*3 more/)
+  })
+
+  it('prints nothing to stdout on a local run', () => {
+    expect(annotations(mod(true, 1), false)).toBe('')
   })
 })
 
