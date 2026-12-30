@@ -3,12 +3,16 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import type * as ConstantsModule from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { buildEmbeddingBoundaries, indexFileSync } from '../src/parser.js'
 import { chunkFile, type ChunkBoundary } from '../src/embeddings.js'
 import { countSymbols, querySymbols } from '../src/index_reader.js'
+
+// The per-file symbol limit (MAX_SYMBOLS_PER_FILE, src/constants.ts) is raised for this file only: the table has to hold more rows than the old 10,000 query limit for the boundary query's own limit to be observable, and the shipping limit would cut the fixture at 10,000.
+vi.mock('../src/constants.js', async (importOriginal) => ({ ...(await importOriginal<typeof ConstantsModule>()), MAX_SYMBOLS_PER_FILE: 20_000 }))
 
 // One more than the historical buildEmbeddingBoundaries cap of 10,000, so the fixture actually crosses the boundary this test exists to cover (2,000 symbols, this repo's own earlier sweep of the embeddings write side, was five times below it and could not have found this).
 const CAP_UNDER_TEST = 10_000
