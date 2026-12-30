@@ -46,12 +46,19 @@ function capture(fn: () => number): { code: number; out: string } {
 }
 
 /** A throwaway PKCS#8 key as PEM lines whose last body line is short (4 to 39 characters). */
+let shortTailKey: string[] | null = null
+
 function shortTailKeyLines(): string[] {
+  // One key per file: each call used to search for a fresh RSA key, so a busy PC paid that CPU cost in every row; a row only reads the lines and builds its own repository.
+  if (shortTailKey !== null) return [...shortTailKey]
   for (let i = 0; i < 40; i++) {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 1024 })
     const lines = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString().trim().split('\n')
     const last = lines[lines.length - 2] as string
-    if (last.length >= 4 && last.length < 40) return lines
+    if (last.length >= 4 && last.length < 40) {
+      shortTailKey = lines
+      return [...lines]
+    }
   }
   throw new Error('no key with a short last line')
 }
