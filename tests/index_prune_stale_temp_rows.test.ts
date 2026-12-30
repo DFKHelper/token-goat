@@ -6,7 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import { sweepKnownRoots } from '../src/index_prune.js'
+import { findStaleTempRows, sweepKnownRoots } from '../src/index_prune.js'
 import { normalizePath } from '../src/util.js'
 
 const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0)
@@ -69,5 +69,23 @@ describe('sweepKnownRoots and rows under the system temp folder', () => {
     const result = sweepKnownRoots(dbPath, { now: NOW_MS, dryRun: true })
     expect(present(old)).toBe(true)
     expect(result.prunedRows).toBe(1)
+  })
+})
+
+describe('findStaleTempRows and a scan limit', () => {
+  it('finds an old row behind more young and protected rows than the limit', () => {
+    const limit = 3
+    for (let i = 0; i < limit + 2; i++) addRow(path.join(strayDir, `a-young-${i}.ts`), NOW_MS / 1000 - 60)
+    for (let i = 0; i < limit + 2; i++) addRow(path.join(tempProject, `b-protected-${i}.ts`), NOW_MS / 1000 - 9 * DAY_S)
+    const old = addRow(path.join(strayDir, 'z-old.ts'), NOW_MS / 1000 - 9 * DAY_S)
+
+    const found = findStaleTempRows(dbPath, [normalizePath(tempProject)], NOW_MS, limit)
+
+    expect(found).toEqual([old])
+  })
+
+  it('stops after the limit of old rows', () => {
+    for (let i = 0; i < 5; i++) addRow(path.join(strayDir, `old-${i}.ts`), NOW_MS / 1000 - 9 * DAY_S)
+    expect(findStaleTempRows(dbPath, [], NOW_MS, 2)).toHaveLength(2)
   })
 })

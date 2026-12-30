@@ -263,11 +263,16 @@ export function pruneSystemTempFiles(dbPath: string = globalDbPath()): string[] 
 /** How old a row under the system temp folder must be, in seconds, before the sweep drops it. */
 const STALE_TEMP_ROW_AGE_SECONDS = 24 * 60 * 60
 
-/** Most temp rows one sweep looks at: the scan stays bounded and the rest wait for the next sweep. limit: 5000 rows a sweep; revisit-when a sweep leaves old temp rows behind. */
+/** Most old temp rows one sweep returns: young and protected rows are skipped without counting, so they never hide an old row, and the rest wait for the next sweep. limit: 5000 rows a sweep; revisit-when a sweep leaves old temp rows behind. */
 const STALE_TEMP_ROW_SCAN_LIMIT = 5000
 
 /** Indexed paths under the system temp folder whose row is older than a day, leaving out every path under a known project root that is itself under temp (such a project, a test fixture for one, owns its rows) and every row with no index time. Root and path are both compared by {@link isUnderSystemTemp} and the folded root scan, so a temp folder reached through a link (macOS `/var` to `/private/var`) is judged by its real path. */
-export function findStaleTempRows(dbPath: string, knownRoots: readonly string[], nowMs: number): string[] {
+export function findStaleTempRows(
+  dbPath: string,
+  knownRoots: readonly string[],
+  nowMs: number,
+  scanLimit: number = STALE_TEMP_ROW_SCAN_LIMIT,
+): string[] {
   const db = getDb(dbPath)
   const cutoffSec = nowMs / 1000 - STALE_TEMP_ROW_AGE_SECONDS
   const protectedPaths = new Set<string>()
@@ -277,7 +282,8 @@ export function findStaleTempRows(dbPath: string, knownRoots: readonly string[],
   }
   const stale: string[] = []
   const select = db.prepare('SELECT indexed_at FROM files WHERE path = ?')
-  for (const p of findSystemTempFiles(dbPath).slice(0, STALE_TEMP_ROW_SCAN_LIMIT)) {
+  for (const p of findSystemTempFiles(dbPath)) {
+    if (stale.length >= scanLimit) break
     if (protectedPaths.has(p)) continue
     const row = select.get(p) as { indexed_at: number | null } | undefined
     if (row === undefined || row.indexed_at === null || row.indexed_at >= cutoffSec) continue
