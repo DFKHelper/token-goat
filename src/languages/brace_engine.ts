@@ -3,6 +3,7 @@
 import { precedingDocComment } from '../doc_comment.js'
 import type { SymbolEntry } from '../parser_types.js'
 import { matchGroovySlashy, type AdapterImport } from './common.js'
+import { withSpanBodies } from './span_collector.js'
 
 /** How a language writes comments and strings, for {@link maskSource}. */
 export interface BraceLexOpts {
@@ -406,7 +407,7 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
     if (pending !== null && (i - pending.line >= PENDING_HARD_MAX_LINES || (i - pending.line >= PENDING_MAX_LINES && pending.parens === 0))) pending = null
   }
 
-  const symbols: SymbolEntry[] = items
+  const spans: SymbolEntry[] = items
     .filter((it) => it.name !== '')
     .map((it) => ({
       filePath,
@@ -414,11 +415,11 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
       kind: it.kind,
       lineStart: it.lineStart,
       lineEnd: it.lineEnd,
-      body: rawLines.slice(it.lineStart - 1, it.lineEnd).join('\n'),
+      body: '',
       docstring: lang.docComments === true ? precedingDocComment(rawLines, it.lineStart, 'c') : '',
       parent: it.parent,
     }))
-  return { symbols, imports }
+  return { symbols: withSpanBodies(spans, rawLines), imports }
 }
 
 function headerFrom(masked: readonly string[], from: number): string {

@@ -85,6 +85,12 @@ describe('an elapsed-time format prints past 24 hours', () => {
     expect(await printed(num('0.125', { numFmtId: 171, formatCode: '[hh]:mm' }))).toBe('03:00')
   })
 
+  // HAND-DERIVED from the serial arithmetic (24 hours and 1 second is 1.0000115740740741 days); the rule that `[h]:ss` shows the seconds field after the hours is the task's statement of Excel's behaviour, not a captured Excel run.
+  it('prints the seconds after the hours under [h]:ss', async () => {
+    expect(await printed(num('1.0000115740740741', { numFmtId: 180, formatCode: '[h]:ss' }))).toBe('24:01')
+    expect(await printed(num('1.0208333333333333', { numFmtId: 180, formatCode: '[h]:ss' }))).toBe('24:00')
+  })
+
   it('prints [m] and [s] as total minutes and seconds', async () => {
     expect(await printed(num('1.25', { numFmtId: 172, formatCode: '[m]' }))).toBe('1800')
     expect(await printed(num('0.0425', { numFmtId: 173, formatCode: '[m]:ss' }))).toBe('61:12')

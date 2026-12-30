@@ -5,7 +5,7 @@ import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFile
 import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
 import { unquoteGitPath } from './pack.js'
-import { redactDiffHunks, redactHunkSet, redactReadJson, redactReadText } from './fence_cap.js'
+import { hasBodyShapedChange, hideBodyShapedLines, hideKeyBlockHunks, privateKeyBlockLines, redactDiffHunks, redactHunkSet, redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
 import { parseSymbolsAsIndexed } from './parser.js'
@@ -416,6 +416,20 @@ function renameSourceOf(ref: string | undefined, filePath: string, cwd: string):
   return null
 }
 
+// limit: a file over this size is not scanned for key blocks. revisit-when: an indexed file larger than this holds a private key.
+const KEY_SCAN_MAX_BYTES = 16 * 1024 * 1024
+
+/** The private-key blocks of `filePath` as it lies on disk (the new side of a diff), read only for a real file; none for a missing, unreadable, oversize or virtual one. */
+function keyBlocksOnDisk(filePath: string): Array<[number, number]> {
+  if (isVirtualIndexedPath(filePath)) return []
+  try {
+    if (fs.statSync(filePath).size > KEY_SCAN_MAX_BYTES) return []
+    return privateKeyBlockLines(fs.readFileSync(filePath, 'latin1'))
+  } catch {
+    return []
+  }
+}
+
 /** `git diff` of one indexed file, matched literally (a `[id].ts` is no glob) and cut to its own sections. */
 function runFileDiff(ref: string | undefined, filePath: string, callerCwd: string): FileDiff {
   const cwd = fileGitDir(filePath, callerCwd)
@@ -452,7 +466,18 @@ function runFileDiff(ref: string | undefined, filePath: string, callerCwd: strin
       if (paired.exitCode === 0) result = paired
     }
   }
-  return { ...result, stdout: keepRequestedFile(result.stdout, filePath), ...(unmerged ? { unmerged: true } : {}) }
+  return { ...result, stdout: hideLoneKeyLines(keepRequestedFile(result.stdout, filePath), ref, filePath, cwd), ...(unmerged ? { unmerged: true } : {}) }
+}
+
+/** `diff` with a changed line of a private key hidden when the file's new text holds a key block: the working-tree file, or for a range the end revision's copy, which one `git show` reads only when a changed line could be a lone key line, and which hides those lines when git cannot answer. */
+function hideLoneKeyLines(diff: string, ref: string | undefined, filePath: string, cwd: string): string {
+  const side = rangeNewSide(ref)
+  if (side === undefined) return hideKeyBlockHunks(diff, keyBlocksOnDisk(filePath))
+  if (!hasBodyShapedChange(diff)) return diff
+  const rel = path.relative(realSpelling(cwd), realSpelling(filePath)).split(path.sep).join('/')
+  const shown = runGit(['show', `${side}:./${rel}`], { cwd })
+  if (shown.exitCode !== 0) return hideBodyShapedLines(diff)
+  return hideKeyBlockHunks(diff, shown.stdout.length > KEY_SCAN_MAX_BYTES ? [] : privateKeyBlockLines(shown.stdout))
 }
 
 /** A `git diff` of a file and, when the file is unmerged, that it is (then the diff is against HEAD). */

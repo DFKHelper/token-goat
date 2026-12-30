@@ -469,8 +469,16 @@ function classifyCommand(words: ShellWord[]): CommandKind {
   return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
 }
 
-/** Git config keys whose value names a program, a hook folder or another config file, so a command given them can run what it stores. */
-const PROGRAM_CONFIG_KEY = /editor|hook|pager|alias|exec|program|command|cmd|askpass|fsmonitor|template|helper|filter|textconv|gpg|ssh|proxy|include/i
+/** Git config keys known to name no program, compared in lower case because the first and last part of a key are case-insensitive; any other key may name a program, a hook folder or another config file. */
+const HARMLESS_CONFIG_KEY = /^(?:user\.(?:name|email)|color\.[a-z.]+|core\.(?:quotepath|autocrlf|safecrlf)|commit\.gpgsign|i18n\.[a-z.]+|advice\.[a-z.]+|init\.defaultbranch)$/
+
+/** True when `-c <key>[=<value>]` leaves the commit message as data: a harmless key, and for `commit.gpgsign` only a false value. */
+function harmlessConfig(setting: string): boolean {
+  const eq = setting.indexOf('=')
+  const key = (eq < 0 ? setting : setting.slice(0, eq)).toLowerCase()
+  if (!HARMLESS_CONFIG_KEY.test(key)) return false
+  return key !== 'commit.gpgsign' || (eq >= 0 && /^(?:false|no|off|0)$/i.test(setting.slice(eq + 1)))
+}
 
 /** `git grep`, `git log` and `git commit` search or store their text and never run it, unless an option names a program (`-O<pager>`, `--open-files-in-pager`) or an option before the subcommand (`-c alias.grep=!cmd`) changes what the subcommand is; `-C <dir>` and an unquoted `-c <k=v>` may precede it, and `-c` keeps grep and log out. */
 function gitSearchKind(rest: ShellWord[]): CommandKind {
@@ -479,8 +487,8 @@ function gitSearchKind(rest: ShellWord[]): CommandKind {
   let sub = rest[0]
   while (sub !== undefined && !sub.quoted && (sub.text === '-C' || (sub.text === '-c' && rest[i + 1]?.quoted === false && (cfg = true)))) sub = rest[(i += 2)]
   if (sub === undefined || sub.quoted || !(cfg ? sub.text === 'commit' : /^(commit|grep|log)$/.test(sub.text))) return 'other'
-  // A key that names a program (the editor reads the stored message as a file to open) turns the message into a command.
-  if (rest.slice(0, i).some((word, k) => rest[k - 1]?.text === '-c' && PROGRAM_CONFIG_KEY.test(word.text.split('=')[0]!))) return 'other'
+  // Only a known-harmless key keeps the message as data: any other key may name a program (the editor reads the stored message as a file to open).
+  if (rest.slice(0, i).some((word, k) => rest[k - 1]?.text === '-c' && !harmlessConfig(word.text))) return 'other'
   return rest.some((word) => /^-(?:O|-open)/.test(word.text)) ? 'other' : 'data'
 }
 

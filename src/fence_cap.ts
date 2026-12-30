@@ -118,6 +118,89 @@ export function redactHunkSet(hunks: readonly string[]): string[] {
   return split.map((h, i) => (h.hasBody ? `${h.head}\n${bodies[i]}` : h.head))
 }
 
+const KEY_BEGIN_LINE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/
+const KEY_END_LINE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,10}-----/
+const NEW_SIDE_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
+
+/** The 1-based first and last line of each private-key block in `text`, from a BEGIN line to its END line; a BEGIN line with no END after it counts as a block of that one line, so a stray marker hides only its own hunk. */
+export function privateKeyBlockLines(text: string): Array<[number, number]> {
+  if (!text.includes('PRIVATE KEY')) return []
+  const blocks: Array<[number, number]> = []
+  let open = 0
+  text.split('\n').forEach((line, i) => {
+    if (open === 0 && KEY_BEGIN_LINE.test(line)) open = i + 1
+    if (open !== 0 && KEY_END_LINE.test(line)) {
+      blocks.push([open, i + 1])
+      open = 0
+    }
+  })
+  if (open !== 0) blocks.push([open, open])
+  return blocks
+}
+
+/** `diffText` (a zero-context diff of one file) with each removed line of a hunk that touches a key block of the file's new text, and each added line inside a block, replaced by a placeholder, hunk headers kept; text with no such line comes back unchanged. A deletion hunk counts when the lines it removed lay between two lines of a block. */
+export function hideKeyBlockHunks(diffText: string, blocks: ReadonlyArray<readonly [number, number]>): string {
+  if (blocks.length === 0) return diffText
+  const lines = diffText.split('\n')
+  let inHunk = false
+  let touched = false
+  let newLine = 0
+  let hidAny = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string
+    if (line.startsWith('diff --git ')) {
+      inHunk = false
+      continue
+    }
+    const m = NEW_SIDE_HUNK_HEADER.exec(line)
+    if (m !== null) {
+      const start = parseInt(m[1] as string, 10)
+      const count = m[2] === undefined ? 1 : parseInt(m[2], 10)
+      inHunk = true
+      newLine = start
+      touched = blocks.some(([first, last]) => (count === 0 ? first <= start && start < last : start <= last && start + count - 1 >= first))
+      continue
+    }
+    if (!inHunk) continue
+    const lead = line[0]
+    if (lead === '+') {
+      if (blocks.some(([first, last]) => first <= newLine && newLine <= last)) {
+        lines[i] = KEY_BLOCK_PLACEHOLDER
+        hidAny = true
+      }
+      newLine++
+    } else if (lead === '-') {
+      if (touched) {
+        lines[i] = KEY_BLOCK_PLACEHOLDER
+        hidAny = true
+      }
+    } else if (lead === ' ') {
+      newLine++
+    }
+  }
+  return hidAny ? lines.join('\n') : diffText
+}
+
+/** A line that is nothing but base64 text, however a file carries it: indented, ending in a carriage return, or as a quoted string with its escape, comma or joining plus sign. */
+const BODY_SHAPED_LINE = /^[\s'"`]*([A-Za-z0-9+/]{4,}={0,2})(?:\\[rn]){0,2}['"`]?(?:\s*\+)?[\s,;)]*$/
+const DIFF_FILE_HEADER = /^(?:\+\+\+|---) /
+
+function bodyShaped(line: string): boolean {
+  if ((line[0] !== '+' && line[0] !== '-') || DIFF_FILE_HEADER.test(line)) return false
+  const body = BODY_SHAPED_LINE.exec(line.slice(1))?.[1]
+  return body !== undefined && body.length % 4 === 0
+}
+
+/** True when a changed line of `diffText` could be a lone line of a key body: only base64 characters in a whole number of 4-character groups, apart from what BODY_SHAPED_LINE allows around them. */
+export function hasBodyShapedChange(diffText: string): boolean {
+  return diffText.split('\n').some(bodyShaped)
+}
+
+/** `diffText` with every changed line that could be a lone line of a key body replaced by a placeholder: the answer when the file's own text could not be read. */
+export function hideBodyShapedLines(diffText: string): string {
+  return diffText.split('\n').map((line) => (bodyShaped(line) ? KEY_BLOCK_PLACEHOLDER : line)).join('\n')
+}
+
 /** The keys of a `--json` payload whose array of strings is consecutive lines of one file, so a block spanning several elements has to be redacted across them rather than one element at a time. */
 const LINE_ARRAY_KEYS: ReadonlySet<string> = new Set(['lines'])
 

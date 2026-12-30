@@ -146,7 +146,7 @@ export function formatElapsed(serial: number, format: ElapsedFormat): string {
   if (format.unit === 's') return sign + pad(total, format.width)
   if (format.unit === 'm') return sign + pad(Math.floor(total / 60), format.width) + (format.seconds ? `:${pad(total % 60, 2)}` : '')
   const minutes = format.minutes ? `:${pad(Math.floor((total % 3600) / 60), 2)}` : ''
-  const seconds = format.minutes && format.seconds ? `:${pad(total % 60, 2)}` : ''
+  const seconds = format.seconds ? `:${pad(total % 60, 2)}` : ''
   return sign + pad(Math.floor(total / 3600), format.width) + minutes + seconds
 }
 

@@ -726,6 +726,12 @@ export interface ImportsExportsOptions {
   jsonSink?: (rows: unknown) => void // multi-file --json collects each file's rows instead of printing them
 }
 
+/** The files an `exports` or `imports` call names: the whole text when it is one file that exists (a name may hold a comma), otherwise each comma-separated part. */
+function splitFileList(opts: ImportsExportsOptions): string[] {
+  if (opts.file.includes(',') && fileExists(resolveAgainstProjectRoot(opts.file, opts.projectRoot))) return [opts.file]
+  return opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+}
+
 function runPerFileJson(files: string[], run: (file: string, sink: (rows: unknown) => void) => number): number {
   const docs: Record<string, unknown> = {}
   let anyOk = false
@@ -751,7 +757,7 @@ function runPerFileEmitting(files: string[], label: string, run: (file: string) 
 }
 
 export function runExports(opts: ImportsExportsOptions): number {
-  const multiFiles = opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+  const multiFiles = splitFileList(opts)
   if (multiFiles.length > 1 && opts.json === true) {
     return runPerFileJson(multiFiles, (file, sink) => runExports({ ...opts, file, jsonSink: sink }))
   }
@@ -861,7 +867,7 @@ export function runExports(opts: ImportsExportsOptions): number {
 }
 
 export function runImports(opts: ImportsExportsOptions): number {
-  const multiFiles = opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+  const multiFiles = splitFileList(opts)
   if (multiFiles.length > 1 && opts.json === true) {
     return runPerFileJson(multiFiles, (file, sink) => runImports({ ...opts, file, jsonSink: sink }))
   }

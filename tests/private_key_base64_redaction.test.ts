@@ -102,3 +102,28 @@ describe('a private key stored as base64', () => {
     expect(back?.output).toContain('[REDACTED:private_key_base64]')
   })
 })
+
+describe('a private key stored as base64 after one or two other bytes', () => {
+  // HAND-DERIVED: the base64 of (bytes + PEM text) is computed here with Buffer; a PEM file that starts after a newline, or after a newline and a space, shifts the header off a 3-byte group.
+  const pem = (label: string): string => `-----BEGIN ${label}-----\n${(Buffer.from(`${label}-bytes-`.repeat(40)).toString('base64').match(/.{1,64}/g) ?? []).join('\n')}\n-----END ${label}-----\n`
+  for (const label of PRIVATE_HEADERS) {
+    for (const lead of ['\n', ' \n', 'x', '  ', '\t\n']) {
+      it(`${label} after ${JSON.stringify(lead)} is hidden as one run`, () => {
+        const run = Buffer.from(lead + pem(label)).toString('base64')
+        const r = redactSecrets(`client-key-data: ${run}\ncurrent-context: prod`)
+        expect(r.text).not.toContain(run.slice(30, 50))
+        expect(r.text).not.toContain(run.slice(-30))
+        expect(r.text).toContain('current-context: prod')
+        expect(r.count).toBe(1)
+      })
+    }
+  }
+
+  it('leaves an ordinary base64 picture and a long identifier alone', () => {
+    const picture = Buffer.from(Array.from({ length: 900 }, (_, i) => (i * 37 + 11) % 251)).toString('base64')
+    const id = 'a1b2c3d4'.repeat(8)
+    const text = `image: ${picture}\nid: ${id}\n`
+    expect(redactSecrets(text).text).toContain(picture)
+    expect(redactSecrets(text).text).toContain(id)
+  })
+})
