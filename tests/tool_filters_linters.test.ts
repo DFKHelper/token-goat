@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { LINTER_FILTERS, TOOL_FILTERS, detectFromCommand, selectFilter } from '../src/tool_filters/index.js'
 import { compressOutput } from '../src/tool_filters/dispatch.js'
 import { CAPTURE_ESLINT_40_FILES } from './fixtures/eslint_real_captures.js'
+import { CAPTURE_MYPY_PLAIN, CAPTURE_MYPY_PRETTY } from './fixtures/mypy_real_captures.js'
 
 // --------------------------------------------------------------------------- Helpers ---------------------------------------------------------------------------
 
@@ -503,6 +504,66 @@ describe('MypyFilter', () => {
     const input = 'src/x.py:1: note: See https://mypy.readthedocs.io\n'
     const result = mypyFilter.apply(input, '', 0, ['mypy'])
     expect(result.text).not.toContain('https://mypy.readthedocs.io')
+  })
+
+  const BS = String.fromCharCode(92)
+  const runMypy = (capture: string, file = 'm.py') => mypyFilter.apply(capture.split('m.py').join(file), '', 1, ['mypy']).text
+  const SHAPES: Array<[string, string, string]> = [
+    ['plain', CAPTURE_MYPY_PLAIN, 'm.py'],
+    ['pretty', CAPTURE_MYPY_PRETTY, 'm.py'],
+    ['plain with a Windows path', CAPTURE_MYPY_PLAIN, `C:${BS}proj${BS}m.py`],
+    ['pretty with a Windows path', CAPTURE_MYPY_PRETTY, `C:${BS}proj${BS}m.py`],
+  ]
+
+  describe.each(SHAPES)('real mypy 2.4.1 output, %s', (_label, capture, file) => {
+    const out = () => runMypy(capture, file)
+
+    it('keeps all 12 different revealed types', () => {
+      const text = out()
+      expect(text.split('\n').filter((l) => l.includes('Revealed type is'))).toHaveLength(12)
+    })
+
+    it('keeps all 6 undefined names', () => {
+      const text = out()
+      for (const n of 'abcdef') expect(text).toContain(`Name "undefined_${n}" is not defined`)
+    })
+
+    it('folds the same message on 30 lines with its count and every folded place', () => {
+      const text = out()
+      const kept = text.split('\n').filter((l) => l.includes('Unsupported operand types') && l.includes(': error:'))
+      expect(kept).toHaveLength(3)
+      expect(text).toContain('folded 27 more of')
+      for (let n = 37; n <= 63; n++) expect(text).toContain(`${file}:${n}`)
+      expect(text).toContain('Found 40 errors')
+    })
+
+    it('drops a folded message with its source and caret lines and keeps a shown one whole', () => {
+      const text = out()
+      const lines = text.split('\n')
+      expect(lines.filter((l) => /^\s+\^~*\s*$/.test(l)).length).toBe(capture === CAPTURE_MYPY_PRETTY ? 12 : 0)
+      expect(lines.filter((l) => l.startsWith('[arg-type]'))).toHaveLength(capture === CAPTURE_MYPY_PRETTY ? 3 : 0)
+      expect(lines.filter((l) => l.startsWith(`${file}:15:`))).toEqual([])
+    })
+
+    it('drops the notes of a folded error with it and keeps the notes of a shown one', () => {
+      const lines = out().split('\n').filter((l) => !l.startsWith('[token-goat'))
+      expect(lines.filter((l) => l.includes('Following member(s)'))).toHaveLength(3)
+      expect(lines.filter((l) => l.includes('def meth(self, x: int) -> str'))).toHaveLength(3)
+    })
+  })
+
+  it('prints a pretty message whose wrapped text has no caret line instead of folding it', () => {
+    const block = (n: number) => `m.py:${n}: error: Incompatible types in assignment (expression has type\n"int", variable has type "str")  [assignment]`
+    const input = [1, 2, 3, 4, 5].map(block).join('\n') + '\nFound 5 errors in 1 file (checked 1 source file)'
+    const text = mypyFilter.apply(input, '', 1, ['mypy']).text
+    for (let n = 1; n <= 5; n++) expect(text).toContain(`m.py:${n}: error:`)
+    expect(text.split('\n').filter((l) => l.startsWith('"int", variable'))).toHaveLength(5)
+  })
+
+  it('prints a line it cannot assign to a message', () => {
+    const input = ['stray line one', 'm.py:1: error: bad thing  [misc]', '', 'stray line two', 'Found 1 error in 1 file (checked 1 source file)', 'stray line three'].join('\n')
+    const text = mypyFilter.apply(input, '', 1, ['mypy']).text
+    for (const s of ['stray line one', 'stray line two', 'stray line three']) expect(text).toContain(s)
   })
 })
 

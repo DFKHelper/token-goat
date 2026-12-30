@@ -194,7 +194,25 @@ class RuffFilter extends ToolFilter {
 const _MYPY_LINE_RE = /^(?<file>.+?):(?<line>\d+):(?:\d+:)?\s+(?<level>error|note|warning):/
 const _MYPY_SUMMARY_RE = /^Found \d+ error/
 const _MYPY_STANDALONE_ERROR_CODE_RE = /^\s+\[[a-z][a-z0-9-]*\]\s*$/
-const _MYPY_TRAILING_ERROR_CODE_RE = /\s+\[[a-z][a-z0-9-]*\]\s*$/
+const _MYPY_CARET_RE = /^\s+\^~*\s*$/
+const _MYPY_MAX_CONTINUATION_LINES = 8
+const _MYPY_LABEL_CHARS = 160
+// limit: the places of one folded message are listed up to this many, then counted; revisit-when: a real run folds more than this many copies of one message and the model asks for the rest
+const _MYPY_MAX_PLACES = 100
+
+interface MypyGroup {
+  level: string
+  file: string
+  line: string
+  lines: string[]
+  key: string[]
+  wrapped: number
+  source: number
+  notes: number
+  caret: boolean
+  stray: boolean
+  silent: boolean
+}
 
 class MypyFilter extends ToolFilter {
   readonly name = 'mypy'
@@ -204,43 +222,74 @@ class MypyFilter extends ToolFilter {
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
     const kept: string[] = []
-    const errorMsgCounts = new Map<string, number>()
-    const noteMsgCounts = new Map<string, number>()
+    const seenCounts = new Map<string, number>()
+    const folded = new Map<string, string[]>()
     let droppedErrors = 0
     let droppedNotes = 0
+    let group: MypyGroup | null = null
+
+    // A message is its header, its wrapped text, its source and caret lines, and the notes at the same place; it is shown or folded as one unit, compared by its whole text.
+    const settle = (g: MypyGroup): void => {
+      const unclear = g.stray || (g.wrapped + g.source > 0 && !g.caret) || g.wrapped + g.source > _MYPY_MAX_CONTINUATION_LINES
+      if (g.silent) return
+      if (g.level === 'warning' || unclear) { kept.push(...g.lines); return }
+      const key = `${g.level}\u0000${g.key.join(' ').replace(/\s+/g, ' ').trim()}`
+      const count = seenCounts.get(key) ?? 0
+      seenCounts.set(key, count + 1)
+      if (count < 3) { kept.push(...g.lines); return }
+      if (g.level === 'error') droppedErrors++
+      else droppedNotes++
+      droppedNotes += g.notes
+      const places = folded.get(key) ?? []
+      places.push(`${g.file}:${g.line}`)
+      folded.set(key, places)
+    }
+    const flush = (): void => {
+      if (group) settle(group)
+      group = null
+    }
 
     for (const line of lines) {
-      if (_MYPY_SUMMARY_RE.test(line)) { kept.push(line); continue }
+      if (_MYPY_SUMMARY_RE.test(line)) { flush(); kept.push(line); continue }
       if (_MYPY_STANDALONE_ERROR_CODE_RE.test(line)) { droppedNotes++; continue }
 
       const m = _MYPY_LINE_RE.exec(line)
-      if (!m?.groups) { kept.push(line); continue }
+      if (!m?.groups) {
+        if (group && line.trim() !== '') {
+          if (_MYPY_CARET_RE.test(line) && !group.caret && group.notes === 0) group.caret = true
+          else if (group.caret || group.notes > 0) group.stray = true
+          else if (/^\s/.test(line)) group.source++
+          else { group.wrapped++; group.key.push(line.trim()) }
+          group.lines.push(line)
+          continue
+        }
+        flush()
+        kept.push(line)
+        continue
+      }
 
       const level = m.groups['level']!
+      const file = m.groups['file']!
+      const lineNo = m.groups['line']!
+      const msg = line.slice(line.indexOf(`${level}:`) + level.length + 1).trim()
 
-      if (level === 'error') {
-        const msgStart = line.indexOf('error:') + 'error:'.length
-        const msg = line.slice(msgStart).trim()
-        if (msg.startsWith('(errors prevented further checking)')) continue
-        let normalised = msg.replace(/"[^"]*"/g, '"…"').replace(/'[^']*'/g, "'…'")
-        normalised = normalised.replace(_MYPY_TRAILING_ERROR_CODE_RE, '').trim()
-        const count = errorMsgCounts.get(normalised) ?? 0
-        errorMsgCounts.set(normalised, count + 1)
-        if (count < 3) kept.push(line)
-        else droppedErrors++
-      } else if (level === 'note') {
-        if (line.includes('See https://') || line.includes('See http://')) { droppedNotes++; continue }
-        const msgStart = line.indexOf('note:') + 'note:'.length
-        const msg = line.slice(msgStart).trim()
-        const normalised = msg.replace(/"[^"]*"/g, '"…"').replace(/'[^']*'/g, "'…'")
-        const count = noteMsgCounts.get(normalised) ?? 0
-        noteMsgCounts.set(normalised, count + 1)
-        if (count < 3) kept.push(line)
-        else droppedNotes++
-      } else {
-        kept.push(line)
+      if (level === 'note' && group?.level === 'error' && group.file === file && group.line === lineNo) {
+        if (msg.startsWith('See https://') || msg.startsWith('See http://')) { droppedNotes++; continue }
+        group.notes++
+        group.key.push(`note: ${msg}`)
+        group.lines.push(line)
+        continue
+      }
+      if (level === 'note' && (line.includes('See https://') || line.includes('See http://'))) { flush(); droppedNotes++; continue }
+
+      flush()
+      group = {
+        level, file, line: lineNo, lines: [line], key: [msg],
+        wrapped: 0, source: 0, notes: 0, caret: false, stray: false,
+        silent: level === 'error' && msg.startsWith('(errors prevented further checking)'),
       }
     }
+    flush()
 
     if (droppedErrors) {
       kept.push(
@@ -249,6 +298,12 @@ class MypyFilter extends ToolFilter {
     }
     if (droppedNotes) {
       kept.push(`[token-goat: suppressed ${droppedNotes} duplicate/cross-reference note lines]`)
+    }
+    for (const [key, places] of folded) {
+      const label = key.slice(key.indexOf('\u0000') + 1).slice(0, _MYPY_LABEL_CHARS)
+      const shown = places.slice(0, _MYPY_MAX_PLACES).join(', ')
+      const more = places.length > _MYPY_MAX_PLACES ? `, and ${places.length - _MYPY_MAX_PLACES} more` : ''
+      kept.push(`[token-goat: folded ${places.length} more of: ${label} | at ${shown}${more}]`)
     }
     return this.finalize(kept)
   }
