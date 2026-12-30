@@ -232,6 +232,14 @@ function isUnderRoot(filePath: string, root: string): boolean {
   return normalizePath(filePath).toLowerCase().startsWith(prefix)
 }
 
+/** An `ORDER BY` term and its binds that put rows under the server's own project first (the same prefix test as `isUnderRoot`, by length so `_` and `%` stay literal); empty when the server has no project of its own. */
+function ownPrefixBinds(): { order: (column: string) => string; binds: (string | number)[] } {
+  const own = ownProjectRoot()
+  if (own === null) return { order: () => '', binds: [] }
+  const prefix = normalizePath(own).toLowerCase().replace(/\/+$/, '') + '/'
+  return { order: (column) => `TG_LOWER(substr(${column}, 1, ?)) = ? DESC, `, binds: [prefix.length, prefix] }
+}
+
 /** The one line that says which project an inferred answer came from, so a caller who named no projectRoot can see the answer is not from the server's own project. */
 export function inferredRootNote(target: string, root: string): string {
   return `token-goat: ${echoedValue(target)} was not found in this server's project, so the answer comes from the project at ${displaySafeText(normalizePath(root))}\n`
@@ -270,9 +278,11 @@ export function inferProjectRootFromTarget(target: string): string | null {
       const db = getDb(dbPath)
       // Suffix equality (not LIKE) so `_` and `%` in a file name stay literal; shortest path first keeps the pick deterministic.
       const suffix = pathSuffixClause('path')
+      // The server's own project is ranked first, so the cut at 5 rows never drops its row in favour of other projects' shorter paths.
+      const own = ownPrefixBinds()
       const rows = db
-        .prepare(`SELECT path FROM files WHERE ${suffix.clause} ORDER BY length(path), path LIMIT 5`)
-        .all(...suffix.params(normalizePath(file))) as { path: string }[]
+        .prepare(`SELECT path FROM files WHERE ${suffix.clause} ORDER BY ${own.order('path')}length(path), path LIMIT 5`)
+        .all(...suffix.params(normalizePath(file)), ...own.binds) as { path: string }[]
       paths = rows.map((row) => row.path)
     } catch {
       // If DB is locked or query fails, skip silently
@@ -287,7 +297,8 @@ export function inferProjectRootFromTarget(target: string): string | null {
       let paths: string[] = []
       try {
         const db = getDb(dbPath)
-        const rows = db.prepare(`SELECT file_path FROM symbols WHERE name = ? ORDER BY file_path LIMIT 50`).all(file) as { file_path: string }[]
+        const own = ownPrefixBinds()
+        const rows = db.prepare(`SELECT file_path FROM symbols WHERE name = ? ORDER BY ${own.order('file_path')}file_path LIMIT 50`).all(file, ...own.binds) as { file_path: string }[]
         paths = rows.map((row) => row.file_path)
       } catch {
         // skip

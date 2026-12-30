@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- An MCP call that names a file or symbol held by several indexed projects now answers from the server's own project whenever it has a match, even when other projects' matches would fill the lookup first; with no match in its own project it still answers from another one and says so.
 - `docx-text`, `docx-outline` and the Word text that is searched now print a paragraph's text in reading order when it holds links, tracked insertions, smart tags or content controls, and print a table between the paragraphs it sits between, nested tables included; text moved by a tracked move shows once, at its new place, and tracked deletions are still left out. `docx-tables` still lists tables as tables. A PowerPoint slide number or date field now prints between the runs beside it instead of at the end of the paragraph.
 - `session-audit` now counts a hook fire that Claude Code recorded by label only (`command hook 1`, as in transcripts since 2.1.317) as `unnamed` and prints it as origin unknown, and says that its counts for sessions with a token-goat hook are then a lower bound, instead of booking it as another program's hook; a fire whose command line is recorded still counts as token-goat only when that line names token-goat.
 - `session-audit`, the MCP server's allowed roots and the doctor's harness-storage check now look for Copilot CLI's session state and skills under `COPILOT_HOME` when it is set and not blank, not always under `~/.copilot`.
