@@ -89,7 +89,8 @@ function plan(config, source) {
   if (generatedInner.includes(START_MARKER) || generatedInner.includes(END_MARKER)) {
     throw new ArchDocError('generated table contains a sync marker; refusing to write it')
   }
-  return { docText, markers, documented, rows, texts, obsolete, notes, excluded, generatedInner }
+  const untracked = [...rows.keys()].filter((key) => source.untracked?.has(key) === true).sort(byteCompare)
+  return { docText, markers, documented, rows, texts, obsolete, notes, excluded, generatedInner, untracked }
 }
 
 /** What `--check` found, in the skill's order: undocumented, obsolete, stale, layer-order violations, static cycles, then a layout-only difference; `notes` are the curated-role warnings and `sideEffects` is informational. */
@@ -114,12 +115,12 @@ function report(p, config) {
   const goneBreaks = config.knownLayerBreaks.filter((pair) => !seenBreaks.has(pair.join('\n')))
   const rowDrift = unmapped.length + p.obsolete.length + stale.length + layerViolations.length + staticCycles.length + goneCycles.length + goneBreaks.length > 0
   const layoutDrift = !rowDrift && p.generatedInner !== currentInner(p.docText, p.markers)
-  return { unmapped, obsolete: p.obsolete, stale, layerViolations, staticCycles, goneCycles, goneBreaks, sideEffects, layoutDrift, notes: p.notes, drift: rowDrift || layoutDrift }
+  return { unmapped, untracked: new Set(p.untracked), obsolete: p.obsolete, stale, layerViolations, staticCycles, goneCycles, goneBreaks, sideEffects, layoutDrift, notes: p.notes, drift: rowDrift || layoutDrift }
 }
 
 function findingLines(r, doc) {
   return [
-    ...r.unmapped.map((key) => `error: ${key}: undocumented module, run --write`),
+    ...r.unmapped.map((key) => (r.untracked.has(key) ? `error: ${key}: undocumented module (untracked, not yet added to git), run --write` : `error: ${key}: undocumented module, run --write`)),
     ...r.obsolete.map((key) => `error: ${key}: obsolete entry, module no longer exists`),
     ...r.stale.map((key) => `error: ${key}: stale entry, run --write`),
     ...r.layerViolations.map((v) => `error: ${v.source}: dependency on ${v.target} violates layer order (${v.source_layer} -> ${v.target_layer})`),
@@ -232,6 +233,7 @@ export function runCli(argv, { cwd = process.cwd(), stderr = (line) => process.s
       return r.drift ? 1 : 0
     }
     for (const note of p.notes) stderr(`info: ${note}`)
+    for (const key of p.untracked) stderr(`info: untracked module counted: ${key}`)
     if (p.generatedInner !== currentInner(p.docText, p.markers)) {
       if (docTarget === null) throw new ArchDocError(`${config.doc}: cannot write from the staged index`)
       writeAtomic(docTarget, splice(p.docText, p.markers, p.generatedInner))
