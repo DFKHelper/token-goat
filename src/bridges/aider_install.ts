@@ -86,7 +86,7 @@ function installAiderScoped(options: AiderScopeOptions = {}): AiderInstallResult
     assertProjectScopeTarget(conventionsPath, root)
   }
 
-  const alreadyInstalled = isAiderInstalled(options)
+  const alreadyInstalled = fileHoldsAiderBlock(conventionsPath)
   // Refreshes the block on a reinstall; upsertDelimitedBlock writes nothing when the block is already current.
   recordCreatedBy([conventionsPath], () => upsertDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END, buildAiderGuidanceBlock()))
 
@@ -139,16 +139,19 @@ export function uninstallAider(options: AiderScopeOptions = {}): boolean {
   return uninstallAiderScoped(options)
 }
 
-export function isAiderInstalled(options: AiderScopeOptions = {}): boolean {
-  const scope = resolveScope(options)
-  const root = options.projectRoot ?? process.cwd()
-  const conventionsPath = scope === 'project' ? aiderProjectConventionsPath(root) : aiderUserConventionsPath()
-
+function fileHoldsAiderBlock(conventionsPath: string): boolean {
   if (!fs.existsSync(conventionsPath)) return false
   try {
-    const raw = readUserConfigFile(conventionsPath)
-    return raw.includes(AIDER_CONVENTIONS_BEGIN)
+    return readUserConfigFile(conventionsPath).includes(AIDER_CONVENTIONS_BEGIN)
   } catch {
     return false
   }
+}
+
+/** True when a block sits in any file uninstall would strip: both project files in project scope, the home file in user scope. */
+export function isAiderInstalled(options: AiderScopeOptions = {}): boolean {
+  const scope = resolveScope(options)
+  const root = options.projectRoot ?? process.cwd()
+  const candidates = scope === 'project' ? [path.join(root, 'CONVENTIONS.md'), path.join(root, '.aider.conventions.md')] : [aiderUserConventionsPath()]
+  return candidates.some(fileHoldsAiderBlock)
 }
