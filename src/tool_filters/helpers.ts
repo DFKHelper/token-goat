@@ -816,6 +816,16 @@ const WRAPPER_SHORT_FLAGS_WITH_VALUE = new Map<string, Set<string>>([
   ['env', new Set([...SHORT_FLAGS_WITH_VALUE, '-C'])],
 ])
 
+/** How many places a note that says where dropped findings were lists before it counts the rest. */
+export const MAX_DROPPED_PLACES = 10
+
+/** `a.ts:3, b.ts:9, and 4 more`: the first ten places as given, then the number of the rest, so a count in a note stays true to what is listed. */
+export function formatPlaces(places: readonly string[]): string {
+  const shown = places.slice(0, MAX_DROPPED_PLACES).join(', ')
+  const rest = places.length - MAX_DROPPED_PLACES
+  return rest > 0 ? `${shown}, and ${rest} more` : shown
+}
+
 /** Whether the words are all the interpreter's own options: a script path or `-m` ends them, so a later `-c` or `-m` is the script's or module's argument (`python -m pytest -c setup.cfg`), and only `-X` and `-W` take a separate value. Shared by the PowerShell inline-code rewrite and the module-run unwrap. */
 export function interpreterOptionsOnly(preFlags: string): boolean {
   const words = preFlags.split(/\s+/).filter((w) => w !== '')

@@ -199,7 +199,7 @@ export class PythonFilter extends ToolFilter {
     }
     if (totalSuppressed > 0) {
       out.push(
-        `[token-goat: ${countNoun(totalSuppressed, 'repeated warning')} suppressed; run without TOKEN_GOAT_BASH_COMPRESS for full list]`,
+        `[token-goat: ${countNoun(totalSuppressed, 'repeated warning')} suppressed; rerun with TOKEN_GOAT_BASH_COMPRESS=0 for the full list]`,
       )
     }
     return out
@@ -355,7 +355,7 @@ export class BunFilter extends ToolFilter {
     const extra = assets.length - 10
     return [
       ...assets.slice(0, 10),
-      `[token-goat: ${countNoun(extra, 'more asset/chunk line')} elided; run 'bun build' for full output]`,
+      `[token-goat: ${countNoun(extra, 'more asset/chunk line')} elided]`,
     ]
   }
 }

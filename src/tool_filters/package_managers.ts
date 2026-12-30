@@ -6,7 +6,6 @@ import { countNoun } from '../util.js'
 import { ToolFilter } from './base.js'
 import { makePackageManagerFilter } from './families.js'
 import { ERROR_SIGNAL_RE, capTokens, maybeNote, pathStem, positionalArgs, squeezeBlankLines } from './helpers.js'
-import { fencedCommand } from '../hint_suggestion_guard.js'
 
 // --------------------------------------------------------------------------- Internal helpers (package-manager-local; not exported to index) ---------------------------------------------------------------------------
 
@@ -622,7 +621,7 @@ class CondaFilter extends ToolFilter {
     if (pkgLines.length <= CONDA_LIST_THRESHOLD) return text.trimEnd()
     const shown = [...header, ...pkgLines.slice(0, CONDA_LIST_SHOW)]
     const remaining = pkgLines.length - CONDA_LIST_SHOW
-    shown.push(`[token-goat: ${countNoun(remaining, 'more package')} elided; run conda list for full output]`)
+    shown.push(`[token-goat: ${countNoun(remaining, 'more package')} elided]`)
     return shown.join('\n')
   }
 
@@ -1092,25 +1091,15 @@ class DepListFilter extends ToolFilter {
     return super.matches(argv)
   }
 
-  protected override compressBody(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
+  protected override compressBody(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
     while (lines.length > 0 && !(lines[lines.length - 1]!.trimEnd())) lines.pop()
     if (lines.length <= DEP_LIST_THRESHOLD) return lines.join('\n')
     const nMore = lines.length - DEP_LIST_THRESHOLD
     const shown = lines.slice(0, DEP_LIST_THRESHOLD)
-    const hint = this._depCmdHint(argv)
-    const trailer = `...[${countNoun(nMore, 'more package')} — use ${hint} to see full output]`
-    return shown.join('\n') + '\n' + trailer
-  }
-
-  private _depCmdHint(argv: string[]): string {
-    if (argv.length === 0) return 'the original command'
-    const stem = pathStem(argv[0]!).toLowerCase()
-    const pos = positionalArgs(argv.slice(1))
-    if (stem === 'uv' && pos.length >= 2) return fencedCommand(`uv ${pos[0]} ${pos[1]}`)
-    const subcmd = pos[0] ?? ''
-    return fencedCommand(`${stem} ${subcmd}`.trim())
+    // No command is named: rerunning the one just run is cut the same way, and the recall line the runner adds holds the full output.
+    return shown.join('\n') + '\n' + `...[${countNoun(nMore, 'more package')} not shown]`
   }
 }
 

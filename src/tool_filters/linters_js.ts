@@ -4,7 +4,7 @@ import { countNoun } from '../util.js'
 import { ToolFilter } from './base.js'
 import type { CompressContext } from './base.js'
 import { plural } from './families.js'
-import { ERROR_SIGNAL_RE, maybeNote, pathStem, squeezeBlankLines } from './helpers.js'
+import { ERROR_SIGNAL_RE, formatPlaces, maybeNote, pathStem, squeezeBlankLines } from './helpers.js'
 
 // --------------------------------------------------------------------------- Shared helper: ESLint-stanza compression (reused by generic LinterFilter) ---------------------------------------------------------------------------
 
@@ -141,6 +141,7 @@ class TscFilter extends ToolFilter {
     const kept: string[] = []
     const codeKept = new Map<string, number>()
     const codeDropped = new Map<string, number>()
+    const codePlaces = new Map<string, string[]>()
     let i = 0
     while (i < lines.length) {
       const line = lines[i]!
@@ -159,6 +160,10 @@ class TscFilter extends ToolFilter {
           if (code) codeKept.set(code, n + 1)
         } else {
           codeDropped.set(code, (codeDropped.get(code) ?? 0) + 1)
+          // `path(12,5): error` or `path:12:5 - error`: keep path and line.
+          const at = /^(\S+?)(?:\((\d+),\d+\)|:(\d+):\d+ -)/.exec(line)
+          const place = at ? `${at[1]}:${at[2] ?? at[3]}` : ''
+          if (place) codePlaces.set(code, [...(codePlaces.get(code) ?? []), place])
         }
         i = j
       } else {
@@ -169,7 +174,9 @@ class TscFilter extends ToolFilter {
     for (const code of [...codeDropped.keys()].sort((a, b) => (Number(a) || 0) - (Number(b) || 0))) {
       const n = codeDropped.get(code)!
       const pl = n > 1 ? 's' : ''
-      kept.push(`[token-goat: dropped ${n} more TS${code} error${pl} (kept first ${TscFilter._MAX_PER_CODE})]`)
+      const places = codePlaces.get(code) ?? []
+      const where = places.length > 0 ? `; dropped at ${formatPlaces(places)}` : ''
+      kept.push(`[token-goat: dropped ${n} more TS${code} error${pl} (kept first ${TscFilter._MAX_PER_CODE}${where})]`)
     }
     return squeezeBlankLines(kept.join('\n'))
   }

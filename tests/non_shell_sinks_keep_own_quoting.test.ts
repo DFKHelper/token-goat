@@ -1,5 +1,4 @@
-// Sinks that no shell reads keep their own quoting with displaySafeText inside; echoedValue is shell quoting and would put an apostrophe-escape or a placeholder where the harness, a traceback reader, a JSON parser or markup expects the plain form.
-// Provenance: HAND-DERIVED. The expected strings are the layouts the consumers define: the harness Read tool takes a double-quoted file_path, a Python traceback prints File "<path>", line N, in <fn>, markup quotes an attribute with ", and Node's EISDIR error prints open '<path>'.
+// Sinks that no shell reads keep their own quoting with displaySafeText inside; echoedValue is shell quoting and would put an apostrophe-escape or a placeholder where the harness, a traceback reader, a JSON parser or markup expects the plain form. Provenance: HAND-DERIVED. The expected strings are the layouts the consumers define: the harness Read tool takes a double-quoted file_path, a Python traceback prints File "<path>", line N, in <fn>, markup quotes an attribute with ", and Node's EISDIR error prints open '<path>'.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,12 +21,12 @@ describe('non-shell sinks keep their own quoting', () => {
     expect(notice).not.toContain("'\\''")
   })
 
-  it('a DepListFilter trailer fences a real command and leaves the prose label bare', () => {
+  it('a DepListFilter trailer names no command, since rerunning it is cut the same way', () => {
     const filter = [...TOOL_FILTERS, ...PACKAGE_MANAGER_FILTERS].find((f) => f.name === 'dep-list')!
     const out = Array.from({ length: 50 }, (_, i) => `pkg${i}==1.0`).join('\n')
-    expect(filter.apply(out, '', 0, ['pip', 'freeze']).text).toContain('use `pip freeze` to see full output')
-    expect(filter.apply(out, '', 0, []).text).toContain('use the original command to see full output')
-    expect(filter.apply(out, '', 0, []).text).not.toContain('"the original command"')
+    expect(filter.apply(out, '', 0, ['pip', 'freeze']).text).toContain('20 more packages not shown')
+    expect(filter.apply(out, '', 0, ['pip', 'freeze']).text).not.toContain('pip freeze')
+    expect(filter.apply(out, '', 0, []).text).not.toContain('original command')
   })
 
   it('the --json error of semantic holds plain text that the JSON writer escapes, not shell quotes', async () => {

@@ -8,6 +8,7 @@ import { collapseDiffBlocksToCap, isDiffAdd, isDiffRemove } from './diff_blocks.
 import { loadConfig } from '../config.js'
 import { gitSubcommandSplit } from './git.js'
 import {
+  formatPlaces,
   headTailCompress,
   maybeNote,
   normalise,
@@ -307,6 +308,18 @@ export class RgFilter extends ToolFilter {
     return flag === true
   }
 
+  // Path and line of the first match in a group: `path:12:text` on each line, or `12:text` under a path heading line. Empty when the group shows neither.
+  private static _groupPlace(group: string): string {
+    const lines = group.split('\n')
+    for (const line of lines) {
+      const withPath = /^(.+?):(\d+):/.exec(line)
+      if (withPath) return `${withPath[1]}:${withPath[2]}`
+      const bare = /^(\d+):/.exec(line)
+      if (bare && lines[0] !== line) return `${lines[0]}:${bare[1]}`
+    }
+    return ''
+  }
+
   private _compressGroups(groups: string[]): string {
     const scored = groups
       .map((g, i) => ({
@@ -317,6 +330,8 @@ export class RgFilter extends ToolFilter {
     const topIdx = new Set(scored.slice(0, _RG_TOP_GROUPS).map(x => x.i))
     const kept = groups.filter((_, i) => topIdx.has(i))
     const suppressed = groups.length - kept.length
+    const hiddenPlaces = groups.filter((_, i) => !topIdx.has(i)).map(RgFilter._groupPlace).filter((p) => p !== '')
+    const placeNote = hiddenPlaces.length > 0 ? `; hidden at ${formatPlaces(hiddenPlaces)}` : ''
     const joined = kept.join('\n' + RgFilter._SEP + '\n')
     // Groups are ranked by match count, and a sort is stable, so groups tied on that count are kept in the order ripgrep printed them: alphabetical by path. Where the cut falls between two equal scores the survivors were selected by filename, not by relevance, and the note said only that groups were suppressed. Saying which of the two happened is the difference between "these are the densest matches" and "these five came first"; a search where every group has one match is the second, and it is the common case.
     const lastKept = scored[Math.min(_RG_TOP_GROUPS, scored.length) - 1]?.score
@@ -324,7 +339,7 @@ export class RgFilter extends ToolFilter {
     const tied = firstDropped !== undefined && firstDropped === lastKept
     return (
       joined +
-      `\n[token-goat: ${countNoun(suppressed, 'more match group')} suppressed${tied ? ', tied on match count with the ones kept and separated only by filename order' : ', each with fewer matches than those kept'}: rerun with -l for filenames only]`
+      `\n[token-goat: ${countNoun(suppressed, 'more match group')} suppressed${tied ? ', tied on match count with the ones kept and separated only by filename order' : ', each with fewer matches than those kept'}${placeNote}: rerun with -l for filenames only]`
     )
   }
 

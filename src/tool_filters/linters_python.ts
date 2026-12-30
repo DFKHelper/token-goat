@@ -3,7 +3,7 @@
 import { countNoun } from '../util.js'
 import { ToolFilter } from './base.js'
 import { plural } from './families.js'
-import { ERROR_SIGNAL_RE, maybeNote, pathStem, positionalArgs, squeezeBlankLines } from './helpers.js'
+import { ERROR_SIGNAL_RE, formatPlaces, maybeNote, pathStem, positionalArgs, squeezeBlankLines } from './helpers.js'
 
 // --------------------------------------------------------------------------- RuffFilter ---------------------------------------------------------------------------
 
@@ -17,7 +17,7 @@ const _RUFF_CONTEXT_LINE_RE = /^\s*(?:\d+\s*)?\|/
 const _RUFF_HELP_LINE_RE = /^\s*(?:=\s*)?help:/i
 // Since ruff 0.9 the "full" format leads with the rule code and puts the location on a following arrow line, so the concise-format _RUFF_LINE_RE matches none of it: a header is only a header when the very next line is its arrow location.
 const _RUFF_FULL_HEADER_RE = /^(?<code>[A-Z]+\d+)(?:\s+\[\*\])?\s+\S/
-const _RUFF_FULL_LOCATION_RE = /^\s*-->\s*(?<file>.+?):\d+:\d+\s*$/
+const _RUFF_FULL_LOCATION_RE = /^\s*-->\s*(?<file>.+?):(?<line>\d+):\d+\s*$/
 
 // True when lines[i] starts a new full-format violation record, i.e. a code header immediately followed by its arrow location line
 function _isRuffFullHeader(lines: string[], i: number): boolean {
@@ -52,7 +52,7 @@ class RuffFilter extends ToolFilter {
       | { kind: 'other'; line: string }
       | { kind: 'viol'; code: string; file: string; text: string[]; headerLines: number }
     const indexed: Segment[] = []
-    const byCode = new Map<string, Array<{ file: string; text: string[] }>>()
+    const byCode = new Map<string, Array<{ file: string; place: string; text: string[] }>>()
 
     let i = 0
     while (i < lines.length) {
@@ -76,7 +76,7 @@ class RuffFilter extends ToolFilter {
           i++
         }
         const bucket = byCode.get(code) ?? []
-        bucket.push({ file, text })
+        bucket.push({ file, place: `${file}:${m.groups['line']}`, text })
         byCode.set(code, bucket)
         indexed.push({ kind: 'viol', code, file, text, headerLines: 1 })
         continue
@@ -93,7 +93,7 @@ class RuffFilter extends ToolFilter {
           i++
         }
         const bucket = byCode.get(code) ?? []
-        bucket.push({ file, text })
+        bucket.push({ file, place: `${file}:${fullLoc.groups['line']}`, text })
         byCode.set(code, bucket)
         indexed.push({ kind: 'viol', code, file, text, headerLines: 2 })
       } else {
@@ -110,7 +110,7 @@ class RuffFilter extends ToolFilter {
       const files = new Set(entries.map((e) => e.file))
       if (entries.length >= 3 && files.size >= 2) {
         const example = entries[0]!.text[0]
-        summarised.set(code, `${code}: ${entries.length} occurrences in ${files.size} files (example: ${example})`)
+        summarised.set(code, `${code}: ${entries.length} occurrences in ${files.size} files (example: ${example}); places: ${formatPlaces(entries.map((e) => e.place))}`)
       } else if (entries.length >= 3 && entries.some((e) => e.text.length > 1)) {
         contextCollapsed.add(code)
       }

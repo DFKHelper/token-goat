@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The ruff, rg and tsc filters now say where the findings they drop are, as `path:line` for up to ten places and then a count of the rest; the first findings of each kind are still shown in full.
+- The dependency-list, conda list and bun build trailers no longer tell the reader to rerun the command just run, which the filter cuts the same way; the Python repeated-warning notice now names `TOKEN_GOAT_BASH_COMPRESS=0` as the switch that shows everything.
 - The bun test filter now folds the uncoloured `(pass) name` lines into a count, the deno test filter folds the `name ... ok (3ms)` lines and no longer treats the `ok | 3 passed | 0 failed` verdict line as a passing test, and the pip filter folds each `Requirement already satisfied` line into a count; failing tests, error lines and every verdict line are still kept.
 - A Python module run behind interpreter options (`python -P -m pytest`, `py -3.11 -m pytest`, `python3 -u -X dev -m pytest`) now reaches the filter of the module; a script whose own arguments hold `-m`, an inline `-c` code option, and an option the filter does not know are still left to the generic filter.
 - The npm audit filter now keeps every critical and high advisory, also after the tenth block, and still collapses the low and moderate ones past the tenth with a true count.

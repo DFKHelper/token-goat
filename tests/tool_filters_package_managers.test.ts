@@ -1285,14 +1285,14 @@ describe('DepListFilter', () => {
     expect(result.text).toContain('pkg29==1.0')
     expect(result.text).not.toContain('pkg30==1.0')
     expect(result.text).toContain('20 more packages')
-    expect(result.text).toContain('pip freeze')
+    expect(result.text).not.toContain('pip freeze')
   })
 
   it('truncates at 30, emits count + hint for uv pip freeze', () => {
     const out = Array.from({ length: 50 }, (_, i) => `pkg${i}==1.0`).join('\n')
     const result = depListFilter.apply(out, '', 0, ['uv', 'pip', 'freeze'])
     expect(result.text).toContain('20 more packages')
-    expect(result.text).toContain('uv pip freeze')
+    expect(result.text).not.toContain('uv pip freeze')
   })
 })
 

@@ -96,7 +96,7 @@ describe('TscFilter', () => {
     const result = tscFilter.apply(lines.join('\n'), '', 1, ['tsc'])
     expect(result.text).toContain('src/file0.ts')
     expect(result.text).toContain('src/file2.ts')
-    expect(result.text).not.toContain('src/file3.ts')
+    expect(result.text).not.toContain('src/file3.ts(10,5)')
     expect(result.text).toMatch(/dropped \d+ more TS2345/)
   })
 
@@ -240,7 +240,7 @@ describe('RuffFilter', () => {
     const result = ruffFilter.apply(lines, '', 1, ['ruff', 'check', '.'])
 
     expect(result.text.trim().split('\n').filter((l) => l.trim() !== '')).toEqual([
-      'F401: 9 occurrences in 3 files (example: F401 [*] `os` imported but unused)',
+      'F401: 9 occurrences in 3 files (example: F401 [*] `os` imported but unused); places: a.py:1, a.py:2, a.py:3, b.py:1, b.py:2, b.py:3, c.py:1, c.py:2, c.py:3',
       '[*] 9 fixable with the `--fix` option.',
       'Found 9 errors.',
     ])
