@@ -463,6 +463,21 @@ function findEolCollapsedMatches(target: Buffer, old: Buffer): { start: number; 
   return spans
 }
 
+/** The one line ending every line break in `slice` uses, or null when it mixes the two or holds no line break. */
+function uniformEol(slice: Buffer): '\r\n' | '\n' | null {
+  let crlf = 0
+  let lfOnly = 0
+  for (let i = 0; i < slice.length; i++) {
+    if (slice[i] === 0x0a) {
+      if (i > 0 && slice[i - 1] === 0x0d) crlf++
+      else lfOnly++
+    }
+  }
+  if (crlf > 0 && lfOnly === 0) return '\r\n'
+  if (lfOnly > 0 && crlf === 0) return '\n'
+  return null
+}
+
 function localEolStyle(buf: Buffer, span: { start: number; end: number }, wholeFileFallback: Buffer): '\r\n' | '\n' {
   const slice = buf.subarray(span.start, span.end)
   let crlf = 0
@@ -745,8 +760,17 @@ export function cmdReplace(file: string, opts: { oldFrom?: string; newFrom?: str
       return
     }
     if (eolMatches.length > 1) {
+      // The flag is offered only when it would match: every near match is wholly one line ending and that ending is the file's dominant one, which is what --normalize-newlines converts the old text to.
+      const endings = new Set(eolMatches.map((span) => uniformEol(targetBuf.subarray(span.start, span.end))))
+      const shared = endings.size === 1 ? [...endings][0] : undefined
+      let hint = ''
+      if (opts.normalizeNewlines !== true && shared !== undefined && shared !== null && shared === detectDominantEol(targetBuf)) {
+        const source = usingFrom ? ['--old-from', quotedArg(opts.oldFrom!), '--new-from', quotedArg(opts.newFrom!)] : ['--old-b64', quotedArg(opts.oldB64!), '--new-b64', quotedArg(opts.newB64!)]
+        const command = ['token-goat', 'replace', quotedArg(file), ...source, '--normalize-newlines', '--all'].join(' ')
+        hint = `; to replace all of them, with the old and new text's line endings converted to the file's, run: ${command}`
+      }
       throw new CliError(
-        `old string not found in ${file} — ${eolMatches.length} near-matches exist that differ only by line endings; provide a more specific match`,
+        `old string not found in ${file} — ${eolMatches.length} near-matches exist that differ only by line endings; provide a more specific match${hint}`,
       )
     }
     const nearMiss = diagnoseNearMiss(targetBuf.toString('utf8'), normalizedOldBytes.toString('utf8'))

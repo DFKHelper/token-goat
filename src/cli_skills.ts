@@ -105,7 +105,7 @@ export async function cmdSkillCompact(name: string | undefined, opts: { path?: s
     }
     assertReadAllowed(opts.path)
     try {
-      body = fs.readFileSync(opts.path, 'utf-8')
+      body = decodeSource(fs.readFileSync(opts.path))
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new CliError(`skill file not found: ${echoedValue(opts.path)}`)
@@ -123,7 +123,7 @@ export async function cmdSkillCompact(name: string | undefined, opts: { path?: s
       throw new CliError(`skill ${echoedValue(name)} not found`)
     }
     assertReadAllowed(filePath)
-    body = fs.readFileSync(filePath, 'utf-8')
+    body = decodeSource(fs.readFileSync(filePath))
     cacheName = name
     sourcePath = filePath
   }
