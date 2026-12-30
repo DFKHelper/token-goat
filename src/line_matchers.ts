@@ -163,3 +163,79 @@ export function matchCssSelectorSpan(line: string): SelectorSpan | null {
   if (start < 0) return null
   return { start, end: brace }
 }
+
+/** What a setext scan remembers between lines: the HTML block that is open (its end marker, or 'blank' when a blank line ends it), whether the line before was a quote or list item line so that this one is a lazy continuation, the content column of the last list item, and the last line index. */
+export interface SetextState {
+  html: RegExp | 'blank' | null
+  lazy: boolean
+  itemCol: number
+  last: number
+}
+
+export function newSetextState(): SetextState {
+  return { html: null, lazy: false, itemCol: 0, last: -2 }
+}
+
+// CommonMark 0.31.2 section 4.6, start conditions 1 to 5 with their end markers: these blocks run to the line holding the marker, blank lines included.
+const HTML_BLOCKS_TO_MARKER: ReadonlyArray<readonly [start: RegExp, end: RegExp]> = [
+  [/^<(?:pre|script|style|textarea)(?:[\s>]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
+  [/^<!--/, /-->/],
+  [/^<\?/, /\?>/],
+  [/^<![a-z]/i, />/],
+  [/^<!\[CDATA\[/, /\]\]>/],
+]
+// Start condition 6: the block-level tag names of the spec, opening or closing, then a space, `>`, `/>` or the line end. A blank line ends the block.
+const HTML_BLOCK_TAG_RE =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s>]|\/>|$)/i
+// Start condition 7: one tag, any name, alone on its line; it cannot interrupt a paragraph. Wider than the spec's attribute grammar (a `>` inside a quoted attribute value ends it early), which can only turn a heading into plain text.
+const HTML_LONE_TAG_RE = /^<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>$/i
+const THEMATIC_BREAK_RE = /^(?:\*{3,}|_{3,})$/
+const LIST_ITEM_RE = /^(?:[-*+]|(\d{1,9})[.)])(?:\s|$)/
+
+/** True when line `i` may be a line of a paragraph that a following rule underlines (CommonMark 0.31.2 4.3). Not text: a quote, a list item, a lazy line that continues one of those, indented code, a line of an HTML block (4.6), a table row, a fence, an ATX heading, a rule. `open` is true while a paragraph is open; a jump in `i` means a fence sat between. Updates `st`. */
+export function setextText(line: string, st: SetextState, open: boolean, i: number): boolean {
+  const t = line.trim()
+  const adjacent = i === st.last + 1
+  st.last = i
+  if (!adjacent || t === '') st.lazy = false
+  if (st.html !== null) {
+    if (t === '') {
+      if (st.html === 'blank') st.html = null
+    } else if (st.html !== 'blank' && st.html.test(t)) st.html = null
+    return false
+  }
+  if (t === '') return false
+  const paragraphOpen = open && adjacent
+  const indent = line.slice(0, line.length - line.trimStart().length).replace(/\t/g, '    ').length
+  if (!paragraphOpen && !st.lazy && indent < st.itemCol) st.itemCol = 0
+  const relativeIndent = indent >= st.itemCol ? indent - st.itemCol : indent
+  if (/^(?:[#|]|```|~~~|=+$|-+$)/.test(t) || THEMATIC_BREAK_RE.test(t)) {
+    st.lazy = false
+    return false
+  }
+  // Four columns or more: no quote, HTML or list start. Indented code (4.4) is still read as text, as before, because the tests in line_matchers.test.ts pin a tab-indented line as a heading line.
+  if (relativeIndent >= 4) return !st.lazy
+  const toMarker = HTML_BLOCKS_TO_MARKER.find(([start]) => start.test(t))
+  if (toMarker) {
+    st.lazy = false
+    if (!toMarker[1].test(t)) st.html = toMarker[1]
+    return false
+  }
+  if (HTML_BLOCK_TAG_RE.test(t) || (!paragraphOpen && HTML_LONE_TAG_RE.test(t))) {
+    st.lazy = false
+    st.html = 'blank'
+    return false
+  }
+  if (t.startsWith('>')) {
+    st.lazy = true
+    return false
+  }
+  const item = LIST_ITEM_RE.exec(t)
+  const interruptsParagraph = item !== null && (item[1] === undefined || item[1] === '1') && t.length > item[0].length
+  if (item && (!paragraphOpen || interruptsParagraph)) {
+    st.itemCol = indent + item[0].trimEnd().length + 1
+    st.lazy = true
+    return false
+  }
+  return !st.lazy
+}

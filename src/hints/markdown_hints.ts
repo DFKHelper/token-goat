@@ -1,6 +1,6 @@
 /** Markdown heading extraction and formatting for large-file hints. Provides utilities to parse markdown/RST files, extract heading structure, and format user-friendly hints suggesting the token-goat section command. */
 
-import { ATX_CLASS_BREAK_RE, matchAtxHeading } from '../line_matchers.js'
+import { ATX_CLASS_BREAK_RE, matchAtxHeading, newSetextState, setextText } from '../line_matchers.js'
 import { eachUnfencedLine } from '../markdown_lines.js'
 import { frontMatterEndIndex } from '../markdown_frontmatter.js'
 import { displaySafeText } from '../paths.js'
@@ -32,9 +32,11 @@ export function extractMarkdownHeadings(content: string, limit: number = MAX_HEA
   const unfenced = Array.from(eachUnfencedLine(lines)).filter(([i]) => i >= fmEnd)
   // Index in `unfenced` of the first line of the open paragraph, or -1 when no paragraph is open.
   let paraStart = -1
+  const setext = newSetextState()
 
   for (let u = 0; u < unfenced.length; u++) {
     const [i, line] = unfenced[u]!
+    const text = setextText(line, setext, paraStart !== -1, i)
     if (!line) {
       paraStart = -1
       continue
@@ -71,15 +73,7 @@ export function extractMarkdownHeadings(content: string, limit: number = MAX_HEA
       if (headings.length >= limit) break
       continue
     }
-    const isText =
-      trimmed !== '' &&
-      !trimmed.startsWith('#') &&
-      !trimmed.startsWith('|') &&
-      !trimmed.startsWith('```') &&
-      !trimmed.startsWith('~~~') &&
-      !/^([-*+]|\d+\.)\s/.test(trimmed) &&
-      !/^(=+|-+)$/.test(trimmed)
-    if (!isText) paraStart = -1
+    if (!text) paraStart = -1
     else if (paraStart === -1) paraStart = u
   }
 

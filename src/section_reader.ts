@@ -6,7 +6,14 @@ import { redactIfDotenv } from './dotenv_redact.js'
 import { findCsharpRegionHeaders, findVbRegionHeaders } from './section_regions.js'
 import { buildLineIndex, offsetToLine, findHtmlHeadingMatches } from './languages/common.js'
 import { eachUnfencedLine } from './markdown_lines.js'
-import { ATX_CLASS_BREAK_RE, matchAtxHeading, matchRuleBannerTitle, matchTableHeaderName } from './line_matchers.js'
+import {
+  ATX_CLASS_BREAK_RE,
+  matchAtxHeading,
+  matchRuleBannerTitle,
+  matchTableHeaderName,
+  newSetextState,
+  setextText,
+} from './line_matchers.js'
 import { frontMatterEndIndex } from './markdown_frontmatter.js'
 import { detectLanguage, refineLanguageByContent } from './parser_types.js'
 import { decodeSource } from './util.js'
@@ -100,9 +107,11 @@ export function findMarkdownHeaders(lines: readonly string[]): SectionHeader[] {
   const unfenced = Array.from(eachUnfencedLine(lines)).filter(([i]) => i >= fmEnd)
   // Index in `unfenced` of the first line of the open paragraph, or -1 when no paragraph is open.
   let paraStart = -1
+  const setext = newSetextState()
 
   for (let u = 0; u < unfenced.length; u++) {
     const [i, line] = unfenced[u]!
+    const text = setextText(line, setext, paraStart !== -1, i)
     const atx = matchAtxHeading(line, ATX_CLASS_BREAK_RE, true)
     if (atx !== null) {
       headers.push({ heading: atx.name, level: atx.level, index: i })
@@ -122,15 +131,7 @@ export function findMarkdownHeaders(lines: readonly string[]): SectionHeader[] {
       paraStart = -1
       continue
     }
-    const isText =
-      trimmed !== '' &&
-      !trimmed.startsWith('#') &&
-      !trimmed.startsWith('|') &&
-      !trimmed.startsWith('```') &&
-      !trimmed.startsWith('~~~') &&
-      !/^([-*+]|\d+\.)\s/.test(trimmed) &&
-      !/^(=+|-+)$/.test(trimmed)
-    if (!isText) paraStart = -1
+    if (!text) paraStart = -1
     else if (paraStart === -1) paraStart = u
   }
   return headers

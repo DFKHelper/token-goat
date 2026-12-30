@@ -75,7 +75,9 @@ describe('multi-line setext heading', () => {
 
   it('does not reach back across a blank line, a list item or an ATX heading', () => {
     expect(scan(['gone', '', 'kept', '===']).sections).toEqual([{ heading: 'kept', line: 3, level: 1 }])
-    expect(scan(['- item', 'kept', '===']).sections).toEqual([{ heading: 'kept', line: 2, level: 1 }])
+    // CommonMark 0.31.2 section 4.3 example 94: the line after a list item is a lazy continuation and an underline cannot continue it lazily, so no heading; a blank line after the item makes the text its own paragraph.
+    expect(scan(['- item', 'kept', '===']).sections).toEqual([])
+    expect(scan(['- item', '', 'kept', '===']).sections).toEqual([{ heading: 'kept', line: 3, level: 1 }])
     expect(scan(['# Top', 'kept', '===']).sections.map((h) => h.heading)).toEqual(['Top', 'kept'])
   })
 

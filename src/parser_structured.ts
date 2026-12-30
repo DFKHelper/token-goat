@@ -5,7 +5,14 @@ import { stripCstyleComments, stripStringLiterals } from './languages/common.js'
 import { eachUnfencedLine } from './markdown_lines.js'
 import { lineOpenDelimiterAfter, stripTomlComment, tomlBracketDelta, yamlLineClosesQuote, yamlOpenQuoteAfter } from './structured_line_scan.js'
 export { lineOpenDelimiterAfter, stripTomlComment, tomlBracketDelta, yamlLineClosesQuote, yamlOpenQuoteAfter } from './structured_line_scan.js'
-import { ATX_DOT_BREAK_RE, matchAtxHeading, matchCssSelectorSpan, matchTomlSectionName } from './line_matchers.js'
+import {
+  ATX_DOT_BREAK_RE,
+  matchAtxHeading,
+  matchCssSelectorSpan,
+  matchTomlSectionName,
+  newSetextState,
+  setextText,
+} from './line_matchers.js'
 import { frontMatterEndIndex } from './markdown_frontmatter.js'
 import type { SymbolEntry } from './parser_types.js'
 import { fanOutElidesBodies } from './constants.js'
@@ -88,9 +95,11 @@ export function extractMarkdownSymbols(content: string, filePath: string): Symbo
   const bounds: Array<{ line: number; level: number; at: number }> = []
   // Index in `unfenced` of the first line of the open paragraph, or -1 when no paragraph is open.
   let paraStart = -1
+  const setext = newSetextState()
 
   for (let u = 0; u < unfenced.length; u++) {
     const [i, line] = unfenced[u]!
+    const text = setextText(line, setext, paraStart !== -1, i)
     const atx = matchAtxHeading(line, ATX_DOT_BREAK_RE, false)
     if (atx !== null) {
       const name = atx.name
@@ -134,15 +143,7 @@ export function extractMarkdownSymbols(content: string, filePath: string): Symbo
       paraStart = -1
       continue
     }
-    const isText =
-      trimmed !== '' &&
-      !trimmed.startsWith('#') &&
-      !trimmed.startsWith('|') &&
-      !trimmed.startsWith('```') &&
-      !trimmed.startsWith('~~~') &&
-      !/^([-*+]|\d+\.)\s/.test(trimmed) &&
-      !/^(=+|-+)$/.test(trimmed)
-    if (!isText) paraStart = -1
+    if (!text) paraStart = -1
     else if (paraStart === -1) paraStart = u
   }
 

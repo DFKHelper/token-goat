@@ -105,3 +105,56 @@ describe('YAML front matter is not scanned for headings', () => {
     expect(allHeadingLines(doc).symbols).toEqual([1, 3, 6])
   })
 })
+
+describe('a rule line under a block that is not a paragraph underlines nothing', () => {
+  // Fixture provenance: FORMAT-DERIVED from CommonMark 0.31.2 (https://spec.commonmark.org/0.31.2/) section 4.3 examples 92-94 (a setext underline cannot be a lazy continuation line of a quote or list item), and section 4.6 (an HTML block runs to its end condition, a blank line for start conditions 6 and 7). The doc shapes are the p50 findings, bug 2.
+  const none = { symbols: [], sections: [], hints: [] }
+  const cases: Array<[string, string[]]> = [
+    ['a quote line', ['> Read this first.', '---']],
+    ['a quote with a lazy continuation line', ['> foo', 'bar', '---']],
+    ['a closing block-level HTML tag', ['</details>', '---']],
+    ['an HTML block holding a text line', ['<details>', 'Body', '</details>', '---']],
+    ['an opening block-level tag followed by text', ['<div>text', '---']],
+    ['a 1) item', ['1) first', '---']],
+    ['a wrapped list line', ['- item one', '  wrapped tail', '---']],
+    ['a lazy list continuation line', ['- item one', 'wrapped tail', '---']],
+    ['a line inside an open div before a rule', ['<div>', 'Title', '---']],
+    ['a line inside an open comment before a rule', ['<!--', 'Title', '---']],
+    ['a blank line inside an open pre block', ['<pre>', '', 'Title', '---']],
+    ['a line after a lone tag line', ['<a name="x">', 'Title', '---']],
+    ['a line inside an HTML block that follows a text line', ['Intro', '<table>', 'Title', '---']],
+    ['a quote line indented three columns', ['   > quote', '---']],
+  ]
+  for (const [name, lines] of cases) {
+    it(`${name} is plain text in all three scanners`, () => {
+      expect(allHeadingLines(lines.join('\n'))).toEqual(none)
+    })
+  }
+})
+
+describe('a real underlined heading is still a heading', () => {
+  // Fixture provenance: HAND-DERIVED from the CommonMark 0.31.2 setext rules read at https://spec.commonmark.org/0.31.2/ section 4.3: a paragraph of one or more lines, lazy continuation lines included, underlined; an indented line continues an open paragraph; a paragraph inside a list item is its own block once a blank line separates it.
+  const cases: Array<[string, string[], number[]]> = [
+    ['one line', ['Title', '====='], [1]],
+    ['two lines', ['Line one', 'Line two', '---'], [1]],
+    ['a paragraph with an indented continuation line', ['Title', '    more title', '---'], [1]],
+    ['a heading after a list and a blank line', ['- item', '', 'Title', '---'], [3]],
+    ['a heading in a list item paragraph', ['- item', '', '  Para in item', '  ---'], [3]],
+    ['a heading in a nested list item paragraph', ['1. item', '', '    Para in item', '    ---'], [3]],
+    ['a heading after a quote and a blank line', ['> quote', '', 'Title', '---'], [3]],
+    ['a heading that starts with an inline tag', ['<b>Title</b>', '---'], [1]],
+    ['a heading after an HTML block and a blank line', ['<div>x</div>', '', 'Title', '---'], [3]],
+    ['a heading after a closed fence', ['- item', '```', 'c', '```', 'Title', '---'], [5]],
+    ['a heading after a blank line that ends an HTML block', ['<div>', '', 'Title', '---'], [3]],
+    ['a heading after the end marker of a pre block', ['<pre>', 'x', '</pre>', 'Title', '---'], [4]],
+    ['a heading whose first line holds text after a tag', ['<a name="x">Title', '---'], [1]],
+    ['a heading whose second line is a quote mark indented four columns', ['Title', '    > more', '---'], [1]],
+    ['a heading whose second line is a tag indented four columns', ['Title', '    <div>x', '---'], [1]],
+    ['a heading whose second line is a number other than one', ['Foo', '2. bar', '---'], [1]],
+  ]
+  for (const [name, lines, at] of cases) {
+    it(`${name} stays a heading in all three scanners`, () => {
+      expect(allHeadingLines(lines.join('\n'))).toEqual({ symbols: at, sections: at, hints: at })
+    })
+  }
+})
