@@ -717,7 +717,7 @@
   "read_symbol.ts": {
     "reads": 0,
     "accessors": 7,
-    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows; the Class.method rows pass rowKept, which asks fileAllowed, and the sibling lookup only names a parent; the path-and-name lookup in splitPathAndName only tests whether a row exists and prints none"
+    "reason": "guarded at read_symbol.ts:runSymbolMemoized: dropDeniedRows filters the rows; the Class.method rows pass rowKept, which asks fileAllowed, and the sibling lookup only names a parent; the path-and-name lookup in splitPathAndName only tests whether a row exists and prints none"
   },
   "reconcile_requests.ts": {
     "reads": 2,

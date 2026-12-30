@@ -22,7 +22,7 @@ import { DIDYOUMEAN_LIMIT, didYouMean, findStructuredKeyPath, nearNamesSkippedNo
 import { confinementRefusal, findParentName, isCDeclarationRow, resolveProjectConfinement, stripHtmlIdSpelling } from './read_spec.js'
 import { formatStatsSuffix, hasRealDocstring } from './read_meta.js'
 import { dropDeniedRows, noteOmitted, readDenial } from './read_deny.js'
-import { DELETED_TAG, docCommentLines, fileIsGone, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, indexFreshness, largestFileSize, recordReadStat, recordStaleServed, resolveBody, sinkGoneRows, staleWarning, truncationFooter, type TruncationTotal } from './read_commands.js'
+import { DELETED_TAG, docCommentLines, fileIsGone, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, indexFreshness, largestFileSize, recordReadStat, recordStaleServed, resolveBody, sinkGoneRows, staleWarning, truncationFooter, withGoneMemo, type TruncationTotal } from './read_commands.js'
 import { canQuoteArg, echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { forClient } from './mcp_client_text.js'
 
@@ -121,6 +121,10 @@ function splitPathAndName(opts: SymbolOptions): { file: string; name: string } |
 
 /** Handle ``token-goat symbol <name>``. */
 export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
+  return withGoneMemo(() => runSymbolMemoized(opts))
+}
+
+function runSymbolMemoized(opts: SymbolOptions): { text: string; code: number } {
   const split = splitPathAndName(opts)
   if (split !== null) return runSymbol({ ...opts, name: split.name, file: split.file })
   // A limit of 0 (or negative) would translate to SQL `LIMIT 0`, which always returns zero rows regardless of whether the symbol exists -- silently reporting "no matches" for a symbol that's actually indexed. Reject it explicitly instead of querying with it.

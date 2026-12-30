@@ -16,7 +16,7 @@ import { redactReadJson } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
-import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findFileSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, readFileText, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
+import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findFileSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, readFileText, recordReadStat, withGoneMemo, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
 import { fallbackNoticeForSpec, confinedProjectRoot,confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
@@ -192,7 +192,17 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   if (followsDefaultImport) queryOpts.limit = UNBOUNDED_QUERY_LIMIT
   // With no project asked for, the rows of the project the command runs in come first: path order alone buries them under another project's, and a page cut would drop them.
   const preferRoot = opts.projectRoot === undefined && queryOpts.rootDir === undefined ? resolveProjectRoot({ project: process.cwd() }) : undefined
-  const isMine = (r: RefEntry): boolean => preferRoot !== undefined && isInsideRoot(r.filePath, preferRoot)
+  // Per file, not per row: a name with many rows in one file asks the same question of the same path each time.
+  const mineByFile = new Map<string, boolean>()
+  const isMine = (r: RefEntry): boolean => {
+    if (preferRoot === undefined) return false
+    let mine = mineByFile.get(r.filePath)
+    if (mine === undefined) {
+      mine = isInsideRoot(r.filePath, preferRoot)
+      mineByFile.set(r.filePath, mine)
+    }
+    return mine
+  }
   const queryMineFirst = (): RefEntry[] => {
     const page = (over: Partial<Parameters<typeof queryRefs>[0]>): RefEntry[] => queryRefs({ ...queryOpts, ...over })
     if (preferRoot === undefined) return page({})
@@ -274,7 +284,16 @@ function refsTotal(clientFiltered: boolean, filteredTotal: number | undefined, s
 /** Counterfactual byte cost of the search `refs` replaces: one `path:line: label` hit line per reference, the shape `grep -n <symbol>` prints. This is deliberately NOT sumFileSizes over the files those references live in: nobody reads forty files end to end to find call sites, they run a search, so crediting `refs` with those files' whole contents overstated a multi-file result by orders of magnitude (a real ledger showed ~466KB claimed per `refs` event, because the 100KB-per-file ceiling in sumFileSizes bounds each file and never the sum). Deliberately a LOWER bound on what the equivalent search would emit, and only a lower bound: `ref.context` is the short enclosing-symbol label refs renders, where a grep hit line carries the whole matched source line, and a textual grep also returns comments, strings and unrelated same-named symbols that are not references at all. Neither of those is knowable without re-reading every hit file, so the ledger claims only what it can prove from rows already in hand. Requested `--context` lines are excluded for the same reason they cannot earn credit: they are extra output the caller asked for on top of what the plain search prints. That search is one shell command, so its output is priced the way every shell saving is, by what the harness would have delivered of it (deliveredOutputBytes): a 10MB hit list reaches the model as a 2KB preview, not 10MB, and a real ledger credited one `refs` call 2.5M tokens by skipping that step. */
 function refsSearchBaselineBytes(rows: Iterable<RefEntry>): number {
   let total = 0
-  for (const ref of rows) total += Buffer.byteLength(`${refsDisplayPath(ref.filePath)}:${ref.line}: ${ref.context}\n`, 'utf8')
+  // One display conversion per file, not per row: a name with many rows in a file would otherwise walk the filesystem for each.
+  const displayed = new Map<string, string>()
+  for (const ref of rows) {
+    let shown = displayed.get(ref.filePath)
+    if (shown === undefined) {
+      shown = refsDisplayPath(ref.filePath)
+      displayed.set(ref.filePath, shown)
+    }
+    total += Buffer.byteLength(`${shown}:${ref.line}: ${ref.context}\n`, 'utf8')
+  }
   return deliveredOutputBytes(total)
 }
 
@@ -396,6 +415,10 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
 
 /** Handle ``token-goat refs <spec>``. A comma-separated spec (`a,b,c` or `file::a,b`) merges the references of several symbols into one call, each group headed by its symbol name; a single symbol keeps the original behavior verbatim via {@link runRefsSingle}. */
 export function runRefs(opts: RefsOptions): number {
+  return withGoneMemo(() => runRefsMemoized(opts))
+}
+
+function runRefsMemoized(opts: RefsOptions): number {
   // A limit of 0 (or negative) would translate to SQL `LIMIT 0`, which always returns zero rows regardless of whether references exist -- silently reporting "no references found" for a symbol that's actually referenced. Reject it explicitly instead of querying with it. Both callers (this multi-symbol path and the single-symbol runRefsSingle it delegates to) are covered by this one check since runRefsSingle is never called from outside this file.
   if (opts.limit !== undefined && opts.limit <= 0) {
     emitErr(formatCommandError(`--limit must be a positive number, got: ${echoedValue(String(opts.limit))}`))
@@ -665,7 +688,21 @@ interface FileRefCount {
 
 /** `--exclude-tests`: drops references whose call site is a test file, per {@link isTestFile}. Callers must query unbounded so this runs BEFORE any `--limit`/`--top` slicing, or the flag silently under-returns by letting suppressed test refs occupy slots ahead of the cutoff -- and no finite headroom is sufficient, since the rows are ordered alphabetically rather than by relevance. */
 function applyExcludeTestsFilter(refs: RefEntry[], root: string | undefined): { refs: RefEntry[]; suppressed: number } {
-  const filtered = refs.filter((r) => !isTestFile(toDisplayPath(root, r.filePath)))
+  // The display form of a folder is worked out once and each file's own name is appended, so the filesystem walk behind toDisplayPath follows the folders, not the rows.
+  const folderDisplay = new Map<string, string>()
+  const displayOf = (filePath: string): string => {
+    const cut = filePath.lastIndexOf('/')
+    if (cut <= 0) return toDisplayPath(root, filePath)
+    const folder = filePath.slice(0, cut)
+    let shown = folderDisplay.get(folder)
+    if (shown === undefined) {
+      shown = toDisplayPath(root, folder)
+      folderDisplay.set(folder, shown)
+    }
+    const name = filePath.slice(cut + 1)
+    return shown === '.' ? name : `${shown}/${name}`
+  }
+  const filtered = refs.filter((r) => !isTestFile(displayOf(r.filePath)))
   return { refs: filtered, suppressed: refs.length - filtered.length }
 }
 

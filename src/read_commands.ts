@@ -388,7 +388,27 @@ const DELETED_WARNING =
 export function fileIsGone(absPath: string): boolean {
   // A relative path would be resolved against the current directory, which for a symbol search spanning every indexed project is the wrong one -- so it is never judged. Past that, fileIsAbsent answers ENOENT and only ENOENT: a file that is present but unreadable stays silent, the same as before.
   if (!path.isAbsolute(absPath)) return false
-  return fileIsAbsent(absPath)
+  if (goneMemo === null) return fileIsAbsent(absPath)
+  let gone = goneMemo.get(absPath)
+  if (gone === undefined) {
+    gone = fileIsAbsent(absPath)
+    goneMemo.set(absPath, gone)
+  }
+  return gone
+}
+
+// The answers fileIsGone gave inside the running withGoneMemo call, or null outside one; a command that asks about the same file at several steps (heal, sink, print) pays one stat per file instead of one per step.
+let goneMemo: Map<string, boolean> | null = null
+
+/** Runs `fn` with {@link fileIsGone} answering each distinct path from the disk once; the answers are dropped when it returns, so a later command sees the disk as it is then. A nested call shares the outer call's answers. */
+export function withGoneMemo<T>(fn: () => T): T {
+  if (goneMemo !== null) return fn()
+  goneMemo = new Map()
+  try {
+    return fn()
+  } finally {
+    goneMemo = null
+  }
 }
 
 /** What {@link DELETED_WARNING} says, as a suffix rather than a banner, for surfaces that render one line per match (`symbol`, `refs`) and cannot put a banner above a single row. */

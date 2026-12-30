@@ -537,15 +537,40 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
   })
 }
 
+/** {@link readDenial} for a caller that judges many paths in one sweep: the host rules are read on the first call and not again, so the cost follows the paths judged. A check that could not run refuses every path, as readDenial does. */
+function readDenialJudge(ctx: ReadDenyContext = {}): (target: string) => string | null {
+  let judge: ((target: string) => void) | undefined
+  let broken: unknown
+  return (target) => {
+    try {
+      if (broken !== undefined) throw broken
+      if (judge === undefined) {
+        try {
+          judge = judgeFor(ctx)
+        } catch (err) {
+          broken = err
+          throw err
+        }
+      }
+      judge(target)
+      return null
+    } catch (err) {
+      if (err instanceof ReadDeniedError) return err.message
+      return `read refused: ${target}: the Read rules could not be checked`
+    }
+  }
+}
+
 /** The rows of files the host does not deny, with nothing on stderr; for rows that matched a free-text query. */
 export function keepAllowedRows<T>(rows: readonly T[], fileOf: (row: T) => string, onDenied: (refusal: string, file: string) => void = () => undefined): T[] {
   const verdicts = new Map<string, boolean>()
   const kept: T[] = []
+  const denialOf = readDenialJudge()
   for (const row of rows) {
     const file = fileOf(row)
     let ok = verdicts.get(file)
     if (ok === undefined) {
-      const refusal = readDenial(file)
+      const refusal = denialOf(file)
       ok = refusal === null
       verdicts.set(file, ok)
       if (refusal !== null) onDenied(refusal, file)
