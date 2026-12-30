@@ -6,6 +6,7 @@ import { redactReadJson } from './fence_cap.js';
 import { allOfCount } from './filter_notice.js';
 import { countNoun } from './util.js'
 import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
+import { displaySafeText } from './paths.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted } from './untrusted_fence.js'
 
@@ -13,6 +14,8 @@ import { fenceUntrusted } from './untrusted_fence.js'
 export interface FailureBlock {
   name: string;
   body: string;
+  /** Where the test lives, when the output says: the file path pytest prints in its summary, or the Go package. Two tests of one name in different scopes are two failures. */
+  scope?: string;
 }
 
 /** Result of parsing test failures from output. */
@@ -62,7 +65,7 @@ function detectRunner(text: string): string {
   if (VITEST_BANNER.test(text) || (/^\s*Test Files\s+/m.test(text) && /^\s*Tests\s+\d+\s+(failed|passed)/m.test(text))) {
     return 'vitest';
   }
-  if (/^\s+●\s/m.test(text) || /^FAIL\s+\S+\.test\b/m.test(text)) {
+  if (/^\s+●\s/m.test(text) || /^FAIL +\S+\.test\b/m.test(text)) {
     return 'jest';
   }
   if (/^--- FAIL:/m.test(text)) {
@@ -156,7 +159,31 @@ function extractPytest(lines: string[]): FailureResult {
     }
   }
 
+  scopePytestBlocks(result);
   return result;
+}
+
+const PYTEST_SUMMARY_STATUS = /^(?:FAILED|ERROR|SUBFAILED)\s+/;
+const PYTEST_SETUP_PREFIX = /^ERROR at (?:setup|teardown) of /;
+
+/** Give each block the file path from its `FAILED path::name - message` row, each row used once and in order, so two tests of one name in two files stay two failures. A block with no matching row keeps no scope. */
+function scopePytestBlocks(result: FailureResult): void {
+  const rows = result.summaryLines.flatMap((line) => {
+    const t = line.replace(PYTEST_SUMMARY_STATUS, '');
+    const sep = t.indexOf('::');
+    return t === line || sep <= 0 ? [] : [{ path: t.slice(0, sep), rest: t.slice(sep + 2), used: false }];
+  });
+  if (rows.length === 0) return;
+  for (const block of result.blocks) {
+    const name = block.name.replace(PYTEST_SETUP_PREFIX, '');
+    const hit = rows.find((r) => {
+      if (r.used) return false;
+      return [r.rest, r.rest.replaceAll('::', '.')].some((rest) => rest === name || rest.startsWith(`${name} - `));
+    });
+    if (hit === undefined) continue;
+    hit.used = true;
+    block.scope = hit.path;
+  }
 }
 
 function extractJest(lines: string[]): FailureResult {
@@ -265,6 +292,59 @@ function extractVitest(lines: string[]): FailureResult {
   return result;
 }
 
+// `go test -v` markers: `=== RUN   TestX`, `=== PAUSE`, `=== CONT`, `=== NAME`, and the col-0 result of a passing or skipped test.
+const GO_MARKER = /^=== (RUN|PAUSE|CONT|NAME)\s+(\S+)/;
+const GO_RESULT_OK = /^--- (?:PASS|SKIP):\s+(\S+)/;
+const GO_PACKAGE_LINE = /^(?:FAIL|ok)\s+(\S+)/;
+// limit: one test keeps its last 200 log lines, 4000 characters each, and 1000 tests are tracked at once; revisit-when: a user reports a failing Go test whose message was dropped.
+const GO_LOG_LINES_PER_TEST = 200;
+const GO_LOG_LINE_CHARS = 4000;
+const GO_LOG_TESTS_TRACKED = 1000;
+
+/** The log lines `go test -v` printed for tests that have not reported a result yet, keyed by the top-level test (a subtest `A/b` shares the entry of `A`, whose own result line is the one at column 0). Bounded in lines per test and in tests; what a test loses is counted. */
+class GoTestLogs {
+  private readonly byTest = new Map<string, { lines: string[]; dropped: number }>();
+
+  private static key(name: string): string {
+    const slash = name.indexOf('/');
+    return slash < 0 ? name : name.slice(0, slash);
+  }
+
+  add(name: string, line: string): void {
+    const key = GoTestLogs.key(name);
+    let entry = this.byTest.get(key);
+    if (entry === undefined) {
+      if (this.byTest.size >= GO_LOG_TESTS_TRACKED) {
+        const oldest = this.byTest.keys().next().value;
+        if (oldest !== undefined) this.byTest.delete(oldest);
+      }
+      entry = { lines: [], dropped: 0 };
+      this.byTest.set(key, entry);
+    }
+    entry.lines.push(line.length > GO_LOG_LINE_CHARS ? line.slice(0, GO_LOG_LINE_CHARS) : line);
+    if (entry.lines.length >= 2 * GO_LOG_LINES_PER_TEST) {
+      entry.dropped += entry.lines.length - GO_LOG_LINES_PER_TEST;
+      entry.lines = entry.lines.slice(-GO_LOG_LINES_PER_TEST);
+    }
+  }
+
+  /** The lines held for this test, removed from the store, with a notice first when some were dropped. */
+  take(name: string): string[] {
+    const key = GoTestLogs.key(name);
+    const entry = this.byTest.get(key);
+    if (entry === undefined) return [];
+    this.byTest.delete(key);
+    const extra = Math.max(0, entry.lines.length - GO_LOG_LINES_PER_TEST);
+    const dropped = entry.dropped + extra;
+    const kept = extra > 0 ? entry.lines.slice(extra) : entry.lines;
+    return dropped > 0 ? [`... ${dropped} earlier output lines dropped`, ...kept] : kept;
+  }
+
+  discard(name: string): void {
+    this.byTest.delete(GoTestLogs.key(name));
+  }
+}
+
 function extractGo(lines: string[]): FailureResult {
   const result: FailureResult = {
     runner: 'go',
@@ -276,9 +356,36 @@ function extractGo(lines: string[]): FailureResult {
   let inBlock = false;
   let currentName = '';
   let currentBody: string[] = [];
+  const goLogs = new GoTestLogs();
+  let running = '';
+  let scopedBlocks = 0;
 
   for (const line of lines) {
     const s = line.trimEnd();
+
+    const marker = GO_MARKER.exec(s);
+    if (marker) {
+      // `=== RUN/CONT/NAME` says which test the lines after it belong to; any `===` line also ends the block of a failure already reported.
+      if (inBlock && currentName) {
+        result.blocks.push({ name: currentName, body: currentBody.join('\n') });
+        inBlock = false;
+        currentName = '';
+        currentBody = [];
+      }
+      if (marker[1] !== 'PAUSE') running = marker[2]!;
+      continue;
+    }
+    if (GO_RESULT_OK.test(s)) {
+      if (inBlock && currentName) {
+        result.blocks.push({ name: currentName, body: currentBody.join('\n') });
+        inBlock = false;
+        currentName = '';
+        currentBody = [];
+      }
+      goLogs.discard(GO_RESULT_OK.exec(s)![1]!);
+      running = '';
+      continue;
+    }
 
     const m = GO_FAIL.exec(s);
     if (m) {
@@ -286,8 +393,10 @@ function extractGo(lines: string[]): FailureResult {
         result.blocks.push({ name: currentName, body: currentBody.join('\n') });
       }
       currentName = m[1]!;
-      currentBody = [s];
+      // With -v the test's own log lines were printed before this line, so they head the block.
+      currentBody = [...goLogs.take(currentName), s];
       inBlock = true;
+      running = '';
       continue;
     }
 
@@ -302,11 +411,19 @@ function extractGo(lines: string[]): FailureResult {
         currentName = '';
         currentBody = [];
       }
+      // The package line closes every failure reported since the previous one, so it names their package.
+      const pkg = GO_PACKAGE_LINE.exec(s);
+      if (pkg) {
+        for (let i = scopedBlocks; i < result.blocks.length; i++) result.blocks[i]!.scope = pkg[1]!;
+        scopedBlocks = result.blocks.length;
+      }
       continue;
     }
 
     if (inBlock) {
       currentBody.push(s);
+    } else if (running !== '') {
+      goLogs.add(running, s);
     }
   }
 
@@ -445,7 +562,7 @@ export function formatFailuresText(result: FailureResult): string {
   const safe = (text: string): string => fenceUntrusted(redactOrWithhold(text, false), UNTRUSTED_TOOL_TAG);
 
   for (const block of result.blocks) {
-    parts.push(sep, `FAIL  ${redactOrWithhold(block.name, false)}`, sep, safe(block.body), '');
+    parts.push(sep, `FAIL  ${displaySafeText(redactOrWithhold(block.name, false))}`, sep, safe(block.body), '');
   }
 
   if (result.summaryLines.length > 0) {
@@ -495,11 +612,14 @@ export function maskSignature(name: string): string {
 
 /** Extract a stable per-failure identity list from a parsed result, for diffing across runs. Block names (pytest/jest/go/cargo) are the same test identity the extractors already isolate out of the runner's own failure headers (e.g. pytest's `___ test_foo ___` separator, Go's `--- FAIL: TestFoo`) -- none of them embed a source line number, so line-number drift between two runs of the same test never registers as "a different test". Falls back to summary lines when a runner has no block structure (pytest's FAILED-line fallback path, and the generic/unknown runner). Deduplicated, insertion order preserved. */
 export function failureSignatures(result: FailureResult): string[] {
-  const raw =
+  const signatures =
     result.blocks.length > 0
-      ? result.blocks.map((b) => b.name.trim())
-      : result.summaryLines.map((s) => s.trim()).filter((s) => s !== '');
-  return Array.from(new Set(raw.map(maskSignature)));
+      ? result.blocks.map((b) => {
+          const name = maskSignature(b.name.trim());
+          return b.scope === undefined ? name : `${maskSignature(b.scope)}::${name}`;
+        })
+      : result.summaryLines.map((s) => s.trim()).filter((s) => s !== '').map(maskSignature);
+  return Array.from(new Set(signatures));
 }
 
 /** Diff a previous failure-signature snapshot against the current run's signatures. `prevSignatures === null` means no baseline exists yet for this project/key (the first `--delta` invocation, or a wiped/corrupted state file). Rather than reporting an empty, uninformative delta, everything currently failing is reported as `newlyFailing` -- the first run still surfaces the full failure list (useful on its own), and the caller's output makes clear it's establishing a baseline rather than showing a real regression set. */
@@ -509,11 +629,27 @@ export function computeFailureDelta(prevSignatures: string[] | null, currSignatu
   }
   const prevSet = new Set(prevSignatures);
   const currSet = new Set(currSignatures);
+  // A baseline saved before signatures carried a path or package holds bare names. Each such name stands for one current failure of that name (`path::name`), so a failure that is still failing is not reported new and the old name is not reported fixed; a second file with the same name is new.
+  const spentBare = new Set<string>();
+  const stillFailing: string[] = [];
+  const newlyFailing: string[] = [];
+  for (const sig of currSignatures) {
+    const sep = sig.indexOf('::');
+    const bare = sep > 0 ? sig.slice(sep + 2) : '';
+    if (prevSet.has(sig)) {
+      stillFailing.push(sig);
+    } else if (bare !== '' && prevSet.has(bare) && !currSet.has(bare) && !spentBare.has(bare)) {
+      spentBare.add(bare);
+      stillFailing.push(sig);
+    } else {
+      newlyFailing.push(sig);
+    }
+  }
   return {
     hasBaseline: true,
-    newlyFailing: currSignatures.filter((s) => !prevSet.has(s)),
-    newlyFixed: prevSignatures.filter((s) => !currSet.has(s)),
-    stillFailing: currSignatures.filter((s) => prevSet.has(s)),
+    newlyFailing,
+    newlyFixed: prevSignatures.filter((s) => !currSet.has(s) && !spentBare.has(s)),
+    stillFailing,
   };
 }
 
@@ -526,7 +662,7 @@ export function formatFailureDeltaText(delta: FailureDelta, runner: string): str
     if (delta.newlyFailing.length === 0) {
       lines.push('(no failures)');
     } else {
-      for (const name of delta.newlyFailing) lines.push(`+ ${name}`);
+      for (const name of delta.newlyFailing) lines.push(`+ ${displaySafeText(name)}`);
     }
     return lines.join('\n');
   }
@@ -536,14 +672,14 @@ export function formatFailureDeltaText(delta: FailureDelta, runner: string): str
   if (delta.newlyFailing.length === 0) {
     lines.push('  (none)');
   } else {
-    for (const name of delta.newlyFailing) lines.push(`  + ${name}`);
+    for (const name of delta.newlyFailing) lines.push(`  + ${displaySafeText(name)}`);
   }
   lines.push('');
   lines.push(`Newly fixed (${delta.newlyFixed.length}):`);
   if (delta.newlyFixed.length === 0) {
     lines.push('  (none)');
   } else {
-    for (const name of delta.newlyFixed) lines.push(`  - ${name}`);
+    for (const name of delta.newlyFixed) lines.push(`  - ${displaySafeText(name)}`);
   }
   lines.push('');
   lines.push(`Still failing (unchanged): ${delta.stillFailing.length}`);

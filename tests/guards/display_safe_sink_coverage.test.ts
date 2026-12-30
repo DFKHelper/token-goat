@@ -1009,4 +1009,20 @@ describe('project-supplied text reaches no report sink unescaped', () => {
     const fixedScope = enclosingExpression(fixedArg, sinkIndex(fixedArg, 'serializeHtmlNode('))
     expect(FENCES.some((f) => fixedScope.includes(f))).toBe(true)
   })
+
+  it('the failure list and the failure delta print every test name through displaySafeText', () => {
+    // The names are loop variables and a `parts` array, which neither the accessor list nor SINKS reaches, so this pins the two functions by shape: a name read off a runner's output is untrusted text.
+    const src = fs.readFileSync(path.join(SRC_DIR, 'failures.ts'), 'utf8')
+    const fn = (name: string): string => {
+      const start = src.indexOf(`export function ${name}(`)
+      expect(start, `${name} is gone from src/failures.ts`).toBeGreaterThanOrEqual(0)
+      const next = src.indexOf('\nexport ', start + 1)
+      return src.slice(start, next < 0 ? undefined : next)
+    }
+    expect(fn('formatFailuresText')).toContain('`FAIL  ${displaySafeText(redactOrWithhold(block.name, false))}`')
+    const delta = fn('formatFailureDeltaText')
+    const nameLines = delta.split('\n').filter((l) => /lines\.push\(`\s*[+-] \$\{/.test(l))
+    expect(nameLines.length).toBe(3)
+    for (const l of nameLines) expect(l).toContain('${displaySafeText(name)}')
+  })
 })

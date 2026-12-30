@@ -9,6 +9,7 @@ import {
   formatFailureDeltaJson,
   formatFailureDeltaText,
   formatFailuresJson,
+  maskSignature,
 } from '../src/failures.js'
 import { failuresStatePath, loadFailureSnapshot, saveFailureSnapshot } from '../src/failures_state.js'
 
@@ -50,6 +51,10 @@ describe('failures output hides secrets in every form', () => {
     fs.writeFileSync(failuresStatePath(hash, 'old'), JSON.stringify({ signatures: [rawName], runner: 'pytest', storedAt: 1 }))
     const loaded = loadFailureSnapshot(hash, 'old')
     expect(loaded?.signatures.join('\n')).not.toContain(SECRET_A)
-    expect(loaded?.signatures).toEqual([sig])
+    expect(loaded?.signatures).toEqual([maskSignature(rawName)])
+    const delta = computeFailureDelta(loaded!.signatures, [sig!])
+    expect(delta.newlyFailing).toEqual([])
+    expect(delta.newlyFixed).toEqual([])
+    expect(delta.stillFailing).toEqual([sig])
   })
 })
