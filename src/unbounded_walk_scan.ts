@@ -231,9 +231,36 @@ function substitutions(text: string): string[] {
   return out
 }
 
+/** The list that inserting `items[i]` at index `at[i]` one after another gives (an index past the end means the end), built in one pass: the last item takes exactly its index, and each earlier one takes that index among the places still free, found by a counting tree. Shifting the list for each insert costs the square of its length. */
+export function orderInserted<T>(items: readonly T[], at: readonly number[]): T[] {
+  const n = items.length
+  const tree = new Int32Array(n + 1)
+  for (let i = 1; i <= n; i++) tree[i] = i & -i
+  let top = 1
+  while (top * 2 <= n) top *= 2
+  const out = new Array<T>(n)
+  for (let j = n - 1; j >= 0; j--) {
+    let remaining = Math.min(at[j]!, j)
+    let pos = 0
+    for (let step = top; step > 0; step >>= 1) {
+      const next = pos + step
+      if (next <= n && tree[next]! <= remaining) {
+        pos = next
+        remaining -= tree[next]!
+      }
+    }
+    out[pos] = items[j]!
+    for (let i = pos + 1; i <= n; i += i & -i) tree[i] = tree[i]! - 1
+  }
+  return out
+}
+
 /** Split into statements of words; `posix` decodes backslash escapes, else literal (Windows paths); `escapedQuote` keeps `\"` inside double quotes escaped in the literal reading too (any shell but PowerShell). */
 export function scan(command: string, posix: boolean, psEscape: boolean, escapedQuote = false): { segments: Segment[]; open: boolean } {
-  const segments: Segment[] = []
+  // Each segment in the order it ended, with the index it takes in the final list; `reordered` is false while every one takes the end.
+  const ended: Segment[] = []
+  const places: number[] = []
+  let reordered = false
   let lines: LineIndex | null = null
   const index = (): LineIndex => (lines ??= lineIndex(command))
   const owners: Segment[] = []
@@ -308,8 +335,9 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
       }
       subs = []
       cutBySubstitution = false
-      if (insertAt === null) segments.push(seg)
-      else segments.splice(insertAt, 0, seg)
+      if (insertAt !== null && insertAt < ended.length) reordered = true
+      places.push(insertAt ?? ended.length)
+      ended.push(seg)
       insertAt = null
       for (const w of words) if (!w.quoted && w.text === '<<H') owners.push(seg)
     }
@@ -473,7 +501,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     if (ch === '(' || ch === ')') {
       if (ch === '(' && has && /[$<>=]$/.test(text)) {
         // `$(`, `<(`, `>(` and `NAME=(` open a nested command or list; the words before it carry on after the bracket closes.
-        const saved = { words, text: /[<>]$/.test(text) ? `${text.slice(0, -1)}$` : text, has, quoted, redirectWord, piped, subs, depth: groups.length + 1, at: segments.length }
+        const saved = { words, text: /[<>]$/.test(text) ? `${text.slice(0, -1)}$` : text, has, quoted, redirectWord, piped, subs, depth: groups.length + 1, at: ended.length }
         around.push(saved)
         piped = false
         words = []
@@ -528,7 +556,7 @@ export function scan(command: string, posix: boolean, psEscape: boolean, escaped
     restoreAround()
     endSegment(false)
   }
-  return { segments, open: quote !== null }
+  return { segments: reordered ? orderInserted(ended, places) : ended, open: quote !== null }
 }
 
 function withoutRedirects(words: readonly Word[]): Word[] {
