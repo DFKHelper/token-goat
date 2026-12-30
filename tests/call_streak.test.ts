@@ -55,6 +55,11 @@ function grepPre(ctx: Ctx, pattern: string, path = 'src'): Record<string, unknow
   return { ...base(ctx, 'PreToolUse', 'Grep', `toolu_${pattern}`), tool_input: { pattern, path } }
 }
 
+// FORMAT-DERIVED: Claude Code's Read tool_input key `file_path`, as src/hooks_read.ts reads it; call_streak.ts only looks at the tool name.
+function readPre(ctx: Ctx, filePath: string): Record<string, unknown> {
+  return { ...base(ctx, 'PreToolUse', 'Read', 'toolu_read'), tool_input: { file_path: filePath } }
+}
+
 // CAPTURE: PostToolUse Grep, events_run1.jsonl line 2 (one file matched) and line 8 (`delta`, nothing matched: `filenames: []`, `numFiles: 0`, `totalFiles: 0`).
 function grepPost(ctx: Ctx, pattern: string, numFiles: number): Record<string, unknown> {
   const filenames = numFiles === 0 ? [] : ['src\\a.ts']
@@ -350,8 +355,8 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     const ctx = newSession()
     let t = (await serialGrep(ctx, T0, 'a')).next
     t = (await serialGrep(ctx, t, 'b')).next
-    // HAND-DERIVED: preReadHandlerInner (src/hooks_read.ts) denies a Grep whose path is under node_modules.
-    const denied = await at(t, 'pre_tool_use', grepPre(ctx, 'c', join(project, 'node_modules', 'left-pad')))
+    // HAND-DERIVED: preReadHandlerInner (src/hooks_read.ts) denies a Read of a file under node_modules, and a Read is a read-only call the streak would otherwise count; a Grep there is no longer refused.
+    const denied = await at(t, 'pre_tool_use', readPre(ctx, join(project, 'node_modules', 'left-pad', 'index.js')))
     const parsed = JSON.parse(denied) as { decision?: string; reason?: string }
     expect(parsed.decision, 'the trigger must really be a deny, or this proves nothing').toBe('block')
     expect(denied).not.toContain(BATCH_MARK)

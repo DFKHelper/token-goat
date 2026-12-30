@@ -147,8 +147,8 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
           }
         }
 
-        // A path that does not exist, with a second word: read it as `file::selector`, whose failure says the file could not be read, rather than as a bare name that the second word makes an invalid spec.
-        if (selector !== undefined && selector.length > 0 && positionalSpec === undefined && !spec.includes('::') && /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(spec) && !fileExists(spec) && !fileExists(`${spec} ${selector}`)) {
+        // A path that does not exist, with a second word: read it as `file::selector`, whose failure says the file could not be read, rather than as a bare name that the second word makes an invalid spec. A spec that already ends in a line suffix (`file:1`, `file@1-5`) is a spec of its own, never a file.
+        if (selector !== undefined && selector.length > 0 && positionalSpec === undefined && !spec.includes('::') && !/[:@]\d+(?:-\d+)?$/.test(spec) && /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(spec) && !fileExists(spec) && !fileExists(`${spec} ${selector}`)) {
           positionalSpec = `${spec}::${selector}`
         }
 

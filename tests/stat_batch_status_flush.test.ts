@@ -108,10 +108,17 @@ function startServer(sb: Sandbox): void {
   child.stderr?.resume()
 }
 
+// A status that exits 1 with `conclusive: false` is a server still starting (a key file not yet complete), so it is "not yet", and any other failure stays strict.
+function answeringSlotZero(sb: Sandbox): boolean {
+  const res = cli(sb, ['hook-server', 'status', '--json'])
+  if (res.status === 1 && (JSON.parse(res.stdout || '{}') as { conclusive?: unknown }).conclusive === false) return false
+  return statuses(sb).some((s) => s.slot === 0)
+}
+
 // Polls until the server on slot 0 answers a status request. The deadline only bounds the wait; the test asserts nothing about elapsed time.
 async function waitForServer(sb: Sandbox): Promise<void> {
   const deadline = Date.now() + 30_000
-  while (!statuses(sb).some((s) => s.slot === 0)) {
+  while (!answeringSlotZero(sb)) {
     if (Date.now() > deadline) throw new Error('the hook server on slot 0 never answered a status request')
     await sleep(100)
   }

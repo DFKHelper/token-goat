@@ -187,10 +187,31 @@ export async function until<T>(label: string, probe: () => T | undefined, timeou
   }
 }
 
-/** Waits until exactly `slots` answer status, and returns their reports in slot order. */
+/** One status ask for a caller that waits on a server that is still starting: an answer that says it is not conclusive (exit 1 with `conclusive: false`, which is what a key file not yet complete gives) is "not yet" and returns undefined, and every other failure is as strict as {@link statuses}. */
+export function statusesOrNotYet(sb: Sandbox): ServerStatus[] | undefined {
+  const res = cli(sb, ['hook-server', 'status', '--json'])
+  if (res.status === 1) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(res.stdout)
+    } catch {
+      parsed = undefined
+    }
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && (parsed as { conclusive?: unknown }).conclusive === false) {
+      const partial = (parsed as { statuses?: ServerStatus[] }).statuses ?? []
+      for (const s of partial) sb.pids.add(s.pid)
+      return undefined
+    }
+  }
+  return statuses(sb)
+}
+
+/** Waits until exactly `slots` answer status, and returns their reports in slot order; a status that is not conclusive yet is asked again. */
 export async function waitForSlots(sb: Sandbox, slots: number[]): Promise<ServerStatus[]> {
   return until(`servers on slots ${slots.join(',')}`, () => {
-    const list = statuses(sb).sort((a, b) => a.slot - b.slot)
+    const answered = statusesOrNotYet(sb)
+    if (answered === undefined) return undefined
+    const list = answered.sort((a, b) => a.slot - b.slot)
     return list.map((s) => s.slot).join(',') === slots.join(',') ? list : undefined
   })
 }

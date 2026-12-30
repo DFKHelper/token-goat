@@ -78,14 +78,19 @@ describe('a read leaves no files beside the database', () => {
     const dir = path.dirname(file)
     fs.chmodSync(dir, 0o555)
     try {
-      fs.writeFileSync(path.join(dir, 'probe'), 'x')
-      fs.rmSync(path.join(dir, 'probe'))
-      return ctx.skip()
-    } catch {
-      // the folder really refuses new files here
+      try {
+        fs.writeFileSync(path.join(dir, 'probe'), 'x')
+        fs.rmSync(path.join(dir, 'probe'))
+        return ctx.skip()
+      } catch {
+        // the folder really refuses new files here
+      }
+      expect(rowCountViaOpen(file)).toBe(2)
+      expect(names(dir)).toEqual(['w.db'])
+    } finally {
+      // The folder gets its write permission back so the run can delete w.db.
+      fs.chmodSync(dir, 0o755)
     }
-    expect(rowCountViaOpen(file)).toBe(2)
-    expect(names(dir)).toEqual(['w.db'])
   })
 
   it('reads the committed rows a live -wal still holds, and keeps the files that were there', () => {

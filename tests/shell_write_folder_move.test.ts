@@ -112,7 +112,12 @@ describe('a folder moved or renamed by the shell asks for a reconcile', () => {
     stat.mockClear()
     lstat.mockClear()
     await postBashHandler(shellCall('Set-Content -Path a.ts -Value x', dir, 'claude'))
-    const touched = [...stat.mock.calls, ...lstat.mock.calls].map((c) => String(c[0])).filter((p) => foldPath(p).startsWith(foldPath(dir)) && !p.includes('.git'))
+    // The written file itself is stat-ed twice, to tell a rewrite from a new file (isRewrittenFile) and to record the edit (recordShellEdit), so only a stat of anything else in the project counts. Paths are compared in one spelling: the hook passes forward slashes and a lower-case drive on Windows, which a raw prefix test on the temp folder never matched.
+    const sameSpelling = (p: string) => foldPath(normalizePath(p))
+    const written = sameSpelling(join(dir, 'a.ts'))
+    const touched = [...stat.mock.calls, ...lstat.mock.calls]
+      .map((c) => String(c[0]))
+      .filter((p) => sameSpelling(p).startsWith(sameSpelling(dir)) && !p.includes('.git') && sameSpelling(p) !== written)
     expect(touched).toEqual([])
     // Control: the same probe sees the stat a move makes, so an empty list above is not a blind spot.
     await postBashHandler(shellCall('Move-Item src/Acme.Core src/Acme.Domain', dir, 'claude'))
