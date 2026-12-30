@@ -74,6 +74,7 @@ export const HARNESS_HOOK_PAYLOADS: readonly HookPayloadCase[] = [
   { name: 'prompt', harness: 'codex', event: 'user_prompt_submit', provenance: CODEX_DOC, payload: { ...codexBase, hook_event_name: 'UserPromptSubmit', prompt: 'Refactor the parser' } },
   { name: 'turn finished', harness: 'codex', event: 'stop', provenance: CODEX_DOC, payload: { ...codexBase, hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'All set.' } },
   { name: 'subagent finished', harness: 'codex', event: 'subagent_stop', provenance: CODEX_DOC, payload: { ...codexBase, hook_event_name: 'SubagentStop', agent_id: 'agent-1', agent_type: 'default', agent_transcript_path: null, stop_hook_active: false, last_assistant_message: 'Done.' } },
+  { name: 'session started', harness: 'codex', event: 'session_start', provenance: 'FORMAT-DERIVED: https://raw.githubusercontent.com/openai/codex/main/codex-rs/hooks/schema/generated/session-start.command.input.schema.json, fetched 2026-12-30 (no turn_id on this event)', payload: { session_id: '{{SID}}', transcript_path: null, cwd: '{{PROJ}}', model: 'gpt-5.5', permission_mode: 'default', hook_event_name: 'SessionStart', source: 'startup' } },
   { name: 'unknown event', harness: 'codex', event: 'bogus_event', provenance: EDGE, payload: { ...codexBase, hook_event_name: 'Bogus' } },
 
   // Grok CLI

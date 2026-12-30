@@ -319,11 +319,13 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
       }
     }
     if (notes !== null) context += `\n\n${notes}`
-    context = (await import('./hook_answer_merge.js')).fitAnswer(context, recovery)
+    const merge = await import('./hook_answer_merge.js')
+    context = merge.fitAnswer(context, recovery, detectHarness() === 'codex' ? merge.CODEX_CONTEXT_MAX_CHARS : undefined)
     if (!reminderOn) context = context.trim()
     return context === '' ? passOutput() : contextOutput(context)
   } catch {
-    const tail = (await import('./hook_answer_merge.js')).fitTail(notes, recovery)
+    const merge = await import('./hook_answer_merge.js')
+    const tail = merge.fitTail(notes, recovery, detectHarness() === 'codex' ? merge.CODEX_CONTEXT_MAX_CHARS : undefined)
     return tail === null ? passOutput() : contextOutput(tail)
   }
 }

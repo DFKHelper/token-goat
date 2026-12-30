@@ -475,7 +475,7 @@ describe('runProbe end to end through the built bundle', () => {
   it('reports a harness that is not installed without running anything', async () => {
     const report = await runProbe('codex', { resolve: () => null })
     expect(report.status).toBe('not_installed')
-    expect(report.events).toEqual([{ event: 'session_start', result: 'not_wired' }, { event: 'user_prompt_submit', result: 'not_fired' }])
+    expect(report.events).toEqual([{ event: 'session_start', result: 'not_fired' }, { event: 'user_prompt_submit', result: 'not_fired' }])
     expect(formatProbeReport(report)).toContain('codex is not on PATH')
   })
 })

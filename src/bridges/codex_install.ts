@@ -45,8 +45,8 @@ const CODEX_EVENT_ARG: Record<CodexHookEvent, string> = {
   PostToolUse: 'post_tool_use',
 }
 
-/** PreCompact, UserPromptSubmit, Stop, SubagentStop: developers.openai.com/codex/hooks (checked 2026-07-18) */
-const CODEX_GLOBAL_HOOK_EVENTS = ['PreCompact', 'UserPromptSubmit', 'Stop', 'SubagentStop'] as const
+/** PreCompact, UserPromptSubmit, Stop, SubagentStop, SessionStart: developers.openai.com/codex/hooks (checked 2026-12-30; SessionStart output schema: codex-rs/hooks/schema/generated/session-start.command.output.schema.json on main) */
+const CODEX_GLOBAL_HOOK_EVENTS = ['PreCompact', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart'] as const
 type CodexGlobalHookEvent = (typeof CODEX_GLOBAL_HOOK_EVENTS)[number]
 
 /** Codex global event key -> the internal event arg passed to the shim / `token-goat hook`. */
@@ -55,6 +55,7 @@ const CODEX_GLOBAL_EVENT_ARG: Record<CodexGlobalHookEvent, string> = {
   UserPromptSubmit: 'user_prompt_submit',
   Stop: 'stop',
   SubagentStop: 'subagent_stop',
+  SessionStart: 'session_start',
 }
 
 /** One `type = "command"` hook entry as Codex's config.toml stores it. */

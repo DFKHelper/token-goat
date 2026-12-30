@@ -77,15 +77,15 @@ describe('BRIDGE_CAPABILITY_MATRIX (static data)', () => {
     }
   })
 
-  it('claudecode and codex wire the identical event set aside from session_start, post_compact and post_tool_use_failure (regression: codex used to be missing pre_compact/user_prompt_submit/subagent_stop -- feature-queue #307 Part B fix; session_start is claudecode-only since Codex CLI has no session-start-equivalent hook, post_compact is claudecode-only because no other harness has been shown to have a PostCompact-equivalent event, and post_tool_use_failure is wired for Claude Code because its PostToolUseFailure event was captured on 2.1.281)', () => {
+  it('claudecode and codex wire the identical event set aside from post_compact and post_tool_use_failure (regression: codex used to be missing pre_compact/user_prompt_submit/subagent_stop -- feature-queue #307 Part B fix; session_start is wired for Codex since its SessionStart hook accepts additionalContext, post_compact is claudecode-only because no other harness has been shown to have a PostCompact-equivalent event, and post_tool_use_failure is wired for Claude Code because its PostToolUseFailure event was captured on 2.1.281)', () => {
     const claudecode = rowFor('claudecode')
     const codex = rowFor('codex')
-    const codexPlusClaudecodeOnly = new Set([...codex.implemented, 'session_start' as const, 'post_compact' as const, 'post_tool_use_failure' as const])
+    const codexPlusClaudecodeOnly = new Set([...codex.implemented, 'post_compact' as const, 'post_tool_use_failure' as const])
     expect([...codexPlusClaudecodeOnly].sort()).toEqual([...claudecode.implemented].sort())
     expect(codex.implemented.has('pre_compact')).toBe(true)
     expect(codex.implemented.has('user_prompt_submit')).toBe(true)
     expect(codex.implemented.has('subagent_stop')).toBe(true)
-    expect(codex.implemented.has('session_start')).toBe(false)
+    expect(codex.implemented.has('session_start')).toBe(true)
     expect(codex.implemented.has('post_compact')).toBe(false)
     expect(claudecode.implemented.has('session_start')).toBe(true)
     expect(claudecode.implemented.has('post_compact')).toBe(true)
@@ -166,14 +166,14 @@ describe('formatBridgesStatus', () => {
     expect(text).toMatch(/opencode:.*tool\.execute\.before/)
   })
 
-  it('shows a 9/11 score for claudecode, 8/11 for copilot_cli, 6/11 for kimi, vscode and codex, 6/11 for qwen, 5/11 for grok, 4/11 for gemini, 3/11 for opencode/openclaw/pi, 2/11 for antigravity', () => {
+  it('shows a 9/11 score for claudecode, 8/11 for copilot_cli, 7/11 for codex, 6/11 for kimi, vscode, 6/11 for qwen, 5/11 for grok, 4/11 for gemini, 3/11 for opencode/openclaw/pi, 2/11 for antigravity', () => {
     const text = formatBridgesStatus(BRIDGE_CAPABILITY_MATRIX)
     // copilot_cli and claudecode both wire post_tool_use_failure, their own event on both harnesses. claudecode reaches the stop handler through its settings.json Stop entry, while copilot_cli drops the advisory (STOP_CONTEXT_DROPPED) and lists stop as unsupported; claudecode's edge is post_compact, which no other harness has a confirmed equivalent event for. subagent_start is wired only on copilot_cli and vscode, the two harnesses whose subagent-start hook was shown to deliver the briefing into the subagent.
     expect(text).toMatch(/copilot_cli\s+.*\s8\/11/)
     expect(text).toMatch(/claudecode\s+.*\s9\/11/)
     expect(text).toMatch(/kimi\s+.*\s6\/11/)
     expect(text).toMatch(/vscode\s+.*\s6\/11/)
-    expect(text).toMatch(/codex\s+.*\s6\/11/)
+    expect(text).toMatch(/codex\s+.*\s7\/11/)
     // gemini and qwen each gained session_start, which is why qwen reads 6 and gemini 4.
     expect(text).toMatch(/grok\s+.*\s5\/11/)
     expect(text).toMatch(/qwen\s+.*\s6\/11/)
@@ -265,6 +265,7 @@ describe('drift guard: real installer output matches the matrix (codex, grok, cl
       UserPromptSubmit: 'user_prompt_submit',
       Stop: 'stop',
       SubagentStop: 'subagent_stop',
+      SessionStart: 'session_start',
     }
     const actual = new Set([...wiredEvents].map((k) => PASCAL_TO_SNAKE[k]).filter((v): v is HookEventName => v !== undefined))
     expect(actual).toEqual(rowFor('codex').implemented)

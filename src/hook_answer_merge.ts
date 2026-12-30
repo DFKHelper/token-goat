@@ -6,6 +6,9 @@ import { safeSlice } from './util.js'
 /** Claude Code cuts an additionalContext over 10,000 characters to a short preview (https://code.claude.com/docs/en/hooks); the strictest host limit, so an answer built from several parts stays within it on every host. */
 export const JOINED_CONTEXT_MAX_CHARS = 10_000
 
+/** Codex spills a hook's additionalContext over about 2,500 tokens to a file behind a head and tail preview (https://developers.openai.com/codex/hooks), so its session-start answer is held to 3 characters a token. */
+export const CODEX_CONTEXT_MAX_CHARS = 7_500
+
 /** The room the resume packet keeps even when the text before it is long: its first lines name what the session was doing. */
 const RESUME_PACKET_MIN_CHARS = 2_000
 
@@ -43,16 +46,16 @@ export function mergeAdvisory(results: readonly HookOutput[]): HookOutput | unde
 }
 
 /** `front` then the packet, within the limit: the packet gets the room the front leaves, never less than its first RESUME_PACKET_MIN_CHARS, and the front gives way for that. With no packet, `front` alone is cut to the limit. */
-export function fitAnswer(front: string, recovery: string | null): string {
-  if (recovery === null) return cutText(front, JOINED_CONTEXT_MAX_CHARS)
-  if (front.length + recovery.length + 2 <= JOINED_CONTEXT_MAX_CHARS) return `${front}\n\n${recovery}`
-  const room = JOINED_CONTEXT_MAX_CHARS - 2
+export function fitAnswer(front: string, recovery: string | null, limit: number = JOINED_CONTEXT_MAX_CHARS): string {
+  if (recovery === null) return cutText(front, limit)
+  if (front.length + recovery.length + 2 <= limit) return `${front}\n\n${recovery}`
+  const room = limit - 2
   const packetRoom = Math.max(Math.min(recovery.length, RESUME_PACKET_MIN_CHARS), room - front.length)
   return `${cutText(front, room - packetRoom)}\n\n${cutText(recovery, packetRoom)}`
 }
 
 /** The notes and the packet alone, within the limit; null when there is neither. The answer a session start gives when its main path throws. */
-export function fitTail(notes: string | null, recovery: string | null): string | null {
-  if (notes !== null) return fitAnswer(notes, recovery)
-  return recovery === null ? null : cutText(recovery, JOINED_CONTEXT_MAX_CHARS)
+export function fitTail(notes: string | null, recovery: string | null, limit: number = JOINED_CONTEXT_MAX_CHARS): string | null {
+  if (notes !== null) return fitAnswer(notes, recovery, limit)
+  return recovery === null ? null : cutText(recovery, limit)
 }
