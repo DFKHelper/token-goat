@@ -7,6 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Added
 
 - `token-goat index --ephemeral` opts into indexing a `/dev/shm` checkout into the current user's ephemeral `/dev/shm/token-goat-ephemeral-<uid>/global.db` directory on Linux (still refusing `/dev/shm` itself and unsafe directories, without queueing ephemeral files into persistent storage). Persistent `/dev/shm` refusals now suggest `--ephemeral`, and upgrading reindexes because `src/constants.ts` changed the parser fingerprint. That folder is now created owner-only (mode 700) whichever folder the command runs from, and an existing folder of yours that other users could read is tightened to owner-only; a link, a file or a folder of another user in its place is still refused and left unchanged.
+- `read "file::name"` for a name that is not in that file but has exactly one definition in the same project and checkout now prints that definition's body under the miss, with its own path, when it is at most 80 lines; the exit code stays 1, a name with two or more homes, a body over 80 lines, a body in another checkout, a denied file and `--json` output still get only the miss.
 - `GhFilter` now strips repeated `gh event listen` tip/hint boilerplate from `gh` stderr without touching stdout payloads or real stderr errors.
 
 ### Fixed

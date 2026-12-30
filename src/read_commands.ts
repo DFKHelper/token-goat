@@ -9,7 +9,7 @@ import { removeFileFromIndex } from './index_prune.js'
 import { querySymbols, queryRefCounts, getFileEntry } from './index_reader.js'
 import { indexedSourceText, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { sourceLines } from './source_lines.js'
-import { displaySafeText, normalizePath, displaySafeJson, realSpelling } from './paths.js'
+import { displaySafeText, normalizePath, displaySafeJson, realSpelling, toDisplayPath } from './paths.js'
 import { expandSpecPath, projectRootFallback, resolveSpecPath } from './spec_path.js'
 import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoundsDoc, treeSitterCoreAvailable, type DocCommentStyle } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
@@ -23,12 +23,13 @@ import { LARGE_SYMBOL_LINE_THRESHOLD } from './hints/file_type_handler.js'
 import { getDb, isReadOnlyDb } from './db.js'
 import { fileIsAbsent, fingerprintFile } from './fingerprint.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
-import { decodeSource, runGit, PER_FILE_COUNTERFACTUAL_CEILING, foldCaseForContainment, countNoun, requirePositiveStrictInt, withFileLock, atomicWriteText } from './util.js'
+import { decodeSource, foldPath, runGit, PER_FILE_COUNTERFACTUAL_CEILING, foldCaseForContainment, countNoun, requirePositiveStrictInt, withFileLock, atomicWriteText } from './util.js'
 import { ensureSessionDirectory, sessionSidecarPath } from './session_store.js'
 import { createHash } from 'node:crypto'
 import { renderContextWindow, renderSingleFileHits } from './util_context.js'
 import { emit, emitErr } from './emit.js'
-import { resolveProjectRoot } from './project.js'
+import { isInsideRoot, resolveProjectRoot } from './project.js'
+import { foreignProjectRoot } from './path_suggest.js'
 import { loadConfig } from './config.js'
 import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
 import { fenceIfScanMatched } from './untrusted_fence.js'
@@ -84,6 +85,7 @@ import {
   parseReadSpec,
   closeNamesInFile,
   deniedFileFilter,
+  isCDeclarationRow,
   resolveSymbolSpec,
   type SymbolResolution,
   runLineRange,
@@ -782,6 +784,37 @@ export interface ReadOptions {
   noticeSink?: Set<string>
 }
 
+// limit: a body handed over under a miss is at most 80 lines; revisit-when: misses show a longer lone body would have saved the next call.
+const MISS_BODY_MAX_LINES = 80
+
+/** The lines that put the one other definition of `name` under a miss in the file `asked`: its own path and line, then its redacted body. Empty unless the project of the asked file has exactly one other row of that name, in that project's checkout, allowed to be read, fresh on disk, and at most 80 lines. */
+function otherHomeBodyLines(name: string, asked: string, opts: ReadOptions): string[] {
+  const homeRoot = opts.projectRoot ?? process.cwd()
+  const foreignRoot = foreignProjectRoot(asked, homeRoot)
+  const rootDir = foreignRoot ?? homeRoot
+  const allowed = deniedFileFilter()
+  const seen = new Set<string>()
+  const rows = querySymbols({ name, limit: 50, rootDir }).filter((r) => {
+    const key = `${foldPath(r.filePath)}|${r.lineStart}`
+    if (r.name !== name || foldPath(r.filePath) === foldPath(asked) || seen.has(key)) return false
+    seen.add(key)
+    return allowed(r.filePath)
+  })
+  const row = rows.length === 1 ? rows[0] : undefined
+  if (row === undefined || row.lineEnd - row.lineStart + 1 > MISS_BODY_MAX_LINES || isCDeclarationRow(row)) return []
+  if (!isInsideRoot(row.filePath, rootDir) || indexFreshness(row.filePath) !== 'fresh') return []
+  let body: string
+  try {
+    body = resolveBody(row)
+  } catch (e) {
+    if (e instanceof ReadDeniedError) return []
+    throw e
+  }
+  if (body.trim() === '') return []
+  const shown = foreignRoot === null ? toDisplayPath(rootDir, row.filePath) : normalizePath(row.filePath)
+  return [`# ${displaySafeText(`${shown}::${row.name}@${row.lineStart}`)} (${countNoun(row.lineEnd - row.lineStart + 1, 'line')})`, guardText(body, 'symbol')]
+}
+
 /** Serves the one C or C++ definition of a name given without a file (`sizeHint`, `Widget::sizeHint`) when the rest of its rows are body-less declarations, with a note naming the declaration; null when the name does not fit that shape, so the caller's own miss text stands. */
 function serveSoleDefinition(opts: ReadOptions, name: string, qualifier: string | undefined): { text: string; code: number } | null {
   const hit = soleDefinitionSpec(name, qualifier, resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() }))
@@ -901,6 +934,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
         if (gap !== undefined) messages.push(gap)
       }
     }
+    if (opts.json !== true) messages.push(...otherHomeBodyLines(symbol, resolved, opts))
     return { text: messages.join('\n'), code: 1 }
   }
 

@@ -656,8 +656,8 @@
   },
   "read_commands.ts": {
     "reads": 7,
-    "accessors": 1,
-    "reason": "guarded at read_commands.ts:readFileText, read_commands.ts:indexFileSyncPinned: assert first"
+    "accessors": 2,
+    "reason": "guarded at read_commands.ts:readFileText, read_commands.ts:indexFileSyncPinned, read_commands.ts:resolveBody: assert first"
   },
   "read_git.ts": {
     "reads": 0,
