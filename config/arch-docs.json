@@ -225,6 +225,7 @@
     ["src/archive_query.ts","Specialized Subsystems"],
     ["src/asset_extensions.ts","Specialized Subsystems"],
     ["src/baseline.ts","Specialized Subsystems"],
+    ["src/test_path_sql.ts","Specialized Subsystems"],
     ["src/batch_serve.ts","Specialized Subsystems"],
     ["src/bridges_status.ts","Specialized Subsystems"],
     ["src/build_stamp.ts","Specialized Subsystems"],

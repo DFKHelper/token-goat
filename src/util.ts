@@ -862,17 +862,17 @@ export function safeSlice(str: string, endIndex: number): string {
 }
 
 /** What a rule of {@link TEST_PATH_RULES} looks for in a path: a `dir` segment, a segment starting with `prefix`, `contains` anywhere, the path ending in `suffix`, or a last segment equal to `name`. */
-type TestPathRuleKind = 'dir' | 'prefix' | 'contains' | 'suffix' | 'name'
+export type TestPathRuleKind = 'dir' | 'prefix' | 'contains' | 'suffix' | 'name'
 
 /** `narrowExts` is the narrower reading ({@link isTestOnlyPathRule}): the rule counts only in the last segment, which must end in one of these extensions, so `go_test.ts` and `test_runners.ts` stay product code. */
-interface TestPathRule {
+export interface TestPathRule {
   readonly kind: TestPathRuleKind
   readonly text: string
   readonly narrowExts?: readonly string[]
 }
 
 /** The one list of what a test file is, lower case. isTestFile, the SQL filters ({@link testPathSqlCondition}) and answer_router's isTestOnlyPath all read it, so none can drift from the others. */
-const TEST_PATH_RULES: readonly TestPathRule[] = [
+export const TEST_PATH_RULES: readonly TestPathRule[] = [
   { kind: 'dir', text: 'test' },
   { kind: 'dir', text: 'tests' },
   { kind: 'dir', text: '__tests__' },
@@ -916,25 +916,6 @@ export function isTestFile(p: string): boolean {
 export function isTestOnlyPathRule(p: string): boolean {
   const key = testPathKey(p)
   return TEST_PATH_RULES.some((r) => matchesTestPathRule(r, key, true))
-}
-
-function likeEscape(text: string): string {
-  return text.replace(/[\\%_]/g, (c) => `\\${c}`)
-}
-
-/** An SQL condition true for the same paths isTestFile accepts, built from the same rules. `pathExpr` must yield the stored forward-slash path with one leading slash (for a column `c`: `('/' || c)`); LIKE folds ASCII case, and `_` and `%` in a rule are escaped. */
-export function testPathSqlCondition(pathExpr: string): string {
-  const likes = TEST_PATH_RULES.map((r) => {
-    const t = likeEscape(r.text)
-    const pattern = r.kind === 'dir' ? `%/${t}/%` : r.kind === 'prefix' ? `%/${t}%` : r.kind === 'contains' ? `%${t}%` : r.kind === 'suffix' ? `%${t}` : `%/${t}`
-    return `${pathExpr} LIKE ${sqlStringLiteral(pattern)} ESCAPE ${sqlStringLiteral('\\')}`
-  })
-  return `(${likes.join(' OR ')})`
-}
-
-/** An SQL string literal for `s`, with any single quote doubled. */
-function sqlStringLiteral(s: string): string {
-  return ["'", s.replaceAll("'", "''"), "'"].join('')
 }
 
 /** True when `filePath` lives under any of `blockedRoots` (each an absolute path prefix set via `token-goat project exclude`). Comparison resolves and case-folds both sides (see normalizePath/foldPath) so a Windows drive-letter or separator difference cannot let a blocked file slip through, and respects path boundaries so a blocked root of `foo` does not also match a sibling directory named `foo-bar`. */
