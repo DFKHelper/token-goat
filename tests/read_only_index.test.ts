@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { allowReadOnlyIndex, getDb, isReadOnlyDb } from '../src/db.js'
+import { allowReadOnlyIndex, getDb, isReadOnlyDb, withHookDbWaits } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { runBundle, tgIsolatedEnv } from './helpers/bundle.js'
@@ -166,7 +166,8 @@ describe('the read-only connection stays with the process that asked for it', ()
         clearModuleCaches()
       }
       expect(isReadOnlyDb(dbPath)).toBe(false)
-      expect(() => indexFileSync(path.join(project, 'widget.ts'), dbPath)).toThrow()
+      // The hook budget keeps this row from sleeping out the 15 s WAL deadline; the bundle row above still runs the shipping deadline.
+      expect(() => withHookDbWaits(() => indexFileSync(path.join(project, 'widget.ts'), dbPath))).toThrow()
       clearModuleCaches()
     })
   }, 120_000)

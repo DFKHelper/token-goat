@@ -445,15 +445,18 @@ describe('project_memory', () => {
       setEntry('proj-lock-refused', 'kept', 'v1');
       const writeMock = fs.writeFileSync as unknown as ReturnType<typeof vi.fn>;
       const lockAttempts: string[] = [];
+      // EPERM is the Windows answer withFileLock waits on for a second before it gives up, so one call carries it; EACCES is refused at once, and the other two calls carry that.
+      let refusal = 'EPERM';
       writeMock.mockImplementation((...args: Parameters<typeof NodeFs.writeFileSync>) => {
         if (String(args[0]).endsWith('.lock')) {
           lockAttempts.push(String(args[0]));
-          throw Object.assign(new Error(`EPERM: operation not permitted, open '${String(args[0])}'`), { code: 'EPERM' });
+          throw Object.assign(new Error(`${refusal}: operation not permitted, open '${String(args[0])}'`), { code: refusal });
         }
         return realWriteFileSync(...args);
       });
       try {
         expect(() => setEntry('proj-lock-refused', 'added', 'v2')).toThrow(/lock/);
+        refusal = 'EACCES';
         expect(() => unsetEntry('proj-lock-refused', 'kept')).toThrow(/lock/);
         expect(() => clearAll('proj-lock-refused')).toThrow(/lock/);
       } finally {
