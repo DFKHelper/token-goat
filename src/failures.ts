@@ -508,8 +508,12 @@ function extractCargo(lines: string[]): FailureResult {
   return result;
 }
 
-// A count of zero beside a failure word (`0 failed`, `Failed: 0`) says the run passed. The digit must not follow another digit, so `10 failed` and `Failed: 20` stay failures.
-const ZERO_FAILURE_COUNT = /(?<![\d.])0\s+(?:failed|failures?|errors?)\b|\b(?:failed|failures?|errors?)\s*[:=]\s*0(?!\d|\.\d)/gi;
+// A count of zero beside a failure word (`0 failed`, `Failed: 0`) says the run passed. The digit must not follow another digit, so `10 failed` and `Failed: 20` stay failures, and a zero after the word must end the count, so `Error: 0x80070005` and `error: 0 files matched` stay failures too.
+const ZERO_FAILURE_COUNT = /(?<![\d.])0\s+(?:failed|failures?|errors?)\b|\b(?:failed|failures?|errors?)\s*[:=]\s*0(?=\s*(?:$|[,;|)\]]|\.(?!\d)|\w+\s*[:=]))/gi;
+// What is left of a line with a zero count can still hold a real one: `0 failed, 3 errors`.
+const NONZERO_FAILURE_COUNT = /(?<![\d.])[1-9]\d*\s+(?:failures|errors)\b|\b(?:failures|errors)\s*[:=]\s*[1-9]/i;
+
+const FAILURE_WORD = /\b(FAILED|FAILURE|ERROR)\b/i;
 
 function extractGeneric(lines: string[]): FailureResult {
   const result: FailureResult = {
@@ -521,7 +525,9 @@ function extractGeneric(lines: string[]): FailureResult {
 
   for (const line of lines) {
     const s = line.trimEnd();
-    if (/\b(FAILED|FAILURE|ERROR)\b/i.test(s.replace(ZERO_FAILURE_COUNT, ' '))) {
+    if (!FAILURE_WORD.test(s)) continue;
+    const rest = s.replace(ZERO_FAILURE_COUNT, ' ');
+    if (FAILURE_WORD.test(rest) || NONZERO_FAILURE_COUNT.test(rest)) {
       result.summaryLines.push(s);
     }
   }

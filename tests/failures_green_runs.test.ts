@@ -8,6 +8,7 @@ describe('a green run is not a failure', () => {
     ['cargo', ['running 2 tests', 'test a ... ok', 'test b ... ok', '', 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s', ''].join('\n')],
     ['dotnet', 'Passed!  - Failed: 0, Passed: 12, Skipped: 0, Total: 12, Duration: 40 ms\n'],
     ['dotnet bare', 'Failed: 0, Passed: 12\n'],
+    ['counts without commas (HAND-DERIVED)', 'Failures: 0 Errors: 0\n'],
     ['deno', 'ok | 3 passed | 0 failed (12ms)\n'],
   ]
   for (const [name, text] of green) {
@@ -26,6 +27,11 @@ describe('a failing run still reports its failure', () => {
     ['dotnet twenty', 'Failed: 20, Passed: 2\n', 1],
     ['deno twenty', 'FAILED | 3 passed | 20 failed (12ms)\n', 1],
     ['no summary, one error', 'compiling\nERROR: could not open database\ndone\n', 1],
+    // HAND-DERIVED rows: a zero count must not hide another count, a hex code or a message on the same line.
+    ['zero failed, three errors', '0 failed, 3 errors\n', 1],
+    ['zero failed, errors named first', 'Failed: 0, Errors: 3\n', 1],
+    ['a hex error code', 'Error: 0x80070005 access denied\n', 1],
+    ['a message that starts with zero', 'error: 0 files matched the pattern\n', 1],
     ['zero beside a real error', 'test result: ok. 2 passed; 0 failed\nERROR: disk full\n', 1],
   ]
   for (const [name, text, count] of red) {
