@@ -22,6 +22,7 @@ import {
   formatOperationDetail,
   formatOpenApiOutline,
   listOperations,
+  externalPathItemRefs,
   openOperationToFit,
   operationLabel,
   parseOpenApiSpec,
@@ -1214,6 +1215,11 @@ export function runOpenApiOutline(opts: OpenApiOutlineCliOptions): number {
   const loaded = loadOpenApiOperations(opts.file)
   if (loaded === null) return 1
   const operations = loaded.rows
+  const external = externalPathItemRefs(loaded.spec)
+  if (external.count > 0 && external.first !== undefined) {
+    const many = external.count !== 1
+    emitErr(displaySafeText(`token-goat: ${external.count} path item${many ? 's point' : ' points'} to another file and ${many ? 'were' : 'was'} not opened; first: ${external.first}`))
+  }
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
     // A bare array has no room to say it was cut, so a cut listing becomes the {items, truncated, totalCount} envelope every other capped --json listing uses; an uncut one stays the array it always was. The cap is measured on the text as printed, envelope included.

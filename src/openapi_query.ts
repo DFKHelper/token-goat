@@ -40,8 +40,10 @@ export interface OpenApiOperation extends OpenApiOperationRow {
 }
 
 /** Merges path-level `parameters` (shared across every method on a path item, per the OpenAPI spec) ahead of an operation's own `parameters`. Per the spec, "a unique parameter is defined by a combination of a name and location" and an operation-level parameter with the same name+location as a path-level one overrides it rather than adding a second entry -- so this dedupes on (name, in), keeping the operation-level definition when both are present. A parameter missing a string `name` or `in` can't be deduped against anything and is always kept as-is (mirrors the shape of a malformed-but-present parameter object elsewhere in this module, which degrades gracefully rather than throwing). */
-function mergeParameters(pathLevelParams: unknown[], ownParams: unknown[]): unknown[] {
-  const keyOf = (p: unknown): string | null => {
+function mergeParameters(pathLevelParams: unknown[], ownParams: unknown[], root: unknown): unknown[] {
+  const keyOf = (written: unknown): string | null => {
+    // A reference is read through to the parameter it names, so a shared `$ref` and an operation's own `$ref` (or written-out parameter) of the same name and location are told apart by what they say, not by how they are spelled.
+    const p = walkLocalRefs(root, written).node
     if (typeof p !== 'object' || p === null) return null
     const rec = p as Record<string, unknown>
     return typeof rec['name'] === 'string' && typeof rec['in'] === 'string' ? `${rec['in']}\x00${rec['name']}` : null
@@ -55,6 +57,20 @@ function mergeParameters(pathLevelParams: unknown[], ownParams: unknown[]): unkn
 }
 
 /** Flattens `spec.paths` into one entry per (path, method) operation, sorted by path then method so the outline reads the same regardless of the spec author's own key order. Path-level `parameters` (shared across every method on that path item, per the OpenAPI spec) are merged ahead of each operation's own `parameters` (see {@link mergeParameters}) so a caller sees the full applicable parameter set without re-deriving the merge themselves. Malformed input (no object, no `paths`, a non-object path item) degrades to an empty list rather than throwing -- "0 operations found" is a more useful signal than a crash for a spec that parsed but isn't shaped like OpenAPI. */
+/** Follows a chain of same-file `$ref` objects from `node` to the first node that is not one. `node` is null for a reference that points nowhere or round to itself or another one already seen; `external` is the reference when the chain leaves for another file. */
+function walkLocalRefs(root: unknown, node: unknown): { node: unknown; external: string | null } {
+  const seen = new Set<string>()
+  let cur = node
+  while (typeof cur === 'object' && cur !== null && typeof (cur as Record<string, unknown>)['$ref'] === 'string') {
+    const ref = (cur as Record<string, unknown>)['$ref'] as string
+    if (!ref.startsWith('#/')) return { node: null, external: ref }
+    if (seen.has(ref)) return { node: null, external: null }
+    seen.add(ref)
+    cur = resolveJsonPointer(root, ref)
+  }
+  return { node: cur, external: null }
+}
+
 /** Resolve one `#/a/b/c` JSON pointer against the root document; null if any segment is missing. */
 function resolveJsonPointer(root: unknown, ref: string): unknown {
   const parts = ref
@@ -116,6 +132,9 @@ interface OperationSource {
   pathLevelParams: unknown[]
 }
 
+/** The keys a Swagger 2 parameter spells its own type with (an OpenAPI 3 parameter holds them inside `schema`). */
+const PARAMETER_TYPE_KEYS = ['type', 'format', 'items', 'collectionFormat', 'enum', 'default', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minLength', 'maxLength', 'pattern', 'minItems', 'maxItems', 'uniqueItems'] as const
+
 /** The `paths` operations and then the 3.1 `webhooks` operations of a document, as written, in path-then-method order. No reference is read: this is all an outline needs. A webhook's `path` is the name it has under `webhooks`. Malformed input (no object, no `paths` or `webhooks`, a non-object path item) degrades to an empty list rather than throwing -- "0 operations found" is a more useful signal than a crash for a spec that parsed but isn't shaped like OpenAPI. */
 function collectOperations(spec: unknown): OperationSource[] {
   if (typeof spec !== 'object' || spec === null) return []
@@ -125,8 +144,9 @@ function collectOperations(spec: unknown): OperationSource[] {
     const items = doc[section]
     if (typeof items !== 'object' || items === null) continue
     for (const [route, pathItemRaw] of Object.entries(items as Record<string, unknown>)) {
-      if (typeof pathItemRaw !== 'object' || pathItemRaw === null) continue
-      const pathItem = pathItemRaw as Record<string, unknown>
+      const resolvedItem = walkLocalRefs(doc, pathItemRaw).node
+      if (typeof resolvedItem !== 'object' || resolvedItem === null) continue
+      const pathItem = resolvedItem as Record<string, unknown>
       const pathLevelParams = Array.isArray(pathItem['parameters']) ? pathItem['parameters'] : []
 
       for (const method of HTTP_METHODS) {
@@ -162,13 +182,13 @@ export function listOperations(spec: unknown): OpenApiOperationRow[] {
 }
 
 /** The whole operation of `src`, its parameters, body and responses passed through `expand`. Path-level `parameters` (shared across every method on that path item, per the OpenAPI spec) are merged ahead of the operation's own (see {@link mergeParameters}). */
-function buildOperation(src: OperationSource, expand: (node: unknown) => unknown): OpenApiOperation {
+function buildOperation(src: OperationSource, root: unknown, expand: (node: unknown) => unknown): OpenApiOperation {
   const { row, op, pathLevelParams } = src
   const ownParams = Array.isArray(op['parameters']) ? op['parameters'] : []
   return {
     ...row,
     ...(typeof op['description'] === 'string' ? { description: op['description'] } : {}),
-    parameters: expand(mergeParameters(pathLevelParams, ownParams)) as unknown[],
+    parameters: expand(mergeParameters(pathLevelParams, ownParams, root)) as unknown[],
     ...(op['requestBody'] !== undefined ? { requestBody: expand(op['requestBody']) } : {}),
     responses: typeof op['responses'] === 'object' && op['responses'] !== null ? (expand(op['responses']) as Record<string, unknown>) : {},
   }
@@ -184,7 +204,7 @@ export function openOperation(spec: unknown, row: OpenApiOperationRow): OpenApiO
   const src = sourceOf(spec, row)
   if (src === undefined) return undefined
   const budget = { left: MAX_REF_EXPANSIONS }
-  return buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+  return buildOperation(src, spec, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
 }
 
 /** One operation opened as far as `fits` allows. References are expanded one level at a time (the references of the operation, then those inside what they pointed at, and so on) and the deepest expansion that `fits` accepts is kept, so every response code, parameter and body of the operation stays listed and a reference that does not fit stays as its name. The unexpanded local references that could still be opened are returned in `unexpanded`, each once. Level 0 (nothing expanded) is always kept, whether or not it fits. Only this operation's references are read. */
@@ -193,7 +213,7 @@ export function openOperationToFit(spec: unknown, row: OpenApiOperationRow, fits
   if (src === undefined) return undefined
   const attempt = (maxDepth: number): { op: OpenApiOperation; unexpanded: string[]; budget: ExpansionBudget } => {
     const budget: ExpansionBudget = { left: MAX_REF_EXPANSIONS, maxDepth }
-    const op = buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+    const op = buildOperation(src, spec, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
     return { op, unexpanded: [...new Set(openRefs(op, spec))], budget }
   }
   let best = attempt(0)
@@ -227,8 +247,27 @@ function openRefs(node: unknown, root: unknown, out: string[] = []): string[] {
 export function extractOperations(spec: unknown): OpenApiOperation[] {
   return collectOperations(spec).map((src) => {
     const budget = { left: MAX_REF_EXPANSIONS }
-    return buildOperation(src, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
+    return buildOperation(src, spec, (node) => dereferenceLocalRefs(node, spec, new Set(), budget))
   })
+}
+
+/** The path items that point to another file: how many, and the first reference as written. */
+export function externalPathItemRefs(spec: unknown): { count: number; first?: string } {
+  if (typeof spec !== 'object' || spec === null) return { count: 0 }
+  const doc = spec as Record<string, unknown>
+  let count = 0
+  let first: string | undefined
+  for (const section of ['paths', 'webhooks']) {
+    const items = doc[section]
+    if (typeof items !== 'object' || items === null) continue
+    for (const item of Object.values(items as Record<string, unknown>)) {
+      const { external } = walkLocalRefs(doc, item)
+      if (external === null) continue
+      count++
+      first ??= external
+    }
+  }
+  return first === undefined ? { count } : { count, first }
 }
 
 /** Compact "method path [operationId] - summary (tags)" listing, one line per operation. */
@@ -297,6 +336,9 @@ export function formatOperationDetail(op: OpenApiOperation, note?: string): stri
       const required = param['required'] === true ? ' required' : ''
       const description = typeof param['description'] === 'string' ? ` - ${param['description']}` : ''
       lines.push(`  ${displaySafeText(name)} (${displaySafeText(location)})${required}${displaySafeText(description)}`)
+      const typed: Record<string, unknown> = {}
+      for (const key of PARAMETER_TYPE_KEYS) if (param[key] !== undefined) typed[key] = param[key]
+      if (Object.keys(typed).length > 0) lines.push(indentedJson(typed, '    '))
       if (param['schema'] !== undefined) lines.push(indentedJson(param['schema'], '    '))
     }
   }
