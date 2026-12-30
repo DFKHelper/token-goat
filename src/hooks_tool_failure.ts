@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, relative } from 'node:path'
+import { dirname } from 'node:path'
 
 import { callStreakAfterFailure } from './call_streak.js'
 import { loadConfig } from './config.js'
@@ -13,7 +13,7 @@ import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, shellOfE
 import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { contextOutput, getCwd, getFilePath, getReadTarget, getToolInput, getToolName, isReadEvent, passOutput, resolveEventPath } from './hooks_common.js'
-import { displaySafeText, hostPathOfIndexKey, normalizePath } from './paths.js'
+import { displaySafeText, hostPathOfIndexKey, normalizePath, toDisplayPath } from './paths.js'
 import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, isWithinQuietHours } from './util.js'
@@ -258,7 +258,7 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
     const stat = statSync(absPath)
     if (stat.size > MAX_EDIT_DIAGNOSE_BYTES) return null
 
-    const relDisplay = displaySafeText(relative(process.cwd(), absPath).replace(/\\/g, '/') || absPath)
+    const relDisplay = displaySafeText(toDisplayPath(process.cwd(), absPath))
     const readWhole = (): string => readFileSync(absPath, 'utf8')
     if (readState !== null) {
       // Nothing to say when the near-miss module is unloaded: the harness's message already asks for a read.

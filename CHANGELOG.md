@@ -15,6 +15,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- After a failed Edit, the advice names the file by its short name again when the working folder is reached through a link or a Windows short name (`RUNNER~1`), instead of a long `../../..` path. A file outside the working folder is named by its full path.
 - `section` and `insert-section` now see a YAML key in single or double quotes (`'on':` in a workflow file) as a heading, stored without its quotes and found with or without them, so the block under it is no longer added to the key before it; a quoted list item or a quoted text value that holds a colon is still no key, and an unquoted key still ends at the next key of the same depth.
 - `section` and `insert-section` on a Python file no longer lose every `def` and `class` after a comment line that holds a triple quote; a `#` inside an open triple-quoted string is still text.
 - `section` and `insert-section` no longer open a heading that holds other numbers than the name asked for when the name is only a loose match (`Phase 2 results` no longer opens `Phase 1 results`, `2.9.38 notes` no longer opens `2.9.39 notes`), so `insert-section` refuses to write there; a name without numbers, an exact name, and a shorter version such as `2.9` that is a true prefix of the one heading `2.9.39` still open it.
