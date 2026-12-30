@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A stored MCP result is no longer served again after an edit when the shared cache had dropped the session's held marker: the marker is now written on every store, and a repeat of an unchanged call with no edit in between is still answered from the store.
 - A command wrapped for Copilot CLI now runs under bash (its `COPILOT_BASH_PATH` when set and present, else `/bin/bash` or the first bash on `PATH`) even when `$SHELL` is zsh, so an unquoted `--include=*.ts` no longer fails with "no matches found"; Claude Code and every other host keep `$SHELL`, and Windows is unchanged.
 - Copilot CLI shell calls with `mode: "async"` now run unwrapped like other background calls, so a dev server is no longer held and killed at the time limit, and a reply that says the command started in the background, is still running or was moved to the background (the last line of the reply) no longer counts as a passed check; a sync call is still wrapped and a finished command's result is stored as before.
 - `refs` and `symbol` on a name with tens of thousands of rows are several times faster: the read-rule check is built once per call instead of once per file, each file is asked about once per call whether it is still on disk, and the folder, project and display-path work is done once per folder or file instead of once per row; the output, the totals and the DELETED tags are unchanged, and a denied file's rows are still left out.
