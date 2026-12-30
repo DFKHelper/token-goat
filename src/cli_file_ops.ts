@@ -58,7 +58,7 @@ function atomicWriteBuffer(dest: string, data: Buffer): void {
   const target = resolveSymlinkChain(dest)
   const isNew = !fs.existsSync(target)
   atomicWriteBytes(dest, data)
-  if (isNew && !isWindows && !isInsideRoot(target, dataDir())) giveNewFileOrdinaryMode(target)
+  if (isNew && !isWindows() && !isInsideRoot(target, dataDir())) giveNewFileOrdinaryMode(target)
 }
 
 /** The shared writer creates every file at 0600, right for a file token-goat keeps; a project file it creates for the user takes the mode open(2) would give any editor, 0666 less the umask. An existing file keeps its own mode in the writer. */

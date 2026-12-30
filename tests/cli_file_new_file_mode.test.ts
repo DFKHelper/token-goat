@@ -50,6 +50,7 @@ describe.skipIf(!posix)('the mode of a file write-file and replace write', () =>
   })
 
   it('keeps a file in the data folder at 0600', () => {
+    fs.mkdirSync(dataDir(), { recursive: true })
     const dest = path.join(dataDir(), `newmode-${process.pid}.txt`)
     roots.push(dest)
     const r = runCli(['write-file', dest, '--b64', b64('x\n')])
