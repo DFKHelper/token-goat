@@ -350,8 +350,14 @@ export function resolveBashCall(reported: string, startCwd: string | null, pwsh 
 
 /** Strips a command's downstream pipeline and trailing redirections, returning the base command. Used to key the bash-output cache so that the same build/test command run with different downstream filters (`| tail -40` vs `| grep ERROR`) or redirects (`2>&1`) shares a single cache entry — mirroring how curl GET commands are keyed on their URL. Splits on the first top-level pipe operator (`|`), ignoring `|` inside single or double quotes and the `||` logical-OR operator, then removes trailing stream redirections (`2>&1`, `>/dev/null`, `2> file`, `&> file`, etc.). */
 export function stripOutputPipeline(cmd: string): string {
-  let base = cmd.slice(0, firstTopLevelPipe(cmd))
-  // Strip trailing stream redirections (possibly chained), honoring quotes. Mask quoted content with same-length spaces so the redirect regex cannot match characters inside a string literal (e.g. 'pytest -k "value > 0"'). String length is preserved, so slicing back to newMasked.length is exact.
+  return peelTrailingRedirects(cmd.slice(0, firstTopLevelPipe(cmd))).base
+}
+
+/** `base` is `command` without its trailing stream redirections (possibly chained), honoring quotes; `quiet` is true when one of them sent stderr to a file or to the null device, so the error text never reached the output. A stream merge (`2>&1`) is not quiet. */
+function peelTrailingRedirects(command: string): { base: string; quiet: boolean } {
+  let base = command
+  let quiet = false
+  // Mask quoted content with same-length spaces so the redirect regex cannot match characters inside a string literal (e.g. 'pytest -k "value > 0"'). String length is preserved, so slicing back to newMasked.length is exact.
   let prev: string
   do {
     prev = base
@@ -359,12 +365,20 @@ export function stripOutputPipeline(cmd: string): string {
       .replace(/"((?:[^"\\]|\\.)*)"/g, (_m, inner: string) => '"' + ' '.repeat(inner.length) + '"')
       .replace(/'([^']*)'/g, (_m, inner: string) => "'" + ' '.repeat(inner.length) + "'")
     // Only a stderr redirection or a stream merge leaves the printed output alone; a stdout redirect to a file (`> f`, `>> f`, `&> f`) makes a different command.
-    const newMasked = masked.replace(/\s*(?:[0-9]*>&[0-9]+|[2-9]>>?\s*(?:"[^"]*"|'[^']*'|[^\s|]+))\s*$/, '')
+    const newMasked = masked.replace(/\s*(?:[0-9]*>&[0-9]+|([2-9]>>?\s*(?:"[^"]*"|'[^']*'|[^\s|]+)))\s*$/, (_m, toFile: string | undefined) => {
+      if (toFile !== undefined) quiet = true
+      return ''
+    })
     if (newMasked.length < masked.length) {
       base = base.slice(0, newMasked.length)
     }
   } while (base !== prev)
-  return base.trim()
+  return { base: base.trim(), quiet }
+}
+
+/** True when a run of `cmd` sent its stderr to a file or to the null device, so its output holds no error text. */
+function hidesStderr(cmd: string): boolean {
+  return peelTrailingRedirects(cmd.slice(0, firstTopLevelPipe(cmd))).quiet
 }
 
 /** The index of the first top-level pipe operator in `cmd`, ignoring a `|` inside single or double quotes and the `||` logical-OR operator, or `cmd.length` when there is none. */
@@ -433,8 +447,9 @@ function outputSlice(cmd: string): OutputSlice {
   return { kind: 'unknown' }
 }
 
-/** Whether the output cached for `cachedCommand` can contain what `cmd` would print: an unsliced cached run holds every window, a head or sed window holds a window inside it, and a tail holds only the identical tail (its line numbers are unknown). An output pipeline on either side that outputSlice cannot read is treated as not covering, since a recall hint that points at a cache lacking the lines costs more than the re-run it was meant to save. */
+/** Whether the output cached for `cachedCommand` can contain what `cmd` would print: an unsliced cached run holds every window, a head or sed window holds a window inside it, and a tail holds only the identical tail (its line numbers are unknown). An output pipeline on either side that outputSlice cannot read is treated as not covering, since a recall hint that points at a cache lacking the lines costs more than the re-run it was meant to save. A run whose stderr went to a file or to the null device holds no error text, so it never covers a run that shows stderr; the other order stays covered, since that record holds more. */
 export function cachedRunCoversCommand(cachedCommand: string, cmd: string): boolean {
+  if (hidesStderr(cachedCommand) && !hidesStderr(cmd)) return false
   const cached = outputSlice(cachedCommand)
   const wanted = outputSlice(cmd)
   if (cached.kind === 'unknown' || wanted.kind === 'unknown') return false

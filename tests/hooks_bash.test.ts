@@ -4155,11 +4155,11 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     const withRedirect = baseCmd + ' 2> "tsc.log"'
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
-    // Post: run with quoted redirect — must be stored under the base command key.
-    await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
+    // Post: the plain run is stored under the base command key. The reverse order (a run with its stderr in a file, then the plain one) is not answered, see tests/bash_quiet_run_recall.test.ts.
+    await postBashHandler(makePostBashEvent(baseCmd, largeOutput, process.cwd()))
 
-    // Pre: same base command without redirect — must hit cache.
-    const result = preBashRecall(makeBashEvent(baseCmd, process.cwd()))
+    // Pre: the same command with the quoted redirect added must hit that entry, so the quoted target is stripped from the key.
+    const result = preBashRecall(makeBashEvent(withRedirect, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
@@ -4171,9 +4171,9 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     const withRedirect = baseCmd + " 2> 'tsc.log'"
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
-    await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
+    await postBashHandler(makePostBashEvent(baseCmd, largeOutput, process.cwd()))
 
-    const result = preBashRecall(makeBashEvent(baseCmd, process.cwd()))
+    const result = preBashRecall(makeBashEvent(withRedirect, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
