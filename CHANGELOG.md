@@ -10,6 +10,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - `read "file::name"` for a name that is not in that file but has exactly one definition in the same project and checkout now prints that definition's body under the miss, with its own path, when it is at most 80 lines; the exit code stays 1, a name with two or more homes, a body over 80 lines, a body in another checkout, a denied file and `--json` output still get only the miss.
 - `read "file::name"` for a name that is ambiguous now ignores a C forward declaration when another candidate has a body, and when the candidates' bodies together are at most 80 lines it prints each under its own `file::name@LINE`; a body total over 80 lines, `--json` output with several bodies, candidates that are all declarations, a denied or stale row, and every writing or graph command (`blame`, `diff`, `log`, `similar`) still refuse the ambiguous name.
 - `section "file::name"` for a name that is no heading but is a code symbol of that file now ends its miss with the `read "file::name"` command that serves it; a name that is not a symbol of the file gets the same miss as before.
+- `dead` strips block comments from a symbol's body in one pass, so a body with many unclosed `/*` openers no longer takes time that grows with the square of its length; the text it keeps is the same as before.
 - `GhFilter` now strips repeated `gh event listen` tip/hint boilerplate from `gh` stderr without touching stdout payloads or real stderr errors.
 
 ### Fixed

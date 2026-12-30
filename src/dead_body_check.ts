@@ -18,12 +18,27 @@ function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** Each block comment from `open` to the first `close` after it replaced by one space and its own line breaks, in one forward pass; an opener with no closer after it, and so every opener after it, stays as written. A lazy pattern re-scans to the end of the text from every unclosed opener, which grows with the square of the length. */
+export function withoutBlockComments(text: string, open: string, close: string): string {
+  let out = ''
+  let at = 0
+  for (;;) {
+    const start = text.indexOf(open, at)
+    if (start === -1) break
+    const end = text.indexOf(close, start + open.length)
+    if (end === -1) break
+    out += `${text.slice(at, start)} ${text.slice(start, end + close.length).replace(/[^\n]/g, '')}`
+    at = end + close.length
+  }
+  return out + text.slice(at)
+}
+
 /** The text of a body with the comments of the file's own language taken out (marks from the table `code_fold.ts` keeps), so a name that only a comment mentions is not a use. A line mark counts only at the start of a line or after whitespace, which keeps a URL in a string intact. A language the table does not list keeps all its text: `//` is a division in Python and Lua, so stripping on a guess would call a live function dead. */
 function withoutComments(text: string, file: string): string {
   const syntax = commentSyntaxFor(file)
   const lineMarks = syntax?.line ?? (ELIXIR_FILE.test(file) ? ['#'] : [])
   let out = text
-  if (syntax?.open !== undefined && syntax.close !== undefined) out = out.replace(new RegExp(`${escapeRegex(syntax.open)}[\\s\\S]*?${escapeRegex(syntax.close)}`, 'g'), (m) => ` ${m.replace(/[^\n]/g, '')}`)
+  if (syntax?.open !== undefined && syntax.close !== undefined) out = withoutBlockComments(out, syntax.open, syntax.close)
   for (const mark of lineMarks) out = out.replace(new RegExp(`(^|[ \\t])${escapeRegex(mark)}[^\\n]*`, 'g'), '$1')
   return out
 }
