@@ -158,6 +158,14 @@ const MAX_EXPORT_SCAN_FILES = 1000
 const MAX_EXCLUDED_PAIRS = 2000
 /** Export forms the name-level read does not model: CommonJS, `export =`, `export { x as default }`. Any match keeps every candidate of that file. */
 const EXPORT_SURFACE_DOUBT_RE = /\bexports\b|export\s*=|\bas\s+default\b/
+// Refs carry only a bare name, so every `items.splice(` or `path.basename(` in the project counts as a reference to the project's own `splice` or `basename`, and a test file's `describe(` as one to a function of that name. These JavaScript and TypeScript built-in method, Node path and test-global names are left out of the ranking (a class of that name stays); the index holds no import table to tell a real import of such a function from a built-in call, so the list alone decides.
+const BUILTIN_RANK_NAMES: readonly string[] = [
+  'splice', 'slice', 'push', 'shift', 'unshift', 'concat', 'join', 'filter', 'reduce', 'find', 'some', 'every', 'sort', 'includes', 'indexOf',
+  'keys', 'values', 'entries', 'forEach', 'flat', 'flatMap', 'fill', 'from', 'then', 'catch', 'finally', 'resolve', 'reject',
+  'basename', 'dirname', 'extname', 'relative', 'normalize', 'describe', 'test', 'expect', 'beforeEach', 'afterEach', 'beforeAll', 'afterAll',
+  'warn', 'error', 'info', 'debug',
+]
+const BUILTIN_NAME_SQL_LIST = BUILTIN_RANK_NAMES.map(sqlTextLiteral).join(', ')
 /** Any sign the file is a module: an import, an export or a require call. */
 const MODULE_MARKER_RE = /\bimport\b|\bexport\b|\brequire\s*\(/
 /** `export default wrap(Name)`: the exported name is an argument, not the declaration. */
@@ -211,6 +219,8 @@ export function buildTopSymbolsSql(rootDir: string, excluded: readonly ExcludedS
                  FROM symbols s INDEXED BY ${symbolsPathIndex}
                  WHERE s.kind IN ('class', 'function', 'interface') AND ${clause}
                    AND LENGTH(s.name) >= 4
+                   AND NOT (s.kind <> 'class' AND s.name IN (${BUILTIN_NAME_SQL_LIST})
+                            AND (SELECT f.language FROM files f WHERE f.path = s.file_path) IN ('typescript', 'javascript'))
                    AND NOT ${testPathSqlCondition(`('/' || SUBSTR(s.file_path, ${relStart}))`)}
                    AND (s.file_path, s.name) NOT IN (SELECT file_path, name FROM excluded)
                ) d

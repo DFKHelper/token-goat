@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The project map no longer lists a JavaScript or TypeScript function named like a built-in (`splice`, `basename`, `describe`, `test`, `warn` and about forty others), because every call of the built-in was counted as a reference to it; a class of such a name, a function of another language and any other name are ranked as before.
 - The project map (`map`, `baseline`) now keeps a class or interface declared in a plain script with no import, export or require, and any name in a file whose default export wraps it in a call (`export default memo(Name)`); a plain function of such a script and the private helpers of a module that exports names are still left off.
 - An MCP call that names a file or symbol held by several indexed projects now answers from the server's own project whenever it has a match, even when other projects' matches would fill the lookup first; with no match in its own project it still answers from another one and says so.
 - `docx-text`, `docx-outline` and the Word text that is searched now print a paragraph's text in reading order when it holds links, tracked insertions, smart tags or content controls, and print a table between the paragraphs it sits between, nested tables included; text moved by a tracked move shows once, at its new place, and tracked deletions are still left out. `docx-tables` still lists tables as tables. A PowerPoint slide number or date field now prints between the runs beside it instead of at the end of the paragraph.
