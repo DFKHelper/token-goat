@@ -8,6 +8,7 @@ import { URL } from 'url';
 import { promisify } from 'util';
 import { lookup as dnsLookup, type LookupOptions } from 'dns';
 import { dataDir } from './constants.js';
+import { displaySafeText } from './paths.js';
 import { loadConfig } from './config.js';
 import { redactUrlQuery, safeSlice } from './util.js';
 import { isPrivateIpv4Octets, isPrivateIpv6Groups, urlPolicyDenialReason } from './url_policy.js';
@@ -109,6 +110,14 @@ export function ssrfPinnedLookup(
             callback(null, addr, family);
           }
         });
+        return;
+      }
+      if (result.kind === 'unresolved') {
+        // A mistyped host or a missing network is not a refusal by the safety check; the host is still never fetched.
+        callback(
+          Object.assign(new Error(`could not resolve host ${displaySafeText(truncateUrl(hostname))}`), { code: 'ENOTFOUND' }),
+          options.all ? [] : '',
+        );
         return;
       }
       callback(
