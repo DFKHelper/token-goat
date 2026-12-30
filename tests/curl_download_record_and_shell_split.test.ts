@@ -128,6 +128,9 @@ describe('curlHasUnsafeFlags reads short flags one letter at a time', () => {
     'curl -sSL -o out.json -sd x https://example.com/a',
     'curl -sSZ https://example.com/a -fsSX PUT',
     'curl -sSq https://example.com/a',
+    'curl -sX PURGE https://example.com/a',
+    'curl -sX $METHOD https://example.com/a',
+    'curl -s https://example.com/a | curl -sX POST https://example.com/b',
   ])('%s is not a plain fetch', (cmd) => {
     expect(curlHasUnsafeFlags(cmd)).toBe(true)
   })
@@ -142,6 +145,8 @@ describe('curlHasUnsafeFlags reads short flags one letter at a time', () => {
     'curl -sSL -m 30 -w %{http_code} -O https://example.com/a',
     'curl -sSD hdr.txt -o out.json https://example.com/a',
     'curl -sSL --retry 3 -e https://example.com/ https://example.com/a',
+    'curl -s https://example.com/a | jq -r .name',
+    'curl -s https://example.com/a | head -n 5 && tail -q log.txt',
   ])('%s stays a plain fetch', (cmd) => {
     expect(curlHasUnsafeFlags(cmd)).toBe(false)
   })

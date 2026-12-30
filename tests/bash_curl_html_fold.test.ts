@@ -1,4 +1,4 @@
-/** HTML-to-clean-text folding on the Bash post-hook for a `curl` GET (`hooks_bash_post.ts` `maybeFoldCurlHtml`). `curl https://example.com/article` run through Bash returns raw HTML, and Claude Code delivers only the first ~20,000 bytes of a Bash result inline (`src/delivery_cap.ts`). On a real page those bytes are usually `<head>`, inline CSS, and `<script>`, so the model can pay the full cap and still receive zero article content. `src/hooks_fetch.ts` already solves this for WebFetch via `looksLikeHtml` + `extractCleanText` (`src/web_extract.ts`); this closes the same gap on the Bash surface. Fixture provenance: HAND-DERIVED. `LARGE_HTML_PAGE` is a hand-written page (not captured from any real site) built to a fixed shape: `HEAD_PADDING` alone exceeds 20,000 bytes so the article text cannot appear in the first 20,000 bytes of the raw fixture, and `ARTICLE_MARKER` is a unique string placed only inside the article body. It is comfortably larger than the net-benefit floor so a fold assertion here is not measuring a fixture sitting at the floor. */
+/** HTML-to-clean-text folding on the Bash post-hook for a `curl` GET (`hooks_bash_post.ts` `maybeFoldCurlHtml`). `curl https://example.com/article` run through Bash returns raw HTML, and Claude Code delivers only the first ~30,000 characters of a Bash result inline (`src/delivery_cap.ts`). On a real page those bytes are usually `<head>`, inline CSS, and `<script>`, so the model can pay the full cap and still receive zero article content. `src/hooks_fetch.ts` already solves this for WebFetch via `looksLikeHtml` + `extractCleanText` (`src/web_extract.ts`); this closes the same gap on the Bash surface. Fixture provenance: HAND-DERIVED. `LARGE_HTML_PAGE` is a hand-written page (not captured from any real site) built to a fixed shape: `HEAD_PADDING` alone exceeds 30,000 characters so the article text cannot appear in the first 30,000 characters of the raw fixture, and `ARTICLE_MARKER` is a unique string placed only inside the article body. It is comfortably larger than the net-benefit floor so a fold assertion here is not measuring a fixture sitting at the floor. */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,9 +23,9 @@ const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const ARTICLE_MARKER = 'QUICK_BROWN_FOX_ARTICLE_BODY_MARKER_7f3a'
 
-/** Head/CSS/script filler comfortably past the ~20,000-byte harness delivery cap. */
-const HEAD_PADDING = '<style>.filler{color:#000;}</style>\n'.repeat(700)
-if (HEAD_PADDING.length <= 20000) throw new Error('HEAD_PADDING must exceed the 20,000-byte delivery cap for this test to be meaningful')
+/** Head/CSS/script filler comfortably past the 30,000-character harness delivery cap. */
+const HEAD_PADDING = '<style>.filler{color:#000;}</style>\n'.repeat(1000)
+if (HEAD_PADDING.length <= 30000) throw new Error('HEAD_PADDING must exceed the 30,000-character delivery cap for this test to be meaningful')
 
 const LARGE_HTML_PAGE =
   `<!DOCTYPE html><html><head><title>Test Article</title>${HEAD_PADDING}</head>` +
@@ -39,7 +39,7 @@ const NON_HTML_LARGE_TEXT = 'plain log line with no markup\n'.repeat(700)
 // HAND-DERIVED: prose composed here independently of the fold's logic, and deliberately prose-heavy rather than markup-heavy, because the clip path runs only when extractCleanText's OUTPUT overruns the delivery cap. Measured against three real pages this is the common case, not the exotic one: a 197,504-byte Wikipedia article cleans to 29,252 bytes, still half again over the cap.
 const PROSE_HEAVY_PAGE =
   '<!DOCTYPE html><html><head><title>Long</title></head><body><article>' +
-  '<p>A paragraph of ordinary article prose, long enough that the cleaned text is dominated by words rather than by the markup that carried them.</p>\n'.repeat(220) +
+  '<p>A paragraph of ordinary article prose, long enough that the cleaned text is dominated by words rather than by the markup that carried them.</p>\n'.repeat(300) +
   '</article></body></html>'
 
 function postEvent(command: string, output: string, exitCode = 0, sessionId = 's') {
@@ -97,8 +97,8 @@ describe('postBashHandler: curl HTML body cleaned via extractCleanText', () => {
     if (res.hookType !== 'rewriteOutput') throw new Error('unreachable')
     expect(res.updatedOutput.length).toBeLessThan(LARGE_HTML_PAGE.length * 0.5)
 
-    // The marker never appears in the first 20,000 bytes of the raw fixture: the harness's own delivery cap would have shown zero article content without this fold.
-    expect(LARGE_HTML_PAGE.slice(0, 20000)).not.toContain(ARTICLE_MARKER)
+    // The marker never appears in the first 30,000 characters of the raw fixture: the harness's own delivery cap would have shown zero article content without this fold.
+    expect(LARGE_HTML_PAGE.slice(0, 30000)).not.toContain(ARTICLE_MARKER)
     expect(res.updatedOutput).toContain(ARTICLE_MARKER)
     expect(res.updatedOutput).not.toContain('<style>')
     expect(res.updatedOutput).not.toContain('<article>')
@@ -185,12 +185,12 @@ describe('postBashHandler: curl HTML body cleaned via extractCleanText', () => {
       clearModuleCaches()
       invalidateConfigCache()
       // Precondition, not the oracle: calling the producer here only establishes that this fixture actually reaches the clip path. The assertions below are independent of it -- they check a byte ceiling, a leading notice and a closed fence, none of which extractCleanText computes.
-      expect(Buffer.byteLength(await extractCleanText(PROSE_HEAVY_PAGE), 'utf-8')).toBeGreaterThan(20000)
+      expect(Buffer.byteLength(await extractCleanText(PROSE_HEAVY_PAGE), 'utf-8')).toBeGreaterThan(30000)
 
       const res = await postBashHandler(postEvent('curl -s https://example.com/long', PROSE_HEAVY_PAGE, 0, 'clip'))
       expect(res.hookType).toBe('rewriteOutput')
       if (res.hookType !== 'rewriteOutput') throw new Error('unreachable')
-      expect(Buffer.byteLength(res.updatedOutput, 'utf-8')).toBeLessThanOrEqual(20000)
+      expect(Buffer.byteLength(res.updatedOutput, 'utf-8')).toBeLessThanOrEqual(30000)
       expect(res.updatedOutput.startsWith('[token-goat: curl HTML body cleaned')).toBe(true)
       expect(res.updatedOutput).toMatch(/token-goat bash-output [0-9a-f]+ --full/)
       expect(res.updatedOutput).toContain('</untrusted-tool-output>')

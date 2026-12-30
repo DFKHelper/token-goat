@@ -1703,19 +1703,22 @@ function curlTargetsLoopback(cmd: string): boolean {
 const CURL_PLAIN_SWITCHES = new Set('sSLfkvgGiNOJZR#0123456789')
 // Short curl flags whose value (glued to the flag or the next word) changes neither the method nor the body.
 const CURL_PLAIN_VALUE_FLAGS = new Set('AbcCDHemowxyYz')
-const CURL_NON_GET_METHOD_RE = /^(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i
+// A word that ends one program of a command line; the word after it names the next program.
+const COMMAND_SEPARATOR_RE = /^(?:\|\|?|\|&|&&?|;)$/
 
-/** True when a bundled short flag (`-sX POST`, `-sSd '{}'`, `-su name:pw`, `-dfoo=bar`) sends a body, credentials or a non-GET method, or when a short flag is not one known to leave a plain GET (the cheap direction); each word is read one letter at a time, so the work is linear in the command. */
+/** True when a bundled short flag (`-sX POST`, `-sSd '{}'`, `-su name:pw`, `-dfoo=bar`) sends a body, credentials or any method but GET, or when a short flag is not one known to leave a plain GET (the cheap direction). The flags of a program after a pipe or `;` are its own, so only curl's words are judged; each word is read one letter at a time, so the work is linear in the command. */
 function curlShortFlagsUnsafe(cmd: string): boolean {
   const words = splitCommandWords(cmd)
+  let ofCurl = true
   for (let i = 0; i < words.length; i++) {
     const word = words[i] ?? ''
-    if (word.length < 2 || word[0] !== '-' || word[1] === '-') continue
+    if (COMMAND_SEPARATOR_RE.test(word)) ofCurl = words[i + 1] === 'curl'
+    if (!ofCurl || word.length < 2 || word[0] !== '-' || word[1] === '-') continue
     for (let j = 1; j < word.length; j++) {
       const letter = word.charAt(j)
       if (CURL_PLAIN_SWITCHES.has(letter)) continue
       const glued = word.slice(j + 1)
-      if (letter === 'X' && CURL_NON_GET_METHOD_RE.test(glued !== '' ? glued : (words[i + 1] ?? ''))) return true
+      if (letter === 'X' && (glued !== '' ? glued : (words[i + 1] ?? '')).toUpperCase() !== 'GET') return true
       if (letter !== 'X' && !CURL_PLAIN_VALUE_FLAGS.has(letter)) return true
       if (glued === '') i++
       break
@@ -1732,8 +1735,7 @@ export function curlHasUnsafeFlags(cmd: string): boolean {
   // Request body (implies non-GET); `--json` sends its value as a POST body, and `-T` / `--upload-file` send a file
   if (/(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|--json)\b/.test(cmd)) return true
   if (/(?:^|\s)(?:-T|--upload-file)/.test(cmd)) return true
-  // A header-only reply (-I, --head) or a byte range (-r, --range) is not the body a plain fetch gets; the short flag may sit in a bundle such as `-sI`, and only letters that take no value may precede it.
-  if (/(?:^|\s)-[sSLfkvgGiNOJZ#0-9]*[Ir]/.test(cmd)) return true
+  // A header-only reply (--head) or a byte range (--range) is not the body a plain fetch gets; curlShortFlagsUnsafe reads the short spellings.
   if (/(?:^|\s)--(?:head|range)(?:\s|=|$)/.test(cmd)) return true
   // A local server answers differently after each change to it, so its response is never recalled or downloaded again
   if (curlTargetsLoopback(cmd)) return true

@@ -25,6 +25,7 @@ describe('a password given to a flag is masked in the stored command', () => {
     ['--user=alice:dummy-pw-eight', 'dummy-pw-eight'],
     ['-su alice:dummy-pw-nine', 'dummy-pw-nine'],
     ['--secret dummy-secret-ten', 'dummy-secret-ten'],
+    ['-ualice:dummy-pw-eleven', 'dummy-pw-eleven'],
   ])('%s', (flags, secret) => {
     const stored = storedCommand(`curl ${flags} ${URL}/${secret.length}`)
     expect(stored).not.toContain(secret)
