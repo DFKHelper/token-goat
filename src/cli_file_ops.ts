@@ -335,6 +335,11 @@ export function cmdNoteAdd(file: string, opts: { symbol?: string; contentFrom?: 
   recordStat('note_write')
 }
 
+/** Whether `dest` is an existing file with at least one byte; a missing or unreadable target holds no text. */
+function holdsText(dest: string): boolean {
+  try { return fs.statSync(dest).size > 0 } catch { return false }
+}
+
 export function cmdWriteFile(dest: string, opts: { from?: string; b64?: string }): Promise<void> | void {
   validateWritablePath(dest, 'destination')
   if (opts.from !== undefined && opts.b64 !== undefined) {
@@ -381,6 +386,10 @@ export function cmdWriteFile(dest: string, opts: { from?: string; b64?: string }
       chunks.push(chunk)
     }
     const onEnd = (): void => {
+      if (totalBytes === 0 && holdsText(dest)) {
+        reject(new CliError(`stdin gave no bytes and ${echoedValue(dest)} already holds text, so it was left as it is; to empty it on purpose run: token-goat write-file ${quotedArg(dest)} --b64 ""`))
+        return
+      }
       try { atomicWriteBuffer(dest, Buffer.concat(chunks)); enqueueDirtyPathSafe(dest); resolve() }
       catch (e) { try { mapFsError(e, undefined, dest) } catch (err) { reject(err) } }
     }
