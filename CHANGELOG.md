@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Editing a file no longer deletes and re-inserts the vector rows of its unchanged chunks, which left dead vector slots in the index database that were never recovered; a chunk whose text is already stored keeps its row and only has its line numbers and kind updated, and only chunks that went away are deleted, so the database stops growing on edits of the same text; upgrading to this build re-embeds every already-embedded file once, because the embedding sources changed.
 - A failed test, lint or build run in the PowerShell tool now counts as a failed run, as one in Bash does, so an older pass no longer stands over it.
 
 - `doctor` now tells you to run `token-goat uninstall --jetbrains` (with `--project` for a project file) to remove a JetBrains MCP entry whose Node or bundle is gone, because `install --jetbrains` writes no file; the Cursor and VS Code advice is unchanged.
