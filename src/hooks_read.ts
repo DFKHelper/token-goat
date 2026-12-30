@@ -837,6 +837,17 @@ function truncatedRereadPassesThrough(event: HookEvent, normalized: string): boo
   return truncatedRepeatsServed(normalized) < 1 || truncatedUnseenRange(normalized) === null
 }
 
+/** Lines Gemini CLI and Qwen Code show of a file per read (docs/loop-ledger.md row 77). No other host has a limit the hook can read before the read runs, so no other host counts as delivering the whole file. */
+const RAW_TEXT_HOST_LINE_LIMIT = 2000
+
+/** Whether the host will hand the model every line of this whole-file read, so a list of its headings tells it nothing the file does not. */
+function hostDeliversWholeFile(event: HookEvent, normalized: string): boolean {
+  const harness = event.raw['_tg_harness']
+  if (harness !== 'gemini' && harness !== 'qwen') return false
+  if (readRequestedSliceWindow(event).isExplicitSlice) return false
+  return estimateTruncatedLineCount(normalized) <= RAW_TEXT_HOST_LINE_LIMIT
+}
+
 /** The lines past the head the host delivered, or null when none is known or left unseen. */
 function truncatedUnseenRange(normalized: string): { start: number; end: number } | null {
   const headEnd = mergeLineRanges(getFileLineRanges(normalized)).find(([start]) => start === 1)?.[1] ?? 0
@@ -1296,7 +1307,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           )
         }
         recordActualRead(event, normalized)
-        const headingOutput = quietContextOutput(repeatedNote ?? message, [normalized])
+        const wholeReadNote = repeatedNote === null && hostDeliversWholeFile(event, normalized) ? treeLead.trimEnd() : null
+        const headingOutput = quietContextOutput(wholeReadNote ?? repeatedNote ?? message, [normalized])
         if (headingOutput.hookType === 'context' && markdownSize !== null && markdownMtimeMs !== null) {
           const headingSize = markdownSize
           const headingMtimeMs = markdownMtimeMs
