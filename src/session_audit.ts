@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { splitShellSegments } from './bash_extractors.js'
 import { claudeConfigDir } from './claude_config_dir.js'
+import { copilotCliUserRoot } from './copilot_home.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { dropDeniedRows } from './read_deny.js'
 import * as readline from 'node:readline'
@@ -120,8 +121,8 @@ export interface AttachmentKindRollup {
 
 /** Model-visible cost of the hook_success stdout channel, split by hook origin. */
 export interface HookOutputRollup {
-  /** 'token-goat' when the recorded hook command invokes token-goat, else 'other'. */
-  origin: 'token-goat' | 'other'
+  /** 'token-goat' when the recorded hook command invokes token-goat, 'unnamed' when the transcript kept only a label such as `command hook 1` (Claude Code 2.1.317 and later) so the origin is unknown, else 'other'. */
+  origin: 'token-goat' | 'unnamed' | 'other'
   event: string
   fires: number
   /** Raw hook stdout bytes recorded locally (display-only unless copied into `content`). */
@@ -647,7 +648,7 @@ export function defaultCorpusDir(): string {
     path.join(home, 'Library', 'Application Support', 'Code - Insiders', 'User', 'workspaceStorage'),
     path.join(home, '.config', 'Code', 'User', 'workspaceStorage'),
     path.join(home, '.config', 'Code - Insiders', 'User', 'workspaceStorage'),
-    path.join(home, '.copilot', 'session-state'),
+    path.join(copilotCliUserRoot(home), 'session-state'),
   ]
   for (const cand of candidates) {
     try {
@@ -1062,7 +1063,7 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
         }
         if (kind === 'hook_success') {
           const command = typeof att['command'] === 'string' ? att['command'] : ''
-          const origin: HookOutputRollup['origin'] = command.includes('token-goat') || command.includes('token_goat') ? 'token-goat' : 'other'
+          const origin: HookOutputRollup['origin'] = command.includes('token-goat') || command.includes('token_goat') ? 'token-goat' : isHookLabel(command) ? 'unnamed' : 'other'
           if (origin === 'token-goat') sawTokenGoatHook = true
           const event = typeof att['hookEvent'] === 'string' ? att['hookEvent'] : '(none)'
           const hook = hookRollup(hookMap, origin, event)
@@ -1178,6 +1179,11 @@ function attachmentRollup(attachmentMap: Map<string, AttachmentKindRollup>, kind
     attachmentMap.set(kind, roll)
   }
   return roll
+}
+
+/** Whether a recorded hook command is only the host's label for the hook (`command hook 1`, or nothing at all) and not a command line, so nothing says which program ran. */
+function isHookLabel(command: string): boolean {
+  return command === '' || /^command hook \d+$/.test(command)
 }
 
 function hookRollup(hookMap: Map<string, HookOutputRollup>, origin: HookOutputRollup['origin'], event: string): HookOutputRollup {

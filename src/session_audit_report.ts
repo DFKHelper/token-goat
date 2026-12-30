@@ -93,7 +93,7 @@ export function formatSessionAudit(s: SessionAuditSummary): string {
   lines.push('')
   lines.push('## Hook stdout channel (hook_success attachments; context-bytes is the model-visible share)')
   for (const h of s.hookOutputs) {
-    lines.push(`${h.origin.padEnd(11)} ${h.event.padEnd(18)} fires ${fmt(h.fires).padStart(9)}  stdout-bytes ${fmt(h.stdoutBytes).padStart(13)}  context-bytes ${fmt(h.contextBytes).padStart(13)}`)
+    lines.push(`${h.origin.padEnd(11)} ${h.event.padEnd(18)} ${h.origin === 'unnamed' ? '(command not recorded, origin unknown) ' : ''}fires ${fmt(h.fires).padStart(9)}  stdout-bytes ${fmt(h.stdoutBytes).padStart(13)}  context-bytes ${fmt(h.contextBytes).padStart(13)}`)
   }
   lines.push('')
   lines.push('## Measured billed tokens by session position (deciles of each session\'s API calls)')

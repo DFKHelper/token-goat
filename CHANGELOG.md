@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `session-audit` now counts a hook fire that Claude Code recorded by label only (`command hook 1`, as in transcripts since 2.1.317) as `unnamed` and prints it as origin unknown, instead of booking it as another program's hook; a fire whose command line is recorded still counts as token-goat only when that line names token-goat.
+- `session-audit`, the MCP server's allowed roots and the doctor's harness-storage check now look for Copilot CLI's session state and skills under `COPILOT_HOME` when it is set and not blank, not always under `~/.copilot`.
 - A search piped into `sort`, `uniq`, `cut`, `tr`, `jq` or `nl`, such as `rg x | sort`, no longer makes the post-shell hook ask for a project sweep; `sort -o`, `sort --output`, `sort --compress-program`, `uniq` given an output file, any redirect and `tee` still ask for one.
 - Entries a hook kept in memory because another process held the session-state lock now reach disk with the next save, even when the process loaded the state again in between and another process saved in the meantime.
 - After a shell `mv`, `Move-Item` or `Rename-Item` whose destination is a folder on disk, such as `mv src/Acme.Core src/Acme.Domain`, the hook now asks the worker to reconcile the project, so the index no longer keeps the old paths because a dot in the folder name looked like a file extension; `mv -t DIR a b` and `cp -t DIR a b` now queue the files inside DIR, and an option that takes a separate value (`-S SUFFIX`) leaves the files unnamed, which asks for the reconcile as before; a plain file rename asks for none, as before.

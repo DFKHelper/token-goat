@@ -21,6 +21,7 @@ import { runChanged } from './read_git.js'
 import { runImports, runExports } from './read_inspect.js'
 import { resolveProjectConfinement, specFilePart } from './read_spec.js'
 import { runRefs } from './read_refs.js'
+import { copilotCliUserRoot } from './copilot_home.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import {
   compressText,
@@ -284,9 +285,9 @@ function getStandardAuxiliaryRoots(): string[] {
   const claudeHome = claudeConfigDir(home)
   const roots: string[] = [
     path.join(claudeHome, 'skills'),
-    path.join(home, '.copilot', 'skills'),
+    path.join(copilotCliUserRoot(home), 'skills'),
     path.join(claudeHome, 'projects'),
-    path.join(home, '.copilot', 'session-state'),
+    path.join(copilotCliUserRoot(home), 'session-state'),
   ]
   const appData = process.env['APPDATA'] || path.join(home, 'AppData', 'Roaming')
   roots.push(

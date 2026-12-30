@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
+import { copilotCliUserRoot } from './copilot_home.js'
 import type { DoctorResult } from './doctor_result.js'
 import { displaySafeText } from './paths.js'
 import { type OwnedChild, spawnOwned } from './process_tree.js'
@@ -29,7 +30,7 @@ export interface HarnessDirectoryCandidate {
 /** Returns default harness session/history directory candidates for known AI agents. */
 export function getHarnessStorageCandidates(homeDir: string = os.homedir()): HarnessDirectoryCandidate[] {
   return [
-    { harness: 'Copilot CLI', dirPath: path.join(homeDir, '.copilot', 'session-state') },
+    { harness: 'Copilot CLI', dirPath: path.join(copilotCliUserRoot(homeDir), 'session-state') },
     { harness: 'Claude Code', dirPath: path.join(homeDir, '.claude', 'projects') },
     { harness: 'Codex', dirPath: path.join(homeDir, '.codex', 'sessions') },
   ]
