@@ -45,10 +45,12 @@ beforeAll(async () => {
     path.join(repo, 'dupsym.ts'),
     'export class DupBudgetHolder {\n' +
       '  dupBudgetCalc(): number {\n' +
+      '    // padding\n'.repeat(45) +
       '    return 11\n' +
       '  }\n' +
       '}\n' +
       'export function dupBudgetCalc(): number {\n' +
+      '  // padding\n'.repeat(45) +
       '  return 22\n' +
       '}\n',
   )

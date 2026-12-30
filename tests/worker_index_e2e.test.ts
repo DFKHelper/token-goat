@@ -70,6 +70,7 @@ beforeAll(() => {
     [
       'export class AlphaLinter {',
       '  compress(text: string): string {',
+      ...Array.from({ length: 45 }, () => '    // padding'),
       "    return 'alpha:' + text",
       '  }',
       '  alphaOnly(): number {',
@@ -78,6 +79,7 @@ beforeAll(() => {
       '}',
       'export class BetaLinter {',
       '  compress(text: string): string {',
+      ...Array.from({ length: 45 }, () => '    // padding'),
       "    return 'beta:' + text",
       '  }',
       '}',

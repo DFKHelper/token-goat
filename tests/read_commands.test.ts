@@ -1458,9 +1458,9 @@ describe('read_commands', () => {
 
       it('same-file ambiguity: labels stay unprefixed by file, retry re-targets the original file spec (M35 regression, format unchanged)', () => {
         const classA: MockSymbol = { name: 'ClassA', kind: 'class', filePath: 'src/comp.ts', lineStart: 1, lineEnd: 10, body: 'class ClassA {}', docstring: '' }
-        const classB: MockSymbol = { name: 'ClassB', kind: 'class', filePath: 'src/comp.ts', lineStart: 20, lineEnd: 30, body: 'class ClassB {}', docstring: '' }
+        const classB: MockSymbol = { name: 'ClassB', kind: 'class', filePath: 'src/comp.ts', lineStart: 20, lineEnd: 130, body: 'class ClassB {}', docstring: '' }
         const renderInA: MockSymbol = { name: 'render', kind: 'method', filePath: 'src/comp.ts', lineStart: 3, lineEnd: 5, body: 'ClassA.render body', docstring: '' }
-        const renderInB: MockSymbol = { name: 'render', kind: 'method', filePath: 'src/comp.ts', lineStart: 22, lineEnd: 24, body: 'ClassB.render body', docstring: '' }
+        const renderInB: MockSymbol = { name: 'render', kind: 'method', filePath: 'src/comp.ts', lineStart: 22, lineEnd: 124, body: 'ClassB.render body', docstring: '' }
         poolMock([classA, classB, renderInA, renderInB])
 
         const { text: stdout, code } = runRead({ spec: 'src/comp.ts::render' })
@@ -1489,7 +1489,7 @@ describe('read_commands', () => {
         const fileA = resolveIndexPath('src/utils.ts')
         const fileB = resolveIndexPath('lib/utils.ts')
         const helperInA: MockSymbol = { name: 'helper', kind: 'function', filePath: fileA, lineStart: 3, lineEnd: 5, body: 'function helper() { return 1 }', docstring: '' }
-        const helperInB: MockSymbol = { name: 'helper', kind: 'function', filePath: fileB, lineStart: 7, lineEnd: 9, body: 'function helper() { return 2 }', docstring: '' }
+        const helperInB: MockSymbol = { name: 'helper', kind: 'function', filePath: fileB, lineStart: 7, lineEnd: 109, body: 'function helper() { return 2 }', docstring: '' }
         poolMock([helperInA, helperInB])
 
         const { text: stdout, code } = runRead({ spec: 'utils.ts::helper' })
@@ -1520,9 +1520,9 @@ describe('read_commands', () => {
         const fileA = resolveIndexPath('src/compress.ts')
         const fileB = resolveIndexPath('lib/compress.ts')
         const classA: MockSymbol = { name: 'ClassA', kind: 'class', filePath: fileA, lineStart: 1, lineEnd: 10, body: '', docstring: '' }
-        const classB: MockSymbol = { name: 'ClassB', kind: 'class', filePath: fileA, lineStart: 20, lineEnd: 30, body: '', docstring: '' }
+        const classB: MockSymbol = { name: 'ClassB', kind: 'class', filePath: fileA, lineStart: 20, lineEnd: 130, body: '', docstring: '' }
         const compressInA: MockSymbol = { name: 'compress', kind: 'method', filePath: fileA, lineStart: 3, lineEnd: 5, body: 'A:compress', docstring: '' }
-        const compressInB: MockSymbol = { name: 'compress', kind: 'method', filePath: fileA, lineStart: 22, lineEnd: 24, body: 'B:compress', docstring: '' }
+        const compressInB: MockSymbol = { name: 'compress', kind: 'method', filePath: fileA, lineStart: 22, lineEnd: 124, body: 'B:compress', docstring: '' }
         const compressTop: MockSymbol = { name: 'compress', kind: 'function', filePath: fileB, lineStart: 7, lineEnd: 9, body: 'top:compress', docstring: '' }
         poolMock([classA, classB, compressInA, compressInB, compressTop])
 
@@ -1552,8 +1552,8 @@ describe('read_commands', () => {
 
       it('a parentless top-level candidate sharing its file with a parented sibling (the original bug: cli.ts::run) gets an @LINE-anchored retry, while the parented sibling keeps its plain qualifier', () => {
         // Reproduces the reported defect literally: a class method `cmdUninstall.run` (has a parent) and a top-level function `run` (no parent) both named 'run' in the same file. Before the fix, the top-level one's suggested retry was the bare 'run' qualifier -- byte-identical to the spec that was already ambiguous, an infinite retry loop. The path is one that does not exist on disk, so the same-named-file lookup the mocked rows stand in for still applies.
-        const cmdUninstall: MockSymbol = { name: 'cmdUninstall', kind: 'class', filePath: 'src/cli_mock.ts', lineStart: 680, lineEnd: 720, body: '', docstring: '', parent: '' }
-        const parentedRun: MockSymbol = { name: 'run', kind: 'method', filePath: 'src/cli_mock.ts', lineStart: 691, lineEnd: 695, body: 'cmdUninstall.run body', docstring: '', parent: 'cmdUninstall' }
+        const cmdUninstall: MockSymbol = { name: 'cmdUninstall', kind: 'class', filePath: 'src/cli_mock.ts', lineStart: 680, lineEnd: 820, body: '', docstring: '', parent: '' }
+        const parentedRun: MockSymbol = { name: 'run', kind: 'method', filePath: 'src/cli_mock.ts', lineStart: 691, lineEnd: 795, body: 'cmdUninstall.run body', docstring: '', parent: 'cmdUninstall' }
         const topLevelRun: MockSymbol = { name: 'run', kind: 'function', filePath: 'src/cli_mock.ts', lineStart: 3999, lineEnd: 4010, body: 'top-level run body', docstring: '', parent: '' }
         poolMock([cmdUninstall, parentedRun, topLevelRun])
 
@@ -1582,7 +1582,7 @@ describe('read_commands', () => {
         const fooClass1: MockSymbol = { name: 'Foo', kind: 'class', filePath: 'src/dup.ts', lineStart: 1, lineEnd: 10, body: '', docstring: '', parent: '' }
         const fooClass2: MockSymbol = { name: 'Foo', kind: 'class', filePath: 'src/dup.ts', lineStart: 20, lineEnd: 30, body: '', docstring: '', parent: '' }
         const bar1: MockSymbol = { name: 'bar', kind: 'method', filePath: 'src/dup.ts', lineStart: 3, lineEnd: 5, body: 'first bar body', docstring: '', parent: 'Foo' }
-        const bar2: MockSymbol = { name: 'bar', kind: 'method', filePath: 'src/dup.ts', lineStart: 22, lineEnd: 24, body: 'second bar body', docstring: '', parent: 'Foo' }
+        const bar2: MockSymbol = { name: 'bar', kind: 'method', filePath: 'src/dup.ts', lineStart: 22, lineEnd: 124, body: 'second bar body', docstring: '', parent: 'Foo' }
         poolMock([fooClass1, fooClass2, bar1, bar2])
 
         const { text: stdout, code } = runRead({ spec: 'src/dup.ts::bar' })
@@ -1603,7 +1603,7 @@ describe('read_commands', () => {
 
       it('an outer symbol and a same-named symbol nested inside it (HTML heading + html_id colliding on "Overview") get a Parent.symbol retry that actually resolves, not a self-referential qualifier that stays ambiguous', () => {
         // Reproduces the reported defect literally: an HTML `heading` symbol named "Overview" spans lines 5-12 (a heading's section extends until the next heading), and an unrelated `html_id` symbol -- also named "Overview" -- sits on line 12, inside that span. findParentName (used to LABEL the ambiguity) finds the heading as the html_id's innermost enclosing symbol and renders the qualifier "Overview.Overview". Before the fix, feeding that exact qualifier back into resolveSymbolSpec's container-scoping filter let the heading satisfy containment against ITSELF (a container's span trivially contains itself when the check doesn't exclude the identical span), so both candidates stayed in scope and the retry reported ambiguous again -- a hint that could never resolve the condition it was emitted for.
-        const heading: MockSymbol = { name: 'Overview', kind: 'heading', filePath: 'sample.html', lineStart: 5, lineEnd: 12, body: '', docstring: '', parent: '' }
+        const heading: MockSymbol = { name: 'Overview', kind: 'heading', filePath: 'sample.html', lineStart: 5, lineEnd: 112, body: '', docstring: '', parent: '' }
         const htmlId: MockSymbol = { name: 'Overview', kind: 'html_id', filePath: 'sample.html', lineStart: 12, lineEnd: 12, body: '', docstring: '', parent: '' }
         poolMock([heading, htmlId])
 

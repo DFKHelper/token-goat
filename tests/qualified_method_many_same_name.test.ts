@@ -12,7 +12,9 @@ import { runBriefCore } from '../src/read_brief.js'
 import { runRead } from '../src/read_commands.js'
 import { runRefs } from '../src/read_refs.js'
 
-const OTHERS = Array.from({ length: 12 }, (_, i) => `class Other${i} {\n  area(): number { return ${i} }\n}\n`).join('')
+// Each area body is long enough that the thirteen together pass the 80 lines `read` prints for an ambiguous name, so the pick list is what these rows exercise.
+const PAD = '    // padding\n'.repeat(6)
+const OTHERS =Array.from({ length: 12 }, (_, i) => `class Other${i} {\n  area(): number {\n${PAD}    return ${i}\n  }\n}\n`).join('')
 const SHAPES = `${OTHERS}export class Target {\n  area(): number { return 99 }\n}\nexport function useTarget(t: Target) { return t.area() }\n`
 
 let dir: string
@@ -71,6 +73,6 @@ describe('file::Class.method when the method name repeats past the first page', 
     }
     expect(stderr).not.toContain('not found')
     expect(code).toBe(0)
-    expect((JSON.parse(stdout) as { items: Array<{ line: number }> }).items.map((i) => i.line)).toEqual([40])
+    expect((JSON.parse(stdout) as { items: Array<{ line: number }> }).items.map((i) => i.line)).toEqual([136])
   })
 })

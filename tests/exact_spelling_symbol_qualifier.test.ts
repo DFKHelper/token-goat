@@ -14,6 +14,9 @@ import { runRead } from '../src/read_commands.js'
 import { runRefs } from '../src/read_refs.js'
 import { captureStdout } from './helpers/capture-stdout.js'
 
+// Each GetKey body is long enough that the two together pass the 80 lines `read` prints for an ambiguous name, so the ambiguity message is what these rows exercise.
+const PADDING = Array.from({ length: 40 }, () => '\t// padding')
+
 // HAND-DERIVED: two Go receiver types whose names differ only in case, each with a `GetKey` method, and one caller of the exported one; line numbers count from the first line of the literal.
 const GO_SOURCE = [
   'package km',
@@ -22,9 +25,15 @@ const GO_SOURCE = [
   '',
   'type keyManager struct{}',
   '',
-  'func (k *KeyManager) GetKey() string { return "UPPER-KEY" }',
+  'func (k *KeyManager) GetKey() string {',
+  ...PADDING,
+  '\treturn "UPPER-KEY"',
+  '}',
   '',
-  'func (k *keyManager) GetKey() string { return "lower-key" }',
+  'func (k *keyManager) GetKey() string {',
+  ...PADDING,
+  '\treturn "lower-key"',
+  '}',
   '',
   'func use(k *KeyManager) string { return k.GetKey() }',
   '',
@@ -98,7 +107,7 @@ describe('the retries an ambiguous GetKey offers', () => {
       expect(r.text, spec).not.toMatch(/Ambiguous/)
       expect(r.code, `${spec}: ${r.text}`).toBe(0)
     }
-    expect(refs('km.go::KeyManager.GetKey').text).toContain('km.go:11')
+    expect(refs('km.go::KeyManager.GetKey').text).toContain('km.go:95')
   })
 
   it('are answered by brief', () => {

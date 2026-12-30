@@ -84,6 +84,7 @@ import {
   parseLineRange,
   parseReadSpec,
   closeNamesInFile,
+  declaredAtNote,
   deniedFileFilter,
   isCDeclarationRow,
   resolveSymbolSpec,
@@ -811,8 +812,54 @@ function otherHomeBodyLines(name: string, asked: string, opts: ReadOptions): str
     throw e
   }
   if (body.trim() === '') return []
+  return [`# ${rowSpec(foreignRoot, rootDir, row)} (${countNoun(row.lineEnd - row.lineStart + 1, 'line')})`, guardText(body, 'symbol')]
+}
+
+/** The `file::name@line` spelling of a row, safe to print: relative to the current project, or by full path when the asked file belongs to another project. */
+function rowSpec(foreignRoot: string | null, rootDir: string, row: { filePath: string; name: string; lineStart: number }): string {
   const shown = foreignRoot === null ? toDisplayPath(rootDir, row.filePath) : normalizePath(row.filePath)
-  return [`# ${displaySafeText(`${shown}::${row.name}@${row.lineStart}`)} (${countNoun(row.lineEnd - row.lineStart + 1, 'line')})`, guardText(body, 'symbol')]
+  return displaySafeText(`${shown}::${row.name}@${row.lineStart}`)
+}
+
+type AmbiguousResolution = Extract<SymbolResolution, { kind: 'ambiguous' }>
+
+/** What `read` answers in place of the ambiguity refusal when the name is not really ambiguous: the one definition when the other candidates are body-less C or C++ declarations (with a note naming them), or every body when together they are at most 80 lines. Null keeps the refusal: a denied, stale or deleted file, a row outside the project of the asked file, a spec already anchored to a line, `--json` with several bodies, or more lines than that. */
+function answerAmbiguity(res: AmbiguousResolution, opts: ReadOptions): { text: string; code: number } | null {
+  if (/@\d+$/.test(opts.spec)) return null
+  const allowed = deniedFileFilter()
+  const live = res.candidates.filter((c) => allowed(c.filePath))
+  const defs = live.filter((c) => !isCDeclarationRow(c))
+  if (defs.length === 0) return null
+  const homeRoot = opts.projectRoot ?? process.cwd()
+  const foreignRoot = foreignProjectRoot(resolveSpecPath(res.file, homeRoot), homeRoot)
+  const rootDir = foreignRoot ?? homeRoot
+  if (!defs.every((c) => isInsideRoot(c.filePath, rootDir) && indexFreshness(c.filePath) === 'fresh')) return null
+  const declared = live.filter((c) => isCDeclarationRow(c))
+  const note = declared.length > 0 ? declaredAtNote(rootDir, declared) : null
+  const only = defs.length === 1 ? defs[0] : undefined
+  if (only !== undefined) {
+    const served = runRead({ ...opts, spec: rowSpec(foreignRoot, rootDir, only) })
+    if (served.code !== 0) return null
+    if (note === null) return served
+    if (opts.json === true) {
+      emitErr(note)
+      return served
+    }
+    return { text: `# ${note}\n${served.text}`, code: 0 }
+  }
+  if (opts.json === true || defs.reduce((n, c) => n + c.lineEnd - c.lineStart + 1, 0) > MISS_BODY_MAX_LINES) return null
+  const lines = [`# ${countNoun(defs.length, 'definition')} of ${echoedValue(res.symbol)} in ${echoedValue(res.file)}, all printed${note === null ? '' : `; ${note}`}`]
+  for (const c of defs) {
+    let body: string
+    try {
+      body = resolveBody(c)
+    } catch (e) {
+      if (e instanceof ReadDeniedError) return null
+      throw e
+    }
+    lines.push(`# ${rowSpec(foreignRoot, rootDir, c)} (${countNoun(c.lineEnd - c.lineStart + 1, 'line')})`, body)
+  }
+  return { text: guardText(lines.join('\n'), 'symbol'), code: 0 }
 }
 
 /** Serves the one C or C++ definition of a name given without a file (`sizeHint`, `Widget::sizeHint`) when the rest of its rows are body-less declarations, with a note naming the declaration; null when the name does not fit that shape, so the caller's own miss text stands. */
@@ -873,6 +920,8 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
   if (resolution.kind === 'confined') return { text: resolution.message, code: 1 }
 
   if (resolution.kind === 'ambiguous') {
+    const answered = answerAmbiguity(resolution, opts)
+    if (answered !== null) return answered
     // Genuine same-file ambiguity (a bare name matching several classes' methods, or a qualifier that failed to narrow): refuse to guess. The error lists every candidate and the qualified retry syntax instead of silently returning the first-ordered row.
     return {
       text: formatAmbiguity(
