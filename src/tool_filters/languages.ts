@@ -268,7 +268,8 @@ const BUN_INSTALL_SUMMARY_RE =
   /^\s*(?:Saved\s+lockfile|No\s+changes|installed|packages\s+installed|Resolving|Resolved|\d+\s+package[s]?\s+(?:installed|removed|updated|added)|bun\s+install\s+v)/i
 const BUN_TEST_HEADER_RE =
   /^bun\s+test\s+v\d|^---+\s*$|^\s*\d+\s+tests?\s+(?:passed|failed|skipped)|\d+\s+(?:pass|fail|skip)/i
-const BUN_TEST_PASS_RE = /^\s*✓\s+/
+// A passed test's own line: `✓ name` in a terminal run, `(pass) name [1.2ms]` in an uncoloured one (oven-sh/bun src/runtime/cli/test_command.rs, fmt_status_text_line). The count lines (` 39 pass`) start with a number and are never matched.
+const BUN_TEST_PASS_RE = /^\s*(?:✓|\(pass\))\s+/
 // A failed test's own line: `(fail) name [1.2ms]` in a non-TTY run (bun 1.4.4 capture, tests/fixtures/bun_test_real_captures.ts), `✗ name` in a terminal one. No error word on it, so ERROR_SIGNAL_RE would not keep it through a cut.
 const BUN_FAIL_LINE_RE = /^\s*(?:\(fail\)|✗|✕|×)\s/
 const BUN_TEST_FAIL_RE = /^\s*(?:✗|×|FAIL|✕)\s+/i
@@ -363,7 +364,8 @@ export const bunFilter = new BunFilter()
 
 // =========================================================================== DenoFilter ===========================================================================
 
-const DENO_TEST_PASS_RE = /^\s*(?:ok\s+\||\bpassed\b|✓)\s+/i
+// A passed test's own line ends in ` ... ok (3ms)` (denoland/deno cli/tools/test/reporters/pretty.rs); the verdict line `ok | 3 passed | 0 failed (12ms)` (reporters/common.rs) is never a pass line, and a line that also says FAILED stays.
+const DENO_TEST_PASS_RE = /^(?![^\n]*\bFAILED\b)[^\n]* \.\.\. ok(?: \([^()\n]*\))?\s*$/
 const DENO_TEST_FAIL_RE = /^\s*(?:FAILED|not\s+ok\s+\||✗|failed)\s*/i
 const DENO_TEST_SUMMARY_RE = /^test\s+result:|^(?:ok\.|FAILED\.)\s+\d+\s+passed/i
 const DENO_CHECK_PROGRESS_RE = /^Check\s+(?:file:\/\/|https?:\/\/)/i

@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The bun test filter now folds the uncoloured `(pass) name` lines into a count, the deno test filter folds the `name ... ok (3ms)` lines and no longer treats the `ok | 3 passed | 0 failed` verdict line as a passing test, and the pip filter folds each `Requirement already satisfied` line into a count; failing tests, error lines and every verdict line are still kept.
 - A Python module run behind interpreter options (`python -P -m pytest`, `py -3.11 -m pytest`, `python3 -u -X dev -m pytest`) now reaches the filter of the module; a script whose own arguments hold `-m`, an inline `-c` code option, and an option the filter does not know are still left to the generic filter.
 - The npm audit filter now keeps every critical and high advisory, also after the tenth block, and still collapses the low and moderate ones past the tenth with a true count.
 - The Julia filter no longer reduces a `Pkg.status()` listing to a count: the `Status` line and the rows without a change marker are kept, and only rows marked `+`, `-`, `↑`, `↓` or `~` are counted, while the resolving, precompiling and installed banners still collapse.

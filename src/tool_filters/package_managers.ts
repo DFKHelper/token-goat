@@ -437,8 +437,11 @@ class PipFilter extends ToolFilter {
       if (pendingCollect !== null) { kept_.push(pendingCollect); keptLateCollect += 1; pendingCollect = null }
       kept_.push(line)
     }
+    let satisfied = 0
     for (const line of lines) {
       if (ERROR_SIGNAL_RE.test(line)) { push(kept, line); continue }
+      // `Requirement already satisfied: name in <site-packages> (1.2.3)`, printed once per requirement that is installed already, nested ones with a trailing `(from other)`.
+      if (line.startsWith('Requirement already satisfied: ') && line.includes(' in ')) { satisfied += 1; continue }
       if (verbose && (PIP_VERBOSE_DEBUG_RE.test(line) || PIP_VERBOSE_HTTP_RE.test(line))) {
         verboseDropped += 1
         continue
@@ -478,6 +481,7 @@ class PipFilter extends ToolFilter {
     if (pendingCollect !== null) { kept.push(pendingCollect); keptLateCollect += 1 }
     const notes: string[] = []
     if (collects - keptLateCollect > 5) notes.push(`+${countNoun(collects - 5 - keptLateCollect, "more 'Collecting' line")} elided`)
+    maybeNote(notes, satisfied, `collapsed ${satisfied} 'Requirement already satisfied' lines`)
     maybeNote(notes, downloads, `dropped ${downloads} download/cache-hit lines`)
     maybeNote(notes, buildNoise, `dropped ${buildNoise} build-wheel/metadata lines`)
     maybeNote(notes, verboseDropped, `dropped ${verboseDropped} verbose debug/trace lines`)
