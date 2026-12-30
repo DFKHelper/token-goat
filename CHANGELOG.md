@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `json-query`, `yaml-query`, `xml-query` and `config-get` no longer start a result over 30,000 bytes with the `[token-goat: N lines, M bytes]` size line on stdout, so their output pipes into another program as plain data; the line now goes to stderr (an MCP answer still shows it), a result that was cut keeps its cut notice, and `read`, `section` and the other text commands keep the line on stdout.
 - A stored MCP result is no longer served again after an edit when the shared cache had dropped the session's held marker: the marker is now written on every store, and a repeat of an unchanged call with no edit in between is still answered from the store.
 - A command wrapped for Copilot CLI now runs under bash (its `COPILOT_BASH_PATH` when set and present, else `/bin/bash` or the first bash on `PATH`) even when `$SHELL` is zsh, so an unquoted `--include=*.ts` no longer fails with "no matches found"; Claude Code and every other host keep `$SHELL`, and Windows is unchanged.
 - Copilot CLI shell calls with `mode: "async"` now run unwrapped like other background calls, so a dev server is no longer held and killed at the time limit, and a reply that says the command started in the background, is still running or was moved to the background (the last line of the reply) no longer counts as a passed check; a sync call is still wrapped and a finished command's result is stored as before.
