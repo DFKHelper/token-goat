@@ -250,6 +250,7 @@ const _PHPSTAN_SUMMARY_RE = /^\s*\[(ERROR|OK|WARNING|NOTE)\]/i
 const _PHPSTAN_ROW_CONTINUATION_RE = /^\s{2,}\S/
 const _PSALM_ERROR_RE = /^(ERROR|INFO|FATAL): \w+ - .+\.php:\d+/i
 // Progress chatter only. `No errors` and `Found N errors` are deliberately absent: those are the verdict of the run, the one line the reader invoked psalm to see, and routing them here discarded a clean result entirely and replaced a failing one with an anonymous "dropped N progress/info lines" note. `INFO:` is absent for the same reason from the other direction: `_PSALM_ERROR_RE` below lists INFO as a diagnostic severity alongside ERROR and FATAL, so matching a leading `INFO:` here shadowed every INFO diagnostic before the diagnostic branch could dedupe it, and made that branch's INFO alternative unreachable. A genuinely non-diagnostic `INFO:` line fails `_PSALM_ERROR_RE` and falls through to the keep-verbatim branch, which is the safe direction.
+const _PSALM_VERDICT_RE = /^(No errors found|Found \d+ error|-{5,}|\s*\d+ errors? found|Checks took|Psalm was able)/i
 const _PSALM_PROGRESS_RE =
   /^(Scanning|Analyzing|Checking|Parsing|Caching|Target PHP|Psalm|PHP version|Running Psalm|Checked \d)/i
 const _PHPSTAN_INFO_RE =
@@ -332,7 +333,14 @@ class PhpStanFilter extends ToolFilter {
     let droppedProgress = 0
     const errorTypeCounts = new Map<string, number>()
 
+    // Psalm prints a code line (and any wrapped message lines) under each header and ends the issue with a blank line (ConsoleIssueFormatter.php), so a collapsed header takes the lines up to that blank line with it.
+    let inDropped = false
     for (const line of lines) {
+      if (inDropped) {
+        if (line.trim() === '') { inDropped = false; continue }
+        if (!_PSALM_ERROR_RE.test(line) && !_PSALM_PROGRESS_RE.test(line) && !_PSALM_VERDICT_RE.test(line)) continue
+        inDropped = false
+      }
       if (_PSALM_PROGRESS_RE.test(line)) { droppedProgress++; continue }
       const m = _PSALM_ERROR_RE.exec(line)
       if (m) {
@@ -341,6 +349,7 @@ class PhpStanFilter extends ToolFilter {
         const count = (errorTypeCounts.get(errorType) ?? 0) + 1
         errorTypeCounts.set(errorType, count)
         if (count <= 3) kept.push(line)
+        else inDropped = true
         continue
       }
       kept.push(line)

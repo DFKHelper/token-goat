@@ -9,6 +9,7 @@ import { LINTER_FILTERS, TOOL_FILTERS, detectFromCommand, selectFilter } from '.
 import { compressOutput } from '../src/tool_filters/dispatch.js'
 import { CAPTURE_ESLINT_40_FILES } from './fixtures/eslint_real_captures.js'
 import { CAPTURE_MYPY_PLAIN, CAPTURE_MYPY_PRETTY } from './fixtures/mypy_real_captures.js'
+import { CAPTURE_PYRIGHT_MULTILINE } from './fixtures/pyright_real_captures.js'
 
 // --------------------------------------------------------------------------- Helpers ---------------------------------------------------------------------------
 
@@ -842,6 +843,27 @@ describe('LinterFilter (generic)', () => {
       expect(text).not.toContain('more matching')
     })
 
+    it('drops and keeps a multi-line error together with its lines, keyed by the rule on its last line', () => {
+      const text = run(CAPTURE_PYRIGHT_MULTILINE.split('\n'))
+      const lines = text.split('\n')
+      const headers = lines.filter((l) => l.includes(' - error: Argument of type'))
+      expect(headers).toHaveLength(3)
+      expect(headers.every((l) => l.includes(':19:5') || l.includes(':20:5') || l.includes(':21:5'))).toBe(true)
+      expect(lines.filter((l) => l.includes('Type "(x: str) -> str" is not assignable'))).toHaveLength(3)
+      expect(lines.filter((l) => l.includes('is not assignable to "str" (reportArgumentType)'))).toHaveLength(3)
+      expect(text).not.toContain('Literal[\'x\']')
+      expect(text).not.toContain('Literal[\'d\']')
+      expect(text).toContain('+5 more matching error in /home/u/proj/p.py (reportArgumentType)')
+    })
+
+    it('keeps the errors of other rules in the same capture whole', () => {
+      const text = run(CAPTURE_PYRIGHT_MULTILINE.split('\n'))
+      expect(text).toContain('error: "undefined_name" is not defined (reportUndefinedVariable)')
+      expect(text).toContain('declared type "int"')
+      expect(text).toContain('"Literal[\'s\']" is not assignable to "int" (reportAssignmentType)')
+      expect(text).toContain('10 errors, 0 warnings, 0 informations')
+    })
+
     it('keeps the summary line and still shrinks one noisy file', () => {
       const lines = [...Array.from({ length: 30 }, (_, i) => diag('src/a.py', i + 1, 'reportArgumentType')), '30 errors, 0 warnings, 0 informations ']
       const text = run(lines)
@@ -1409,6 +1431,33 @@ describe('ClangTidyFilter diagnostic matcher covers every translation unit clang
 })
 
 // --------------------------------------------------------------------------- PhpStanFilter / psalm: the verdict line and INFO diagnostics ---------------------------------------------------------------------------
+
+describe('PhpStanFilter psalm keeps a diagnostic together with its code line', () => {
+  // FORMAT-DERIVED from vimeo/psalm src/Psalm/Internal/Report/ConsoleIssueFormatter.php (master, read 2026-12-29): formatIssueHeader prints `SEVERITY: Type - file:line:col - message (see link)`, the snippet follows on the next line, and createParts ends every issue with a blank line. Psalm is not installed here, so this is not a capture.
+  const issue = (type: string, n: number, code: string): string[] => [`ERROR: ${type} - src/a.php:${n}:5 - Problem ${n} (see https://psalm.dev/${n})`, code, '']
+  const run = (lines: string[]): string => phpstanFilter.apply(lines.join('\n'), '', 2, ['psalm']).text
+
+  it('drops the code line of a collapsed diagnostic with its header and keeps the code line of a shown one', () => {
+    const lines = [1, 2, 3, 4, 5].flatMap((n) => issue('UndefinedVariable', n, `echo $v${n};`))
+    const text = run([...lines, 'Found 5 errors'])
+    for (const n of [1, 2, 3]) expect(text).toContain(`echo $v${n};`)
+    for (const n of [4, 5]) expect(text).not.toContain(`echo $v${n};`)
+    expect(text).toContain('Found 5 errors')
+    expect(text).toContain('collapsed +2 more UndefinedVariable occurrences')
+  })
+
+  it('keeps the code line under its own header when another issue type follows a collapsed run', () => {
+    const lines = [...[1, 2, 3, 4].flatMap((n) => issue('UndefinedVariable', n, `echo $v${n};`)), ...issue('NullReference', 9, '$obj->go();')]
+    const out = run(lines).split('\n')
+    expect(out[out.indexOf(out.find((l) => l.includes('NullReference'))!) + 1]).toBe('$obj->go();')
+    expect(out).not.toContain('echo $v4;')
+  })
+
+  it('keeps a line after a header that is a verdict, not a code line', () => {
+    const text = run([...[1, 2, 3, 4].flatMap((n) => issue('UndefinedVariable', n, `echo $v${n};`)).slice(0, -1), 'Found 4 errors'])
+    expect(text).toContain('Found 4 errors')
+  })
+})
 
 describe('PhpStanFilter psalm verdict', () => {
   // HAND-DERIVED. CAPTURE was impossible: psalm and PHP are not installed on this machine and this loop is forbidden from making network requests to install either. The input is not copied from psalm and it is not written from the matcher it exercises. It is written from the *other* regex in the same function: `_PSALM_PROGRESS_RE` enumerates `No errors` and `Found \d+ error` by name as shapes it expects psalm to print, and then routes both into the dropped-as-progress branch. So whatever psalm's exact wording is, the filter's own stated recognition of a verdict line is what discards it, and that is what these cases pin. The severity case is the same shape: `_PSALM_ERROR_RE` lists INFO as a diagnostic severity alongside ERROR and FATAL, while `_PSALM_PROGRESS_RE` matched a leading `INFO:` first and dropped it, so the two regexes in one function disagreed about what an INFO line is.

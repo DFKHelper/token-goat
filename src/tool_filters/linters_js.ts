@@ -640,6 +640,9 @@ const _LINTER_DIAG_KEY_RE = /\b([A-Z][A-Z0-9]+\d+|error|warning|note)\b/
 
 const _PYRIGHT_DIAG_RE = /^(.+?):\d+(?::\d+)? - (error|warning|information):/
 const _PYRIGHT_RULE_RE = /\((\w+)\)\s*$/
+// A line under a pyright header: logDiagnosticToConsole in pyright.ts prefixes every remaining message line with the two-space prefix, and nested lines add their own indent made of non-breaking spaces, so it starts with two spaces then spaces or non-breaking spaces.
+const _PYRIGHT_CONTINUATION_RE = /^ {2}[ \u00a0]*\S/
+const _PYRIGHT_SUMMARY_RE = /^\s*\d+ errors?, \d+ warnings?, \d+ informations?/
 
 class LinterFilter extends ToolFilter {
   readonly name = 'linter'
@@ -654,18 +657,30 @@ class LinterFilter extends ToolFilter {
       const seen = new Map<string, number>()
       const summaries = new Map<string, number>()
       const out: string[] = []
-      for (const line of merged.split('\n')) {
-        const py = binary === 'pyright' ? _PYRIGHT_DIAG_RE.exec(line.trimStart()) : null
-        const m = py ? null : _LINTER_DIAG_KEY_RE.exec(line)
-        if (!py && !m) { out.push(line); continue }
-        // pyright prints no leading code, so one bucket per file and trailing rule keeps one file's errors from hiding another's.
-        const rule = py ? _PYRIGHT_RULE_RE.exec(line)?.[1] : undefined
-        const bucket = py ? `${py[2]!} in ${py[1]!}${rule ? ` (${rule})` : ''}` : m![1]!
+      // pyright prints a multi-line message as its header line plus indented lines, and the rule name after the LAST of them, so a message is its header and the indented lines under it, keyed by that last line.
+      let pending: { py: RegExpExecArray; lines: string[] } | null = null
+      const settle = (bucket: string, lines: string[]): void => {
         const count = (seen.get(bucket) ?? 0) + 1
         seen.set(bucket, count)
-        if (count <= 3) out.push(line)
+        if (count <= 3) out.push(...lines)
         else summaries.set(bucket, (summaries.get(bucket) ?? 0) + 1)
       }
+      const flush = (): void => {
+        if (!pending) return
+        const rule = _PYRIGHT_RULE_RE.exec(pending.lines[pending.lines.length - 1]!)?.[1]
+        settle(`${pending.py[2]!} in ${pending.py[1]!}${rule ? ` (${rule})` : ''}`, pending.lines)
+        pending = null
+      }
+      for (const line of merged.split('\n')) {
+        const py = binary === 'pyright' ? _PYRIGHT_DIAG_RE.exec(line.trimStart()) : null
+        if (py) { flush(); pending = { py, lines: [line] }; continue }
+        if (pending && _PYRIGHT_CONTINUATION_RE.test(line) && !_PYRIGHT_SUMMARY_RE.test(line)) { pending.lines.push(line); continue }
+        flush()
+        const m = _LINTER_DIAG_KEY_RE.exec(line)
+        if (!m) { out.push(line); continue }
+        settle(m[1]!, [line])
+      }
+      flush()
       for (const [bucket, count] of [...summaries.entries()].sort()) {
         out.push(`[token-goat: +${count} more matching ${bucket}]`)
       }
