@@ -164,6 +164,15 @@ export function fetchScopedExactHits(
   return hits
 }
 
+/** True when the project owns no more chunk rows than the exact pass accepts. The count stops at one row past that limit, so a large project costs the same as a small one. */
+function projectFitsExactPass(db: SqliteDatabase, rootDir: string): boolean {
+  const scope = ownProjectScope('file_path', rootDir)
+  const row = db
+    .prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM chunks WHERE ${scope.clause} LIMIT ?)`)
+    .get(...scope.params, VEC_MAX_K + 1) as { n: number } | undefined
+  return typeof row?.n === 'number' && row.n <= VEC_MAX_K
+}
+
 /** Search for semantically similar chunks using vector similarity. Embeds the query, over-fetches candidates from chunk_vectors, and re-ranks with verbatim boosting and generated-path penalties before truncating to topK. @param db - SQLite database connection. @param query - Search query string. @param topK - Number of results to return (default: 8). @param modelName - Model to use for embedding (default: bge-small-en-v1.5). @param maxDistance - Distance threshold; results above this are dropped (default: 1.2). @param rootDir - When provided, scope results to chunks whose file_path lives under this project root (see {@link BACKFILL_MULTIPLIER} for how this is enforced against sqlite-vec's partition-less `chunk_vectors` table). `global.db` is a single machine-wide index shared across every project ever indexed (constants.ts), so callers that mean "search the current project" MUST pass this. @returns Array of SearchHit objects, sorted by distance (best first). */
 export async function searchSemantic(
   db: SqliteDatabase,
@@ -206,6 +215,11 @@ export async function searchSemantic(
     MAX_OVER_FETCH,
     Math.ceil(topK * OVER_FETCH_FACTOR),
   )
+
+  // A project that fits the exact pass is ranked from its own rows: that pass sees every one of them, so the machine-wide scan and its backfill could only return a subset of what it returns.
+  if (rootDir !== undefined && projectFitsExactPass(db, rootDir)) {
+    return rerankHits(fetchScopedExactHits(db, queryVec, VEC_MAX_K, maxDistance, rootDir), query, topK, rootDir)
+  }
 
   let k = Math.min(overFetchK, VEC_MAX_K)
   let pass = fetchScopedHits(db, queryVec, k, maxDistance, rootDir)

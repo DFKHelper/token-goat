@@ -158,7 +158,8 @@ function classify(line: string): Def | undefined {
   if (/^let\s+/.test(line)) {
     const rest = line.replace(/^let\s+rec\s+|^let\s+/, '')
     if ((m = /^([a-z_][A-Za-z0-9_']*)/.exec(rest))) return { kind: 'function', name: m[1]! }
-    if ((m = /^\(([^()]+)\)/.exec(rest))) return { kind: 'function', name: m[1]!.trim() }
+    // A comma inside the parentheses makes it a tuple pattern binding several values, not an operator name.
+    if ((m = /^\(([^(),]+)\)/.exec(rest))) return { kind: 'function', name: m[1]!.trim() }
   }
 
   return undefined

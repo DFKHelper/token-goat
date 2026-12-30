@@ -255,6 +255,12 @@ describe('`and` continuations list with the kind of the group they continue', ()
     expect(names(extractOcaml(src, 'a.ml'))).toEqual(['x', 'outer'])
   })
 
+  it('lists no function for a top-level tuple pattern, and still lists an operator definition', () => {
+    // HAND-DERIVED from the manual's "let-binding" grammar (https://v2.ocaml.org/manual/expr.html#sss:expr-let): a parenthesized pattern with a comma binds several values and is no function name, while `( + )` names an operator.
+    const src = ['let (a, b) = (1, 2)', 'let ( +++ ) x y = x + y', 'let f = 1', ''].join('\n')
+    expect(names(extractOcaml(src, 'a.ml'))).toEqual(['+++', 'f'])
+  })
+
   it('does not carry a group across a definition of another kind', () => {
     const src = ['type t = A', 'let f = 1', 'and g = 2', 'exception E', 'and h = 3', ''].join('\n')
     expect(extractOcaml(src, 'a.ml').map((s) => [s.name, s.kind])).toEqual([

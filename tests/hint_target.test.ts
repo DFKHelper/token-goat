@@ -287,7 +287,7 @@ const SITES: Site[] = [
   },
   {
     name: 'hooks_read.ts large-markdown heading-tree deny',
-    real: (h) => '::' + h + '" --_section-read-receipt ',
+    real: (h) => '::' + h + '" --_sr ',
     fallback: '::1-80"` to read its first lines',
     guarded: true,
     fallbackHeadings: HOSTILE,
@@ -301,7 +301,7 @@ const SITES: Site[] = [
   },
   {
     name: 'hooks_read_slice.ts truncated-read deny',
-    real: (h) => '::' + h + '" --_section-read-receipt ',
+    real: (h) => '::' + h + '" --_sr ',
     fallback: '::1-80"` to read its first lines',
     guarded: true,
     fallbackHeadings: [],
@@ -363,7 +363,7 @@ const SITES: Site[] = [
   },
   {
     name: 'fold_structure.ts large-markdown outline notice',
-    real: (h) => 'Run token-goat section "guide.md::' + h + '" --_section-read-receipt ',
+    real: (h) => 'Run token-goat section "guide.md::' + h + '" --_sr ',
     fallback: 'Run token-goat read "guide.md::1-80"',
     guarded: false,
     fallbackHeadings: HOSTILE,

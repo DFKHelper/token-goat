@@ -325,7 +325,7 @@ const ANCHORS: Record<string, { stdout: string | RegExp; exit?: number }> = {
   'copilot_cli|bash deny with toolArgs as a JSON string': { stdout: /^\{"permissionDecision":"deny"/ },
   'copilot_cli|the same bash failure twice (repeat notice)': { stdout: /^\{"additionalContext":"\[token-goat\] Bash just failed with the same error/ },
   'copilot_cli|edit failure (old_str not found)': { stdout: /^\{"additionalContext":"\[token-goat\] Edit failed: string not found in notes\.md/ },
-  'copilot_cli|view, remapped to Read with path to file_path': { stdout: /notes\.md::Alpha\\" --_section-read-receipt / },
+  'copilot_cli|view, remapped to Read with path to file_path': { stdout: /notes\.md::Alpha\\" --_sr / },
   'copilot_cli|agent stop': { stdout: '{"decision":"allow"}' },
   'copilot_cli|subagent stop with a long report': { stdout: /^\{"modifiedResponse":"Here is what I found\.\\n```\\ngate output line 0/ },
   'copilot_cli|subagent start': { stdout: /^\{"additionalContext":"## Session briefing/ },
@@ -351,7 +351,7 @@ describe('installed wiring', () => {
 
 /** A section hint carries a single-use random receipt nonce and a digest of the caller's session id (src/served_extent.ts); each run here has its own session, so two correct answers differ in those two tokens, and masking them keeps every other byte compared. */
 function withoutReceiptNonce(stdout: string): string {
-  return stdout.replace(/--_section-read-receipt [0-9a-f]{32}/g, '--_section-read-receipt <nonce>').replace(/--_section-read-session-key [0-9a-f]{64}/g, '--_section-read-session-key <key>')
+  return stdout.replace(/--_sr [0-9a-f]{12}(?:-[0-9a-f]{8})?/g, '--_sr <nonce>')
 }
 
 describe('a v2 request answers exactly as the installed shim', () => {

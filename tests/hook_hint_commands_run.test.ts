@@ -11,7 +11,8 @@ import {
   addSectionReadReceipt,
   createSectionReadReceiptNonce,
   isSectionReadReceiptNonce,
-  sectionReadReceiptSessionKey,
+  sectionReadShortKey,
+  sectionReadShortSidecarId,
   sectionReadReceiptMatches,
   takeSectionReadReceipt,
   writeSectionReadReceipt,
@@ -214,8 +215,8 @@ describe('section receipts across the read hint, built CLI, and PostToolUse', ()
       const firstText = firstHint.hookType === 'deny' ? firstHint.message : firstHint.hookType === 'context' ? firstHint.context : ''
       const suggestedFirstCommand = /`(token-goat section [^`]+)`/.exec(firstText)?.[1]
       if (suggestedFirstCommand === undefined) throw new Error(`no section hint in: ${firstText}`)
-      expect(suggestedFirstCommand).toContain('--_section-read-receipt')
-      expect(suggestedFirstCommand).toContain(`--_section-read-session-key ${sha256(sessionId)}`)
+      expect(suggestedFirstCommand).toMatch(/ --_sr [0-9a-f]{12}-[0-9a-f]{8}$/)
+      expect(suggestedFirstCommand).toContain(`-${sha256(sessionId).slice(0, 8)}`)
       expect(suggestedFirstCommand).not.toContain(sessionId)
 
       const firstCommand = suggestedFirstCommand.replace('::Alpha', '::alpha')
@@ -255,7 +256,7 @@ describe('section receipts across the read hint, built CLI, and PostToolUse', ()
       ] as const) {
         const command = /`(token-goat section [^`]+)`/.exec(hintText)?.[1]
         if (command === undefined) throw new Error(`no section hint in: ${hintText}`)
-        expect(command).toContain('--_section-read-receipt')
+        expect(command).toContain('--_sr ')
         const sectionResult = runSpawned(tokenize(command.slice('token-goat '.length)), { cwd: dir, env: cliEnv })
         expect(sectionResult.status, `${sectionResult.stdout}${sectionResult.stderr}`).toBe(0)
         expect(sectionResult.stdout).toContain(marker)
@@ -340,7 +341,7 @@ describe('section receipts across the read hint, built CLI, and PostToolUse', ()
       const firstText = firstHint.hookType === 'deny' ? firstHint.message : firstHint.hookType === 'context' ? firstHint.context : ''
       const command = /`(token-goat section [^`]+)`/.exec(firstText)?.[1]
       if (command === undefined) throw new Error(`no section hint in: ${firstText}`)
-      expect(command).toContain('--_section-read-receipt')
+      expect(command).toContain('--_sr ')
 
       const cliEnv = { ...env }
       delete cliEnv.CLAUDE_CODE_SESSION_ID
@@ -373,13 +374,14 @@ describe('section read receipt evidence', () => {
     try {
       expect(tokenGoatHome()).toBe(tokenHome)
       const command = addSectionReadReceipt(`token-goat section "${shown}" "Alpha"`)
-      const nonce = /--_section-read-receipt ([0-9a-f]{32})(?:\s|$)/.exec(command)?.[1]
-      if (nonce === undefined) throw new Error(`section command has no receipt nonce: ${command}`)
+      const [, nonce, shortKey] = /--_sr ([0-9a-f]{12})-([0-9a-f]{8})$/.exec(command) ?? []
+      if (nonce === undefined || shortKey === undefined) throw new Error(`section command has no receipt nonce: ${command}`)
       const result = runSpawned(tokenize(command.slice('token-goat '.length)), { cwd: dir, env })
       expect(result.status, `${result.stdout}${result.stderr}`).toBe(0)
       expect(result.stdout).toContain('alpha-body-marker')
 
-      const sessionKey = sectionReadReceiptSessionKey(sessionId)
+      const sessionKey = sectionReadShortSidecarId(shortKey)
+      expect(shortKey).toBe(sectionReadShortKey(sessionId))
       const receipt = takeSectionReadReceipt(sessionKey, nonce)
       if (receipt === null) throw new Error('section command did not persist its read receipt')
       expect(receipt.sourceSha).toBe(sha256(sourceBytes))
@@ -391,7 +393,7 @@ describe('section read receipt evidence', () => {
       expect(takeSectionReadReceipt(sessionKey, nonce)).toBeNull()
 
       const filteredCommand = addSectionReadReceipt(`token-goat section "${shown}" "Alpha" --max-lines 1`)
-      const filteredNonce = /--_section-read-receipt ([0-9a-f]{32})(?:\s|$)/.exec(filteredCommand)?.[1]
+      const filteredNonce = /--_sr ([0-9a-f]{12})-[0-9a-f]{8}$/.exec(filteredCommand)?.[1]
       if (filteredNonce === undefined) throw new Error(`filtered section command has no receipt nonce: ${filteredCommand}`)
       const filteredResult = runSpawned(tokenize(filteredCommand.slice('token-goat '.length)), { cwd: dir, env })
       expect(filteredResult.status, `${filteredResult.stdout}${filteredResult.stderr}`).toBe(0)
@@ -515,7 +517,7 @@ describe('section read receipt evidence', () => {
       }))
       const text = hint.hookType === 'deny' ? hint.message : hint.hookType === 'context' ? hint.context : ''
       expect(text).toContain('token-goat read')
-      expect(text).not.toContain('--_section-read-receipt')
+      expect(text).not.toContain('--_sr ')
       expect(text).not.toContain('token-goat outline')
     } finally {
       restore()

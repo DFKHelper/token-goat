@@ -38,4 +38,10 @@ export function deleteFileEmbeddings(
     for (const id of ids) deleteVector.run(id)
   }
   db.prepare(`DELETE FROM chunks WHERE ${pathEqClause('file_path')}`).run(folded)
+  // The record of which build made this file's vectors goes with them; the table exists only once a file has been embedded.
+  if (vectorOriginTableExists(db)) db.prepare('DELETE FROM embedding_vector_origin WHERE file_path = ?').run(folded)
+}
+
+export function vectorOriginTableExists(db: SqliteDatabase): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_vector_origin'").pluck().get() !== undefined
 }
