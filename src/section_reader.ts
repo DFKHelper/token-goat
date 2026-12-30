@@ -392,6 +392,13 @@ function resolveHeaderPos(
   const target = base.toLowerCase()
   const normalizedTarget = normalizeHeading(base).toLowerCase()
   const strippedTarget = normalizeHeadingStrip(base).toLowerCase()
+  // A heading that holds numbers, asked for with numbers none of which it holds, is another section (`Phase 2 results` is not `Phase 1 results`, `2.9.38` is not `2.9.39`): the loose tiers below never open it. A shorter version names the longer one (`2.9` names `2.9.39`).
+  const askedNumbers: string[] = normalizedTarget.match(/\d+(?:\.\d+)*/g) ?? []
+  const numbersClash = (heading: string): boolean => {
+    const own: string[] = normalizeHeading(heading).match(/\d+(?:\.\d+)*/g) ?? []
+    if (askedNumbers.length === 0 || own.length === 0) return false
+    return !askedNumbers.some((asked) => own.some((n) => n === asked || n.startsWith(asked + '.')))
+  }
   const normalizedHeadings: Array<string | undefined> = []
   const strippedHeadings: Array<string | undefined> = []
   const normalizedHeadingWords: Array<string[] | undefined> = []
@@ -481,6 +488,7 @@ function resolveHeaderPos(
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i]
     if (h === undefined) continue
+    if (numbersClash(h.heading)) continue
     const headingWords = normalizedWordsAt(i, h)
     // Forward containment only (heading word contains the query word, not the reverse) -- a reverse check would let a short heading word like "title" match an unrelated longer query word that merely happens to contain it (e.g. "subtitle" contains "title").
     const allWordsMatch = queryWords.every((qw) => headingWords.some((hw) => hw.includes(qw)))
@@ -531,6 +539,7 @@ const cleanTokens = (str: string): string[] =>
     for (let i = 0; i < headers.length; i++) {
       const h = headers[i]
       if (h === undefined) continue
+      if (numbersClash(h.heading)) continue
       const rawHTokens = cleanTokens(h.heading)
       const hTokens = rawHTokens.filter((t) => !STOP_WORDS.has(t) || rawHTokens.length <= 2)
       if (hTokens.length === 0) continue
