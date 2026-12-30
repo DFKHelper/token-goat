@@ -51,6 +51,31 @@ describe('wrappedShell off Windows', () => {
   })
 })
 
+// PROVENANCE: FORMAT-DERIVED. The installed Copilot CLI 1.0.129 (prebuilds/win32-x64/runtime.node) names COPILOT_BASH_PATH, /bin/bash, /usr/bin/bash, /usr/local/bin/bash and a NixOS bash path as its shell candidates and reads no $SHELL there; its shell tool is described as "a persistent Bash session" (cli-main.js).
+describe('wrappedShell for a host that always runs bash', () => {
+  const copilot = (env: NodeJS.ProcessEnv, ...files: string[]): string | boolean =>
+    wrappedShell({ platform: 'linux', env, isExe: present(...files), host: 'copilot_cli' })
+
+  it('Copilot CLI with SHELL=/bin/zsh runs bash', () => {
+    expect(copilot({ SHELL: '/bin/zsh' }, '/bin/zsh', '/bin/bash')).toBe('/bin/bash')
+  })
+  it('Copilot CLI prefers the bash it was told with COPILOT_BASH_PATH', () => {
+    expect(copilot({ SHELL: '/bin/zsh', COPILOT_BASH_PATH: '/opt/b/bash' }, '/bin/zsh', '/bin/bash', '/opt/b/bash')).toBe('/opt/b/bash')
+  })
+  it('Copilot CLI ignores a COPILOT_BASH_PATH that is not there', () => {
+    expect(copilot({ COPILOT_BASH_PATH: '/opt/b/bash' }, '/bin/bash')).toBe('/bin/bash')
+  })
+  it('Claude Code with SHELL=/bin/zsh stays zsh', () => {
+    expect(wrappedShell({ platform: 'linux', env: { SHELL: '/bin/zsh' }, isExe: present('/bin/zsh', '/bin/bash'), host: 'claudecode' })).toBe('/bin/zsh')
+  })
+  it('a host nobody confirmed (hermes) keeps $SHELL', () => {
+    expect(wrappedShell({ platform: 'linux', env: { SHELL: '/bin/zsh' }, isExe: present('/bin/zsh', '/bin/bash'), host: 'hermes' })).toBe('/bin/zsh')
+  })
+  it('Windows is unchanged for Copilot CLI', () => {
+    expect(wrappedShell({ platform: 'win32', host: 'copilot_cli', windowsBash: () => 'C:/Git/bin/bash.exe' })).toBe('C:/Git/bin/bash.exe')
+  })
+})
+
 describe('wrappedShell on Windows', () => {
   it('returns the resolved Git Bash and ignores $SHELL', () => {
     const gitBash = 'C:\\Program Files\\Git\\usr\\bin\\bash.exe'

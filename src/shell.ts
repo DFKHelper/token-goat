@@ -107,7 +107,12 @@ export interface WrappedShellInputs {
   env?: NodeJS.ProcessEnv
   isExe?: (p: string) => boolean
   windowsBash?: () => string | null
+  /** The host the command runs for (a HarnessName); absent means the host is unknown and $SHELL applies. */
+  host?: string
 }
+
+// Hosts shown to run their shell tool under bash whatever $SHELL says (Copilot CLI 1.0.129 names COPILOT_BASH_PATH and bash paths, no $SHELL); a host not listed keeps $SHELL.
+const BASH_ONLY_HOSTS: ReadonlySet<string> = new Set(['copilot_cli'])
 
 // The bash or zsh the user's own shell is: $SHELL when absolute, named bash or zsh, and present. Anything else (unset, relative, fish, dash, missing) falls through to the next choice.
 function userShellFromEnv(env: NodeJS.ProcessEnv, isExe: (p: string) => boolean): string | null {
@@ -128,12 +133,18 @@ function findPosixBash(env: NodeJS.ProcessEnv, isExe: (p: string) => boolean): s
   return null
 }
 
-// The value for spawnSync's `shell` option when running a wrapped command. POSIX: $SHELL when it is an existing bash or zsh, else a bash that exists (/bin/bash, then PATH), else `true` (/bin/sh, which is dash on Debian and Ubuntu and so lacks brace expansion). Windows: the resolved bash.exe, or `true` (cmd.exe) as a last resort when no bash is found — the rewrite hook declines in that case (see canRunWrappedShell), so the last-resort branch only applies to a direct `token-goat compress` invocation.
+// The value for spawnSync's `shell` option when running a wrapped command. POSIX: for a host in BASH_ONLY_HOSTS (Copilot CLI) its COPILOT_BASH_PATH or a bash that exists, never $SHELL; for any other host $SHELL when it is an existing bash or zsh, else a bash that exists (/bin/bash, then PATH), else `true` (/bin/sh, which is dash on Debian and Ubuntu and so lacks brace expansion). Windows: the resolved bash.exe, or `true` (cmd.exe) as a last resort when no bash is found — the rewrite hook declines in that case (see canRunWrappedShell), so the last-resort branch only applies to a direct `token-goat compress` invocation.
 export function wrappedShell(inputs: WrappedShellInputs = {}): string | boolean {
   const platform = inputs.platform ?? process.platform
   if (platform === 'win32') return (inputs.windowsBash ?? resolveWindowsBash)() ?? true
   const env = inputs.env ?? process.env
   const isExe = inputs.isExe ?? isExecutable
+  const host = inputs.host
+  if (host !== undefined && BASH_ONLY_HOSTS.has(host)) {
+    const told = env['COPILOT_BASH_PATH']
+    if (host === 'copilot_cli' && told && told.startsWith('/') && isExe(told)) return told
+    return findPosixBash(env, isExe) ?? true
+  }
   return userShellFromEnv(env, isExe) ?? findPosixBash(env, isExe) ?? true
 }
 

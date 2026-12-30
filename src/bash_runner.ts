@@ -7,6 +7,7 @@
 import * as os from 'node:os'
 
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
+import { detectHarness } from './bridges/registry.js'
 import { loadConfig } from './config.js'
 import { isCompressionProfile, parseCompressionProfile, type CompressionProfile } from './config_types.js'
 import { MAX_CAPTURE_BYTES } from './constants.js'
@@ -210,7 +211,7 @@ export function spawnTarget(
       origin: 'other',
     }
   }
-  const shell = nativeShell || shellType === 'native' ? true : wrappedShell()
+  const shell = nativeShell || shellType === 'native' ? true : wrappedShell({ host: detectHarness() })
   // A string shell is resolveWindowsBash(): a PATH or Git-for-Windows bash.exe (WSL launchers skipped), or the unchecked TOKEN_GOAT_BASH override; `true` is /bin/sh (no bash or zsh found) or cmd.exe, whose status is a plain exit code.
   if (typeof shell === 'string') return { file: shell, args: ['-c', 'eval "$TG_CMD"'], shell: false, cmdEnv: { TG_CMD: command }, origin: 'msys-bash' }
   return { file: command, args: [], shell, origin: 'other' }
