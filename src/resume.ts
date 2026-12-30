@@ -204,19 +204,25 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
     // Status names paths from the top of the repository, so the pathspec reads them from the top too (the project root can be a folder inside it). Paths together past the limit make a command line Windows refuses, so the plain diffstat answers then.
     const pathspecs = changed.map((p) => `:(top,literal)${p}`)
     const fits = pathspecs.reduce((n, a) => n + a.length + 1, 0) <= RESUME_DIFF_ARGS_MAX_CHARS
-    const result = status.exitCode !== 0 || status.unfinished
-      ? status
-      : changed.length === 0
-        ? status
-        : await runGitAsyncLazy(fits ? ['diff', '--stat', '--', ...pathspecs] : ['diff', '--stat'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
-    if (result !== status && result.exitCode === 0 && result.stdout.trim().length > 0) {
+    const git = { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS }
+    const scope = fits ? ['--', ...pathspecs] : []
+    let runs: Array<Awaited<ReturnType<typeof runGitAsyncLazy>>> = []
+    if (status.exitCode === 0 && !status.unfinished && changed.length > 0) {
+      // Against HEAD, so a staged change shows as the manifest counts it; before the first commit there is no HEAD, and the index is what a staged file differs from, then the work tree from the index. Exit 1 of the quiet probe means "no such commit"; any other answer is not an answer.
+      const head = await runGitAsyncLazy(['rev-parse', '--verify', '--quiet', 'HEAD'], git)
+      if (head.unfinished || (head.exitCode !== 0 && head.exitCode !== 1)) runs = [head]
+      else if (head.exitCode === 0) runs = [await runGitAsyncLazy(['diff', '--stat', 'HEAD', ...scope], git)]
+      else runs = [await runGitAsyncLazy(['diff', '--cached', '--stat', ...scope], git), await runGitAsyncLazy(['diff', '--stat', ...scope], git)]
+    }
+    const stat = runs.filter((r) => r.exitCode === 0 && !r.unfinished).map((r) => r.stdout.trim()).filter((s) => s.length > 0).join('\n')
+    // A diff git did not finish (killed, or never started), or answered with an error, is unknown, not clean: leaving the section out would tell the next session the tree has no uncommitted changes.
+    const unknown = status.unfinished || runs.some((r) => r.unfinished || r.exitCode !== 0)
+    if (stat.length > 0 || unknown) {
       lines.push('## Uncommitted changes (git diff --stat)')
       // Per line rather than over the block: the diffstat's own newlines are its structure, and displaySafeText escapes a newline. The filenames in it are the repository's, so the block carries the same marker risk every other row here does.
-      lines.push(result.stdout.trim().split('\n').map(displaySafeText).join('\n'))
+      if (stat.length > 0) lines.push(stat.split('\n').map(displaySafeText).join('\n'))
+      if (unknown) lines.push('git did not finish, so whether the tree has uncommitted changes is unknown')
       lines.push('')
-    } else if (result.unfinished) {
-      // A diff git did not finish (killed, or never started) is unknown, not clean: leaving the section out would tell the next session the tree has no uncommitted changes.
-      lines.push('## Uncommitted changes (git diff --stat)', 'git did not finish, so whether the tree has uncommitted changes is unknown', '')
     }
   } catch {
     // fail-soft: git not available or not a repo
