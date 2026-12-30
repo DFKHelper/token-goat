@@ -189,5 +189,6 @@ export function runSpawned(
     encoding: 'utf8',
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   })
-  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' }
+  const cut = res.status === null ? `\n[bundle child ended with no exit status: signal ${String(res.signal)}, spawnSync timeout ${SPAWN_SYNC_TIMEOUT_MS} ms, error ${res.error?.message ?? 'none'}]` : ''
+  return { status: res.status, stdout: res.stdout ?? '', stderr: (res.stderr ?? '') + cut }
 }

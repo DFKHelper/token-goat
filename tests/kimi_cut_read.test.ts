@@ -8,6 +8,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { KIMI_HOOK_SCRIPT } from '../src/bridges/kimi.js'
+import { SHIM_FALLBACK_TIMEOUT_MS } from '../src/hook_watchdog.js'
 import { normalizePayload } from '../src/hooks_cli.js'
 import { kimiReadIsCut } from '../src/hooks_read_cut_notice.js'
 import { postReadCut } from '../src/hooks_read_post.js'
@@ -143,20 +144,20 @@ describe('the Kimi shim answers a session start under additionalContext only', (
   function run(eventName: string, answer: string): string {
     const ws = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-kimi-shim-')))
     dirs.push(ws)
-    if (process.platform === 'win32') fs.writeFileSync(path.join(ws, 'token-goat.cmd'), `@echo off\r\necho ${answer}\r\n`, 'utf8')
-    else {
-      fs.writeFileSync(path.join(ws, 'token-goat'), `#!/bin/sh\necho '${answer}'\n`, 'utf8')
-      fs.chmodSync(path.join(ws, 'token-goat'), 0o755)
-    }
+    // A baked entry path sends the shim down its node spawn, not the PATH shell spawn a cold cmd.exe can stretch past the shim's own deadline.
+    const entry = path.join(ws, 'entry.js')
+    fs.writeFileSync(entry, `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(answer)}))`, 'utf8')
     fs.writeFileSync(path.join(ws, 'shim.js'), KIMI_HOOK_SCRIPT, 'utf8')
-    const res = spawnSync(process.execPath, [path.join(ws, 'shim.js'), eventName], {
+    const res = spawnSync(process.execPath, [path.join(ws, 'shim.js'), eventName, entry], {
       cwd: ws,
       input: '{}',
       encoding: 'utf8',
       timeout: 30000,
-      env: { ...process.env, PATH: ws + path.delimiter + (process.env['PATH'] ?? '') },
     })
-    return res.stdout ?? ''
+    if (!res.stdout) {
+      throw new Error(`the shim answered nothing: status ${String(res.status)}, signal ${String(res.signal)}, stderr ${res.stderr}; the shim's own ${SHIM_FALLBACK_TIMEOUT_MS.kimi} ms deadline ends a slow spawn silently and the 30000 ms spawnSync timeout kills the shim`)
+    }
+    return res.stdout
   }
   const hint = '{"hookSpecificOutput":{"hookEventName":"X","additionalContext":"remember me"}}'
 

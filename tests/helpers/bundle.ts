@@ -90,7 +90,7 @@ export function runBundle(
   return {
     status: res.status,
     stdout: res.stdout ?? '',
-    stderr: res.stderr ?? '',
+    stderr: (res.stderr ?? '') + (res.status === null ? `\n[bundle child ended with no exit status: signal ${String(res.signal)}, spawnSync timeout ${String(opts?.timeout)} ms, error ${res.error?.message ?? 'none'}]` : ''),
   }
 }
 

@@ -3,7 +3,20 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type * as NodeFs from 'node:fs'
+
+const lstatCounter = vi.hoisted(() => ({ calls: 0 }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFs>()
+  const lstatSync = ((...args: Parameters<typeof actual.lstatSync>) => {
+    lstatCounter.calls++
+    return (actual.lstatSync as (...a: unknown[]) => unknown)(...args)
+  }) as typeof actual.lstatSync
+  return { ...actual, lstatSync, default: { ...actual, lstatSync } }
+})
 
 import { isInsideRoot } from '../src/path_containment.js'
 import { CAN_SYMLINK } from './helpers/can-symlink.js'
@@ -56,18 +69,12 @@ describe('the path-resolution walk is bounded', () => {
     const target = longPath(root, 200_000)
     expect(Buffer.byteLength(target, 'utf8')).toBeGreaterThan(1_000_000)
 
-    const t0 = performance.now()
+    const before = lstatCounter.calls
     const answer = isInsideRoot(target, root)
-    const elapsed = performance.now() - t0
+    const lstatCalls = lstatCounter.calls - before
 
-    // The pre-fix measurement for this exact shape was 1,301,906 ms. The bound below is deliberately three orders of magnitude looser than the ~0.3 ms the capped path actually costs, so it is a statement about the ALGORITHM rather than about this machine's load -- and it is still more than six orders of magnitude under the pre-fix figure. A regression that reintroduces the walk cannot squeeze under it.
-    expect(
-      elapsed,
-      `resolving a ${Buffer.byteLength(target, 'utf8')}-byte path took ${elapsed.toFixed(1)} ms. The cap in ` +
-        'resolveThroughLinks is gone or has been raised: this call is reachable from the VS Code ' +
-        'pre-approval hook, which runs in-process with no timeout, so an unbounded walk here hangs the ' +
-        'editor rather than merely being slow.',
-    ).toBeLessThan(500)
+    // Counted, not timed: the pre-fix walk made one lstat per segment (200,000 here, 1,301,906 ms measured), and the cap refuses the path before any lstat of its components. A handful of calls may resolve the root; the 200,000 segments must not be walked.
+    expect(lstatCalls, `resolving a ${Buffer.byteLength(target, 'utf8')}-byte path made ${lstatCalls} lstat calls. The cap in resolveThroughLinks is gone or has been raised: this call is reachable from the VS Code pre-approval hook, which runs in-process with no timeout, so an unbounded walk here hangs the editor rather than merely being slow.`).toBeLessThan(100)
     // Fail CLOSED: an over-cap path is unresolvable, and unresolvable is never "contained".
     expect(answer).toBe(false)
   })
@@ -182,18 +189,19 @@ describe('the path-resolution walk is bounded', () => {
   })
 
   it('stays bounded at the adversarial worst case: the longest path the cap still admits', () => {
-    // Just under the cap with the shortest possible segments is the most lstat calls an attacker can buy: ~2,000 of them. Measured at 72.65 ms post-fix on this machine. The bound below leaves room for a loaded CI runner while still being far under anything a user would notice.
+    // Just under the cap with the shortest possible segments is the most lstat calls an attacker can buy: ~2,000 of them. The bound below counts those calls, so it does not depend on how busy the machine is.
     const root = scratch()
     const budget = MAX_BYTES - Buffer.byteLength(root, 'utf8') - 4
     const segments = Math.floor(budget / 2)
     const target = root + path.sep + Array.from({ length: segments }, () => 'a').join(path.sep)
     expect(Buffer.byteLength(target, 'utf8')).toBeLessThanOrEqual(MAX_BYTES)
 
-    const t0 = performance.now()
+    const before = lstatCounter.calls
     isInsideRoot(target, root)
-    const elapsed = performance.now() - t0
+    const lstatCalls = lstatCounter.calls - before
 
-    expect(elapsed, `the worst case the cap admits took ${elapsed.toFixed(1)} ms across ~${segments} segments`).toBeLessThan(4000)
+    // Counted, not timed: one lstat per segment of the target, a few for the root, and the cap keeps the segments under half the byte cap. A walk that re-stats earlier segments goes over this.
+    expect(lstatCalls, `the worst case the cap admits made ${lstatCalls} lstat calls across ~${segments} segments`).toBeLessThanOrEqual(segments + 64)
   })
 })
 
