@@ -1603,9 +1603,26 @@ export function runGrep(opts: GrepOptions): number {
   }
 
   if (opts.symbol === true) {
+    // The hits come from the disk and the spans from the index, so a file edited since it was indexed would name the wrong function: reindex each hit file first (a never-indexed one too), up to the check cap. A file past the cap, or one the reindex did not take, that is still stale gets no name rather than a wrong one.
+    const healed = healStaleResultFiles([...new Set(hits.map((h) => h.file))].map((f) => resolveSpecPath(f)), STALE_CHECK_FILE_CAP, { indexNeverIndexed: true })
+    const unnamedFiles = new Set<string>()
+    for (const f of new Set(hits.map((h) => h.file))) {
+      const resolved = resolveSpecPath(f)
+      if ((healed.unchecked.has(resolved) && staleWarning(resolved) !== '') || healed.stillStale.has(resolved)) unnamedFiles.add(f)
+    }
+    if (unnamedFiles.size > 0) {
+      const n = unnamedFiles.size
+      const staleNote = `token-goat: ${countNoun(n, 'file')} behind these hits changed on disk since the index last saw ${n === 1 ? 'it' : 'them'} and could not be reindexed here, so hits in ${n === 1 ? 'it' : 'them'} carry no name rather than a wrong one.`
+      if (opts.json === true) emitErr(staleNote)
+      else emit(staleNote)
+    }
     // Memoize querySymbols per file so N hits in the same file cost one DB query, not N.
     const symbolsByFile = new Map<string, ReturnType<typeof querySymbols>>()
     for (const hit of hits) {
+      if (unnamedFiles.has(hit.file)) {
+        hit.symbol = null
+        continue
+      }
       let syms = symbolsByFile.get(hit.file)
       if (syms === undefined) {
         syms = querySymbols({ filePath: resolveSpecPath(hit.file), limit: ALL_SYMBOLS_IN_FILE_LIMIT })

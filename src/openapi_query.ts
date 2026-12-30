@@ -56,7 +56,6 @@ function mergeParameters(pathLevelParams: unknown[], ownParams: unknown[], root:
   return [...inheritedParams, ...ownParams]
 }
 
-/** Flattens `spec.paths` into one entry per (path, method) operation, sorted by path then method so the outline reads the same regardless of the spec author's own key order. Path-level `parameters` (shared across every method on that path item, per the OpenAPI spec) are merged ahead of each operation's own `parameters` (see {@link mergeParameters}) so a caller sees the full applicable parameter set without re-deriving the merge themselves. Malformed input (no object, no `paths`, a non-object path item) degrades to an empty list rather than throwing -- "0 operations found" is a more useful signal than a crash for a spec that parsed but isn't shaped like OpenAPI. */
 /** Follows a chain of same-file `$ref` objects from `node` to the first node that is not one. `node` is null for a reference that points nowhere or round to itself or another one already seen; `external` is the reference when the chain leaves for another file. */
 function walkLocalRefs(root: unknown, node: unknown): { node: unknown; external: string | null } {
   const seen = new Set<string>()

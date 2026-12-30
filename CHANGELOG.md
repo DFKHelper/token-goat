@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `grep --symbol` now reindexes each file it found a match in (up to 25 files) before naming the enclosing function, so a file edited since it was indexed no longer gets the wrong function name; a stale file past the 25, or one that could not be reindexed, gets no name and the output says so.
 - `refs` on a name with no recorded reference now also lists, up to five places, where other code still writes the name outside comments (a string, a table), labelled as text matches and not recorded references; the answer and the exit code stay "none" and 1.
 - After `import { store as save }`, a member call such as `other.save()` no longer records a reference to `store`; a bare `save()` still does. Upgrading reindexes.
 - A Gmail body whose quoted tail is a forwarded mail (a `Forwarded message` banner, `Begin forwarded message:` or a `Subject: Fwd:` header) is now kept whole instead of trimmed; a reply's quoted earlier mail (`>` lines, `On ... wrote:`, a `Subject: Re:` header block) is still trimmed.
