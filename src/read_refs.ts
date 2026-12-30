@@ -1,6 +1,8 @@
 /** The `refs` command: every call site of a symbol, found by name in the index, narrowed by the TypeScript checker when the definition is a single TypeScript symbol, and printed per line, grouped by caller, or ranked by file with `--top`. */
 
+import { isIgnoredIndexPath } from './baseline.js'
 import { globalDbPath } from './constants.js'
+import { textMatchesOfName } from './dead_body_check.js'
 import { defaultImportRefsFor, mergeDefaultImportRefs } from './default_import_refs.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
 import { emit, emitErr } from './emit.js'
@@ -22,7 +24,7 @@ import type { TypedSetAside } from './ts_refs.js'
 import { compileGrepMatcher, countNoun, excludeTestsHiddenNote, isTestFile } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { forClient } from './mcp_client_text.js'
-import { dropDeniedRows } from './read_deny.js'
+import { dropDeniedRows, readDenial } from './read_deny.js'
 import { buildContextWindow, renderContextWindow, type SourceContextLine } from './util_context.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -293,6 +295,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       const verdict = zeroRefsReason(queryOpts.name ?? symbol, file !== undefined, queryOpts, defFileHint, opts)
       missReasons.push(verdict.message)
       if (verdict.partialNote !== undefined) missReasons.push(verdict.partialNote)
+      if (verdict.textNote !== undefined) missReasons.push(verdict.textNote)
     }
     coverageRoot = queryOpts.rootDir
     if (results.length > 0) anyFound = true
@@ -422,7 +425,35 @@ function runRefsCrossFile(pairs: { file: string; symbol: string }[], opts: RefsO
   )
 }
 
-type ZeroRefsVerdict = { kind: 'unknown' | 'blind' | 'none'; message: string; partialNote?: string; rootDir: string }
+type ZeroRefsVerdict = { kind: 'unknown' | 'blind' | 'none'; message: string; partialNote?: string; textNote?: string; rootDir: string }
+
+const TEXT_MATCH_SHOWN = 5
+const TEXT_MATCH_SCAN_CAP = 200
+const TEXT_MATCH_FILE_CAP = 400
+
+/** One line saying where a name with no reference row is still written in a body (a string, a table, a reflective call), or undefined when nowhere. These are text matches, not recorded references, and the answer to the query stays "none". The same body check `dead` runs, over at most TEXT_MATCH_FILE_CAP files, each read once. */
+function textMatchNote(symName: string, rootDir: string, defs: readonly SymbolEntry[]): string | undefined {
+  const isOpen = (f: string): boolean => readDenial(f) === null && !isIgnoredIndexPath(f, rootDir)
+  const all = querySymbols({ rootDir, limit: UNBOUNDED_QUERY_LIMIT }).filter((r) => isOpen(r.filePath))
+  const files = new Set<string>()
+  const scanned = all.filter((r) => files.has(r.filePath) || (files.size < TEXT_MATCH_FILE_CAP && files.add(r.filePath).size > 0))
+  const cache = new Map<string, readonly string[] | null>()
+  const readLines = (file: string): readonly string[] | null => {
+    if (!cache.has(file)) {
+      try {
+        cache.set(file, readFileText(file)?.split(/\r\n|\r|\n/) ?? null)
+      } catch {
+        cache.set(file, null)
+      }
+    }
+    return cache.get(file) ?? null
+  }
+  const found = textMatchesOfName(symName, defs, scanned, readLines, TEXT_MATCH_SHOWN, TEXT_MATCH_SCAN_CAP)
+  if (found.total === 0) return undefined
+  const where = found.places.map((p) => `${refsDisplayPath(p.file)}:${p.line}`).join(', ')
+  const more = found.total > found.places.length ? ` and ${found.total - found.places.length}${found.capped ? '+' : ''} more` : ''
+  return displaySafeText(`${countNoun(found.total, 'text match', 'text matches')}${found.capped ? '+' : ''} for ${symName} (text matches, not recorded references): ${where}${more}`)
+}
 
 /** Why a name came back with no references and nothing was filtered away: it is not indexed, its language or kind is never traced, or it is indexed and unreferenced. Shared by the single form, which prints it as the error, and the multi-name form, which prints it under each such name. Resolved only once the query already came back empty. */
 function zeroRefsReason(symName: string, hasFile: boolean, queryOpts: { rootDir?: string | undefined }, defFileHint: string | undefined, opts: RefsOptions): ZeroRefsVerdict {
@@ -441,11 +472,13 @@ function zeroRefsReason(symName: string, hasFile: boolean, queryOpts: { rootDir?
   const kindRows = defFileHint !== undefined ? querySymbols({ name: symName, filePath: defFileHint, rootDir, limit: REF_BLIND_DEF_PROBE_LIMIT }) : defRows
   const kindVerdict = refBlindKindVerdict(kindRows)
   if (kindVerdict.allBlind) return { kind: 'blind', message: refBlindKindNotice(symName, kindVerdict.blindKinds), rootDir }
+  const textNote = textMatchNote(symName, rootDir, defRows)
   // A partial answer presented as a whole one is the same defect as a refusal that was not needed: the other definitions were genuinely searched, so the message stands, but the ref-blind ones it cannot speak for are named rather than dropped.
   return {
     kind: 'none',
     message: `No references found for ${echoedValue(symName)}`,
     ...(kindVerdict.blindCount > 0 ? { partialNote: refBlindKindPartialNote(symName, kindVerdict.blindKinds, kindVerdict.blindCount, kindRows.length) } : {}),
+    ...(textNote !== undefined ? { textNote } : {}),
     rootDir,
   }
 }
@@ -552,6 +585,7 @@ function runRefsSingle(opts: RefsOptions): number {
     if (verdict.kind === 'unknown' && opts.json !== true && isIndexEmptyForProject(globalDbPath(), rootDir)) emitErr(emptyIndexMessage(rootDir))
     if (verdict.kind !== 'none') return 1
     if (verdict.partialNote !== undefined) emitErr(verdict.partialNote)
+    if (verdict.textNote !== undefined) emitErr(verdict.textNote)
     // Only paid after the query already came back empty, and only in text mode -- this branch already emits plain prose regardless of --json (there's no separate opts.json check here), so there's no JSON envelope to protect either way.
     if (opts.json !== true) {
       const indexNote = isIndexEmptyForProject(globalDbPath(), rootDir) ? emptyIndexMessage(rootDir) : indexCoverageLine(globalDbPath(), rootDir)

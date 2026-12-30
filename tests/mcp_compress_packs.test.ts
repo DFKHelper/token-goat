@@ -446,20 +446,34 @@ describe('compressGWorkspaceMcpResult', () => {
     expect(resultBody).toContain('Everything is on track and no action is needed at this time, all systems green.')
   })
 
-  it('still trims a genuine forwarded-message header block (From:/Sent:/To:/Subject: cluster)', () => {
+  // Provenance: HAND-DERIVED. The Outlook-style reply header block (From:/Sent:/To:/Subject: Re:) and the Gmail `---------- Forwarded message ---------` banner are the two layouts the mail clients write; neither was captured from a run.
+  it('still trims the quoted earlier mail under a reply header block (From:/Sent:/To:/Subject: Re:)', () => {
     const body =
       'Please see the message below for context.\n\n' +
       'From: Alice <alice@example.com>\nSent: Monday, July 6, 2026 10:00 AM\nTo: Bob <bob@example.com>\nSubject: Re: project X\n\n' +
-      'Original forwarded content that should be trimmed away.'.padEnd(4000, ' filler forwarded text ')
+      'Original quoted content that should be trimmed away.'.padEnd(4000, ' filler quoted text ')
     const text = JSON.stringify({ messages: [{ id: '1', body }] })
     const compressed = compressGWorkspaceMcpResult('mcp__claude_ai_Gmail__get_thread', text)
     expect(compressed).not.toBeNull()
     if (compressed !== null) {
       const resultBody = (JSON.parse(compressed) as { messages: { id: string; body: string }[] }).messages[0].body
       expect(resultBody).toContain('Please see the message below for context.')
-      expect(resultBody).not.toContain('Original forwarded content')
+      expect(resultBody).not.toContain('Original quoted content')
       expect(resultBody).not.toContain('Alice <alice@example.com>')
     }
+  })
+
+  it.each([
+    ['a Gmail forwarded-message banner', '---------- Forwarded message ---------\nFrom: Alice <alice@example.com>\nDate: Mon, Jul 6, 2026 at 10:00 AM\nSubject: project X\nTo: Bob <bob@example.com>\n\n'],
+    ['an Apple Mail forwarded-message line', 'Begin forwarded message:\n\nFrom: Alice <alice@example.com>\nSubject: project X\nDate: July 6, 2026\nTo: Bob <bob@example.com>\n\n'],
+    ['an Outlook header block whose subject starts Fwd:', 'From: Alice <alice@example.com>\nSent: Monday, July 6, 2026 10:00 AM\nTo: Bob <bob@example.com>\nSubject: Fwd: project X\n\n'],
+  ])('keeps the text of a forwarded mail (%s)', (_label, forwardedHeader) => {
+    const body = `Please see the message below for context.\n\n${forwardedHeader}${'The one copy of the forwarded text, kept whole.'.padEnd(4000, ' filler forwarded text ')}`
+    const text = JSON.stringify({ messages: [{ id: '1', body }] })
+    const compressed = compressGWorkspaceMcpResult('mcp__claude_ai_Gmail__get_thread', text)
+    const resultBody = compressed === null ? body : (JSON.parse(compressed) as { messages: { id: string; body: string }[] }).messages[0].body
+    expect(resultBody).toContain('The one copy of the forwarded text, kept whole.')
+    expect(resultBody).not.toContain('[quoted reply trimmed]')
   })
 
   it('trims a quoted-reply chain that starts directly with a ">" line and no "On ... wrote:" header', () => {

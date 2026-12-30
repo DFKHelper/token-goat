@@ -11,6 +11,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `refs` on a name with no recorded reference now also lists, up to five places, where other code still writes the name outside comments (a string, a table), labelled as text matches and not recorded references; the answer and the exit code stay "none" and 1.
+- After `import { store as save }`, a member call such as `other.save()` no longer records a reference to `store`; a bare `save()` still does. Upgrading reindexes.
+- A Gmail body whose quoted tail is a forwarded mail (a `Forwarded message` banner, `Begin forwarded message:` or a `Subject: Fwd:` header) is now kept whole instead of trimmed; a reply's quoted earlier mail (`>` lines, `On ... wrote:`, a `Subject: Re:` header block) is still trimmed.
 - `pack --strip-comments` now keeps a `#` or `//` inside a Python triple-quoted string or a Java text block, also when the string holds a lone quote of its own kind, and still removes a real comment after the closing triple.
 - `openapi-outline` and `openapi-op` now open a path item that is a `$ref` into the same file, `openapi-outline` says how many path items point to another file and names the first (those files are still not opened), `openapi-op` shows the `type`, `enum`, `items` and limits of a Swagger 2 parameter, and an operation's own parameter replaces a shared one of the same name and location also when either is written as a `$ref`.
 - An MCP call that names a file or symbol held by several indexed projects now answers from the server's own project whenever it has a match, even when other projects' matches would fill the lookup first; with no match in its own project it still answers from another one and says so.

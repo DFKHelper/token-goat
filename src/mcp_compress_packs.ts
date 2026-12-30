@@ -605,10 +605,21 @@ function isQuotedTail(tail: string): boolean {
   return lines.every((line) => line.trim() === '' || line.startsWith('>') || QUOTED_REPLY_LINE_RE.test(line) || FORWARD_HEADER_FROM_RE.test(line) || FORWARD_HEADER_CLUSTER_RE.test(line))
 }
 
-/** Trims a Gmail plaintext body at its quoted-reply chain, but only when that chain runs to the end of the body; a reply written between or below quotes is kept whole. Returns the input unchanged when no marker is found or text follows it. */
+/** A line that opens a forwarded message: Gmail's `---------- Forwarded message ---------`, Apple Mail's `Begin forwarded message:`, or a `Subject:` header that starts `Fw:`/`Fwd:`. Unlike a reply's quote, the text below it is in no earlier mail of the thread, so it is the only copy. */
+const FORWARDED_MESSAGE_LINE_RE = /^(?:-{2,}\s*Forwarded message\s*-{2,}|Begin forwarded message:|Subject:\s*(?:fwd?|fw):)/i
+
+/** True when the last non-blank line before the quote offset, or the header block that starts at it, says the text below is a forwarded mail. */
+function isForwardedMail(text: string, offset: number): boolean {
+  const head = text.slice(0, offset).split('\n').map((l) => l.trim()).filter((l) => l !== '')
+  const before = head[head.length - 1] ?? ''
+  if (FORWARDED_MESSAGE_LINE_RE.test(before)) return true
+  return text.slice(offset).split('\n', FORWARD_HEADER_CLUSTER_LOOKAHEAD + 1).some((l) => FORWARDED_MESSAGE_LINE_RE.test(l.trim()))
+}
+
+/** Trims a Gmail plaintext body at its quoted-reply chain, but only when that chain runs to the end of the body and is not a forwarded mail, whose text exists nowhere else; a reply written between or below quotes is kept whole. Returns the input unchanged when no marker is found or text follows it. */
 function trimQuotedReply(text: string): string {
   const offset = findQuotedReplyOffset(text)
-  if (offset < 0 || !isQuotedTail(text.slice(offset))) return text
+  if (offset < 0 || isForwardedMail(text, offset) || !isQuotedTail(text.slice(offset))) return text
   return `${text.slice(0, offset).trimEnd()}\n${QUOTED_REPLY_MARKER}`
 }
 

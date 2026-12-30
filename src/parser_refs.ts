@@ -898,8 +898,9 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
     recordName(name, node, member)
     const spec = member ? undefined : defaultSpecs.get(name)
     if (spec !== undefined && !boundNames.has(name)) recordName(DEFAULT_IMPORT_ROW_PREFIX + spec, node)
-    const imported = aliases.get(name)
-    if (imported !== undefined) recordName(imported, node, member)
+    // A member name is looked up on its receiver, never in the file's scope, so it cannot be the import's local alias.
+    const imported = member ? undefined : aliases.get(name)
+    if (imported !== undefined) recordName(imported, node)
   }
 
   // The noise list names bare builtins; a member call (`cache.set(k)`, `b.delete(k)`) is a call to someone's method, so only its one-character names are dropped.

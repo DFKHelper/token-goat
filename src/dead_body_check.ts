@@ -23,9 +23,32 @@ function withoutComments(text: string, file: string): string {
   const syntax = commentSyntaxFor(file)
   const lineMarks = syntax?.line ?? (ELIXIR_FILE.test(file) ? ['#'] : [])
   let out = text
-  if (syntax?.open !== undefined && syntax.close !== undefined) out = out.replace(new RegExp(`${escapeRegex(syntax.open)}[\\s\\S]*?${escapeRegex(syntax.close)}`, 'g'), ' ')
+  if (syntax?.open !== undefined && syntax.close !== undefined) out = out.replace(new RegExp(`${escapeRegex(syntax.open)}[\\s\\S]*?${escapeRegex(syntax.close)}`, 'g'), (m) => ` ${m.replace(/[^\n]/g, '')}`)
   for (const mark of lineMarks) out = out.replace(new RegExp(`(^|[ \\t])${escapeRegex(mark)}[^\\n]*`, 'g'), '$1')
   return out
+}
+
+/** One place a name is written inside a symbol's body: the token, the file, the 1-based line, the enclosing symbol, and whether that file defines its own symbol of that name. */
+interface BodyUse { token: string; file: string; line: number; sym: SymbolEntry; fileDefinesName: boolean }
+
+/** Every occurrence of one of `names` in the comment-free body of each symbol of `all`, read file by file (each file once). An unreadable file yields nothing. */
+function* bodyUses(names: ReadonlySet<string>, all: readonly SymbolEntry[], readLines: ReadLines): Generator<BodyUse> {
+  const byFile = new Map<string, SymbolEntry[]>()
+  for (const s of all) byFile.set(s.filePath, [...(byFile.get(s.filePath) ?? []), s])
+  for (const [file, symbols] of byFile) {
+    const lines = readLines(file)
+    if (lines === null) continue
+    const defined = new Set(symbols.map((x) => x.name))
+    for (const sym of symbols) {
+      const start = Math.max(0, sym.lineStart - 1)
+      const body = withoutComments(lines.slice(start, sym.lineEnd).join('\n'), file).split('\n')
+      for (let i = 0; i < body.length; i += 1) {
+        for (const token of (body[i] ?? '').match(IDENTIFIER) ?? []) {
+          if (names.has(token)) yield { token, file, line: start + i + 1, sym, fileDefinesName: defined.has(token) }
+        }
+      }
+    }
+  }
 }
 
 /** The suspects whose name appears in the body of a symbol that does not contain them. Each file is read once, however many suspects it holds, and nothing is read when there are no suspects. An unreadable file adds no use, and a file that defines its own copy of a name does not count as a use of another file's copy. */
@@ -34,23 +57,28 @@ export function suspectsNamedInOtherBodies(suspects: readonly SymbolEntry[], all
   if (suspects.length === 0) return used
   const byName = new Map<string, SymbolEntry[]>()
   for (const s of suspects) byName.set(s.name, [...(byName.get(s.name) ?? []), s])
-  const byFile = new Map<string, SymbolEntry[]>()
-  for (const s of all) byFile.set(s.filePath, [...(byFile.get(s.filePath) ?? []), s])
-  for (const [file, symbols] of byFile) {
-    const lines = readLines(file)
-    if (lines === null) continue
-    const defined = new Set(symbols.map((x) => x.name))
-    for (const sym of symbols) {
-      const body = withoutComments(lines.slice(Math.max(0, sym.lineStart - 1), sym.lineEnd).join('\n'), file)
-      for (const token of body.match(IDENTIFIER) ?? []) {
-        for (const s of byName.get(token) ?? []) {
-          // A file that defines its own copy of the name binds its uses to that copy, not to a suspect in another file.
-          if (!contains(sym, s) && (s.filePath === file || !defined.has(token))) used.add(s)
-        }
-      }
+  for (const use of bodyUses(new Set(byName.keys()), all, readLines)) {
+    for (const s of byName.get(use.token) ?? []) {
+      // A file that defines its own copy of the name binds its uses to that copy, not to a suspect in another file.
+      if (!contains(use.sym, s) && (s.filePath === use.file || !use.fileDefinesName)) used.add(s)
     }
   }
   return used
+}
+
+/** Where a name is written as text: the first `shown` places (`file`, 1-based `line`) and how many distinct lines were found before the scan stopped at `cap`. The same body check as `suspectsNamedInOtherBodies`, so `refs` and `dead` agree on what counts as a mention; `defs` are the symbols of that name, whose own bodies and other-file copies are not counted. */
+export function textMatchesOfName(name: string, defs: readonly SymbolEntry[], all: readonly SymbolEntry[], readLines: ReadLines, shown: number, cap: number): { places: { file: string; line: number }[]; total: number; capped: boolean } {
+  const places: { file: string; line: number }[] = []
+  const seen = new Set<string>()
+  for (const use of bodyUses(new Set([name]), all, readLines)) {
+    if (defs.length > 0 && !defs.some((d) => !contains(use.sym, d) && (d.filePath === use.file || !use.fileDefinesName))) continue
+    const key = `${use.file}:${use.line}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (places.length < shown) places.push({ file: use.file, line: use.line })
+    if (seen.size >= cap) return { places, total: seen.size, capped: true }
+  }
+  return { places, total: seen.size, capped: false }
 }
 
 /** The `#[...]` attribute lines that sit on or directly above a symbol's first line. */
