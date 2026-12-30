@@ -331,10 +331,10 @@ describe('refs: the all-or-nothing ref-blind probe must not sample a truncated p
 })
 
 describe('structural guards against the two lists drifting', () => {
-  it('REF_INDEXED_LANGUAGES mirrors REF_LANGUAGES in src/parser.ts, which cannot be imported without changing PARSER_FINGERPRINT', () => {
-    const src = readFileSync(join(ROOT, 'src', 'parser.ts'), 'utf8')
+  it('REF_INDEXED_LANGUAGES mirrors REF_LANGUAGES in src/parser_treesitter_parse.ts, which cannot be imported without changing PARSER_FINGERPRINT', () => {
+    const src = readFileSync(join(ROOT, 'src', 'parser_treesitter_parse.ts'), 'utf8')
     const start = src.indexOf('const REF_LANGUAGES')
-    expect(start, 'REF_LANGUAGES must still exist in src/parser.ts under that name, or this guard scans nothing').toBeGreaterThan(-1)
+    expect(start, 'REF_LANGUAGES must still exist in src/parser_treesitter_parse.ts under that name, or this guard scans nothing').toBeGreaterThan(-1)
     const end = src.indexOf('])', start)
     expect(end).toBeGreaterThan(start)
     const declared = [...src.slice(start, end).matchAll(/'([a-z+#]+)'/g)].map((m) => m[1])
