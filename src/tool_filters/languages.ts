@@ -13,12 +13,12 @@ import {
 import {
   ERROR_SIGNAL_RE,
   capTokens,
-  headTailCompress,
   maybeNote,
   pathStem,
   pathName,
   positionalArgs,
   squeezeBlankLines,
+  truncateMiddleSmart,
 } from './helpers.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 
@@ -269,6 +269,8 @@ const BUN_INSTALL_SUMMARY_RE =
 const BUN_TEST_HEADER_RE =
   /^bun\s+test\s+v\d|^---+\s*$|^\s*\d+\s+tests?\s+(?:passed|failed|skipped)|\d+\s+(?:pass|fail|skip)/i
 const BUN_TEST_PASS_RE = /^\s*✓\s+/
+// A failed test's own line: `(fail) name [1.2ms]` in a non-TTY run (bun 1.4.4 capture, tests/fixtures/bun_test_real_captures.ts), `✗ name` in a terminal one. No error word on it, so ERROR_SIGNAL_RE would not keep it through a cut.
+const BUN_FAIL_LINE_RE = /^\s*(?:\(fail\)|✗|✕|×)\s/
 const BUN_TEST_FAIL_RE = /^\s*(?:✗|×|FAIL|✕)\s+/i
 const BUN_BUILD_ASSET_RE =
   /^\s+(?:chunk|asset|dist\/|build\/|\.\/)\S+\s+[\d.]+\s+(?:kB|MB|B)/i
@@ -294,7 +296,14 @@ export class BunFilter extends ToolFilter {
 
     const nonEmpty = lines.filter((l) => l.trim())
     if (nonEmpty.length <= 80) return this.finalize(lines)
-    return headTailCompress(lines, 60, 20, 'line')
+    // The cut keeps its two ends (60 and 20 lines, one note) and, with what is left of the budget, the lines that carry an error or a failed test from the middle.
+    return truncateMiddleSmart(lines, 81, {
+      headKeep: 60,
+      tailKeep: 20,
+      headRatio: 60 / 80,
+      extraSignal: BUN_FAIL_LINE_RE,
+      markerFmt: (n) => `... [${countNoun(n, 'more line')} elided by token-goat]`,
+    }).join('\n')
   }
 
   private _compressInstall(lines: string[]): string {
@@ -437,7 +446,14 @@ export class DenoFilter extends ToolFilter {
   private _compressGeneric(lines: string[]): string {
     const nonEmpty = lines.filter((l) => l.trim())
     if (nonEmpty.length <= 30) return this.finalize(lines)
-    return headTailCompress(lines, 40, 20, 'line')
+    // The cut keeps its two ends (40 and 20 lines, one note) and, with what is left of the budget, the lines that carry an error from the middle.
+    return truncateMiddleSmart(lines, 61, {
+      headKeep: 40,
+      tailKeep: 20,
+      headRatio: 40 / 60,
+      extraSignal: DENO_TEST_FAIL_RE,
+      markerFmt: (n) => `... [${countNoun(n, 'more line')} elided by token-goat]`,
+    }).join('\n')
   }
 }
 

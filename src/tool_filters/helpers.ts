@@ -452,6 +452,10 @@ export function truncateMiddleSmart(
     errorContext?: number
     maxErrorLines?: number
     markerFmt?: (n: number) => string
+    /** A further line-anchored pattern that marks a line as a signal, for a tool whose failure line carries no error word (bun's `(fail) name`). */
+    extraSignal?: RegExp
+    /** Share of the budget kept from the head when no line is a signal, as in {@link truncateMiddle}. */
+    headRatio?: number
   } = {},
 ): string[] {
   if (lines.length <= maxLines) return lines
@@ -467,7 +471,7 @@ export function truncateMiddleSmart(
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     if (COMPILER_WARNING_RE.test(line) && DIAGNOSTIC_SEVERITY_RE.exec(line)?.[1]?.toLowerCase() === 'warning') warningIndices.push(i)
-    else if (ERROR_SIGNAL_RE.test(line) || TEST_FAILURE_LINE_RE.test(line) || COMPILER_WARNING_RE.test(line)) realErrorIndices.push(i)
+    else if (ERROR_SIGNAL_RE.test(line) || TEST_FAILURE_LINE_RE.test(line) || COMPILER_WARNING_RE.test(line) || opts.extraSignal?.test(line) === true) realErrorIndices.push(i)
   }
   const pickBothEnds = (indices: number[], slots: number): number[] =>
     indices.length <= slots
@@ -477,7 +481,7 @@ export function truncateMiddleSmart(
         : [...indices.slice(0, Math.ceil(slots / 2)), ...indices.slice(indices.length - Math.floor(slots / 2))]
   const errorIndices = [...realErrorIndices, ...warningIndices].sort((a, b) => a - b)
   // truncateMiddle adds one note to the lines it keeps, so it gets one line less to stay inside the budget.
-  if (errorIndices.length === 0) return truncateMiddle(lines, Math.max(1, maxLines - 1), { markerFmt })
+  if (errorIndices.length === 0) return truncateMiddle(lines, Math.max(1, maxLines - 1), { markerFmt, ...(opts.headRatio === undefined ? {} : { headRatio: opts.headRatio }) })
 
   const total = lines.length
   const room = Math.max(0, maxLines - 2)
@@ -759,6 +763,9 @@ const TWO_TOKEN_PREFIXES: Record<string, ReadonlySet<string>> = {
   pdm: new Set(['run']),
   pipenv: new Set(['run']),
   npx: new Set(),
+  // `bunx` is bun's package runner and `bun x` its alias (bun docs/pm/bunx.mdx); no other `bun` subcommand launches a tool.
+  bunx: new Set(),
+  bun: new Set(['x']),
   pnpm: new Set(['exec', 'dlx']),
   yarn: new Set(['exec', 'dlx']),
   bundle: new Set(['exec']),
