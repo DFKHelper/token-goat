@@ -15,7 +15,10 @@ export const SQLITE_QUERY_BYTE_CAP = 8 * 1024 * 1024
 // First 16 bytes of every valid SQLite database file (the fixed "SQLite format 3\0" header magic) -- checked before ever handing the path to SQLite, so a non-database file (or a corrupt one whose header is intact but body isn't) gets a clean "not a SQLite database" message instead of an opaque native-addon exception.
 const SQLITE_MAGIC = Buffer.from([0x53,0x51,0x4c,0x69,0x74,0x65,0x20,0x66,0x6f,0x72,0x6d,0x61,0x74,0x20,0x33,0x00])
 
-function readMagicBytes(filePath: string): Buffer | null {
+// Bytes 18 and 19 of the header are the file-format write and read versions: 2 for both means the database is in WAL mode (https://www.sqlite.org/fileformat2.html#file_format_version_numbers).
+const SQLITE_HEADER_WAL_VERSION_END = 20
+
+function readMagicBytes(filePath: string, length = SQLITE_MAGIC.length): Buffer | null {
   let fd: number
   try {
     fd = fs.openSync(filePath, 'r')
@@ -23,7 +26,7 @@ function readMagicBytes(filePath: string): Buffer | null {
     return null
   }
   try {
-    const buf = Buffer.alloc(SQLITE_MAGIC.length)
+    const buf = Buffer.alloc(length)
     const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0)
     return bytesRead === buf.length ? buf : null
   } catch {
@@ -39,8 +42,10 @@ export function isSqliteFile(filePath: string): boolean {
   return magic !== null && magic.equals(SQLITE_MAGIC)
 }
 
-/** True when no `-wal` and no `-journal` file sits beside the database, under its own name and under its resolved one. Only then is the main file the whole database, so it can be opened immutable: a plain read-only open of a closed WAL database creates a `-shm` and a `-wal` beside it, and fails on a read-only folder. With either file present (committed rows still in the WAL, or a hot rollback journal an immutable open would read as half-written) the open stays as it was. An immutable open takes no locks, so a writer that starts after this check can still change what the open reads; a one-shot read accepts that. */
-function hasNoSidecarFiles(filePath: string): boolean {
+/** True only for a closed WAL database: the header says WAL (any header read error means no) and no `-wal` or `-journal` file sits beside it, under its own name or its resolved one. Only then is the main file the whole database, so it can be opened immutable: a plain read-only open of a closed WAL database creates a `-shm` and a `-wal` beside it, and fails on a read-only folder. A rollback-journal database is never opened immutable, because its plain read holds a shared lock that keeps a writer from tearing the read and leaves no files. With either file present (committed rows still in the WAL, or a hot rollback journal an immutable open would read as half-written) the open stays as it was. An immutable open takes no locks, so a writer that starts after this check can still change what the open reads; a one-shot read of a closed WAL database accepts that. */
+function canOpenImmutable(filePath: string): boolean {
+  const header = readMagicBytes(filePath, SQLITE_HEADER_WAL_VERSION_END)
+  if (header === null || header[18] !== 2 || header[19] !== 2) return false
   const bases = new Set([filePath])
   try {
     bases.add(fs.realpathSync(filePath))
@@ -63,7 +68,7 @@ export function openReadonlySqlite(filePath: string): SqliteDatabase {
     throw new Error(`not a valid SQLite database (bad file header): ${displaySafeText(filePath)}`)
   }
   try {
-    return new Database(filePath, { readonly: true, fileMustExist: true, immutable: hasNoSidecarFiles(filePath) })
+    return new Database(filePath, { readonly: true, fileMustExist: true, immutable: canOpenImmutable(filePath) })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     throw new Error(`failed to open SQLite database: ${msg}`, { cause: e })

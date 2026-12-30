@@ -106,6 +106,26 @@ describe('a read leaves no files beside the database', () => {
     expect(names(dir)).toEqual(before)
   })
 
+  it('keeps the read lock on a rollback-journal database, so a writer cannot tear the read', () => {
+    const file = path.join(root, 'rb.db')
+    const setup = new Database(file)
+    setup.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)')
+    setup.exec("INSERT INTO t(v) VALUES ('one'), ('two'), ('three')")
+    setup.close()
+    const reader = openReadonlySqlite(file)
+    const writer = new Database(file, { timeout: 0 })
+    open.push(writer)
+    try {
+      const rows = reader.prepare('SELECT v FROM t ORDER BY id').iterate()
+      expect((rows.next().value as { v: string }).v).toBe('one')
+      expect(() => writer.exec("INSERT INTO t(v) VALUES ('four')")).toThrow(/locked|busy/i)
+    } finally {
+      reader.close()
+    }
+    writer.exec("INSERT INTO t(v) VALUES ('four')")
+    expect(names(root)).toEqual(['rb.db'])
+  })
+
   it('opens a database with a hot -journal the way a plain read-only open does, not immutable', () => {
     const src = path.join(root, 'src')
     fs.mkdirSync(src)
