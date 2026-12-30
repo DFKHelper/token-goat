@@ -60,10 +60,13 @@ function makeRunner(root: string, spec: ShellSpec): (hookBody: string, opts?: { 
     const stubs = path.join(dir, 'stubs')
     fs.mkdirSync(stubs)
     const counts = path.join(dir, 'counts')
+    let prelude = ''
     for (const name of WATCHED) {
       const found = spawnSync(spec.argv[0]!, [...spec.argv.slice(1), '-c', `command -v ${name}`], { encoding: 'utf8' })
       const real = found.stdout.trim()
-      if (found.status !== 0 || real === '' || !real.startsWith('/')) continue
+      // busybox ash runs its own copy of a program without looking at PATH and prints the bare name here, so only a shell function can count it.
+      if (found.status === 0 && real === name) prelude += `${name}() { echo ${name} >> "${shPath(counts)}"; command ${name} "$@"; }; `
+      if (found.status !== 0 || !real.startsWith('/')) continue
       fs.writeFileSync(path.join(stubs, name), `#!/bin/sh\necho ${name} >> "${shPath(counts)}"\nexec "${real}" "$@"\n`, {
         mode: 0o755,
       })
@@ -76,7 +79,7 @@ function makeRunner(root: string, spec: ShellSpec): (hookBody: string, opts?: { 
       marker: shPath(path.join(dir, 'notice')),
     })
     const argv = spec.setup ? spec.setup(dir)! : spec.argv
-    const o = spawnSync(argv[0]!, [...argv.slice(1), '-c', cmd], {
+    const o = spawnSync(argv[0]!, [...argv.slice(1), '-c', prelude + cmd], {
       cwd: dir,
       env: { ...process.env, PATH: `${stubs}${path.delimiter}${process.env['PATH'] ?? ''}` },
       encoding: 'latin1',
