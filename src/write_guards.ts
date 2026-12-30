@@ -287,20 +287,30 @@ const PYTHON_AST_SCRIPT = [
   '    text = error.text or ""',
   '    column = error.offset or 1',
   '    token = text[column - 1] if column <= len(text) else "<eof>"',
-  '    print(json.dumps({"line": error.lineno or 1, "column": column, "token": token, "message": error.msg}))',
+  '    print(json.dumps({"line": error.lineno or 1, "column": column, "token": token, "message": error.msg, "version": ".".join(map(str, sys.version_info[:3]))}))',
   '    raise SystemExit(1)',
 ].join('\n')
 
+/** The time the whole Python check may take, however many interpreters it asks. */
+const PYTHON_CHECK_TIMEOUT_MS = 5000
+
+/** How many interpreters that report an error are asked before the write is refused. */
+const PYTHON_REPORTS_READ = 2
+
 function pythonSyntaxIssue(content: string): SyntaxIssue | null {
   const commands = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python']
+  const deadline = Date.now() + PYTHON_CHECK_TIMEOUT_MS
+  const reported: Array<{ issue: SyntaxIssue; version: string }> = []
   for (const command of commands) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return null
     // win32 resolves a bare python name in the cwd first: run the check from a neutral directory
     const result = spawnSync(command, ['-I', '-c', PYTHON_AST_SCRIPT], {
       cwd: os.tmpdir(),
       encoding: 'utf8',
       input: content,
       maxBuffer: 1024 * 1024,
-      timeout: 5000,
+      timeout: remaining,
       killSignal: 'SIGKILL',
       windowsHide: true,
     })
@@ -310,20 +320,26 @@ function pythonSyntaxIssue(content: string): SyntaxIssue | null {
     }
     if (result.status === 0) return null
     try {
-      const issue = JSON.parse(result.stdout.trim()) as Partial<SyntaxIssue>
+      const issue = JSON.parse(result.stdout.trim()) as Partial<SyntaxIssue> & { version?: unknown }
       if (
         typeof issue.line === 'number' &&
         typeof issue.column === 'number' &&
         typeof issue.token === 'string' &&
         typeof issue.message === 'string'
       ) {
-        return issue as SyntaxIssue
+        reported.push({ issue: issue as SyntaxIssue, version: typeof issue.version === 'string' ? issue.version : 'of unknown version' })
+        if (reported.length >= PYTHON_REPORTS_READ) break
       }
     } catch {
       // Try the next interpreter when the executable is a launcher with incompatible arguments.
     }
   }
-  return null
+  const first = reported[0]
+  if (first === undefined) return null
+  // Syntax newer than the interpreter is an error to that interpreter alone: the refusal names each Python that reported it.
+  const named = reported.map((entry) => `Python ${entry.version}`).join(' and ')
+  const verb = reported.length > 1 ? 'both report' : 'reports'
+  return { ...first.issue, message: `${first.issue.message} (${named} on PATH ${verb} it; syntax newer than that Python lands here too, so check the file with the Python it targets before changing the line)` }
 }
 
 /** Return the first immediate syntax error for a supported source extension. */

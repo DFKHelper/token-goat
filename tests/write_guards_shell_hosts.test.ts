@@ -96,4 +96,35 @@ describe('the shell guard through each host entry', () => {
     expect(denied(copilotBash('wg-g-copilot-3', 'git clean -n -f -d -x'))).toBe(false)
     expect(denied(copilotBash('wg-g-copilot-4', 'git reset --soft HEAD~1'))).toBe(false)
   })
+
+  // PROVENANCE: FORMAT-DERIVED. Claude Code's Write is {tool_name:'Write', tool_input:{file_path, content}} and Copilot CLI's create is {toolName:'create', toolArgs:{path, file_text}}, as in tests/write_guards_hook_entry.test.ts. The file text is HAND-DERIVED: an unclosed parameter list fails under every Python.
+  const hasPython = ['python3', 'python'].some((name) => spawnSync(name, ['--version'], { encoding: 'utf8' }).status === 0)
+  const claudeWrite = (id: string, file: string, content: string): string => {
+    const payload = { timestamp: '2026-09-11T00:00:00.000Z', hook_event_name: 'PreToolUse', session_id: id, cwd: base, tool_name: 'Write', tool_input: { file_path: file, content } }
+    const r = spawnSync(process.execPath, [BUNDLE, 'hook', 'pre_tool_use'], { cwd: base, env: claudeEnv, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, input: JSON.stringify(payload) })
+    expect(r.status, r.stderr).toBe(0)
+    return r.stdout
+  }
+  const copilotCreate = (id: string, file: string, content: string): string => {
+    const scriptPath = path.join(base, 'shim.js')
+    fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT, 'utf8')
+    const payload = { sessionId: id, cwd: base, toolName: 'create', toolArgs: { path: file, file_text: content } }
+    const r = spawnSync(process.execPath, [scriptPath, 'preToolUse', BUNDLE], { cwd: base, env: copilotEnv, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, input: JSON.stringify(payload) })
+    expect(r.status, r.stderr).toBe(0)
+    return r.stdout
+  }
+
+  it.skipIf(!hasPython)('Claude Code: a Python syntax error is refused naming the Python that found it, and valid code passes', () => {
+    const refused = claudeWrite('wg-p-claude-1', path.join(base, 'bad.py'), 'def f(:\n')
+    expect(denied(JSON.parse(refused) as HookOut)).toBe(true)
+    expect(refused).toMatch(/Python \d+\.\d+\.\d+/)
+    expect(denied(JSON.parse(claudeWrite('wg-p-claude-2', path.join(base, 'ok.py'), 'def f():\n    return 1\n') || '{}') as HookOut)).toBe(false)
+  })
+
+  it.skipIf(!hasPython)('Copilot CLI: a Python syntax error is refused naming the Python that found it, and valid code passes', () => {
+    const refused = copilotCreate('wg-p-copilot-1', path.join(base, 'bad.py'), 'def f(:\n')
+    expect(denied(JSON.parse(refused) as HookOut)).toBe(true)
+    expect(refused).toMatch(/Python \d+\.\d+\.\d+/)
+    expect(denied(JSON.parse(copilotCreate('wg-p-copilot-2', path.join(base, 'ok.py'), 'def f():\n    return 1\n') || '{}') as HookOut)).toBe(false)
+  })
 })
