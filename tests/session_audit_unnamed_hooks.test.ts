@@ -54,6 +54,14 @@ describe('a hook fire recorded by label only', () => {
     const text = formatSessionAudit(await auditSessionCorpus({ dir: path.join(root, 'corpus') }))
     expect(text).toContain('unnamed')
     expect(text).toContain('command not recorded, origin unknown')
+    expect(text).toContain('hooked-session counts are a lower bound')
+  })
+
+  it('prints no lower-bound note when every fire names its command', async () => {
+    const dir = path.join(root, 'corpus', 'C--Projects-example')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'session.jsonl'), `${NAMED}\n`)
+    expect(formatSessionAudit(await auditSessionCorpus({ dir: path.join(root, 'corpus') }))).not.toContain('lower bound')
   })
 })
 
