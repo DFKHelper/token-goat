@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { runHook } from '../src/hook_registry.js'
+import { registerHook, runHook } from '../src/hook_registry.js'
+import { postReadCut, postReadHandler } from '../src/hooks_read_post.js'
 import '../src/relay.js'
 import { readsTreeSitterSource } from '../src/hooks_tree_sitter_warm.js'
 import { isTreeSitterAvailable, loadTreeSitterFold, resetTreeSitterFoldForTesting, throwIfTreeSitterNeeded, TreeSitterNeeded } from '../src/tree_sitter_fold.js'
@@ -113,10 +114,27 @@ describe('the shell warm test covers a pure read of a tree-sitter source file an
     ['cat big.ts', true],
     ['cd sub && cat big.ts', true],
     ['Get-Content big.ts', true],
+    ['head -n 200 big.ts', true],
+    ["sed -n '1,50p' big.ts", true],
     ['cat big.md', false],
     ['npm test', false],
     ['ls', false],
   ])('%s -> %s', (command, expected) => {
     expect(readsTreeSitterSource(command)).toBe(expected)
+  })
+})
+
+describe('a TreeSitterNeeded that leaves a handler never leaves the hook', () => {
+  it('runHook answers a pass, as if there were no fold', async () => {
+    registerHook('post_tool_use', () => Promise.reject(new TreeSitterNeeded()), { toolName: 'LeakProbe' })
+    const out = await runHook(makeHookEvent({ eventName: 'post_tool_use', toolName: 'LeakProbe', toolInput: {}, sessionId: 'leak', raw: { tool_name: 'LeakProbe', tool_input: {} } }))
+    expect(out.hookType).toBe('pass')
+  })
+
+  it('a Read handler run on the unloaded slot throws it, and postReadCut turns that into the loaded answer', async () => {
+    const rel = freshCopy()
+    expect(() => postReadHandler(readEvent('leak-direct', rel))).toThrow(TreeSitterNeeded)
+    const out = await postReadCut(readEvent('leak-cut', rel))
+    expect(JSON.stringify(out)).toContain('Partial view')
   })
 })
