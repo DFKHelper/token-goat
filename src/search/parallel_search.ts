@@ -24,6 +24,7 @@ import { sourceLines } from '../source_lines.js';
 import { indexedSourceText } from '../indexed_source.js';
 import { snippetAround } from '../snippet_window.js';
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from '../semantic_relevance.js';
+import type { SymbolEntry } from '../parser_types.js';
 import { ALL_CHANNELS, type ChannelHit, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchLowConfidence, type SearchOptions } from './types.js';
 
 const MAX_TEXT_SCAN_BYTES = 64 * 1024 * 1024;
@@ -61,7 +62,7 @@ function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, conte
 }
 
 /** Searches symbols via Full-Text Search and symbol queries. */
-// limit: the candidates past this many denied or gone rows are not reached before the cut. revisit-when: a live hit is missing behind more denied or gone rows than this.
+// limit: the candidates past this many denied, gone or folded-away equal rows are not reached before the cut. revisit-when: a live hit is missing behind more denied, gone or equal rows than this.
 const CHANNEL_CANDIDATE_OVERFETCH = 500;
 
 /** A channel's rows to show: denied rows dropped silently first, gone rows sunk below live ones, then cut to `limit`. */
@@ -69,21 +70,44 @@ function rowsToShow<T extends { filePath: string }>(candidates: readonly T[], li
   return sinkGoneRows(keepAllowedRows(candidates, (row) => row.filePath), (row) => row.filePath).slice(0, limit);
 }
 
+/** The symbol rows to show: denied rows dropped and gone rows sunk as in {@link rowsToShow}, then equal definitions (same name and preview, other file) folded onto the first before the cut to `limit`, so a name defined forty times does not fill the page. Holds at most `limit` rows, and each row's copy list is bounded by MAX_COPY_PATHS. */
+function symbolHitsToShow(candidates: readonly SymbolEntry[], limit: number): ChannelHit[] {
+  const live = sinkGoneRows(keepAllowedRows(candidates, (row) => row.filePath), (row) => row.filePath);
+  const slots: Array<{ sym: SymbolEntry; preview: string; paths: string[]; count: number; files: Set<string> }> = [];
+  const slotOfKey = new Map<string, (typeof slots)[number]>();
+  for (const sym of live) {
+    const preview = symbolPreview(sym);
+    const key = `${sym.name}\u0000${preview}`;
+    const slot = preview === '' ? undefined : slotOfKey.get(key);
+    if (slot !== undefined && slot.sym.filePath !== sym.filePath) {
+      if (!slot.files.has(sym.filePath)) {
+        slot.files.add(sym.filePath);
+        slot.count++;
+        if (slot.paths.length < MAX_COPY_PATHS) slot.paths.push(sym.filePath);
+      }
+      continue;
+    }
+    if (slots.length >= limit) continue;
+    const added = { sym, preview, paths: [], count: 0, files: new Set<string>() };
+    slots.push(added);
+    if (preview !== '' && slot === undefined) slotOfKey.set(key, added);
+  }
+  return slots.map((s, idx) => ({
+    channel: 'symbol' as SearchChannel,
+    filePath: s.sym.filePath,
+    name: s.sym.name,
+    kind: s.sym.kind,
+    lineStart: s.sym.lineStart,
+    lineEnd: s.sym.lineEnd,
+    preview: s.preview,
+    rank: idx + 1,
+    ...(s.count > 0 ? { copyPaths: s.paths, copyCount: s.count } : {}),
+  }));
+}
+
 async function searchSymbolChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   try {
-    const hits = rowsToShow(searchSymbolsFtsByKind(query, limit + CHANNEL_CANDIDATE_OVERFETCH, globalDbPath(), rootDir, { notEquals: 'heading' }), limit);
-    return {
-      hits: hits.map((sym, idx) => ({
-        channel: 'symbol' as SearchChannel,
-        filePath: sym.filePath,
-        name: sym.name,
-        kind: sym.kind,
-        lineStart: sym.lineStart,
-        lineEnd: sym.lineEnd,
-        preview: symbolPreview(sym),
-        rank: idx + 1,
-      })),
-    };
+    return { hits: symbolHitsToShow(searchSymbolsFtsByKind(query, limit + CHANNEL_CANDIDATE_OVERFETCH, globalDbPath(), rootDir, { notEquals: 'heading' }), limit) };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { hits: [], degradedReason: msg };
@@ -135,7 +159,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     let capped = false;
     // A byte budget, not a file count: a count of 300 stopped this repo's scan at src/ while its 1,874 indexed files came to 22.8 MB, read in under 200 ms.
     const PER_FILE_HITS = 3;
-    const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string }> = [];
+    const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string; copied: Set<string> }> = [];
 
     for (const file of keptFiles) {
       if (totalBytesScanned >= scanBudgetBytes) {
@@ -172,7 +196,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
           continue;
         }
         const lines = sourceLines(content);
-        const found: { lines: Array<{ line: number; preview: string }>; count: number; filePath: string } = { lines: [], count: 0, filePath: fullPath };
+        const found: { lines: Array<{ line: number; preview: string }>; count: number; filePath: string; copied: Set<string> } = { lines: [], count: 0, filePath: fullPath, copied: new Set() };
         // Matched on the text as stored, previewed from the text redacted whole, so the window cut around a match never splits a secret and a query naming one still finds its line.
         let shownLines: string[] | null = null;
         for (let i = 0; i < lines.length; i++) {
@@ -204,6 +228,9 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
         if (!hit) continue;
         const earlier = hitByPreview.get(hit.preview);
         if (earlier !== undefined && earlier.filePath !== file.filePath) {
+          // A file is one copy of a line however many of its rounds hold it: counted and listed once.
+          if (file.copied.has(hit.preview)) continue;
+          file.copied.add(hit.preview);
           const copies = copiesOfHit.get(earlier) ?? { paths: [], count: 0 };
           copies.count++;
           if (copies.paths.length < MAX_COPY_PATHS) copies.paths.push(file.filePath);

@@ -22,7 +22,7 @@ export interface ChannelHit {
   readonly preview: string;
   readonly rawScore?: number | undefined;
   readonly rank: number;
-  /** Text channel only: the other files holding this same line, capped at the channel's copy-path bound, and how many there were in all. */
+  /** Text and symbol channels only: the other files holding this same line, capped at the channel's copy-path bound, and how many there were in all. */
   readonly copyPaths?: ReadonlyArray<string> | undefined;
   readonly copyCount?: number | undefined;
 }
