@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A push no longer counts the commit-time guards run as green for the three guard files `test:guards:fast` leaves out (`installer_writes_are_contained`, `markup_attribute_scan_stays_linear`, `read_hook_commands_run_as_printed`), so a focused push runs them; the other guard files the commit ran stay reused, and when `package.json` cannot be read for that list no guard file is reused.
 - A hook that finds its lock file abandoned but cannot delete it (the file is held open or write-protected) now waits its normal pause and stops at its deadline, where it tried again at once without a pause and could take the lock twice; a lock file already gone still counts as free. Upgrading reindexes once, because the lock code sits among the sources the parser fingerprint covers.
 - A hook whose stdin pipe the harness leaves open now exits once its idle window has passed, where the open pipe kept the process alive after it had answered; a payload that arrives within the window is still read, and a pipe that never delivers still gives up.
 - `refs` and `callers` on a TypeScript or JavaScript method now keep a caller whose line holds two calls of the same name (`Promise.all([db.close(), queue.close()])`) for the class that owns the second call, where only the first was checked and the other class lost the caller; a row is still set aside when no call of that name on its line belongs to the definition.

@@ -513,6 +513,22 @@ describe('test file reuse', () => {
     expect(splitGreen(files, readEntries(store), tree, parts('wsl'), parts(STATIC_LEG)).keep).toEqual(['tests/a.test.ts', 'tests/b.test.ts'])
   })
 
+  it('never reuses the green guards record for a file test:guards:fast leaves out', () => {
+    const tree = 'a'.repeat(40)
+    recordGreen(store, tree, { ...parts(STATIC_LEG), dist: parts('win').dist }, ['guards'])
+    // HAND-DERIVED: the three --exclude names in the test:guards:fast script of package.json.
+    const left = ['installer_writes_are_contained', 'markup_attribute_scan_stays_linear', 'read_hook_commands_run_as_printed'].map((n) => `tests/guards/${n}.test.ts`)
+    const files = [...left, 'tests/guards/g.test.ts']
+    expect(splitGreen(files, readEntries(store), tree, parts('win'), parts(STATIC_LEG))).toEqual({ keep: left, reused: ['tests/guards/g.test.ts'] })
+  })
+
+  it('runs every guard file when package.json cannot be read for the excluded list', () => {
+    const tree = 'a'.repeat(40)
+    recordGreen(store, tree, { ...parts(STATIC_LEG), dist: parts('win').dist }, ['guards'])
+    const files = ['tests/guards/g.test.ts']
+    expect(splitGreen(files, readEntries(store), tree, parts('win'), parts(STATIC_LEG), path.join(root, 'no-such-package.json')).keep).toEqual(files)
+  })
+
   it('reuses a guard file only while the bundle the guards read is unchanged', async () => {
     write('.gitignore', 'ran.txt\nignored.txt\n.green-store/\ndist/\n')
     write('dist/x.mjs', 'one')

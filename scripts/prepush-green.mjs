@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { constants } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isMainModule } from './is-main-module.mjs'
 
 /** The most entries the record file keeps, oldest dropped first. */
@@ -13,6 +14,7 @@ export const MAX_ENTRIES = 32
 export const STATIC_LEG = 'static'
 const GUARDS_CHECK = 'guards'
 const GUARDS_DIR = 'tests/guards/'
+const PACKAGE_JSON = fileURLToPath(new URL('../package.json', import.meta.url))
 // Env names whose value can change what a check or test does; PREPUSH_ and TG_PREPUSH_ knobs steer the hook, not the result. PATH, HOME and the like are not keyed.
 const ENV_KEYED = /^(?:TG_|TOKEN_GOAT_|NODE_OPTIONS$|NODE_ENV$|CI$|TZ$)/
 const ENV_UNKEYED = /^(?:TG_)?PREPUSH_/
@@ -359,13 +361,25 @@ export async function runChecked(root, name, leg, cmd, env = process.env, publis
   return 0
 }
 
-/** @param {string[]} files test files in order @param {object[]} entries @param {string} tree @param {object} parts the leg's key parts @param {object} staticParts @returns {{keep: string[], reused: string[]}} the files not yet green; a file under tests/guards/ is green when the static guards check is recorded on this tree with this leg's bundle hash */
-export function splitGreen(files, entries, tree, parts, staticParts) {
+/** @param {string} pkgPath @returns {Set<string> | null} the files the test:guards:fast script of package.json leaves out of the commit-time guards run; null when the script cannot be read or has no --exclude, so the caller reuses no guard file */
+export function fastGuardsLeftOut(pkgPath = PACKAGE_JSON) {
+  try {
+    const script = JSON.parse(readFileSync(pkgPath, 'utf8')).scripts['test:guards:fast']
+    const left = [...script.matchAll(/--exclude\s+(\S+)/g)].map((m) => m[1].replaceAll('"', '').replaceAll("'", ''))
+    return left.length > 0 ? new Set(left) : null
+  } catch {
+    return null
+  }
+}
+
+/** @param {string[]} files test files in order @param {object[]} entries @param {string} tree @param {object} parts the leg's key parts @param {object} staticParts @param {string} [pkgPath] the package.json that names the guard files the commit-time run leaves out @returns {{keep: string[], reused: string[]}} the files not yet green; a file under tests/guards/ is green when the static guards check is recorded on this tree with this leg's bundle hash, unless test:guards:fast leaves that file out (or its list cannot be read) */
+export function splitGreen(files, entries, tree, parts, staticParts, pkgPath = PACKAGE_JSON) {
   const own = new Set(entries.filter((e) => sameKey(e, tree, parts)).flatMap((e) => e.done))
   const guards = entries.some((e) => sameKey(e, tree, { ...staticParts, dist: parts.dist }) && e.done.includes(GUARDS_CHECK))
+  const left = guards ? fastGuardsLeftOut(pkgPath) : null
   const keep = []
   const reused = []
-  for (const f of files) (own.has(f) || (guards && f.startsWith(GUARDS_DIR)) ? reused : keep).push(f)
+  for (const f of files) (own.has(f) || (guards && left && f.startsWith(GUARDS_DIR) && !left.has(f)) ? reused : keep).push(f)
   return { keep, reused }
 }
 
