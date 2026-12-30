@@ -262,8 +262,8 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
       if (!fs.existsSync(file)) {
         if (loadConfig().network.offline) return null
         try {
-          // The deadline covers the headers and the body read, so a server that stalls mid-download ends the call instead of holding the Read.
-          const res = await fetch(getOcrLangSpec(l).langPath + `/${l}.traineddata.gz`, { signal: AbortSignal.timeout(_ocrTimeoutMs) })
+          // The deadline covers the headers and the body read, so a server that stalls mid-download ends the call instead of holding the Read. The model is not cached, so it gets the download allowance on top of the recognition limit, as the first English run does.
+          const res = await fetch(getOcrLangSpec(l).langPath + `/${l}.traineddata.gz`, { signal: AbortSignal.timeout(_ocrTimeoutMs + _ocrDownloadTimeoutMs) })
           if (!res.ok) return null
           const gz = Buffer.from(await res.arrayBuffer())
           const unzipped = (await import('node:zlib')).gunzipSync(gz, { maxOutputLength: OCR_LANG_MAX_UNZIPPED_BYTES })
@@ -276,6 +276,8 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
         } catch (err) {
           // An over-cap payload is treated like a bad hash: the pinned bytes cannot be this file.
           if ((err as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE') _ocrIntegrityFailed = true
+          // The deadline above ends the fetch with a TimeoutError, which is the download running out, not the recognition.
+          if ((err as { name?: unknown } | null)?.name === 'TimeoutError') _ocrTimedOutPart = 'download'
           return null
         }
       }
@@ -345,6 +347,8 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
       }
     })
 
+    // A child that exits before it reads leaves this write with EPIPE or EOF, and a stream error nobody listens for is thrown as an uncaught exception. The exit itself is what decides the result, through the close handler above.
+    child.stdin?.on('error', () => {})
     try {
       child.stdin?.end(input)
     } catch {

@@ -29,7 +29,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
-import { ocrImage, resetOcrStateForTesting, setOcrTimeoutForTesting, setTesseractEntryForTesting } from '../src/image_ocr.js'
+import { ocrImage, ocrTimedOutPart, resetOcrStateForTesting, setOcrDownloadTimeoutForTesting, setOcrTimeoutForTesting, setTesseractEntryForTesting } from '../src/image_ocr.js'
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-ocr-dl-'))
 const PRIOR_HOME = process.env['TOKEN_GOAT_HOME']
@@ -84,6 +84,36 @@ describe('the language-model download', () => {
     expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
     expect(fs.existsSync(fraFile())).toBe(false)
   }, 4000)
+
+  // Provenance: HAND-DERIVED. The limits are injected values; the expected deadline is the sum the first English run already gets (recognition limit plus download allowance, src/image_ocr.ts budgetMs), so a first non-English download is held to the same one. The stand-in for the child is the stub above and the fetch is mocked, so nothing is downloaded and no clock is read.
+  it('gives a first download of a language the recognition limit plus the download allowance', async () => {
+    setOcrTimeoutForTesting(200)
+    setOcrDownloadTimeoutForTesting(5000)
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(gzipSync(FAKE_MODEL), { status: 200 }))
+
+    await ocrImage(Buffer.from('image bytes'), 'fra')
+
+    expect(timeoutSpy.mock.calls.map((c) => c[0])).toEqual([5200])
+  })
+
+  it('names the download as the part that ran out when its deadline fires', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+
+    const result = await ocrImage(Buffer.from('image bytes'), 'fra')
+
+    expect(result).toBeNull()
+    expect(ocrTimedOutPart()).toBe('download')
+  })
+
+  it('does not name the download for a refused download that did not time out', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('no', { status: 503 }))
+
+    const result = await ocrImage(Buffer.from('image bytes'), 'fra')
+
+    expect(result).toBeNull()
+    expect(ocrTimedOutPart()).toBeNull()
+  })
 
   it('writes a temp file beside the model and renames it in, leaving no temp file behind', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(gzipSync(FAKE_MODEL), { status: 200 }))
