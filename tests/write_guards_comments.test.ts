@@ -15,6 +15,8 @@ const REFUSED: Array<[string, string]> = [
   ['a git commit with a quote in a comment', `git commit -m ok # don't\n${RESET}`],
   ['a hash inside a word does not hide a quote', `echo a#b "x\n${RESET}\n"; ${RESET}`],
   ['a reset on the same line as a comment-free echo', `echo start; ${RESET}`],
+  ['a clean whose dry-run flag is only in a comment', 'git clean -fdx # --dry-run'],
+  ['a clean whose short dry-run flag is only in a comment', 'git clean -fdx # -n'],
 ]
 
 const ALLOWED: Array<[string, string]> = [
@@ -23,6 +25,8 @@ const ALLOWED: Array<[string, string]> = [
   ['a commit message with an issue number', 'git commit -m "fix #12"'],
   ['an echo whose quote is closed before the comment', `echo "a" # don't\necho ok`],
   ['a hash-length expansion', 'echo ${#x}'],
+  ['a clean that is a dry run past a path with a hash inside', 'git clean -fdx a#b -n'],
+  ['a plain reset whose comment names the hard flag', 'git reset # --hard'],
 ]
 
 describe('a quote inside a # comment', () => {

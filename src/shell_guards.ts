@@ -904,10 +904,11 @@ function rootDeleteOperandIndex(text: string): number | null {
 /** Git options that take the next word as their value when written without `=`. */
 const GIT_GLOBAL_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source'])
 
-/** The next word of a git command from an offset, read as the shell splits it (quotes group, no quote marks kept); null at a command separator or the end. */
+/** The next word of a git command from an offset, read as the shell splits it (quotes group, no quote marks kept); null at a command separator, a `#` comment or the end. */
 function nextGitWord(text: string, from: number): { word: string; end: number } | null {
   let i = from
   while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i++
+  if (text[i] === '#' && i > from) return null
   let word = ''
   const start = i
   while (i < text.length) {
