@@ -15,6 +15,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The shell wrapper around each hook command starts fewer programs: a hook that prints nothing now starts only `mktemp` and one `rm` (was `mktemp`, `tr`, two `cat` and two `rm`), and `cat` and `tr` run only for output that is not empty. The guard version is now 7, so `doctor --repair` and `install` renew older wrappers; the answers, exit codes and fall-back rules are unchanged.
 - The worker waits twice as long for its next sweep for deleted files each time a sweep finds nothing and no work arrives, up to about 15 minutes, and goes back to the usual wait after any work or any sweep that removed rows.
 - The worker remembers for three minutes a reconcile request it refused (a folder in no repository, or in one not indexed on purpose), so a repeat request costs no git call and no second log line.
 - A hook that is refused by a locked stats database now drops its other stats, hint-resolution and recall-index writes for one second instead of waiting out each one; the CLI and the worker, index writes, notes and hint emissions are unchanged, and the stat batch flush still tries on its own retry schedule.
