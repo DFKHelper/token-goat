@@ -15,6 +15,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A Read whose text reaches the hook as one plain string (Claude Code's `content`, Copilot CLI's view text) is now compared with the file: when a line changed between the host's read and the hook, nothing is recorded as shown, so a later read of those lines is no longer refused or cut as already seen; a file that only grew is still recorded, and a delivery whose text cannot be read back (empty, or cut short by a notice) is recorded as before.
 - An MCP server that was started before an upgrade now says in its tool answer that token-goat was upgraded and the server must be restarted, when a part it loads on demand fails to load after the install was replaced; it used to show Node's raw message or fall back to keyword results with no reason, and every other failure keeps its text.
 - The shell wrapper around each hook command starts fewer programs: a hook that prints nothing now starts only `mktemp` and one `rm` (was `mktemp`, `tr`, two `cat` and two `rm`), and `cat` and `tr` run only for output that is not empty. The guard version is now 7, so `doctor --repair` and `install` renew older wrappers; the answers, exit codes and fall-back rules are unchanged.
 - The worker waits twice as long for its next sweep for deleted files each time a sweep finds nothing and no work arrives, up to about 15 minutes, and goes back to the usual wait after any work or any sweep that removed rows.
