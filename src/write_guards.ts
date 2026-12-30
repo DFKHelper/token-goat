@@ -410,7 +410,7 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   {
     rule: 'root-recursive-delete',
     pattern: /\b(?:sudo\s+)?rm\s+(?<options>(?:-\S*\s+)+)(?:["']?(?:\/+\*?|\$\{?HOME\}?(?:\/+\*?)?)(?:["']\/*\*?)?|~(?:\/+\*?)?)(?=["']*(?:[\s`;&|)]|$))/gi,
-    confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? ''),
+    confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? '') && !isPrintedOnly(match.input, match.index),
     token: 'rm -rf /',
     message: 'Recursive deletion of a filesystem root is blocked.',
   },
@@ -1016,6 +1016,32 @@ function recursiveForceOptions(options: string): boolean {
   return recursive && force
 }
 
+/** Commands that only print their arguments. */
+const PRINTING_COMMANDS = new Set(['echo', 'printf'])
+
+/** A line that pipes or substitutes nothing: what a printing command prints is not run by anything on it. */
+const LINE_IS_INERT = /^[^|`]*$/
+
+/** True when the word at `at` is an argument of echo or printf on a line that pipes and substitutes nothing. */
+function isPrintedOnly(text: string, at: number): boolean {
+  if (text.includes('$(') || text.includes('<(') || text.includes('>(') || !LINE_IS_INERT.test(text)) return false
+  let from = 0
+  for (let i = at - 1; i >= 0; i--) {
+    const c = text[i]!
+    if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '`' || c === '\n' || c === '\r') {
+      from = i + 1
+      break
+    }
+  }
+  const first = text.slice(from, at).trim().split(/\s+/)[0] ?? ''
+  return first !== '' && PRINTING_COMMANDS.has(commandName(first))
+}
+
+/** True for a character after which an unquoted `#` starts a comment: a blank, a line end or a command separator, never `,`, `{` or `}`, which end a word in the scan but not in the shell. */
+function startsComment(before: string | undefined): boolean {
+  return before === undefined || before === ' ' || before === '\t' || before === '\n' || before === '\r' || before === ';' || before === '&' || before === '|' || before === '(' || before === ')'
+}
+
 /** A word of a delete line with its quote marks removed; `quoted` is set when any part of it was quoted, and `at` is where it starts in the line. */
 interface DeleteWord {
   text: string
@@ -1051,11 +1077,14 @@ function deleteOperandIsRoot(word: DeleteWord): boolean {
 }
 
 /** Offset of the delete word when the command's words are an `rm` or `Remove-Item` that recurses and names a root or the home folder anywhere among its operands: after `--`, before or after the options, in a comma list. */
-function rootDeleteIn(words: readonly DeleteWord[]): number | null {
+function rootDeleteIn(words: readonly DeleteWord[], lineIsInert: boolean): number | null {
+  const printing = lineIsInert && words.length > 0 && PRINTING_COMMANDS.has(commandName(words[0]!.text))
   for (let k = 0; k < words.length; k++) {
     const name = commandName(words[k]!.text)
     const powerShell = name === 'remove-item' || name === 'ri'
     if (name !== 'rm' && !powerShell) continue
+    // `rm` as an argument of echo or printf is printed, not run, when nothing on the line pipes it onward or substitutes it.
+    if (printing && k > 0) continue
     const options: string[] = []
     const operands: DeleteWord[] = []
     let endOfOptions = false
@@ -1087,6 +1116,7 @@ function rootDeleteIn(words: readonly DeleteWord[]): number | null {
 /** Reads the line once into commands and words the way the shell splits them (quotes group and are dropped; `;`, `&`, `|`, parentheses, backticks and newlines end a command; blanks, commas and braces end a word, except inside `${...}`), and returns the offset of the first delete that names a root or the home folder among any of its operands. */
 function rootDeleteOperandIndex(text: string): number | null {
   let words: DeleteWord[] = []
+  const lineIsInert = LINE_IS_INERT.test(text) && !text.includes('$(') && !text.includes('<(') && !text.includes('>(')
   let word = ''
   let start = -1
   let quoted = false
@@ -1118,9 +1148,23 @@ function rootDeleteOperandIndex(text: string): number | null {
       const end = close === -1 ? text.length : close + 1
       word += text.slice(i, end)
       i = end - 1
+    } else if (c === '\\' && (text[i + 1] === '\n' || (text[i + 1] === '\r' && text[i + 2] === '\n'))) {
+      // A backslash before a line end joins the next line; one that ends a word stays in it, so `C:\` and a line end is still a root.
+      if (start >= 0) {
+        word += c
+        endWord()
+      }
+      i += text[i + 1] === '\r' ? 2 : 1
+    } else if (c === '`' && (text[i + 1] === '\n' || (text[i + 1] === '\r' && text[i + 2] === '\n'))) {
+      // PowerShell continues a line with a backtick before the line end; the lines stay one command.
+      endWord()
+      i += text[i + 1] === '\r' ? 2 : 1
+    } else if (c === '#' && start < 0 && startsComment(text[i - 1])) {
+      // Text after an unquoted # that starts a word is a comment up to the line end.
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i++
     } else if (c === ';' || c === '|' || c === '(' || c === ')' || c === '`' || c === '\n' || c === '\r' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<' && text[i + 1] !== '>')) {
       endWord()
-      const hit = rootDeleteIn(words)
+      const hit = rootDeleteIn(words, lineIsInert)
       if (hit !== null) return hit
       words = []
     } else if (c === ' ' || c === '\t' || c === ',' || c === '{' || c === '}') {
