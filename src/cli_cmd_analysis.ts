@@ -175,10 +175,12 @@ export function registerAnalysisCommands(program: Command, guard: GuardFn): void
     .option('-j, --json', 'output as JSON')
     .option('--exclude-tests', 'hide callers whose call site lives in a test file (opt-in; default output is unchanged)')
     .option('--grep <pattern>', 'only show chains containing a symbol name matching this regex (literal substring if it is not valid regex)')
-    .action((symbol: string, opts: { depth?: string; json?: boolean; excludeTests?: boolean; grep?: string }) =>
+    .option('--top <n>', 'stop after N chains (default 20); the output says when more exist')
+    .action((symbol: string, opts: { depth?: string; json?: boolean; excludeTests?: boolean; grep?: string; top?: string }) =>
       runExit(() =>
         runCallChain({
           symbol,
+          ...(opts.top !== undefined ? { top: requirePositiveInt('--top', opts.top) } : {}),
           ...(opts.depth !== undefined ? { depth: requirePositiveInt('--depth', opts.depth) } : {}),
           ...(opts.json === true ? { json: true } : {}),
           ...(opts.excludeTests === true ? { excludeTests: true } : {}),

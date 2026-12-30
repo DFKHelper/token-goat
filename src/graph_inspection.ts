@@ -223,7 +223,7 @@ function runDepsImporters(opts: DepsOptions): number {
   for (const f of files) trackedByFolded.set(foldPath(normalizePath(f)), f)
   const tracked = trackedByFolded.get(foldPath(normalizePath(abs)))
   if (tracked === undefined) {
-    emitErr(formatCommandError(`importers come from git-tracked files; ${toDisplayPath(rootDir, normalizePath(abs))} is not tracked, or this is not a git repository`))
+    emitErr(formatCommandError(`importers come from git-tracked files; ${displaySafeText(toDisplayPath(rootDir, normalizePath(abs)))} is not tracked, or this is not a git repository`))
     return 1
   }
   // Named as git spells it, so a target typed in another case on a case-insensitive filesystem still reports the file's real name.
@@ -262,7 +262,7 @@ function runDepsImporters(opts: DepsOptions): number {
     return 0
   }
   emit('imported by:')
-  for (const i of filtered) emit(`  ${i}`)
+  for (const i of filtered) emit(`  ${displaySafeText(i)}`)
   return 0
 }
 
@@ -348,11 +348,11 @@ export function runDeps(opts: DepsOptions): number {
 
   if (filteredInternal.length > 0) {
     emit('internal:')
-    for (const i of filteredInternal) emit(`  ${i}`)
+    for (const i of filteredInternal) emit(`  ${displaySafeText(i)}`)
   }
   if (filteredExternal.length > 0) {
     emit('external:')
-    for (const e of filteredExternal) emit(`  ${e}`)
+    for (const e of filteredExternal) emit(`  ${displaySafeText(e)}`)
   }
   if (filteredInternal.length === 0 && filteredExternal.length === 0) {
     emit(importsAreRead(text, opts.file) ? '(no imports found)' : displaySafeText(unreadLanguageNotice(opts.file)))

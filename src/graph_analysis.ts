@@ -250,8 +250,8 @@ export function runTestFor(opts: TestForOptions): number {
     return 0
   }
   for (const r of results) {
-    emit(toDisplayPath(rootDir, r.testFile))
-    for (const fn of r.testFunctions) emit(redactReadText(`  ${fn}`))
+    emit(displaySafeText(toDisplayPath(rootDir, r.testFile)))
+    for (const fn of r.testFunctions) emit(redactReadText(`  ${displaySafeText(fn)}`))
   }
   return 0
 }
@@ -365,7 +365,7 @@ export function runArch(opts: ArchOptions): number {
   emit(entryPoints.length < entryPointsTotal ? `entry points (imported by nobody, top ${entryPoints.length} of ${entryPointsTotal}):` : `entry points (imported by nobody, ${entryPointsTotal} found):`)
   for (const e of entryPoints) emit(`  ${displaySafeText(toDisplayPath(getDisplayRoot(opts.cwd), e.file))}`)
   emit(cyclesTruncated ? `cycles (first ${cycles.length}, truncated at the ${MAX_CYCLES}-cycle enumeration limit: more cycles exist):` : `cycles (${cycles.length} found):`)
-  for (const c of cycles) emit(`  ${c.map((f) => toDisplayPath(getDisplayRoot(opts.cwd), f)).join(' -> ')}`)
+  for (const c of cycles) emit(`  ${c.map((f) => displaySafeText(toDisplayPath(getDisplayRoot(opts.cwd), f))).join(' -> ')}`)
   if (moduleResult !== null) for (const line of renderModules(moduleResult, top)) emit(line)
   if (notTraced !== null) emit(notTraced)
   return 0

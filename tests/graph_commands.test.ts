@@ -3248,7 +3248,7 @@ describe('runImpact integration', () => {
       expect(code).toBe(0)
     })
     // Length-only would still pass on any non-empty (even malformed) output. Pin the actual documented plain-text shape (`{symbol}\t(hops: {n})`, see runImpact's emit loop) so a regression that dropped the tab separator or the "hops:" suffix is caught here.
-    expect(captured).toMatch(/^\S+\t\(hops: \d+\)$/m)
+    expect(captured).toMatch(/^\S+\t\(hops: \d+\)\t\S+$/m)
   })
 
   it('exits 1 for an unknown symbol', () => {
@@ -5712,9 +5712,9 @@ describe('runImpact / runCallChain ref-query cap', () => {
         const parsed = JSON.parse(out) as Array<{ symbol: string; hops: number }>
         // Exact ordered impacted set. Pre-fix this was the noise caller alone: the 600 refs from 'a_noise.ts' consumed the cap, so z_caller.ts's ref never came back and OUTER (only reachable through USER) was pruned with it.
         expect(parsed).toEqual([
-          { symbol: NOISE, hops: 1 },
-          { symbol: USER, hops: 1 },
-          { symbol: OUTER, hops: 2 },
+          { symbol: NOISE, hops: 1, file: 'a_noise.ts' },
+          { symbol: USER, hops: 1, file: 'z_caller.ts' },
+          { symbol: OUTER, hops: 2, file: 'z_caller.ts' },
         ])
       } finally {
         cwdSpy.mockRestore()

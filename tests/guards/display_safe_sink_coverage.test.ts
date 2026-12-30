@@ -20,6 +20,8 @@ export const UNTRUSTED_ACCESSORS: readonly string[] = [
   'sym.docstring',
   'ref.context',
   'entry.path',
+  // test-for: the test file a reference was found in
+  'r.testFile',
   // lockfiles: npm permits arbitrary strings, newlines included, as keys in the packages map
   'dep.name',
   'dep.version',

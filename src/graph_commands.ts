@@ -47,7 +47,7 @@ import {
   UNBOUNDED_REF_LIMIT,
   enclosingSymbol,
   type CallersOfFn,
-  bfsCallChains,
+  walkCallChains,
   resolveGraphSpec,
   scopeRefsToDefinition,
   scopeRefsToDefinitions,
@@ -250,14 +250,30 @@ export interface CallChainOptions {
   json?: boolean
   excludeTests?: boolean
   grep?: string
+  top?: number
 }
+
+/** Prints the error for a `--top` that is not a positive number and returns true when it did. */
+function rejectBadTop(top: number | undefined): boolean {
+  if (top === undefined || top > 0) return false
+  emitErr(formatCommandError(`--top must be a positive number, got: ${echoedValue(String(top))}`))
+  return true
+}
+
+/** How many rows `call-chain` and `impact` show unless `--top` says otherwise. */
+const GRAPH_DEFAULT_TOP = 20
+
+/** The name a caller at file level (no enclosing function) goes by in a call chain or an impact row, followed by its file. */
+const MODULE_SCOPE_PREFIX = '(module scope) '
 
 export function runCallChain(opts: CallChainOptions): number {
   if (opts.depth !== undefined && opts.depth <= 0) {
     emitErr(formatCommandError(`--depth must be a positive number, got: ${echoedValue(String(opts.depth))}`))
     return 1
   }
+  if (rejectBadTop(opts.top)) return 1
   const maxDepth = opts.depth ?? 8
+  const top = opts.top ?? GRAPH_DEFAULT_TOP
   const cwdRoot = resolveProjectRoot({ project: process.cwd() })
   const scope = specScopeRoot(opts.symbol, cwdRoot)
   if (scope.denial !== null) {
@@ -298,6 +314,7 @@ export function runCallChain(opts: CallChainOptions): number {
   const setAside = { rows: 0 }
 
   const callersOf: CallersOfFn = (n: string): string[] => {
+    if (n.startsWith(MODULE_SCOPE_PREFIX)) return []
     if (fileHint === undefined || n !== name) {
       const names = new Set<string>()
       for (const caller of queryCallGraphCallers({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })) {
@@ -305,7 +322,7 @@ export function runCallChain(opts: CallChainOptions): number {
           suppressedCount += 1
           continue
         }
-        if (caller.caller !== '(module scope)') names.add(caller.caller)
+        names.add(caller.caller !== '(module scope)' ? caller.caller : MODULE_SCOPE_PREFIX + toDisplayPath(rootDir, caller.file))
       }
       return [...names]
     }
@@ -320,25 +337,28 @@ export function runCallChain(opts: CallChainOptions): number {
         continue
       }
       const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
-      if (enc !== null) names.add(enc.name)
+      names.add(enc !== null ? enc.name : MODULE_SCOPE_PREFIX + toDisplayPath(rootDir, ref.filePath))
     }
     return [...names]
   }
 
-  const chains = bfsCallChains(name, callersOf, maxDepth)
-  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
-  const noCallers = chains.length === 1 && chains[0]?.length === 1 && chains[0][0] === name
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
-  const filteredChains = matchesGrep !== undefined && !noCallers ? chains.filter((chain) => chain.some((n) => matchesGrep(n))) : chains
+  // The walk stops at `top` kept chains, so a name with tens of thousands of callers costs about `top` lookups. A one-name chain (no callers at all) always stays.
+  const walk = walkCallChains(name, callersOf, maxDepth, { top, ...(matchesGrep !== undefined ? { keep: (chain: string[]) => chain.length === 1 || chain.some((n) => matchesGrep(n)) } : {}) })
+  const filteredChains = walk.chains
+  const totalChains = filteredChains.length + walk.dropped
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
+  const noCallers = filteredChains.length === 1 && filteredChains[0]?.length === 1 && filteredChains[0][0] === name
 
   if (opts.json === true) {
-    const hiddenByGrep = chains.length - filteredChains.length
+    const hiddenByGrep = walk.dropped
     const hiddenByExcludeTests = noCallers && opts.excludeTests === true ? suppressedCount : 0
     const refBlindKinds = noCallers ? refBlindRootKinds().blindKinds : []
     const blindRootPath = noCallers ? refBlindRootPath() : undefined
     const refBlindLanguage = blindRootPath !== undefined ? { language: detectLanguageOfFile(blindRootPath), definedIn: toDisplayPath(rootDir, blindRootPath) } : undefined
     emit(redactReadJson({
       chains: filteredChains,
+      ...(walk.truncated ? { truncated: true, top } : {}),
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(hiddenByExcludeTests > 0 ? { hiddenByExcludeTests } : {}),
       ...(refBlindKinds.length > 0 ? { refBlindKinds } : {}),
@@ -349,33 +369,40 @@ export function runCallChain(opts: CallChainOptions): number {
 
   if (noCallers) {
     if (opts.excludeTests === true && suppressedCount > 0) {
-      emit(`${name}  (no non-test callers; ${excludeTestsHiddenNote(suppressedCount)})`)
+      emit(`${displaySafeText(name)}  (no non-test callers; ${excludeTestsHiddenNote(suppressedCount)})`)
       return 0
     }
     const blindRoot = refBlindRootPath()
     if (blindRoot !== undefined) {
       emitErr(refBlindLanguageNotice(name, detectLanguageOfFile(blindRoot), toDisplayPath(rootDir, blindRoot)))
-      emit(`${name}  (no callers recorded)`)
+      emit(`${displaySafeText(name)}  (no callers recorded)`)
       return 0
     }
     const rootKinds = refBlindRootKinds()
     if (rootKinds.allBlind) {
       emitErr(refBlindKindNotice(name, rootKinds.blindKinds))
-      emit(`${name}  (no callers recorded)`)
+      emit(`${displaySafeText(name)}  (no callers recorded)`)
       return 0
     }
-    emit(`${name}  (no callers)`)
+    emit(`${displaySafeText(name)}  (no callers)`)
     if (rootKinds.blindCount > 0) emitErr(refBlindKindPartialNote(name, rootKinds.blindKinds, rootKinds.blindCount, rootKinds.total))
     return 0
   }
 
   if (matchesGrep !== undefined && filteredChains.length === 0) {
-    emit(grepFilteredToEmptyNotice(chains.length, opts.grep as string, 'chain', 'chains'))
+    emit(grepFilteredToEmptyNotice(totalChains, opts.grep as string, 'chain', 'chains'))
     return 0
   }
 
+  if (walk.truncated) {
+    const again = ['token-goat call-chain', quotedArg(opts.symbol), `--top ${top * 2}`]
+    if (opts.depth !== undefined) again.push(`--depth ${opts.depth}`)
+    if (opts.excludeTests === true) again.push('--exclude-tests')
+    if (opts.grep !== undefined) again.push(`--grep ${quotedArg(opts.grep)}`)
+    emitErr(`Showing the first ${top} chains; more exist, and the walk stopped there, so how many is not known. To see more: ${again.join(' ')}`)
+  }
   for (const chain of filteredChains) {
-    emit(redactReadText(chain.join(' -> ')))
+    emit(redactReadText(displaySafeText(chain.join(' -> '))))
   }
   return 0
 }
@@ -391,11 +418,8 @@ export interface ImpactOptions {
 }
 
 export function runImpact(opts: ImpactOptions): number {
-  if (opts.top !== undefined && opts.top <= 0) {
-    emitErr(formatCommandError(`--top must be a positive number, got: ${echoedValue(String(opts.top))}`))
-    return 1
-  }
-  const top = opts.top ?? 20
+  if (rejectBadTop(opts.top)) return 1
+  const top = opts.top ?? GRAPH_DEFAULT_TOP
   const DEPTH_CAP = 8
   const cwdRoot = resolveProjectRoot({ project: process.cwd() })
   const scope = specScopeRoot(opts.symbol, cwdRoot)
@@ -560,16 +584,16 @@ export function runImpact(opts: ImpactOptions): number {
 
   warnIfFilesStale(sorted.map(([, , file]) => file), 'impact')
   if (opts.json === true) {
-    emit(redactReadJson(sorted.map(([symbol, h]) => ({ symbol, hops: h }))))
+    emit(redactReadJson(sorted.map(([symbol, h, callerFile]) => ({ symbol, hops: h, ...(symbol.startsWith(MODULE_SCOPE_PREFIX) ? {} : { file: toDisplayPath(rootDir, callerFile) }) }))))
     return 0
   }
 
-  const MODULE_SCOPE_PREFIX = '(module scope) '
-  for (const [symbol, h] of sorted) {
-    const displaySymbol = symbol.startsWith(MODULE_SCOPE_PREFIX)
-      ? MODULE_SCOPE_PREFIX + toDisplayPath(rootDir, symbol.slice(MODULE_SCOPE_PREFIX.length))
-      : symbol
-    emit(redactReadText(`${displaySymbol}\t(hops: ${h})`))
+  for (const [symbol, h, callerFile] of sorted) {
+    if (symbol.startsWith(MODULE_SCOPE_PREFIX)) {
+      emit(redactReadText(`${MODULE_SCOPE_PREFIX}${displaySafeText(toDisplayPath(rootDir, symbol.slice(MODULE_SCOPE_PREFIX.length)))}\t(hops: ${h})`))
+      continue
+    }
+    emit(redactReadText(`${displaySafeText(symbol)}\t(hops: ${h})\t${displaySafeText(toDisplayPath(rootDir, callerFile))}`))
   }
   return 0
 }
@@ -656,10 +680,7 @@ function runAskBackend(backendPath: string, args: string[], prompt: string, limi
 }
 
 export async function runAsk(opts: AskOptions): Promise<number> {
-  if (opts.top !== undefined && opts.top <= 0) {
-    emitErr(formatCommandError(`--top must be a positive number, got: ${echoedValue(String(opts.top))}`))
-    return 1
-  }
+  if (rejectBadTop(opts.top)) return 1
   const top = opts.top ?? 8
   const rootDir = resolveProjectRoot({ project: process.cwd() })
   // Hit bodies go to the answer backend, so a file the host denies is dropped first.

@@ -65,44 +65,79 @@ export type CallersOfFn = (name: string) => string[]
 
 /** BFS over the caller relation starting from `start`. Returns every unique chain as a string[]. Cycle-safe: a cycle inserts a `(cycle:name)` sentinel and stops that branch. Depth is bounded by `maxDepth` hops from the start node. */
 export function bfsCallChains(start: string, callersOf: CallersOfFn, maxDepth: number): string[][] {
-  if (maxDepth <= 0) return [[start]]
+  return walkCallChains(start, callersOf, maxDepth, {}).chains
+}
+
+export interface CallChainWalkLimits {
+  /** Most chains to keep; the walk stops as soon as one more than this has been found. */
+  top?: number
+  /** Chains it returns false for are counted in `dropped` and neither kept nor counted against `top`. */
+  keep?: (chain: string[]) => boolean
+}
+
+export interface CallChainWalk {
+  chains: string[][]
+  /** Chains `keep` refused before the walk ended. */
+  dropped: number
+  /** True when the walk stopped at `top`: more kept chains exist, and how many is not known. */
+  truncated: boolean
+}
+
+/** {@link bfsCallChains} that can stop early: once `limits.top` chains are kept it finds one more to know there are more, then stops, so a name with tens of thousands of callers costs about `top` lookups, not one per caller. */
+export function walkCallChains(start: string, callersOf: CallersOfFn, maxDepth: number, limits: CallChainWalkLimits): CallChainWalk {
+  if (maxDepth <= 0) return { chains: [[start]], dropped: 0, truncated: false }
   const complete: string[][] = []
+  let dropped = 0
+  let truncated = false
+  const finish = (chain: string[]): boolean => {
+    if (limits.keep !== undefined && !limits.keep(chain)) {
+      dropped += 1
+      return false
+    }
+    complete.push(chain)
+    if (limits.top !== undefined && complete.length > limits.top) {
+      complete.pop()
+      truncated = true
+      return true
+    }
+    return false
+  }
   const queue: string[][] = [[start]]
   const globalVisited = new Set<string>([start])
 
-  while (queue.length > 0) {
+  walk: while (queue.length > 0) {
     const chain = queue.shift()
     if (chain === undefined) break
     const tip = chain[chain.length - 1]
     if (tip === undefined) continue
     const callers = callersOf(tip)
     if (callers.length === 0) {
-      complete.push(chain)
+      if (finish(chain)) break
       continue
     }
     if (chain.length > maxDepth) {
-      complete.push([...chain, '(depth-limit)'])
+      if (finish([...chain, '(depth-limit)'])) break
       continue
     }
     let expanded = false
     for (const caller of callers) {
       if (chain.includes(caller)) {
-        complete.push([...chain, `(cycle:${caller})`])
         expanded = true
+        if (finish([...chain, `(cycle:${caller})`])) break walk
         continue
       }
       if (globalVisited.has(caller)) {
-        complete.push([...chain, `(visited:${caller})`])
         expanded = true
+        if (finish([...chain, `(visited:${caller})`])) break walk
         continue
       }
       globalVisited.add(caller)
       queue.push([...chain, caller])
       expanded = true
     }
-    if (!expanded) complete.push(chain)
+    if (!expanded && finish(chain)) break
   }
-  return complete
+  return { chains: complete, dropped, truncated }
 }
 
 /** Well-known entry-point names excluded from dead-symbol analysis. */
