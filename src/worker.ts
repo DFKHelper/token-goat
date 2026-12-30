@@ -197,6 +197,10 @@ async function waitForEmbedBudget(): Promise<boolean> {
 
 /** Per-dataDir drain-cycle counters, so unrelated worker instances (distinct test dirs, or a future multi-dataDir setup) don't share a single global cadence. */
 const drainCycleCounts = new Map<string, number>()
+// limit: the wait between idle prune sweeps tops out at 450 cycles, about 15 minutes at the 2 s poll; revisit-when: a rename outside the hooks must be pruned sooner than that
+const PRUNE_MAX_GAP_DRAINS = 450
+// Per dataDir: the cycles between prune sweeps now, and the cycle the next one is due on.
+const pruneSchedules = new Map<string, { gap: number; due: number }>()
 
 /** Per-dataDir last-known project root, opportunistically learned from the dirty paths {@link processDirtyBatch} actually processes. The dirty queue is global and path-keyed (one shared `dataDir`, not one per project — see the module doc comment), so there is no standing notion of "the active project" for the periodic prune sweep to target; the files currently flowing through the queue are the closest available signal for which project is active. This is deliberately best-effort: a rename/delete that happens without any other Edit-hook traffic in between won't be pruned until the NEXT unrelated edit in that project re-establishes the project root, which is an acceptable trade-off for orphaned rows that would otherwise never be cleaned up at all. */
 const lastKnownProjectRoots = new Map<string, string>()
@@ -1177,15 +1181,27 @@ export function drainOnce(
   // (c) Opportunistic prune sweep for renamed/deleted files that never enqueued via the Edit hook path (git mv, git checkout, git clean). Runs after all normal dirty-queue work above, on a low cadence (see PRUNE_EVERY_N_DRAINS' doc comment), so it never delays draining the queue itself and a slow sweep on a huge repo only pushes out the NEXT sweep's schedule, not this cycle's already-completed dirty-queue work.
   const cycle = (drainCycleCounts.get(dir) ?? 0) + 1
   drainCycleCounts.set(dir, cycle)
-  if (cycle % PRUNE_EVERY_N_DRAINS === 0) {
+  const schedule = pruneSchedules.get(dir) ?? { gap: PRUNE_EVERY_N_DRAINS, due: PRUNE_EVERY_N_DRAINS }
+  pruneSchedules.set(dir, schedule)
+  if (processed + removedTally.removed > 0) {
+    schedule.gap = PRUNE_EVERY_N_DRAINS
+    schedule.due = Math.min(schedule.due, cycle + PRUNE_EVERY_N_DRAINS)
+  }
+  if (cycle >= schedule.due) {
     const root = lastKnownProjectRoots.get(dir)
+    let nextGap = schedule.gap
     if (root !== undefined) {
       try {
-        pruneDeletedFiles(root, dbPath)
+        // A sweep that found nothing doubles the wait to the next one; one that removed rows, or no known root yet, keeps the present cadence.
+        nextGap = pruneDeletedFiles(root, dbPath) > 0 ? PRUNE_EVERY_N_DRAINS : Math.min(schedule.gap * 2, PRUNE_MAX_GAP_DRAINS)
       } catch {
         // Best-effort housekeeping; a prune failure must not kill the drain loop.
       }
+    } else {
+      nextGap = PRUNE_EVERY_N_DRAINS
     }
+    schedule.gap = nextGap
+    schedule.due = cycle + nextGap
   }
 
   // Touch the heartbeat marker last even when the queue was empty, and keep it fresh during long batches through processDirtyBatch.
