@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A diff of a file whose private key has a BEGIN line and no END line (a truncated key) now hides a changed body line too: the unbroken run of key-shaped lines below the BEGIN line counts as key text, while an ordinary changed line after the run, and a lone BEGIN marker in prose, still print.
 - A long-running process (the MCP server, the worker) now notices a git worktree moved with `git worktree move` and scopes queries to its new folder instead of the old one.
 - The unbounded-walk shell guard no longer slows down with the square of the depth of nested `$(...)` substitutions in a long command; its answers are unchanged.
 - The install status now reports Aider as installed when the token-goat block sits in either project conventions file (`CONVENTIONS.md` or `.aider.conventions.md`), as uninstall already looked in both, where it checked only the one a new install would write to.
