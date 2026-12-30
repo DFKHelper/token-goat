@@ -177,14 +177,16 @@ export function fetchPrDiff(pr: string, repo: string): string {
   return res.stdout
 }
 
-const DIFF_GIT_HEADER_RE = /^diff --git (?:a\/(.+) b\/(.+)|"a\/(.+)" "b\/(.+)")$/
+const DIFF_GIT_HEADER_RE = /^diff --git (?:a\/(.+) b\/(.+)|"a\/(.+)" "b\/(.+)"|a\/(.+) "b\/(.+)"|"a\/(.+)" b\/(.+))$/
 
-// The two paths of a `diff --git` header, with the quoted form git writes for a non-ASCII name decoded; null for any other line.
+// The two paths of a `diff --git` header, with the quoted form git writes for a non-ASCII name decoded; git quotes each name on its own, so one side may be plain. Null for any other line.
 function diffHeaderPaths(line: string): [string, string] | null {
   const m = DIFF_GIT_HEADER_RE.exec(line)
   if (m === null) return null
   if (m[1] !== undefined && m[2] !== undefined) return [m[1], m[2]]
-  return [unquoteGitPath(m[3] ?? ''), unquoteGitPath(m[4] ?? '')]
+  if (m[3] !== undefined) return [unquoteGitPath(m[3]), unquoteGitPath(m[4] ?? '')]
+  if (m[5] !== undefined) return [m[5], unquoteGitPath(m[6] ?? '')]
+  return [unquoteGitPath(m[7] ?? ''), m[8] ?? '']
 }
 
 /** Extracts just the diff block for one file (`diff --git a/<path> b/<path>` through the next such header, or end of text) out of a full unified diff produced by `gh pr diff`. Returns null when no block matches the given path. `git`'s diff headers always use forward slashes, even for a Windows repo (git's internal path representation is POSIX-style regardless of platform), but `filePath` here is a raw CLI argument that a Windows user may naturally type with backslashes (e.g. pasted from Explorer, or copied from another token-goat command's backslash-normalized output). Without converting backslashes to forward slashes before comparing, that never-matches the header and every `diff:src\foo.ts`-style invocation silently reports "No diff found" even though the file is genuinely in the diff. */
