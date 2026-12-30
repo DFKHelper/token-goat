@@ -334,22 +334,6 @@ export function bundleEntryFiles(): string[] {
   return ['token-goat.core.mjs', 'token-goat-hook.mjs', 'token-goat-hook-client.mjs', 'token-goat-hook-client.cjs'].map((f) => path.join(dir, f))
 }
 
-// A missing file is a verdict on the build; any other read error is none, so the server neither retires nor starts.
-export function bundleStamp(): string | undefined {
-  const parts: string[] = []
-  for (const f of bundleEntryFiles()) {
-    try {
-      const st = fs.statSync(f)
-      parts.push(`${st.size}:${st.mtimeMs}`)
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined
-      parts.push('-')
-    }
-  }
-  return parts.join('|')
-}
-
 /** The CLI launcher beside this bundle, which the client spawns a server through. Absent when running from source. */
 export function launcherPath(): string {
   return path.join(bundleDir(), 'token-goat.mjs')

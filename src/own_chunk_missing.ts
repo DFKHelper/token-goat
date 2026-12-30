@@ -1,4 +1,4 @@
-import { bundleStamp } from './hook_ipc.js'
+import { bundleStamp } from './bundle_stamp.js'
 
 /** What a session that outlived an upgrade should be told when it asks for code that npm removed. The build splits into hashed `token-goat-chunk-*.mjs` files that are loaded the first time they are needed; `upgrade` replaces the install, so a session opened before it names a file that is gone and Node's own message says nothing of why. */
 

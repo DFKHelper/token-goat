@@ -4,13 +4,13 @@ import * as net from 'node:net'
 import * as os from 'node:os'
 
 import { serveOne, swapEnv } from './batch_serve.js'
+import { bundleStamp } from './bundle_stamp.js'
 import { hookServerEnabled } from './config.js'
 import { configPath, ensureDataDirPrivate } from './constants.js'
 import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
 import { limitDbWaitsForHook } from './db.js'
 import { isAdapterHarness, noopFor, noopOutputs, runAdapter, type AdapterHarness } from './hook_adapters.js'
 import {
-  bundleStamp,
   challengeMacV2,
   configStamp,
   doneFrameMac,

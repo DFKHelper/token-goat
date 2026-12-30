@@ -36,17 +36,18 @@ afterEach(() => {
 // HAND-DERIVED: 30 lines, well over the byte floor a served record needs.
 const lineText = (n: number): string => `line ${n} of the notes, with enough words to give the file some weight`
 const delivered = Array.from({ length: 30 }, (_, i) => lineText(i + 1)).join('\n')
+const numbered = delivered.split('\n').map((line, i) => `${i + 1}\t${line}`).join('\n')
 
 type Host = 'claude_code' | 'copilot_cli'
 const HOSTS: Host[] = ['claude_code', 'copilot_cli']
 
-// FORMAT-DERIVED: Claude Code sends the text as tool_response.content (see tests/read_served_output_producer.test.ts); Copilot CLI sends the view text as a string with no line numbers (see parseReadDelivery in src/hooks_read_slice.ts).
-function post(host: Host, file: string): void {
+// FORMAT-DERIVED: Claude Code sends the text as tool_response.content with each line behind its number and a tab (see tests/read_served_output_producer.test.ts); Copilot CLI sends the view text as a string with no line numbers (see parseReadDelivery in src/hooks_read_slice.ts).
+function post(host: Host, file: string, claudeText = numbered): void {
   if (host === 'copilot_cli') {
     postReadHandler(buildEvent('post_tool_use', normalizePayload({ tool_name: 'view', tool_input: { path: file }, tool_response: delivered, session_id: sid }, 'copilot_cli')))
     return
   }
-  postReadHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: file }, sessionId: sid, raw: { tool_response: { content: delivered } } }))
+  postReadHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: file }, sessionId: sid, raw: { tool_response: { content: claudeText } } }))
 }
 
 describe.each(HOSTS)('plain delivered text, %s', (host) => {
@@ -63,4 +64,12 @@ describe.each(HOSTS)('plain delivered text, %s', (host) => {
     post(host, file)
     expect(getFileServedOutputs(file).length).toBeGreaterThan(0)
   })
+})
+
+// HAND-DERIVED: a string with no line numbers is a note about the read, so it says nothing about the file's lines.
+it('Claude Code text without line numbers is not compared with the file', () => {
+  const file = path.join(dir, 'note.md')
+  fs.writeFileSync(file, delivered + '\n')
+  post('claude_code', file, 'ok')
+  expect(getFileServedOutputs(file).length).toBeGreaterThan(0)
 })
