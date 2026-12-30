@@ -224,12 +224,14 @@ export function collapseIdenticalCopies(results: FusedSearchResult[]): FusedSear
   const kept: FusedSearchResult[] = [];
   for (const result of results) {
     const collapsible = result.preview !== '' && result.kind !== 'heading';
-    const first = collapsible ? firstByPreview.get(result.preview) : undefined;
+    // A symbol row folds only into a copy of the same symbol: two functions sharing one doc comment are two rows. Text rows carry no name and fold on the preview alone.
+    const key = result.name === undefined ? result.preview : `${result.name}\u0000${result.preview}`;
+    const first = collapsible ? firstByPreview.get(key) : undefined;
     if (first && first.filePath !== result.filePath) {
       copiesOf.set(first, [...(copiesOf.get(first) ?? []), result.filePath]);
       continue;
     }
-    if (collapsible && !first) firstByPreview.set(result.preview, result);
+    if (collapsible && !first) firstByPreview.set(key, result);
     kept.push(result);
   }
   return kept.map((result) => {

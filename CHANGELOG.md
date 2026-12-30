@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `search` no longer folds two different functions that share one doc comment into one row; only copies of the same symbol (same name, same text, other file) are folded, and lines of text still fold on their text alone.
 - The project map no longer lists a JavaScript or TypeScript function named like a built-in (`splice`, `basename`, `describe`, `test`, `warn` and about forty others), because every call of the built-in was counted as a reference to it; a class of such a name, a function of another language and any other name are ranked as before.
 - The project map (`map`, `baseline`) now keeps a class or interface declared in a plain script with no import, export or require, and any name in a file whose default export wraps it in a call (`export default memo(Name)`); a plain function of such a script and the private helpers of a module that exports names are still left off.
 - An MCP call that names a file or symbol held by several indexed projects now answers from the server's own project whenever it has a match, even when other projects' matches would fill the lookup first; with no match in its own project it still answers from another one and says so.
