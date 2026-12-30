@@ -78,7 +78,8 @@ describe('a path whose indexing failed is retried, not dropped', () => {
       expect(symbols()).toHaveLength(1)
     } else {
       db.exec('DROP TRIGGER fail_delete')
-      expect(drainOnce(DIR)).toBe(0)
+      // The retried deletion is the only work in the cycle and counts as one (61aad989f).
+      expect(drainOnce(DIR)).toBe(1)
       expect(queuedNormalized(DIR)).toEqual([])
       expect(symbols()).toEqual([])
       expect(db.prepare('SELECT path FROM files WHERE path = ?').all(target)).toEqual([])
