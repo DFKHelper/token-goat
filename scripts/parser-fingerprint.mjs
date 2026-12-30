@@ -25,6 +25,8 @@ const DECISION_SOURCES = [
   path.join(ROOT, 'src', 'parser_refs.ts'),
   path.join(ROOT, 'src', 'parser_treesitter.ts'),
   path.join(ROOT, 'src', 'parser_structured.ts'),
+  path.join(ROOT, 'src', 'parser_treesitter_parse.ts'),
+  path.join(ROOT, 'src', 'structured_line_scan.ts'),
   path.join(ROOT, 'src', 'language_specs.ts'),
   path.join(ROOT, 'src', 'doc_comment.ts'),
   path.join(ROOT, 'src', 'markdown_lines.ts'),

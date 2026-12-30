@@ -34,6 +34,8 @@
     ["src/parser_stamp.ts","Indexer and Worker (Critical Path)"],
     ["src/parser_structured.ts","Indexer and Worker (Critical Path)"],
     ["src/parser_treesitter.ts","Indexer and Worker (Critical Path)"],
+    ["src/parser_treesitter_parse.ts","Indexer and Worker (Critical Path)"],
+    ["src/structured_line_scan.ts","Indexer and Worker (Critical Path)"],
     ["src/parser_ts_types.ts","Indexer and Worker (Critical Path)"],
     ["src/parser_types.ts","Indexer and Worker (Critical Path)"],
     ["src/reconcile.ts","Indexer and Worker (Critical Path)"],
@@ -480,7 +482,6 @@
     ["src/copilot_skill_path.ts","src/skill_cache.ts"],
     ["src/embed_runtime.ts","src/embed_runtime_web.ts"],
     ["src/hooks_bash_commands.ts","src/shell_writes.ts"],
-    ["src/languages/bash_idx.ts","src/languages/registry.ts","src/parser.ts","src/section_reader.ts"],
     ["src/xml_query.ts","src/xml_selector.ts"]
   ]
 }

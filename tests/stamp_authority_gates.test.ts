@@ -8,8 +8,9 @@ import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
 import { fingerprintFile } from '../src/fingerprint.js'
 import { foldDelivery } from '../src/fold_delivery.js'
-import type * as Parser from '../src/parser.js'
-import { indexFileSync, treeSitterCoreAvailable } from '../src/parser.js'
+import type * as Parser from '../src/parser_treesitter_parse.js'
+import { indexFileSync } from '../src/parser.js'
+import { treeSitterCoreAvailable } from '../src/parser_treesitter_parse.js'
 import { regexFallbackParserStamp } from '../src/parser_stamp.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
@@ -19,7 +20,7 @@ import { VERSION } from '../src/version.js'
 import { makeIndexer } from '../src/worker.js'
 
 // Counts every ask for the tree-sitter core binding. The real call is a lazy native require, so a hook that asks on a row it never needed to pays for it.
-vi.mock('../src/parser.js', async (importOriginal) => {
+vi.mock('../src/parser_treesitter_parse.js', async (importOriginal) => {
   const actual = await importOriginal<typeof Parser>()
   return { ...actual, treeSitterCoreAvailable: vi.fn(actual.treeSitterCoreAvailable) }
 })

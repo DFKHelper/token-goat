@@ -101,7 +101,7 @@ const DECISIONS: Record<string, Decision> = {
       marker: 'removes an indexed /dev/shm row with its symbols and queues nothing for it',
     },
   },
-  'src/parser.ts::setTreeSitterCoreForTesting': {
+  'src/parser_treesitter_parse.ts::setTreeSitterCoreForTesting': {
     coveredBy: {
       test: 'tests/worker.test.ts',
       marker: 'default path indexes drained files into global.db (no injected callback)',
