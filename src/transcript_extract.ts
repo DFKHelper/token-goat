@@ -76,8 +76,8 @@ export function parseTranscript(content: string): TranscriptCue[] {
         i++
       }
       if (wordTimed) {
-        // Automatic captions repeat the line of the cue before: drop a line only when it is carried over from the cue directly before in this file.
-        const own = textLines.filter((l) => !carried.has(plainCaptionLine(l)))
+        // Automatic captions repeat the line of the cue before: drop a line only when it is carried over from the cue directly before in this file; a repeat with word times of its own was spoken again.
+        const own = textLines.filter((l) => !carried.has(plainCaptionLine(l)) || WORD_TIME_TAG_RE.test(l))
         const before = textLines.length
         const current = new Set(textLines.map(plainCaptionLine))
         carried = current
