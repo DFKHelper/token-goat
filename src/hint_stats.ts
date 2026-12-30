@@ -222,7 +222,6 @@ export function applyHintTracking(event: HookEvent, output: HookOutput, classify
   return output
 }
 
-/** Fail-soft: never throws, matching every other hook-path DB write in this codebase (see recall_index.ts's indexRecallEntry doc comment). `bytesEmitted` is the hint text's own length (the real cost of injecting it into context) -- left `null` (never defaulted to 0) when the caller has no figure to give, so a legacy/untracked emission stays honestly distinguishable from a genuine zero-byte spend; see hint_emissions.bytes_emitted's schema comment in db.ts. */
 /** Record a detection the agent never saw: auto-suppressed, or declined by a hint's own net-benefit gate. Until this existed, a suppressed detection left no trace at all, so the ledger could not tell a category that had been muted into silence from one that had simply stopped triggering -- and those call for opposite actions. The row is written zero-byte (nothing was shown, so nothing was spent), `displayed = 0`, `observable = 0` (no verdict was available about a hint nobody read) and already resolved, so it never occupies a slot in the pending-resolution scan. It carries its correlator anyway: what a suppressed category keeps firing on is the first thing worth knowing when deciding whether to fix it or retire it. Retention is hint_emissions' own 180-day window -- pruneHintEmissions (stats.ts) deletes on emitted_at with no other predicate, so these rows age out with the rest rather than accumulating the way an unpruned counter table would. */
 export function logSuppressedDetection(category: HintCategory, sessionId: string, correlator: string | null): void {
   try {
@@ -237,6 +236,7 @@ export function logSuppressedDetection(category: HintCategory, sessionId: string
   }
 }
 
+/** Fail-soft: never throws, matching every other hook-path DB write in this codebase (see recall_index.ts's indexRecallEntry doc comment). `bytesEmitted` is the hint text's own length (the real cost of injecting it into context) -- left `null` (never defaulted to 0) when the caller has no figure to give, so a legacy/untracked emission stays honestly distinguishable from a genuine zero-byte spend; see hint_emissions.bytes_emitted's schema comment in db.ts. */
 export function logHintEmission(category: HintCategory, sessionId: string, correlator: string | null, compensateSelfResolve = false, bytesEmitted: number | null = null, toolCallId: string | null = null, agentKey: string | null = null): void {
   try {
     const db = getDb(globalDbPath())

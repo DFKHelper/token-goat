@@ -461,7 +461,6 @@ export function withdrawUninterceptedEgress(): void {
   defineStub('SharedWorker', WorkerStub)
 }
 
-/** One browser launch + navigation. Resolves to the captured bytes, or -- when the main frame tries to navigate to a host that is not yet pinned (a cross-host redirect) -- to that hop's URL, so the caller can validate and pin it and try again. */
 /** The main document's HTTP status from a goto response, or undefined when the page has none (a file: page resolves to null) or the response is not the shape puppeteer returns. */
 function httpStatusOf(response: unknown): number | undefined {
   if (typeof response !== 'object' || response === null) return undefined
@@ -471,6 +470,7 @@ function httpStatusOf(response: unknown): number | undefined {
   return typeof code === 'number' && Number.isInteger(code) ? code : undefined
 }
 
+/** One browser launch + navigation. Resolves to the captured bytes, or -- when the main frame tries to navigate to a host that is not yet pinned (a cross-host redirect) -- to that hop's URL, so the caller can validate and pin it and try again. */
 async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: Buffer; status?: number } | { redirectTo: string }> {
   // Puppeteer starts Chrome with --disable-popup-blocking, which lets a page open a window that request interception never sees; under enforcement the blocker stays on.
   const browser = await ctx.puppeteer.launch({

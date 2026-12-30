@@ -662,7 +662,6 @@ export function defaultCorpusDir(): string {
   return claudeDir
 }
 
-/** Stream one transcript into the accumulating summary. Throws only on stream-open failure. */
 /** One subagent lane transcript's observation, consumed by the corpus-level SidechainLaneRollup. firstPrefixTokens stays null when the lane carried no assistant usage at all. */
 interface LaneObservation {
   firstPrefixTokens: number | null
@@ -671,6 +670,7 @@ interface LaneObservation {
   agentType: string
 }
 
+/** Stream one transcript into the accumulating summary. Throws only on stream-open failure. */
 async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: Map<string, ToolRollup>, attachmentMap: Map<string, AttachmentKindRollup>, hookMap: Map<string, HookOutputRollup>, laneObservations: LaneObservation[], bashHeadMap: Map<string, BashHeadRollup>, denyRows: DenyRawRow[], toolErrorAcc: ToolErrorAccumulator, coldGapAcc: ColdGapAccumulator, projectSeenIds: Set<string>): Promise<void> {
   const isLane = filePath.split(/[\\/]/).includes('subagents')
   let laneFirstPrefix: number | null = null

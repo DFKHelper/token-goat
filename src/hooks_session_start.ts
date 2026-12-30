@@ -184,7 +184,6 @@ async function reconcileNote(cwd: string, indexed: boolean): Promise<string | nu
   }
 }
 
-/** session_start handler: inject the reminder as context, gated on hints.session_start_reminder. */
 /** The resume packet, injected automatically when this SessionStart is the one that follows a compaction. `token-goat resume <session>` built exactly this and was never called by anything: a user had to know the command existed, know their session id, and think to run it at the one moment they have just lost the context that would have reminded them. Claude Code fires SessionStart with `source: "compact"` immediately after a compaction, which is that moment, so the packet is emitted there instead of waiting to be asked for. It is not a second copy of the compaction manifest. The manifest goes to the model that writes the summary and names files; this names the skills the session loaded, the last bash commands, the fetched URLs and the uncommitted diff -- state the summarizer was never given and could not have preserved. Imported dynamically so the other four SessionStart sources (startup, resume, clear, fork) keep the cold start this module's header describes: `resume.ts` pulls in the skill cache, the bash-output cache and a `git diff` spawn, none of which belong on a plain session start. Gated on `compact_assist.enabled` -- the key that governs whether token-goat assists compaction at all -- and fails soft, since a missing session blob is the normal case for a session that compacted before token-goat was installed. */
 async function postCompactRecovery(event: HookEvent): Promise<string | null> {
   if (event.raw['source'] !== 'compact' || event.sessionId === undefined) return null
@@ -204,6 +203,7 @@ function isContextCleared(event: HookEvent): boolean {
   return source === 'clear' || source === 'new'
 }
 
+/** session_start handler: inject the reminder as context, gated on hints.session_start_reminder. */
 export async function sessionStartHandler(event: HookEvent): Promise<HookOutput> {
   // Stamped begun first and settled last, so a settled marker on disk always means this run reached its end.
   recordSessionStartBegun(event)

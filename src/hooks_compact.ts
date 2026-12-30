@@ -20,7 +20,6 @@ import { droppedPathsNotice, recordCompactDroppedPaths } from './compact_dropped
 import { readSessionStartRecord } from './session_start_owed.js'
 import { eventContextPressure, getRollingCompactionDirective } from './compact.js'
 
-/** A subagent's manifest lists its own work; the main thread's merges every agent's. */
 /** The transcript whose fill is this event's own: the payload's `transcript_path` on the main session, and inside a subagent only the one the payload names for the agent, because `transcript_path` there is the parent's. */
 function ownTranscriptPath(event: HookEvent): string | undefined {
   if (event.agentId === undefined) return getTranscriptPath(event)
@@ -28,6 +27,7 @@ function ownTranscriptPath(event: HookEvent): string | undefined {
   return typeof own === 'string' && own !== '' ? own : undefined
 }
 
+/** A subagent's manifest lists its own work; the main thread's merges every agent's. */
 function manifestScope(event: HookEvent): { ownOnly: boolean } {
   return { ownOnly: event.agentId !== undefined }
 }

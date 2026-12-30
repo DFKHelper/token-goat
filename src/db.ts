@@ -502,7 +502,6 @@ function runMigrations(conn: SqliteDatabase, fromVersion: number, toVersion: num
   return toVersion
 }
 
-/** Apply pragmas + schema to a freshly opened connection. WAL journal mode allows a reader to proceed while a writer holds the file; NORMAL synchronous trades a small durability window for far fewer fsyncs, which matters on the hot hook path. FTS5 and the optional sqlite-vec table are best-effort: a SQLite build lacking either still yields a working DB. */
 /** How long {@link enableWalWithRetry} keeps trying before giving up, matched to `busy_timeout`. */
 const WAL_SWITCH_DEADLINE_MS = 15_000
 
@@ -583,6 +582,7 @@ function applyConnectionPerformancePragmas(conn: SqliteDatabase): void {
   conn.pragma('mmap_size = 268435456')
 }
 
+/** Apply pragmas + schema to a freshly opened connection. WAL journal mode allows a reader to proceed while a writer holds the file; NORMAL synchronous trades a small durability window for far fewer fsyncs, which matters on the hot hook path. FTS5 and the optional sqlite-vec table are best-effort: a SQLite build lacking either still yields a working DB. */
 function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolean): void {
   // busy_timeout makes a writer wait for a held write lock instead of failing immediately with SQLITE_BUSY; token-goat runs multiple processes against one global.db (worker daemon draining the queue plus CLI hook invocations), so concurrent writers are normal and 15s absorbs contention spikes without hanging (15s is the budget of a worker or CLI process; a hook process gets the short one from connectionWaitBudgets). Set FIRST, before any statement that can contend, rather than after the two pragmas below as it used to be. The switch to WAL and the schema creation that follows it both need an exclusive lock, and on a database that does not exist yet every process racing to create it runs both -- with the timeout armed only afterwards, those two steps ran with SQLite's default of no wait at all. This is hardening rather than a fix for a reproduced failure: the concurrent-index failure that prompted the look was a deferred-BEGIN upgrade elsewhere (see writeParseResult in parser.ts), and moving this line did not change it.
   const waits = connectionWaitBudgets()
