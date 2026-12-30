@@ -21,6 +21,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Fixed
 
 - `doctor` now tells you to run `token-goat uninstall --jetbrains` (with `--project` for a project file) to remove a JetBrains MCP entry whose Node or bundle is gone, because `install --jetbrains` writes no file; the Cursor and VS Code advice is unchanged.
+- `doctor` no longer counts the short Visual Studio addendum block (the one that only points at a gate elsewhere in the file) as a routing gate, so a file holding only that block is reported missing and `doctor --fix` adds the gate; the full Visual Studio gate, and the Kimi and Aider gates, still count.
 - `refs` no longer misses uses of a Python name that a function declares `global` or `nonlocal`: such a name is no longer treated as a local of that function, so its uses stay listed; a name the function assigns without that declaration is still dropped as a local.
 - The default export of a `.tsx` or `.jsx` file (also in upper case, such as `.TSX`) is now read in JSX mode, so a `/*` or a lone backtick in text before it no longer hides an `export default`; a `.ts` or `.js` file is still read as a script.
 - `refs` on an unused name, `dead`, `callers`, `todo` and the text search of `search` now build the read-rule check once per call instead of once per file; a file a read rule denies is still left out and still counted.

@@ -9,7 +9,7 @@ import { loadConfig } from './config.js'
 import { claudeMdPath, isInstalled } from './install.js'
 import { codexAgentsPath, isCodexInstalled } from './bridges/codex_install.js'
 import { copilotCliInstructionsPath, isCopilotCliInstalled } from './bridges/copilot_cli_install.js'
-import { SIBLING_GATE_MARKERS, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from './bridges/visualstudio_install.js'
+import { SIBLING_GATE_MARKERS, VISUALSTUDIO_ADDENDUM_HEADING, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from './bridges/visualstudio_install.js'
 import { KIMI_GUIDANCE_BEGIN, KIMI_GUIDANCE_END } from './bridges/kimi_install.js'
 import { AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END } from './bridges/aider_install.js'
 import { commandForEntry } from './entry_command.js'
@@ -34,7 +34,13 @@ export const ALL_GATE_MARKERS: ReadonlyArray<readonly [string, string]> = GATE_M
 
 /** Whether `content` holds a complete block under any marker pair; a begin marker without its end is a truncated or hand-damaged block, not a gate. */
 function textHasGate(content: string, markers: readonly (readonly [string, string])[] = ALL_GATE_MARKERS): boolean {
-  return markers.some(([begin, end]) => content.includes(begin) && content.includes(end))
+  return markers.some(([begin, end]) => {
+    const at = content.indexOf(begin)
+    if (at < 0) return false
+    const endAt = content.indexOf(end, at)
+    if (endAt < 0) return false
+    return !(begin === VISUALSTUDIO_GUIDANCE_BEGIN && content.slice(at, endAt).includes(VISUALSTUDIO_ADDENDUM_HEADING))
+  })
 }
 
 export interface InstructionGateCandidate {

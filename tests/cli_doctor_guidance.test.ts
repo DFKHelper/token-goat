@@ -15,6 +15,8 @@ import {
 import { installHooks } from '../src/install.js'
 import { installCodex } from '../src/bridges/codex_install.js'
 import { installCopilotCli } from '../src/bridges/copilot_cli_install.js'
+import { buildVisualStudioGuidanceBlock } from '../src/bridges/visualstudio_install.js'
+import { buildAiderGuidanceBlock } from '../src/bridges/aider_install.js'
 
 // HAND-DERIVED: every fixture below is a file written here from the marker constants, with the user-level paths taken from where `token-goat install` writes its gate (claudeMdPath, codexAgentsPath, copilotCliInstructionsPath). The home directory, Claude config dir and Copilot home all point into the temp dir, so nothing reads or writes the real ones.
 
@@ -234,6 +236,37 @@ describe('cli_doctor_guidance', () => {
 
       expect(res).toEqual({ repairs: [], errors: [] })
       expect(fs.readFileSync(file, 'utf8')).toBe(`${withGate}\n${shortBlock}\n`)
+    })
+
+    it('a file holding only the short Visual Studio addendum has no gate: doctor reports it missing and adds one', () => {
+      // FORMAT-DERIVED: the addendum text is what src/bridges/visualstudio_install.ts buildVisualStudioGuidanceBlock(true) writes.
+      const file = path.join(project, '.github', 'copilot-instructions.md')
+      fs.mkdirSync(path.dirname(file))
+      fs.writeFileSync(file, `# Team rules\n\n${buildVisualStudioGuidanceBlock(true)}\n`)
+
+      expect(checkInstructionGates(project).status).toBe('warn')
+      const res = repairInstructionGates(project)
+
+      expect(res.errors).toEqual([])
+      expect(res.repairs).toHaveLength(1)
+      expect(fs.readFileSync(file, 'utf8')).toContain(INSTRUCTION_GATE_BEGIN)
+    })
+
+    it('the full Visual Studio gate alone still counts as a gate', () => {
+      // FORMAT-DERIVED: buildVisualStudioGuidanceBlock(false) is the full gate written when no other gate shares the file.
+      const file = path.join(project, '.github', 'copilot-instructions.md')
+      fs.mkdirSync(path.dirname(file))
+      fs.writeFileSync(file, `# Team rules\n\n${buildVisualStudioGuidanceBlock(false)}\n`)
+
+      expect(checkInstructionGates(project).status).toBe('ok')
+      expect(repairInstructionGates(project)).toEqual({ repairs: [], errors: [] })
+    })
+
+    it('the Kimi and Aider blocks are full gates: each alone counts as a gate', () => {
+      // FORMAT-DERIVED: both installers build their block with buildGuidanceBlock (src/bridges/kimi_install.ts buildKimiAgentsBlock, aider_install.ts buildAiderGuidanceBlock).
+      const file = path.join(project, 'AGENTS.md')
+      fs.writeFileSync(file, `# Rules\n\n${buildAiderGuidanceBlock()}\n`)
+      expect(checkInstructionGates(project).status).toBe('ok')
     })
 
     it('a generic block that doctor did not write is left alone beside another host block', () => {
