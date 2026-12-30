@@ -1,9 +1,8 @@
 /** Cross-cutting helpers shared across token-goat modules. Kept intentionally small: only utilities with no natural owner that would otherwise be duplicated. Imports only Node built-ins and other Layer 1 files. IMPORTANT: `runGit` is the ONLY place in the entire codebase that spawns git. A structural test (tests/guards/git_is_spawned_only_by_runGit.test.ts) scans every src/*.ts for git spawn patterns outside this file and fails if any are found. */
 
-import { chmodSync, chownSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import * as path from 'node:path'
 
-import { createdBackupsFor, forgetCreatedBackup, recordCreatedBackup } from './bridges/created_configs.js'
 import { assertWriteInScope } from './bridges/project_scope_guard.js'
 import { ensureStorageRootPrivate } from './constants.js'
 import { spawnSync } from 'node:child_process'
@@ -15,19 +14,6 @@ import type { GitResult, RunGitAsyncOptions, RunGitOptions } from './types.js'
 
 export { normalizePath }
 export type { GitResult, RunGitAsyncOptions, RunGitOptions }
-
-export {
-  type HookEntryLike,
-  type MatcherGroupLike,
-  type MatcherGroupWithMatcher,
-  stripOwnHooksFromMap,
-  stripStaleGroupHooks,
-  stripDelimitedBlock,
-  upsertDelimitedBlock,
-  writeJsonSettings,
-  writeConfigText,
-  writeIfDifferent,
-} from './util_config.js'
 
 export {
   sleepSync,
@@ -230,7 +216,7 @@ function isRetryable(err: unknown): boolean {
   return typeof code === 'string' && RETRYABLE_ERRNO.has(code)
 }
 
-function isEExist(err: unknown): boolean {
+export function isEExist(err: unknown): boolean {
   return errnoCode(err) === 'EEXIST'
 }
 
@@ -321,7 +307,7 @@ export interface AtomicWriteOptions {
 
 
 /** Flush the file at `p` to disk; any refusal (a missing file, a read-only copy, a file system without flush) is ignored. */
-function flushPathQuietly(p: string): void {
+export function flushPathQuietly(p: string): void {
   let fd: number | undefined
   try {
     fd = openSync(p, 'r+')
@@ -530,61 +516,6 @@ export function uninstallSingleFilePlugin(filePath: string, sidecarPath: string)
   // The sidecar's removal is best-effort (an install predating it has none), but it is still scope-checked: it sits in the same attacker-choosable directory as the plugin file.
   removeFileInScope(sidecarPath)
   return removeFileInScope(filePath)
-}
-
-/** Copy `p` to a timestamped `<p>.bak.<ISO-with-dashes>` sibling before an in-place overwrite, so a bad merge or corrupt rewrite has a recovery copy. No-op if `p` doesn't exist yet (nothing to back up). */
-// Caps how many timestamped backups pile up per file. backupFile runs on every install/ uninstall of a harness's hook config (install.ts, codex_install.ts, copilot_cli_install.ts, gemini_install.ts, openclaw_install.ts), so a config directory a user re-installs into repeatedly would otherwise accumulate one .bak.<timestamp> file forever.
-const MAX_BACKUPS_PER_FILE = 5
-
-/** Distinct `.bak` names tried for one timestamp before the collision is reported as a real error. Each attempt is one attacker-planted link or one genuine same-millisecond backup; a handful is far more than either produces, and the bound is what keeps a directory somebody has filled with planted links from spinning here. */
-const MAX_BACKUP_NAME_ATTEMPTS = 16
-
-export function backupFile(p: string, options?: AtomicWriteOptions): void {
-  // Before the existsSync, so the refusal does not depend on whether the link has a live target.
-  assertWriteInScope(p)
-  if (!existsSync(p)) return
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  let backupPath: string
-  for (let attempt = 0; ; attempt++) {
-    // Suffix from the second attempt on, so the ordinary name stays exactly `<p>.bak.<ISO>` and every existing reader of that shape (pruneOldBackups' ledger, the uninstall sweep, the `.bak.\d{4}-` filters in the install tests) is unaffected.
-    backupPath = attempt === 0 ? `${p}.bak.${stamp}` : `${p}.bak.${stamp}-${attempt}`
-    try {
-      // COPYFILE_EXCL: fail rather than write through an existing destination. Without it a `.bak.<ISO>` path a repository checked in as a symlink is a write primitive -- copyFileSync follows a destination link and lands the source's bytes wherever it points. The source side is handled by the caller: assertProjectScopeTarget (bridges/project_scope_guard.ts) refuses a project-scope path that resolves outside the project before any read or backup runs.
-      copyFileSync(p, backupPath, fsConstants.COPYFILE_EXCL)
-      break
-    } catch (err) {
-      // EEXIST is the ONE error retried, and retrying it never weakens the link defence: EXCL is set on every attempt, so an occupied name is skipped rather than written through. The installer needs this: `installVscode` in project scope backs up the same instructions file twice in one process (writeGuidance, then syncVisualStudioProjectGuidance -> upsertDelimitedBlock), and the two calls land 4-6 ms apart -- inside one millisecond on faster hardware, where an unhandled EEXIST would abort the install outright. Failing loudly is not the safe direction when the collision is with token-goat's own earlier backup.
-      if (!isEExist(err) || attempt >= MAX_BACKUP_NAME_ATTEMPTS - 1) throw err
-    }
-  }
-  if (options?.flush === true) flushPathQuietly(backupPath)
-  // Recorded at the instant it is created, so uninstall can later delete this file and no other. Nothing else identifies it: the name is one a user could have chosen too.
-  recordCreatedBackup(backupPath)
-  pruneOldBackups(p)
-}
-
-function pruneOldBackups(p: string): void {
-  // The candidate set is the ledger, not a directory listing: a user's own file matching the `.bak.<stamp>` shape was never recorded, so it is never even considered for deletion.
-  const backups = createdBackupsFor(p)
-  const excess = backups.length - MAX_BACKUPS_PER_FILE
-  for (const stalePath of backups.slice(0, Math.max(0, excess))) {
-    try {
-      // A false return also means a failed delete, so the entry stays until a later prune or uninstall can remove the file.
-      if (removeFileInScope(stalePath) || !leftBehind(stalePath)) forgetCreatedBackup(stalePath)
-    } catch {
-      // Best-effort cleanup; a failed unlink here shouldn't fail the caller's backup.
-    }
-  }
-}
-
-/** True unless `p` is verifiably absent (ENOENT), so a backup that could not be deleted keeps its ledger record. */
-function leftBehind(p: string): boolean {
-  try {
-    lstatSync(p)
-    return true
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
-  }
 }
 
 // Per-file ceiling on a single file's contribution to a bytes-saved stat's counterfactual "what reading it whole would have cost" side, deliberately NOT read from config: it's derived from two independent, unrelated sources landing within 8% of each other -- token-goat's own FILE_TYPE_THRESHOLDS.generic (src/hints/file_type_handler.ts) is 100_000, the size above which token-goat itself intercepts an unrecognized file rather than letting it be read whole, so "the agent would have read the whole file" is contradicted by token-goat's own behavior past that point; and Claude Code's Read tool truncates at 2000 lines by default, which at this repo's measured ~54 bytes/line (read_commands.ts: 271,673 bytes / ~5000 lines) puts Read's real ceiling at ~108,000 bytes -- and it stays a hardcoded constant rather than a config knob because coupling the ledger's unit to a user-configurable threshold would let a config change silently rewrite historical stat comparability. Lives in util.ts rather than beside its original caller (sumFileSizes) because the re-read hook credits the same counterfactual per file and must not import read_commands.ts to say so: that module's eval cost is a large share of hook startup.

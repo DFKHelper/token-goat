@@ -55,9 +55,14 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/created_configs.ts": {
-    "reads": 8,
+    "reads": 7,
     "accessors": 0,
     "reason": "own state: the created-configs ledger under the token-goat data directory, host and editor config files the installer or doctor edits, never project files"
+  },
+  "bridges/created_ledger_read.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: the created-configs ledger under the token-goat data directory, never project files"
   },
   "bridges/gemini_install.ts": {
     "reads": 1,
@@ -711,8 +716,8 @@
   },
   "read_symbol.ts": {
     "reads": 0,
-    "accessors": 6,
-    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows; the Class.method rows pass rowKept, which asks fileAllowed, and the sibling lookup only names a parent"
+    "accessors": 7,
+    "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows; the Class.method rows pass rowKept, which asks fileAllowed, and the sibling lookup only names a parent; the path-and-name lookup in splitPathAndName only tests whether a row exists and prints none"
   },
   "reconcile_requests.ts": {
     "reads": 2,

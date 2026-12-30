@@ -12,7 +12,8 @@ import {
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
-import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
+import { hookCommandFor, hookPowershellCommand, removeFileInScope } from '../util.js'
+import { stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util_config.js'
 import { readUserConfigFile } from '../util_config.js'
 import { keepEarlierEditedCopy, keepEditedHooksCopy } from '../plain_hook_command.js'
 import { directHookGate, installEntryPath, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'

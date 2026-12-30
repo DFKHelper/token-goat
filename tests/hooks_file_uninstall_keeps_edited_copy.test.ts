@@ -3,7 +3,7 @@ import * as path from 'node:path'
 
 import type * as NodeOs from 'node:os'
 
-import type * as TgUtil from '../src/util.js'
+import type * as TgBackupFiles from '../src/backup_files.js'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,8 +16,8 @@ import * as os from 'node:os'
 
 // Lets a row make the one copy of a hooks file fail the way a full disk or a refused write does, and leaves every other call to the real function.
 const copyFault = vi.hoisted(() => ({ failFor: undefined as string | undefined }))
-vi.mock('../src/util.js', async (importOriginal) => {
-  const original = await importOriginal<typeof TgUtil>()
+vi.mock('../src/backup_files.js', async (importOriginal) => {
+  const original = await importOriginal<typeof TgBackupFiles>()
   return {
     ...original,
     backupFile: (p: string): void => {
@@ -27,7 +27,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
   }
 })
 
-import { backupFile } from '../src/util.js'
+import { backupFile } from '../src/backup_files.js'
 import { copilotCliHooksDir, installCopilotCli, uninstallCopilotCli } from '../src/bridges/copilot_cli_install.js'
 import { HOOKS_CONFIG_FILE } from '../src/bridges/copilot_hooks_owners.js'
 import { installGrok, uninstallGrok } from '../src/bridges/grok_install.js'

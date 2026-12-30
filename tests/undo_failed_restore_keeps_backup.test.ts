@@ -6,7 +6,8 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createdBackupsFor, undoCreatedOnFailure } from '../src/bridges/created_configs.js'
-import { atomicWriteBytes, backupFile } from '../src/util.js'
+import { atomicWriteBytes } from '../src/util.js'
+import { backupFile } from '../src/backup_files.js'
 import { canonicalPath, textNamesPath } from './helpers/canonical_path.js'
 
 let TMP: string

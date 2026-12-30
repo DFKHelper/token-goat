@@ -27,7 +27,8 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...wrapped, default: wrapped }
 })
 
-const { atomicWriteText, atomicWriteBytes, backupFile } = await import('../src/util.js')
+const { atomicWriteText, atomicWriteBytes } = await import('../src/util.js')
+const { backupFile } = await import('../src/backup_files.js')
 const { writeJsonSettings, writeConfigText, writeIfDifferent } = await import('../src/util_config.js')
 
 let dir: string

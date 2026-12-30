@@ -44,7 +44,9 @@ import {
 } from './bridges/created_configs.js'
 import { isReferenced, referencedBy, removeHookTargetFile, scanReferences } from './purge.js'
 import { assertWriteInScope, withInstallScope } from './bridges/project_scope_guard.js'
-import { atomicWriteText, backupFile, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
+import { atomicWriteText, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor } from './util.js'
+import { stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util_config.js'
+import { backupFile } from './backup_files.js'
 import { commandHookFields, isOwnHookEntry, userConfigText } from './util_config.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 

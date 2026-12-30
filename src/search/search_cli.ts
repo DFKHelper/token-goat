@@ -8,6 +8,8 @@ import { resolveProjectConfinement } from '../read_spec.js';
 import { globalDbPath } from '../constants.js';
 import { indexCoverageLine } from '../index_health.js';
 import { resolveProjectRoot } from '../project.js';
+import { indexedFilesNamed } from '../indexed_file_names.js';
+import { keepAllowedRows } from '../read_deny.js';
 import { canQuoteArg, echoedValue, fencedCommand, quotedArg, stripUnsafeSuggestions } from '../hint_suggestion_guard.js'
 
 /** The default `--limit` of `token-goat search`, as src/cli.ts applies it: a rerun prints `--limit` only when the page's search used another. */
@@ -116,7 +118,9 @@ export async function searchWithNearRetry(options: SearchOptions): Promise<NearR
   const near = nearSymbolNames(first.query, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }));
   if (near.skipped) return { summary: first, answeredFrom: null, retries: 0 };
 
-  const candidates = near.candidates.filter((name) => name !== first.query).slice(0, NEAR_RETRY.max);
+  // A name that is one word of a several-word query is no near spelling of the query: it answers a different, shorter question. A name that joins the words, or any near name for a one-word query, is still retried.
+  const queryWords = new Set(first.query.toLowerCase().split(/\s+/).filter((w) => w !== ''));
+  const candidates = near.candidates.filter((name) => name !== first.query && !(queryWords.size > 1 && queryWords.has(name.toLowerCase()))).slice(0, NEAR_RETRY.max);
   const retryChannels = options.channels ?? NEAR_RETRY_CHANNELS;
   let retries = 0;
   for (const candidate of candidates) {
@@ -125,6 +129,17 @@ export async function searchWithNearRetry(options: SearchOptions): Promise<NearR
     if (summary.totalHits > 0) return { summary, answeredFrom: first.query, retries };
   }
   return { summary: first, answeredFrom: null, retries };
+}
+
+/** limit: three paths of files named like the one-word query are printed; revisit-when: a reported search for a file name shows its file only past the third path. */
+const MAX_NAMED_FILES = 3;
+
+/** The indexed files called like a one-word query (its basename or stem), up to {@link MAX_NAMED_FILES}; none for a query of several words. */
+function filesNamedLikeQuery(options: SearchOptions): string[] {
+  const word = options.query.trim();
+  if (word === '' || /\s/.test(word)) return [];
+  // A file the host denies is dropped before the cut, so it takes no place and its path is never printed.
+  return keepAllowedRows(indexedFilesNamed(word, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() })), (p) => p).slice(0, MAX_NAMED_FILES);
 }
 
 /** Runs the parallel search command and formats the output. */
@@ -144,9 +159,10 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
 
   const { summary, answeredFrom, retries } = await searchWithNearRetry(options);
   warnIfFilesStale(summary.results.map((r) => r.filePath), 'search');
+  const fileNames = filesNamedLikeQuery(options);
 
   if (options.json) {
-    const retryFields = { ...(answeredFrom !== null ? { answeredFrom } : {}), ...(retries > 0 ? { retries } : {}) };
+    const retryFields = { ...(answeredFrom !== null ? { answeredFrom } : {}), ...(retries > 0 ? { retries } : {}), ...(fileNames.length > 0 ? { fileNames } : {}) };
     return {
       text: redactReadJson(Object.keys(retryFields).length === 0 ? summary : { ...summary, ...retryFields }),
       code: 0,
@@ -158,5 +174,6 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
   // A miss says how much of the project it searched; hits say so only when part of it was never indexed, since the list may then be short.
   const coverageLine = indexCoverageLine(globalDbPath(), options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), summary.totalHits !== 0);
   const coverage = coverageLine === undefined ? '' : `\n${coverageLine}`;
-  return { text: redactReadText(note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage), code: 0 };
+  const namedFiles = fileNames.length === 0 ? '' : `files named ${echoedValue(options.query.trim())}: ${fileNames.map((p) => displaySafeText(p)).join(', ')}\n`;
+  return { text: redactReadText(namedFiles + note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage), code: 0 };
 }

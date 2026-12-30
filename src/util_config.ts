@@ -7,7 +7,8 @@ import { removeCreatedBackups } from './bridges/created_configs.js'
 import { assertWriteInScope } from './bridges/project_scope_guard.js'
 import { decodeSource, detectSourceEncoding, encodeSource, stripBom } from './encoding.js'
 import { echoedValue } from './hint_suggestion_guard.js'
-import { atomicWriteBytes, atomicWriteText, backupFile, ensureDirSync } from './util.js'
+import { atomicWriteBytes, atomicWriteText, ensureDirSync } from './util.js'
+import { backupFile } from './backup_files.js'
 
 /** One hook entry as stored in a harness's `[[hooks.<Event>]]`/`hooks.<event>[]` config shape -- the minimal fields {@link stripOwnHooksFromMap} needs. */
 export interface HookEntryLike {

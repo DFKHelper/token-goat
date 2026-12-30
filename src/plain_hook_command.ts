@@ -7,7 +7,7 @@ import { parseNativeInvocation } from './native_hook.js'
 import { createdBackupsFor } from './bridges/created_configs.js'
 import { displaySafeText } from './paths.js'
 import { POWERSHELL_EXIT_SUFFIX, unwrapDirectHookGate } from './process_util.js'
-import { backupFile } from './util.js'
+import { backupFile } from './backup_files.js'
 
 // Read from the writers, never from the matcher that finds our entries: `hookCommandFor` and `hookExecPartsFor` in util.ts (node, shim, event, entry), `nativeHookCommandLine` in native_hook.ts (the guarded forms), and the older releases' pre-shim `token-goat hook <event>`, `tokenwise hook <event>`, `pythonw -m token_goat.cli hook <event>` and `tg-hook` / `token-goat-hook` wrapper forms (git log -S 'token_goat.cli', commit 5d80d4a6a wired the shim).
 const NODE_WORD = /^node(?:\.exe)?$/i

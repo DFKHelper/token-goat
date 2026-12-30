@@ -3,6 +3,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as Util from '../src/util.js'
+import type * as UtilConfig from '../src/util_config.js'
 
 // A real failed write: settings.json read-only, or held open by Zed on Windows (EPERM/EBUSY from the rename). Simulated through the util re-export the bridge imports, because neither condition can be made to fail the same way on all three CI platforms.
 const failWrite = vi.hoisted(() => ({ on: false, unreadable: '', restore: false }))
@@ -15,14 +16,20 @@ vi.mock('node:fs', async (importOriginal) => {
   }) as typeof real.readFileSync
   return { ...real, readFileSync, default: { ...real, readFileSync } }
 })
-vi.mock('../src/util.js', async (importOriginal) => {
-  const real = await importOriginal<typeof Util>()
+vi.mock('../src/util_config.js', async (importOriginal) => {
+  const real = await importOriginal<typeof UtilConfig>()
   return {
     ...real,
     writeConfigText: (p: string, next: string): void => {
       if (failWrite.on && p.endsWith('settings.json')) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${p}'`), { code: 'EPERM' })
       real.writeConfigText(p, next)
     },
+  }
+})
+vi.mock('../src/util.js', async (importOriginal) => {
+  const real = await importOriginal<typeof Util>()
+  return {
+    ...real,
     atomicWriteBytes: (p: string, bytes: Buffer | Uint8Array): void => {
       if (failWrite.restore) throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${p}'`), { code: 'EBUSY' })
       real.atomicWriteBytes(p, bytes)

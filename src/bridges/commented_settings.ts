@@ -1,7 +1,9 @@
 /** Comment-keeping writes for the JSON settings files whose real consumer accepts comments (Gemini CLI, Qwen Code, OpenClaw): a plain `JSON.stringify` rewrite would drop every comment the user wrote. */
 import * as path from 'node:path'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
-import { backupFile, ensureDirSync, writeConfigText, writeJsonSettings } from '../util.js'
+import { ensureDirSync } from '../util.js'
+import { writeConfigText, writeJsonSettings } from '../util_config.js'
+import { backupFile } from '../backup_files.js'
 import { readUserConfigFile } from '../util_config.js'
 import { editAt } from './mcp_servers_json.js'
 

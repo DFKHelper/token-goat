@@ -6,6 +6,8 @@ export const DEFAULT_RRF_K = 60;
 export const FUSION_GAP_LINES = 20;
 /** Span in lines a cluster may grow to by fusing; a single hit that is already wider (a big symbol) is exempt. */
 export const FUSION_SPAN_CAP = 200;
+/** limit: copy paths one row lists, in its --json and its text; the true count rides beside them. revisit-when: a reported search needs the path of a copy past the twentieth. */
+export const MAX_COPY_PATHS = 20;
 /** Order in which named hits form clusters: the channels that report definitions first. */
 const CHANNEL_PRECEDENCE: readonly SearchChannel[] = ['symbol', 'heading', 'text', 'semantic'];
 
@@ -190,6 +192,7 @@ export function fuseChannelHits(
       for (const h of entry.hits) {
         if (h.channel === 'text' && (!matchHit || h.rank < matchHit.rank)) matchHit = h;
       }
+      const copySource = matchHit?.copyPaths !== undefined ? matchHit : entry.hits.find((h) => h.channel === 'symbol' && h.copyPaths !== undefined);
       results.push({
         filePath: entry.filePath,
         name: entry.name,
@@ -201,6 +204,8 @@ export function fuseChannelHits(
         score: Number(rawScore.toFixed(6)),
         channelHits: entry.hits,
         ...(matchHit ? { matchLine: matchHit.lineStart, matchPreview: matchHit.preview } : {}),
+        // Copies the text or symbol channel folded before its page filled; collapseIdenticalCopies adds any it finds across rows.
+        ...(copySource?.copyPaths !== undefined ? { copyPaths: copySource.copyPaths, copyCount: copySource.copyCount ?? copySource.copyPaths.length } : {}),
       });
     }
   }
@@ -224,24 +229,31 @@ export function collapseIdenticalCopies(results: FusedSearchResult[]): FusedSear
   const kept: FusedSearchResult[] = [];
   for (const result of results) {
     const collapsible = result.preview !== '' && result.kind !== 'heading';
-    const first = collapsible ? firstByPreview.get(result.preview) : undefined;
+    // A symbol row folds only into a copy of the same symbol: two functions sharing one doc comment are two rows. Text rows carry no name and fold on the preview alone.
+    const key = result.name === undefined ? result.preview : `${result.name}\u0000${result.preview}`;
+    const first = collapsible ? firstByPreview.get(key) : undefined;
     if (first && first.filePath !== result.filePath) {
-      copiesOf.set(first, [...(copiesOf.get(first) ?? []), result.filePath]);
+      const merged = copiesOf.get(first) ?? [];
+      // A file is one copy: a path the row already lists, or that an earlier row of the same file added, is not added again.
+      if (!merged.includes(result.filePath) && first.copyPaths?.includes(result.filePath) !== true) copiesOf.set(first, [...merged, result.filePath]);
       continue;
     }
-    if (collapsible && !first) firstByPreview.set(result.preview, result);
+    if (collapsible && !first) firstByPreview.set(key, result);
     kept.push(result);
   }
   return kept.map((result) => {
-    const copyPaths = copiesOf.get(result);
-    if (!copyPaths) return result;
+    const merged = copiesOf.get(result) ?? [];
+    const total = (result.copyCount ?? result.copyPaths?.length ?? 0) + merged.length;
+    if (total === 0) return result;
+    const copyPaths = [...(result.copyPaths ?? []), ...merged].slice(0, MAX_COPY_PATHS);
     // The CLI prints matchPreview in place of preview for a text-matched result, so the note goes on both.
-    const note = ` (+${copyPaths.length} copies)`;
+    const note = ` (+${total} copies)`;
     return {
       ...result,
       preview: `${result.preview}${note}`,
       ...(result.matchPreview !== undefined ? { matchPreview: `${result.matchPreview}${note}` } : {}),
       copyPaths,
+      ...(total > copyPaths.length ? { copyCount: total } : { copyCount: undefined }),
     };
   });
 }

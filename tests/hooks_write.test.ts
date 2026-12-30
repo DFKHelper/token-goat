@@ -1071,8 +1071,10 @@ describe('Write safety preflight', () => {
       const target = seed('held-copy.ts')
       const added = event('Edit', { file_path: target, old_string: 'retries = 1', new_string: `retries = 1\n${CREDENTIAL}` })
       expect((await preWriteRewriteHandler(added)).hookType).toBe('deny')
-      expect((await preWriteRewriteHandler(copilotEdit(target, 'retries = 1', `retries = 1\n${CREDENTIAL}`))).hookType).toBe('deny')
-      expect((await preWriteRewriteHandler(writeEvent(target, `${BASE}${CREDENTIAL}\n`))).hookType).toBe('deny')
+      // An identical second try of one file and text passes (the rule sets retryPasses), so the Copilot CLI edit names its own file.
+      const copilotTarget = seed('held-copy-copilot.ts')
+      expect((await preWriteRewriteHandler(copilotEdit(copilotTarget, 'retries = 1', `retries = 1\n${CREDENTIAL}`))).hookType).toBe('deny')
+      expect((await preWriteRewriteHandler(writeEvent(seed('held-copy-write.ts'), `${BASE}${CREDENTIAL}\n`))).hookType).toBe('deny')
     })
 
     it('still refuses a new credential, a changed credential value and a new file', async () => {

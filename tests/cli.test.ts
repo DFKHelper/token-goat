@@ -479,6 +479,38 @@ describe('token-goat CLI', () => {
     }
   })
 
+  // PROVENANCE HAND-DERIVED: the rule is stated in the task brief (a file that holds text is kept when no text arrives); the file contents are chosen here, independent of the code.
+  it('write-file with no stdin bytes keeps a file that holds text and names the option that empties it', async () => {
+    const tmp = path.join(os.tmpdir(), `tg-wf-keep-${process.pid}-${Date.now()}.txt`)
+    fs.writeFileSync(tmp, 'precious text\n')
+    try {
+      const r = await run(['write-file', tmp], '')
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('--b64 ""')
+      expect(fs.readFileSync(tmp, 'utf8')).toBe('precious text\n')
+      const emptied = await run(['write-file', tmp, '--b64', ''])
+      expect(emptied.status).toBe(0)
+      expect(fs.readFileSync(tmp)).toHaveLength(0)
+    } finally {
+      fs.rmSync(tmp, { force: true })
+    }
+  })
+
+  it('write-file with no stdin bytes still creates a new file and leaves an empty one empty', async () => {
+    const fresh = path.join(os.tmpdir(), `tg-wf-fresh-${process.pid}-${Date.now()}.txt`)
+    const hollow = path.join(os.tmpdir(), `tg-wf-hollow-${process.pid}-${Date.now()}.txt`)
+    fs.writeFileSync(hollow, '')
+    try {
+      expect((await run(['write-file', fresh], '')).status).toBe(0)
+      expect(fs.readFileSync(fresh)).toHaveLength(0)
+      expect((await run(['write-file', hollow], '')).status).toBe(0)
+      expect(fs.readFileSync(hollow)).toHaveLength(0)
+    } finally {
+      fs.rmSync(fresh, { force: true })
+      fs.rmSync(hollow, { force: true })
+    }
+  })
+
   it('write-file --b64 empty payload writes empty file', async () => {
     const tmp = path.join(os.tmpdir(), `tg-wf-empty-${Date.now()}.txt`)
     try {

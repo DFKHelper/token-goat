@@ -4,7 +4,8 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { atomicWriteText, extractErrorMessage, quoteShellPath, removeFileInScope, writeJsonSettings } from '../util.js'
+import { atomicWriteText, extractErrorMessage, quoteShellPath, removeFileInScope } from '../util.js'
+import { writeJsonSettings } from '../util_config.js'
 import { userConfigText } from '../util_config.js'
 import { batchShimBody, installEntryPath } from '../process_util.js'
 

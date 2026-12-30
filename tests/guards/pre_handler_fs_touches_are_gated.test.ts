@@ -182,7 +182,7 @@ const EXEMPT: ReadonlyMap<string, string> = new Map([
   ['db_write_marks.ts::keepNewestHalf', 'stats, reads the tail of and atomically rewrites the one log path its callers pass: dataDir() + lock-holders.log, stats-write-failed.log or worker-errors.log (constant names under dataDir()), never a value from the hook payload'],
   ['vscode_duplicate.ts::alreadyClaimed','exclusive-creates one marker under markerDir() (dataDir()); its basename is a hash of (session_id, event, timestamp), not a path'],
   ['vscode_duplicate.ts::pruneMarkers', 'readdir/stat/rm inside markerDir() only'],
-  ['bridges/created_configs.ts::readLedger', 'reads the created-configs ledger inside dataDir(); its whole purpose is to be a file no clone can reach'],
+  ['bridges/created_ledger_read.ts::readLedger', 'reads the created-configs ledger inside dataDir(); its whole purpose is to be a file no clone can reach'],
   ['path_containment.ts::resolveThroughLinks', 'the realpath/readlink containment primitive isInsideRoot -- and therefore the path gate itself -- is built out of; gating it would be circular'],
   ['util.ts::ensureDirSync', 'generic mkdir primitive: it touches only the path its caller supplies, so the caller is where a payload path has to be classified'],
   ['process_util.ts::resolveSymlinkChain', "atomicWriteCore's lstat/readlink walk of the destination its caller supplies, same reasoning as ensureDirSync"],

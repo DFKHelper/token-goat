@@ -22,6 +22,9 @@ export interface ChannelHit {
   readonly preview: string;
   readonly rawScore?: number | undefined;
   readonly rank: number;
+  /** Text and symbol channels only: the other files holding this same line, capped at the channel's copy-path bound, and how many there were in all. */
+  readonly copyPaths?: ReadonlyArray<string> | undefined;
+  readonly copyCount?: number | undefined;
 }
 
 export interface FusedSearchResult {
@@ -41,6 +44,8 @@ export interface FusedSearchResult {
   readonly deleted?: true | undefined;
   /** Paths of the identical-preview copies this row absorbed, in rank order; unset when it absorbed none. */
   readonly copyPaths?: ReadonlyArray<string> | undefined;
+  /** The true number of copies when copyPaths holds fewer than that; unset when the list is complete. */
+  readonly copyCount?: number | undefined;
 }
 
 export interface SearchLowConfidence {

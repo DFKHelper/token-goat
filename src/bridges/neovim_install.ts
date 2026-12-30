@@ -1,7 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { atomicWriteText, backupFile, ensureDirSync, removeFileInScope } from '../util.js';
+import { atomicWriteText, ensureDirSync, removeFileInScope } from '../util.js';
+import { backupFile } from '../backup_files.js';
 import { echoedValue } from '../hint_suggestion_guard.js';
 import { readUserConfigFile } from '../util_config.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';

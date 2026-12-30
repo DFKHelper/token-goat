@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { getFileEntry, querySymbols } from './index_reader.js'
 import { isIgnoredIndexPath } from './baseline.js'
 import { indexedFilesNamed } from './indexed_file_names.js'
+import { keepAllowedRows } from './read_deny.js'
 import { displaySafeText, toDisplayPath } from './paths.js'
 import { resolveSpecPath } from './spec_path.js'
 import { ambiguityPicks, isCDeclarationRow, resolveSymbolSpec } from './read_spec.js'
@@ -49,7 +50,8 @@ const JUDGEMENT_PATTERNS: readonly RegExp[] = [
   /\bat runtime\b/i,
   /\bwhat value\b/i,
   /\breturns? when\b/i,
-  /\b(?:correct|incorrect|buggy|broken|safe|unsafe|better|worse|best)\b/i,
+  // Only a word of its own: `better-sqlite3`, `utils.safe` and a quoted `best` are names, not a request for judgement.
+  /(?<![\w\-.'"`])(?:correct|incorrect|buggy|broken|safe|unsafe|better|worse|best)(?![\w\-'"`]|\.\w)/i,
 ]
 
 interface IntentRule {
@@ -108,7 +110,11 @@ const INTENT_RULES: readonly IntentRule[] = [
 export interface Classification {
   intent: AnswerIntent
   subject: string
+  /** The second question of `where is X defined and <rest>`, with `it`, `this` and `that` already read as the subject. */
+  rest?: string
 }
+
+const DEFINED_AND_REST = /^(where(?:'s| is) .+? (?:defined|declared)) (?:and|then) (.+)$/i
 
 /** Collapses runs of whitespace and drops trailing question marks so every pattern below can use literal single spaces, which is what keeps them free of the ambiguous-quantifier backtracking the repo's regexp lint rejects. Also strips a leading imperative framing verb: agents overwhelmingly phrase a question as an instruction to themselves ("Check env.ts exports"), and 2,388 of the 25,425 distinct questions captured from a real session transcript open with "Check " alone. The verb carries no subject and no intent, so removing it widens recall without widening the match. */
 export function normalizeQuestion(question: string): string {
@@ -127,6 +133,11 @@ export function isJudgementQuestion(rawQuestion: string): boolean {
 export function classify(rawQuestion: string): Classification | null {
   const question = normalizeQuestion(rawQuestion)
   if (isJudgementQuestion(question)) return null
+  const two = DEFINED_AND_REST.exec(question)
+  if (two?.[1] !== undefined && two[2] !== undefined) {
+    const first = classify(two[1])
+    if (first !== null && first.intent === 'where') return { ...first, rest: two[2].replace(/\b(?:it|this|that)\b/gi, () => first.subject) }
+  }
   for (const rule of INTENT_RULES) {
     const m = rule.re.exec(question)
     if (m && m[1] !== undefined) {
@@ -147,6 +158,8 @@ export function normalizeSubject(raw: string): string {
     s = next
   }
   s = s.replace(/^(?:the|a|an) /i, '')
+  // A kind word after one name (`the foo function`) is decoration; two words before it are left alone.
+  s = s.replace(/^(\S+) (?:function|class|method)$/i, '$1')
   return s.trim()
 }
 
@@ -211,7 +224,8 @@ function resolveFileHit(subject: string, rootDir: string): ResolvedSubject | nul
   if (exact) return exact
   if (subject.includes('/') || subject.includes('\\')) return null
 
-  const paths = indexedFilesNamed(subject, rootDir)
+  // A denied file is not a candidate: an ambiguity refusal or a suggested command would print its path.
+  const paths = keepAllowedRows(indexedFilesNamed(subject, rootDir), (p) => p)
   if (paths.length === 0) return null
   if (paths.length === 1 && paths[0] !== undefined) return { kind: 'file', path: paths[0] }
   return { kind: 'ambiguous', candidates: paths }
@@ -587,7 +601,12 @@ function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
     )
   }
 
-  const cls = classify(question)
+  const classified = classify(question)
+  // `name in path` names a file the index holds: read it as `path::name`, which the symbol route already keeps. Anything else stays as written.
+  const inPath = classified === null ? null : /^(\S+) in (\S+)$/.exec(classified.subject)
+  const cls = classified !== null && inPath?.[1] !== undefined && inPath[2] !== undefined && exactFileHit(inPath[2], rootDir) !== null
+    ? { ...classified, subject: `${inPath[2]}::${inPath[1]}` }
+    : classified
   if (cls === null) {
     return refuse(
       'no-intent',
@@ -652,9 +671,12 @@ function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
 
   if (cls.intent === 'callers' || cls.intent === 'impact') return answerGraph(cls.intent, cls.subject, resolved, rootDir)
 
-  // `-p` is not decoration: `symbol` searches the machine-wide index unless the project scope is opted into, while the router always scopes to this project. Without it the pointer named a command whose output includes same-named definitions from every other checkout on the machine -- a `via:` line that does not reproduce its own window is worse than none, since the reader verifies against it and concludes the answer dropped rows.
-  emit(`via: token-goat symbol ${viaArg(displaySafeText(resolved.name))} -p --exclude-vendored`)
-  const r = runSymbol({ name: resolved.name, projectRoot: rootDir, limit: ANSWER_DELEGATE_LIMIT, excludeVendored: true })
+  // `-p` is not decoration: `symbol` searches the machine-wide index unless the project scope is opted into, while the router always scopes to this project. Without it the pointer named a command whose output includes same-named definitions from every other checkout on the machine -- a `via:` line that does not reproduce its own window is worse than none, since the reader verifies against it and concludes the answer dropped rows. A `path::name` subject names one file: the delegate gets it, so the page is that definition and not every definition of the name.
+  const pinnedFile = cls.subject.includes('::') ? toDisplayPath(rootDir, resolved.file) : null
+  emit(`via: token-goat symbol ${viaArg(displaySafeText(resolved.name))} -p --exclude-vendored${pinnedFile === null ? '' : ` --file ${viaArg(displaySafeText(pinnedFile))}`}`)
+  // The second question of `where is X defined and ...` is not answered here: one line names the command that does.
+  if (cls.rest !== undefined) emit(`also asked: token-goat answer ${quotedArg(cls.rest)}`)
+  const r = runSymbol({ name: resolved.name, projectRoot: rootDir, limit: ANSWER_DELEGATE_LIMIT, excludeVendored: true, ...(pinnedFile === null ? {} : { file: resolved.file }) })
   if (r.text.length > 0) emit(r.text)
   return routed('symbol', r.code)
 }

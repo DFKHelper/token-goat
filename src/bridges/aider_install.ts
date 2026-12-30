@@ -3,7 +3,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { displaySafePath } from '../paths.js'
-import { stripDelimitedBlock, upsertDelimitedBlock } from '../util.js'
+import { stripDelimitedBlock, upsertDelimitedBlock } from '../util_config.js'
 import { readUserConfigFile } from '../util_config.js'
 import { recordCreatedBy, removeCreatedIfEmpty } from './created_configs.js'
 import { buildGuidanceBlock } from './guidance_block.js'

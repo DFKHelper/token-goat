@@ -264,6 +264,13 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'apartPreviews',
+    {
+      bucket: 'redacts-before-truncating',
+      reason: 'search/parallel_search.ts words-apart previews: the fresh file text goes through redactReadText whole, and only then does matchPreview cut a window of one line of it.',
+    },
+  ],
+  [
     'matchPreview',
     {
       bucket: 'read-tool-or-transcript-content-not-in-scope-of-the-tool-output-redaction-boundary',

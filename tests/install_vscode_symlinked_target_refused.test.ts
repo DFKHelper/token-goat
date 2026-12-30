@@ -6,7 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installVscode, uninstallVscode } from '../src/bridges/vscode_install.js'
-import { backupFile } from '../src/util.js'
+import { backupFile } from '../src/backup_files.js'
 
 import { CAN_JUNCTION, CAN_SYMLINK } from './helpers/can-symlink.js'
 
