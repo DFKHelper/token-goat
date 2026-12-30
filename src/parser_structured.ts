@@ -495,7 +495,37 @@ function bracketDepthDelta(line: string): number {
 }
 
 /** Index of the line holding the closing brace of the rule whose opening brace sits at braceCol of line startIdx, or startIdx itself when the block never closes so an unterminated rule is not stretched to the end of the file. */
-function ruleEndIdx(blanked: readonly string[], startIdx: number, braceCol: number): number {
+export function ruleEndIdx(blanked: readonly string[], startIdx: number, braceCol: number): number {
+  if (blanked[startIdx]?.[braceCol] === '{') return braceCloseLines(blanked).get(startIdx)?.get(braceCol) ?? startIdx
+  return scanRuleEndIdx(blanked, startIdx, braceCol)
+}
+
+// Closing-brace line of every `{`, by line and column, found in one pass with a stack so a run of nested or unclosed rules is not rescanned from each opening brace.
+const braceCloseCache = new WeakMap<readonly string[], Map<number, Map<number, number>>>()
+function braceCloseLines(blanked: readonly string[]): Map<number, Map<number, number>> {
+  const cached = braceCloseCache.get(blanked)
+  if (cached !== undefined) return cached
+  const closes = new Map<number, Map<number, number>>()
+  const open: Array<[number, number]> = []
+  for (let i = 0; i < blanked.length; i++) {
+    const text = blanked[i] ?? ''
+    for (let c = 0; c < text.length; c++) {
+      if (text[c] === '{') {
+        open.push([i, c])
+      } else if (text[c] === '}') {
+        const top = open.pop()
+        if (top === undefined) continue
+        let row = closes.get(top[0])
+        if (row === undefined) closes.set(top[0], (row = new Map()))
+        row.set(top[1], i)
+      }
+    }
+  }
+  braceCloseCache.set(blanked, closes)
+  return closes
+}
+
+function scanRuleEndIdx(blanked: readonly string[], startIdx: number, braceCol: number): number {
   let depth = 0
   for (let i = startIdx; i < blanked.length; i++) {
     const text = blanked[i] ?? ''
