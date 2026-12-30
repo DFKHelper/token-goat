@@ -732,6 +732,24 @@ export function pruneSemanticQueries(db: SqliteDatabase, retentionDays: number =
   }
 }
 
+/** Newest `skill_version_snapshots` rows kept by {@link pruneSkillVersionSnapshots}, counted by insertion order. */
+const SKILL_SNAPSHOT_KEEP_NEWEST = 2000
+
+/** Most `skill_version_snapshots` rows one pass removes beyond the age rule. */
+const SKILL_SNAPSHOT_PRUNE_BATCH = 1000
+
+/** Bound `skill_version_snapshots`, which gets one row per session and has no time column. A row whose nudge was sent (`notified_at`, seconds) and is older than `retentionDays` is removed: its session has nothing left to be told. A row never notified carries no time, so only its place counts: rows beyond the newest {@link SKILL_SNAPSHOT_KEEP_NEWEST} by insertion order go, oldest first, up to {@link SKILL_SNAPSHOT_PRUNE_BATCH} a pass. A reload updates a row in place and keeps its place, so a session older than that many newer ones loses its drift nudge, which is cheap. Runs only from the worker's maintenance pass, never from a hook. */
+export function pruneSkillVersionSnapshots(db: SqliteDatabase, retentionDays: number = STATS_RETENTION_DAYS): void {
+  try {
+    db.prepare(`DELETE FROM skill_version_snapshots WHERE notified_at IS NOT NULL AND notified_at < ?`).run(Math.floor(Date.now() / 1000) - retentionDays * 86400)
+    const edge = db.prepare(`SELECT rowid AS r FROM skill_version_snapshots ORDER BY rowid DESC LIMIT 1 OFFSET ?`).get(SKILL_SNAPSHOT_KEEP_NEWEST - 1) as { r?: number } | undefined
+    if (edge?.r === undefined) return
+    db.prepare(`DELETE FROM skill_version_snapshots WHERE rowid IN (SELECT rowid FROM skill_version_snapshots WHERE rowid < ? ORDER BY rowid LIMIT ?)`).run(edge.r, SKILL_SNAPSHOT_PRUNE_BATCH)
+  } catch {
+    // Fail-soft: a database without the table (pre-migration) skips the pass; the next one tries again.
+  }
+}
+
 /** `hook:*` rows (relay.ts's per-invocation duration_ms) fire on every hook call the running install makes -- an order of magnitude more often than any other kind in this table -- and {@link rollupAndPruneStats}'s day/kind/harness/tg_version rollup keeps only a summed count for whatever it aggregates, throwing away the individual durations hook_latency.ts's hookLatencyBreakdown() needs for a median/p95. A percentile over month-old latencies answers a question nobody asks ("was token-goat slow last quarter"), so raw rows are deleted outright at a much shorter window than {@link STATS_RETENTION_DAYS} rather than carried into the rollup at all. */
 export const HOOK_STATS_RETENTION_DAYS = 7
 
@@ -785,6 +803,7 @@ export function maybeRunStatsMaintenance(db: SqliteDatabase): void {
       rollupAndPruneStats(db)
       pruneHintEmissions(db)
       pruneSemanticQueries(db)
+      pruneSkillVersionSnapshots(db)
       pruneTestIsolationLeakRows(db)
       dropRetiredPythonTables(db)
     }
