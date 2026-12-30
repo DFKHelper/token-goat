@@ -471,6 +471,56 @@ describe('snapshotFromDocs', () => {
   })
 })
 
+describe('the local allow trust is asked last', () => {
+  // HAND-DERIVED: a counted trust answer stands for the git start that localFileTrusted makes; the count is what is asserted, never a time.
+  const countingLocal = (allow: string[], answer: boolean): { doc: SettingsDoc; asked: () => number } => {
+    let asked = 0
+    const localTrusted = (): boolean => {
+      asked++
+      return answer
+    }
+    return { doc: { role: 'local', json: { permissions: { allow } }, localTrusted }, asked: () => asked }
+  }
+
+  it('does not ask when no Bash rule matches the command', () => {
+    const { doc, asked } = countingLocal(['Read(src/*)', 'Bash(npm test *)', 'Edit(*)'], true)
+    expect(decideRewrite(snapshotFromDocs([doc]), shell('go build ./...'))).toBe('rewrite')
+    expect(asked(), 'git was asked although no Bash rule could match').toBe(0)
+  })
+
+  it('does not ask when the only allow rules are for other tools', () => {
+    const { doc, asked } = countingLocal(['Read(src/*)', 'WebFetch(domain:example.com)'], true)
+    expect(decideRewrite(snapshotFromDocs([doc]), shell('go build ./...'))).toBe('rewrite')
+    expect(asked()).toBe(0)
+  })
+
+  it('still asks when a Bash rule matches, and still follows the answer', () => {
+    const yes = countingLocal(['Read(src/*)', 'Bash(go build *)'], true)
+    expect(decideRewrite(snapshotFromDocs([yes.doc]), shell('go build ./...'))).toBe('approve')
+    expect(yes.asked()).toBeGreaterThan(0)
+    const no = countingLocal(['Read(src/*)', 'Bash(go build *)'], false)
+    expect(decideRewrite(snapshotFromDocs([no.doc]), shell('go build ./...'))).toBe('skip')
+    expect(no.asked()).toBeGreaterThan(0)
+  })
+
+  it('answers every tool, rule text and trust state as the old order did', () => {
+    const tools = ['Bash', 'Read', 'Edit']
+    const texts = [undefined, 'go build *', 'npm test *', 'go *']
+    for (const tool of tools) {
+      for (const text of texts) {
+        for (const trusted of [true, false]) {
+          const raw = text === undefined ? tool : `${tool}(${text})`
+          const { doc } = countingLocal([raw], trusted)
+          // Old order: trust first, then tool, then text. For `go build ./...` a Bash rule with no text or a text that globs it approves.
+          const matches = tool === 'Bash' && (text === undefined || text === 'go build *' || text === 'go *')
+          const expected = matches ? (trusted ? 'approve' : 'skip') : 'rewrite'
+          expect(decideRewrite(snapshotFromDocs([doc]), shell('go build ./...')), `${raw} trusted=${trusted}`).toBe(expected)
+        }
+      }
+    }
+  })
+})
+
 describe('loadPermissionSnapshot and permissionNeutralRewrite read the real settings files', () => {
   let root: string
   let project: string

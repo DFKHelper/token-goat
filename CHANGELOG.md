@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The permission check no longer starts git on a shell call when no Bash allow rule could match it; it asks git only once a Bash rule's text matches, and the answer for every call is unchanged.
 - Secret redaction no longer hides a bare `None`, `null`, `undefined`, `true` or `false` after a secret-named key such as `password=None, timeout=5` or `let hasToken = false`; a value that starts with one of those words and goes on (`password=None,x9f2`, `token=nullable99`) and a quoted value (`password="None"`) are still hidden.
 - `section` now opens a repeated heading whose text holds a `#`, such as `C# Example#2`, the name `section --list` prints for it; only a trailing `#<digits>` is read as the number, and the text before it may hold any `#`.
 - `semantic` now judges a hit's path inside the project when it ranks results, so a project kept under a folder named `old`, `docs` or `build` no longer has every hit ranked down; archive, docs and generated folders inside the project are still ranked down as before.

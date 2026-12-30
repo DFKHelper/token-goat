@@ -282,7 +282,8 @@ function provenAllowed(snapshot: PermissionSnapshot, command: string): boolean {
   if (first === 'find' && words.some((w) => FIND_WRITE_FLAGS.has(w))) return false
   if (READ_ONLY_PLAIN.has(first)) return true
   if (first === 'git' && GIT_READ_SUBCOMMANDS.has(words[1] ?? '') && words.slice(2).every((w) => !w.startsWith('-') || GIT_READ_FLAG.test(w))) return true
-  return snapshot.allow.some((r) => r.trustedAllow && r.tool === 'Bash' && (r.content === undefined || bashGlobMatches(r.content, command)))
+  // The trust answer can start git, so it is read last, only for a Bash rule whose text matches.
+  return snapshot.allow.some((r) => r.tool === 'Bash' && (r.content === undefined || bashGlobMatches(r.content, command)) && r.trustedAllow)
 }
 
 /** Whether every subcommand of a possibly compound command starts with a word from Claude Code's read-only set, so the original may well have run with no prompt and the wrapper would add one. */
