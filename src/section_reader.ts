@@ -96,6 +96,8 @@ const MIN_WIDEN_WORD_LEN = 3
 const PYTHON_HEADER_RE = /^(\s*)(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)/
 // A generic `key = value` or `key:` block header at column zero. A bare URL on its own line (e.g. "https://example.com") must NOT match as a false "https" heading -- the colon there is a URL scheme separator immediately followed by "//", not a key/value split.
 const KEYVALUE_HEADER_RE = /^([A-Za-z_][\w.-]*)\s*(?:=|:(?!\/\/))/
+// A YAML key in single or double quotes (`'on':` in a workflow file), stored without its quotes; the colon must follow the closing quote, so a quoted text value that holds a colon is no key.
+const QUOTED_KEY_HEADER_RE = /^(?:'([^'\n]+)'|"([^"\n]+)")[ \t]*:(?!\/\/)/
 // Mirrors ENV_KEY_RE in languages/ini_idx.ts - .env/.envrc files commonly prefix an exported key with `export `, which the plain KEYVALUE_HEADER_RE above does not tolerate.
 const ENV_KEYVALUE_HEADER_RE = /^(?:export\s+)?([A-Za-z_][\w.-]*)\s*(?:=|:(?!\/\/))/
 
@@ -255,6 +257,8 @@ function findPythonHeaders(lines: readonly string[]): SectionHeader[] {
       openDelim = lineOpenDelimiterAfter(line, closeIdx + openDelim.length)
       continue
     }
+    // A comment line holds no string, so a triple quote after its `#` opens nothing (a `#` inside an open string never gets here).
+    if (line.trimStart().startsWith('#')) continue
     const m = PYTHON_HEADER_RE.exec(line)
     if (m === null || m[1] === undefined || m[2] === undefined) {
       openDelim = lineOpenDelimiterAfter(line, 0)
@@ -292,9 +296,10 @@ function findKeyValueHeaders(lines: readonly string[], language: string): Sectio
 
     // dotenv permits leading blanks before a key (its LINE regex opens `^\s*(?:export\s+)?`), so an indented assignment is stripped before matching here, exactly as ini_idx.ts's extractEnv does: without this the indexer would find INDENTED_KEY as a symbol while `section` reported no such heading. YAML indentation is semantic, so only the env branch is trimmed.
     const scanned = isEnv ? line.replace(/^[ \t]+/, '') : line
-    const m = (isEnv ? ENV_KEYVALUE_HEADER_RE : KEYVALUE_HEADER_RE).exec(scanned)
-    if (m === null || m[1] === undefined) continue
-    headers.push({ heading: m[1], level: 1, index: i })
+    const m = (isEnv ? ENV_KEYVALUE_HEADER_RE : KEYVALUE_HEADER_RE).exec(scanned) ?? (isEnv ? null : QUOTED_KEY_HEADER_RE.exec(scanned))
+    const key = m?.[1] ?? m?.[2] ?? m?.[3]
+    if (m === null || key === undefined) continue
+    headers.push({ heading: key, level: 1, index: i })
     openQuote = isEnv
       ? envDetectOpenQuote(scanned.slice(m[0].length))
       : yamlOpenQuoteAfter(line, m[0].length)
