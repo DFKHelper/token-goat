@@ -33,7 +33,8 @@ export function getFailureCount(result: FailureResult): number {
 const PYTEST_SECTION = /^=+ (.+?) =+$/;
 // Only these titles end a section; any other `=== x ===` line is output a test printed.
 const PYTEST_FLOW_TITLE = /^(?:FAILURES|ERRORS|.*short test summary.*|warnings summary|PASSES|test session starts|no tests ran\b.*|\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*)$/;
-const PYTEST_BLOCK_SEP = /^_+ (.+?) _+$/;
+// The lookahead rejects pytest's traceback divider (`_ _ _ _`), which holds no name character.
+const PYTEST_BLOCK_SEP = /^_+ (?=.*[^_\s])(.+?) _+$/;
 const JEST_BLOCK_START = /^\s+● /;
 // jest's console section heading; the output under it is not a failure.
 const JEST_CONSOLE_HEADING = /^\s+● Console\s*$/;
@@ -67,7 +68,7 @@ function detectRunner(text: string): string {
   if (/^--- FAIL:/m.test(text)) {
     return 'go';
   }
-  if (/^test .+ \.\.\. FAILED/m.test(text)) {
+  if (/^test .+ \.\.\. FAILED/m.test(text) || /^test result: (?:ok|FAILED)\./m.test(text)) {
     return 'cargo';
   }
   return 'unknown';
@@ -382,8 +383,16 @@ function extractCargo(lines: string[]): FailureResult {
     result.blocks.push({ name, body });
   }
 
+  // No failing-test row: a cut-short or non-libtest run keeps whatever failure lines the generic reader finds, so a `test result: FAILED.` line is never read as a clean run, and the zero counts of a green one are skipped.
+  if (result.blocks.length === 0) {
+    result.summaryLines = extractGeneric(lines).summaryLines;
+  }
+
   return result;
 }
+
+// A count of zero beside a failure word (`0 failed`, `Failed: 0`) says the run passed. The digit must not follow another digit, so `10 failed` and `Failed: 20` stay failures.
+const ZERO_FAILURE_COUNT = /(?<![\d.])0\s+(?:failed|failures?|errors?)\b|\b(?:failed|failures?|errors?)\s*[:=]\s*0(?!\d|\.\d)/gi;
 
 function extractGeneric(lines: string[]): FailureResult {
   const result: FailureResult = {
@@ -395,7 +404,7 @@ function extractGeneric(lines: string[]): FailureResult {
 
   for (const line of lines) {
     const s = line.trimEnd();
-    if (/\b(FAILED|FAILURE|ERROR)\b/i.test(s)) {
+    if (/\b(FAILED|FAILURE|ERROR)\b/i.test(s.replace(ZERO_FAILURE_COUNT, ' '))) {
       result.summaryLines.push(s);
     }
   }

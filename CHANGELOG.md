@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `failures` no longer reports a passing cargo, dotnet or deno run as one failure: a result line whose failure count is zero (`0 failed`, `Failed: 0`) is skipped, while a count of 10 or 20, a `test result: FAILED.` line, a failing crate among passing ones and any other line naming an error or failure are still reported.
+- `failures` no longer counts one pytest failure raised in a helper as two and no longer drops its error: the `_ _ _ _` divider pytest prints between traceback entries is body text, not a new test.
 - `skill-compact` now reads a skill file the same way for `--all`, `--path` and the name form, so a file saved as UTF-16 or as UTF-8 with a byte-order mark gives the same compact and source hash from all three instead of a different one from `--path` and the name.
 - When `replace` refuses because several places differ from the old text only in line endings, and every one of them uses the file's own line ending, the message now prints a runnable `token-goat replace ... --normalize-newlines --all` command that replaces all of them; with mixed line endings, or a line ending that is not the file's own, it still only asks for a more specific match.
 - `install --detect --auto` now sets up Claude Code too when it is detected, as it already did for every other detected host; `install --detect` without `--auto` still only lists what it finds and writes nothing, and Claude Code is still left out when it is not detected.
