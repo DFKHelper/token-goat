@@ -425,7 +425,7 @@ function runRefsCrossFile(pairs: { file: string; symbol: string }[], opts: RefsO
   )
 }
 
-type ZeroRefsVerdict = { kind: 'unknown' | 'blind' | 'none'; message: string; partialNote?: string; textNote?: string; rootDir: string }
+type ZeroRefsVerdict = { kind: 'unknown' | 'blind' | 'none'; message: string; /** The message as separate lines, for the single form's CliError; `message` joins them for the multi-name form. */ lines?: string[]; partialNote?: string; textNote?: string; rootDir: string }
 
 const TEXT_MATCH_SHOWN = 5
 const TEXT_MATCH_SCAN_CAP = 200
@@ -461,7 +461,10 @@ function zeroRefsReason(symName: string, hasFile: boolean, queryOpts: { rootDir?
   const rootDir = (hasFile ? queryOpts.rootDir : undefined) ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() })
   // Fetched as rows rather than as a bare existence count, because the defining file's LANGUAGE decides whether an empty result is an answer at all: parser.ts's REF_LANGUAGES walks call sites for nine tree-sitter languages only, and for a file outside that set the refs table is empty by construction.
   const defRows = querySymbols({ name: symName, rootDir, limit: REF_BLIND_DEF_PROBE_LIMIT })
-  if (defRows.length === 0) return { kind: 'unknown', message: `Symbol not found: ${echoedValue(symName)}${unknownSymbolSuggestion(symName, rootDir)}`, rootDir }
+  if (defRows.length === 0) {
+    const lines = [`Symbol not found: ${echoedValue(symName)}`, ...unknownSymbolSuggestion(symName, rootDir)]
+    return { kind: 'unknown', message: lines.join('\n'), lines, rootDir }
+  }
   // When EVERY file defining this name is in a language whose call sites are never indexed, "No references found" is a statement about token-goat's index that reads as a statement about the code, so say which it is.
   const defPaths = defFileHint !== undefined ? [defFileHint] : defRows.map((r) => r.filePath)
   const firstDefPath = defPaths[0]
@@ -579,7 +582,7 @@ function runRefsSingle(opts: RefsOptions): number {
       return 1
     }
     const verdict = zeroRefsReason(symName, symbol !== undefined, queryOpts, defFileHint, opts)
-    emitErr(formatCommandError(verdict.message))
+    emitErr(formatCommandError(verdict.lines !== undefined ? new CliError(verdict.lines) : verdict.message))
     // An empty project index makes EVERY symbol look unindexed, so the real cause is surfaced instead of leaving a suggestion-free "not found" for a project that was simply never indexed.
     const { rootDir } = verdict
     if (verdict.kind === 'unknown' && opts.json !== true && isIndexEmptyForProject(globalDbPath(), rootDir)) emitErr(emptyIndexMessage(rootDir))

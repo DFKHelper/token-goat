@@ -60,7 +60,7 @@ describe('read commands on a fresh data dir', () => {
     [['refs', 'foo'], 1, 'Symbol not found: "foo"'],
     [['callers', 'foo'], 1, 'Symbol not found: "foo"'],
     [['dead'], 0, 'No dead symbols found'],
-    [['brief', 'a.ts::foo'], 1, 'Symbol not found: "a.ts::foo"'],
+    [['brief', 'a.ts::foo'], 1, 'File not found: "a.ts"'],
     [['types', 'a.ts'], 1, 'Could not read: "a.ts"'],
   ] as Array<[string[], number, string]>)('%j answers as before and creates no global.db', (args, status, fragment) => {
     const r = run(args)

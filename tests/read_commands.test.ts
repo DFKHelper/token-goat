@@ -1093,12 +1093,12 @@ describe('read_commands', () => {
       }
     })
 
-    // A proper `file::symbol` spec that genuinely resolves to nothing keeps its own not-found wording untouched -- only the bare-name (no `::` at all) case below changes.
-    it('a proper file::symbol spec with a bad symbol keeps its existing not-found wording', () => {
+    // A `file::symbol` spec whose file does not exist says so; a bad symbol in an existing file keeps its own wording, pinned in read_missing_file_names.test.ts.
+    it('a proper file::symbol spec whose file is missing says File not found', () => {
       mockQuerySymbols.mockReturnValue([])
       const { text, code } = runRead({ spec: 'src/foo.ts::missingSymbol' })
       expect(code).toBe(1)
-      expect(text).toContain('Symbol "missingSymbol" not found in "src/foo.ts"')
+      expect(text).toContain('File not found: "src/foo.ts"')
       expect(text).not.toContain('Invalid spec')
     })
 
@@ -3520,14 +3520,14 @@ describe('read_commands', () => {
       expect(stderr).not.toContain('token-goat read "')
     })
 
-    // A proper `file::symbol` spec that genuinely resolves to nothing keeps its own "Symbol not found" wording untouched -- only the bare-name (no `::` at all) case below changes.
-    it('a proper file::symbol spec with a bad symbol keeps its existing "Symbol not found" wording', () => {
+    // A `file::symbol` spec whose file does not exist says "File not found"; a bad symbol in an existing file keeps "Symbol not found".
+    it('a proper file::symbol spec whose file is missing says File not found', () => {
       mockQuerySymbols.mockReturnValue([])
       const { stderr } = capture(() => {
         const code = runBrief({ spec: 'f.ts::missing' })
         expect(code).toBe(1)
       })
-      expect(stderr).toContain('Symbol not found: "f.ts::missing"')
+      expect(stderr).toContain('File not found: "f.ts"')
     })
 
     // Regression: a bare symbol name with no `::` used to say "Symbol not found", which is false when the name IS indexed -- an agent reads that as "does not exist" and stops looking. Point at the exact `file::symbol` spec to retry with instead.

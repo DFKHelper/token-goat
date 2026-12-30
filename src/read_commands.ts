@@ -28,7 +28,6 @@ import { ensureSessionDirectory, sessionSidecarPath } from './session_store.js'
 import { createHash } from 'node:crypto'
 import { renderContextWindow, renderSingleFileHits } from './util_context.js'
 import { emit, emitErr } from './emit.js'
-import { FIND_SCAN_LIMIT } from './query_limits.js'
 import { resolveProjectRoot } from './project.js'
 import { loadConfig } from './config.js'
 import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
@@ -74,7 +73,6 @@ import {
   didYouMeanLines,
   formatBareNameSpecError,
   formatCrossFileLead,
-  rankSimilarNames,
   trimBlankLines,
 } from './read_suggest.js'
 import {
@@ -85,7 +83,7 @@ import {
   parseCrossFileMultiSpec,
   parseLineRange,
   parseReadSpec,
-  qualifiedSpellings,
+  closeNamesInFile,
   resolveSymbolSpec,
   runLineRange,
   runLineRegion,
@@ -99,7 +97,7 @@ import {
 import { CliError, formatCommandError } from './command_error.js'
 import { formatNoMatchesHelp } from './read_suggest.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
-import { couldNotReadError } from './could_not_read.js'
+import { couldNotReadError, nearPathLines } from './could_not_read.js'
 import { forClient, mcpToolListed } from './mcp_client_text.js'
 
 const GREP_MAX_LINES = 200
@@ -844,16 +842,17 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
       const sole = serveSoleDefinition(opts, symbol, file.split(/::|\./).pop())
       if (sole !== null) return sole
     }
+    const resolved = resolveSpecPath(file, opts.projectRoot ?? process.cwd())
+    // A file part that does not exist is the miss to report: the file's near paths, and only an exact definition of the name elsewhere, never symbols that merely resemble it.
+    if (!fileExists(resolved) && !isVirtualIndexedPath(file)) {
+      return { text: [`File not found: ${echoedValue(file)}`, ...nearPathLines(file), ...formatCrossFileLead('read', symbol, file, opts.projectRoot, undefined, true)].join('\n'), code: 1 }
+    }
     const messages = [`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`]
     messages.push(...formatCrossFileLead('read', symbol, file, opts.projectRoot))
-    const resolved = resolveSpecPath(file, opts.projectRoot ?? process.cwd())
-    // Query a bounded superset (FIND_SCAN_LIMIT) scoped to this one file, THEN rank by similarity and cap at DIDYOUMEAN_LIMIT -- capping in the query itself would return an arbitrary storage-order first-N that can omit the actual closest match entirely.
-    const scanned = querySymbols({ filePath: resolved, limit: FIND_SCAN_LIMIT }).map((s) => s.name)
-    const qualified = symbol.includes('.') ? qualifiedSpellings(resolved, symbol.slice(symbol.lastIndexOf('.') + 1)) : []
-    const closes = qualified.length > 0 ? qualified : rankSimilarNames(scanned, symbol)
+    const { scannedCount, closes } = closeNamesInFile(resolved, symbol)
     if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     // No candidate resembled the query -- point at the command that lists the file's real symbols instead of leaving the miss with no next step.
-    else if (scanned.length > 0) {
+    else if (scannedCount > 0) {
       if (/\.(yaml|yml)$/i.test(file)) {
         messages.push(`Try: token-goat yaml-outline ${quotedArg(file)}\nQuery subtree: token-goat yaml-query ${quotedArg(file)} "<path>"`)
       } else if (/\.xml$/i.test(file)) {

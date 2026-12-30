@@ -194,10 +194,11 @@ export function nearNamesSkippedNote(): string {
   return `Near-name suggestions skipped: this project indexes more than ${SUGGEST_NAME_BUDGET.toLocaleString('en-US')} distinct symbol names, too many to rank on a miss.`
 }
 
-export function unknownSymbolSuggestion(name: string, rootDir: string): string {
+/** The lines a miss on a symbol name adds after `Symbol not found`: the near names, the note that ranking was skipped, or none. Separate lines, for a CliError built from lines: its printer escapes a newline inside a line, so a joined string would print a literal backslash-n. */
+export function unknownSymbolSuggestion(name: string, rootDir: string): string[] {
   const near = nearSymbolNames(name, rootDir)
-  if (near.skipped) return `\n${nearNamesSkippedNote()}`
-  return near.candidates.length > 0 ? `\n${didYouMean(near.candidates)}` : ''
+  if (near.skipped) return [nearNamesSkippedNote()]
+  return didYouMeanLines(near.candidates)
 }
 
 export function formatBareNameSpecError(command: string, name: string, projectRoot?: string): string {
@@ -224,13 +225,14 @@ export function formatBareNameSpecError(command: string, name: string, projectRo
   return lines.join('\n')
 }
 
-/** `isAllowed` leaves a denied file out of the lead, which then names the allowed candidates and is empty only when none is left. Returned as lines, like {@link didYouMeanLines}: a message that joins them into one string prints a literal backslash-n before each line. */
+/** `isAllowed` leaves a denied file out of the lead, which then names the allowed candidates and is empty only when none is left. `exactOnly` keeps just the files that define `name` exactly and leaves out the near-name suggestions. Returned as lines, like {@link didYouMeanLines}: a message that joins them into one string prints a literal backslash-n before each line. */
 export function formatCrossFileLead(
   command: string,
   name: string,
   excludeFilePath: string,
   projectRoot?: string,
   isAllowed: (filePath: string) => boolean = () => true,
+  exactOnly = false,
 ): string[] {
   const homeRoot = projectRoot ?? process.cwd()
   const excludeResolved = resolveSpecPath(excludeFilePath, homeRoot)
@@ -261,6 +263,8 @@ export function formatCrossFileLead(
     return lines
   }
 
+  // `exactOnly` is for a caller whose file does not exist: the names that merely resemble the query are not what it asked about.
+  if (exactOnly) return []
   // Exact match failed across files: search project-wide near symbols (fuzzy/casing/typo)
   const near = nearSymbolNames(name, rootDir)
   if (!near.skipped && near.candidates.length > 0) {

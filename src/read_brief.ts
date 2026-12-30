@@ -20,12 +20,13 @@ import { resolveProjectRoot } from './project.js'
 import { globalDbPath } from './constants.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import { findContainingSection, type SectionResult } from './section_reader.js'
-import { formatSymbolLocation } from './indexed_source.js'
+import { formatSymbolLocation, isVirtualIndexedPath } from './indexed_source.js'
+import { nearPathLines } from './could_not_read.js'
 import type { SymbolEntry } from './parser_types.js'
-import { fileIsGone, findSpecSeparator, guardText, healStaleResultFiles, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes, warnIfFilesStale } from './read_commands.js'
+import { docCommentLines, fileIsGone, findSpecSeparator, guardText, healStaleResultFiles, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes, warnIfFilesStale } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
-import { fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, soleDefinitionSpec, specScopeRoot } from './read_spec.js'
-import { formatBareNameSpecError, formatCrossFileLead, trimBlankLines } from './read_suggest.js'
+import { closeNamesInFile, fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, soleDefinitionSpec, specScopeRoot } from './read_spec.js'
+import { didYouMeanLines, formatBareNameSpecError, formatCrossFileLead, trimBlankLines } from './read_suggest.js'
 import { formatCommandError, formatFailedResultText } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 
@@ -98,6 +99,16 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     if (bare) {
       return { text: formatBareNameSpecError('brief', opts.spec, opts.projectRoot), code: 1 }
     }
+    // A file part that does not exist is the miss to report: the file's near paths, and only an exact definition of the name elsewhere, never symbols that merely resemble it.
+    const spec = parseReadSpec(opts.spec)
+    if (spec.symbol !== undefined && spec.symbol !== '' && !existsSync(resolveSpecPath(spec.file, opts.projectRoot ?? process.cwd())) && !isVirtualIndexedPath(spec.file)) {
+      const absent = [`File not found: ${echoedValue(spec.file)}`, ...nearPathLines(spec.file), ...formatCrossFileLead('brief', spec.symbol.replace(/@\d+$/, ''), spec.file, opts.projectRoot, undefined, true)]
+      if (opts.json !== true) {
+        const missRoot = resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })
+        if (isIndexEmptyForProject(globalDbPath(), missRoot)) absent.push(emptyIndexMessage(missRoot))
+      }
+      return { text: absent.join('\n'), code: 1 }
+    }
     // Only paid after the query already came back empty, and only in text mode -- this branch's text is emitted verbatim via emitErr regardless of --json (no separate opts.json check exists in runBrief's caller for this path), so there's no JSON envelope to protect either way.
     if (opts.json !== true) {
       const rootDir = resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })
@@ -107,7 +118,9 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     }
     const { file, symbol } = parseReadSpec(opts.spec)
     const lead = symbol === undefined || symbol === '' ? [] : formatCrossFileLead('brief', symbol.replace(/@\d+$/, ''), file, opts.projectRoot)
-    return { text: [`Symbol not found: ${echoedValue(opts.spec)}`, ...lead].join('\n'), code: 1 }
+    // The names in this file the symbol may have meant, as `read` prints them.
+    const near = symbol === undefined || symbol === '' ? [] : didYouMeanLines(closeNamesInFile(resolveSpecPath(file, opts.projectRoot ?? process.cwd()), symbol.replace(/@\d+$/, '')).closes)
+    return { text: [`Symbol not found: ${echoedValue(opts.spec)}`, ...lead, ...near].join('\n'), code: 1 }
   }
   const match = resolution.entry
   const notice = fallbackFileNotice(parseReadSpec(opts.spec).file, match, opts.projectRoot)
@@ -169,12 +182,15 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     return { text: jsonText, code: 0 }
   }
 
-  const body = resolveBody(match)
+  // The doc comment above the symbol, as `read` shows it; the whole text below still passes the same overflow guard.
+  const doc = docCommentLines(match)
+  const body = [...doc, resolveBody(match)].join('\n')
   const bodyLen = match.lineEnd - match.lineStart + 1
+  const docLabel = doc.length > 0 ? ` + ${doc.length}-line doc comment` : ''
   const lines: string[] = [
     // This header is token-goat's own line quoting a repo-chosen name, kind and path, so it is escaped. `body` below it is the source the reader asked for and stays byte-for-byte.
     `# ${displaySafeText(match.name)}  ${displaySafeText(match.kind)}  ${formatSymbolLocation(displaySafeText(toDisplayPath(rootDir, match.filePath)), match.lineStart, match.lineEnd)}`,
-    `# ${countNoun(bodyLen, 'line')} (~${Math.ceil(body.length / 4)} tok)`,
+    `# ${countNoun(bodyLen, 'line')}${docLabel} (~${Math.ceil(body.length / 4)} tok)`,
     body,
     '',
   ]

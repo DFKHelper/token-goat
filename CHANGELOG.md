@@ -11,6 +11,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `read` and `brief` on `file::symbol` where the file does not exist now start with `File not found`, name the existing paths the file may have meant, and list only files that define the symbol under exactly that name, no longer symbols that merely resemble it.
+- `brief` on a misspelt symbol in an existing file now suggests the near symbol names of that file, as `read` does, and shows the symbol's doc comment above its body, within the same output cap as `read`.
+- `refs`, `callers`, `impact` and `call-chain` now print each `Did you mean` candidate for an unknown symbol on its own line, where a literal backslash-n used to join them.
 - `grep --symbol` now reindexes each file it found a match in (up to 25 files) before naming the enclosing function, so a file edited since it was indexed no longer gets the wrong function name; a stale file past the 25, or one that could not be reindexed, gets no name and the output says so.
 - `refs` on a name with no recorded reference now also lists, up to five places, where other code still writes the name outside comments (a string, a table), labelled as text matches and not recorded references; the answer and the exit code stay "none" and 1.
 - After `import { store as save }`, a member call such as `other.save()` no longer records a reference to `store`; a bare `save()` still does. Upgrading reindexes.

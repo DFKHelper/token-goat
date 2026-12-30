@@ -651,7 +651,7 @@
   },
   "read_commands.ts": {
     "reads": 7,
-    "accessors": 2,
+    "accessors": 1,
     "reason": "guarded at read_commands.ts:readFileText, read_commands.ts:indexFileSyncPinned: assert first"
   },
   "read_git.ts": {
@@ -696,8 +696,8 @@
   },
   "read_spec.ts": {
     "reads": 0,
-    "accessors": 7,
-    "reason": "guarded at read_spec.ts:resolveSymbolSpecOrEmitError: denied dropped, lead filtered, then assertReadAllowed; isCDeclarationRow only classifies a stored body by its trailing characters and emits none of it"
+    "accessors": 8,
+    "reason": "guarded at read_spec.ts:resolveSymbolSpecOrEmitError: denied dropped, lead filtered, then assertReadAllowed; isCDeclarationRow only classifies a stored body by its trailing characters and emits none of it; closeNamesInFile keeps only symbol names for a did-you-mean line and no stored body"
   },
   "read_structured_data.ts": {
     "reads": 1,

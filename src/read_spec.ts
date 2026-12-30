@@ -521,6 +521,13 @@ export function qualifiedSpellings(resolved: string, name: string): string[] {
   return [...new Set(spellings)]
 }
 
+/** The names in `resolved` that a missed `symbol` may have meant (qualified spellings first, else the closest by similarity), and how many symbols the file has. The file's rows are read as a bounded superset (FIND_SCAN_LIMIT) and ranked after, since capping the query itself would return an arbitrary first-N that can omit the closest match. Shared by `read` and `brief`, so the two suggest alike. */
+export function closeNamesInFile(resolved: string, symbol: string): { scannedCount: number; closes: string[] } {
+  const scanned = querySymbols({ filePath: resolved, limit: FIND_SCAN_LIMIT }).map((s) => s.name)
+  const qualified = symbol.includes('.') ? qualifiedSpellings(resolved, symbol.slice(symbol.lastIndexOf('.') + 1)) : []
+  return { scannedCount: scanned.length, closes: qualified.length > 0 ? qualified : rankSimilarNames(scanned, symbol) }
+}
+
 /** The indexed rows a `file::symbol` spec's symbol part names in `resolved`, narrowed to one container when the symbol is a qualified `Class.method`, with the name a miss or ambiguity should print. Shared by `read` and the note anchors, so a name means the same symbol to both. `file` is the spelling the caller typed, used only to find the file's rows when `resolved` has none. */
 export function findSymbolCandidates(
   file: string,
