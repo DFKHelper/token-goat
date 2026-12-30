@@ -6,7 +6,7 @@ import { getToolName, getToolInput, passOutput, extractToolResultText, emitRewri
 import { shortFingerprint } from './fingerprint.js'
 import { getCompactedAt } from './session.js'
 import { loadBlob, storeBlob } from './disk_cache.js'
-import { BASH_OUTPUT_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, BGRUN_RECORD_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { loadConfig } from './config.js'
 import { redactSecrets } from './secret_redact.js'
 import { isRewriteWorthwhile, resolveMinNetSavingsBytes, pytestFilter, looksLikePytestOutput } from './tool_filters/index.js'
@@ -116,9 +116,6 @@ function compactPytestDelta(delta: string): string {
 function runRecordId(sessionKey: string, id: string): string {
   return `bgrun_${shortFingerprint(`${sessionKey}\x00bgrun\x00${id}`)}`
 }
-
-/** Folder of the run records, apart from the bash outputs so a record never takes one of their places under the file limit. */
-export const BGRUN_RECORD_SUBDIR = 'bgrun_records'
 
 /** Remember the folder a background command that may write files runs in, under the id a later poll names, so the poll that shows it ended can ask for the reconcile the launch could not (the files were not written yet then). */
 export function noteBackgroundRun(sessionKey: string, id: string, runDir: string): void {

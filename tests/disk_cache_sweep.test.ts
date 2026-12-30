@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import { BGRUN_RECORD_SUBDIR } from '../src/bash_output_cache.js'
 import { pruneBlobDir, sweepCacheRoots, DEFAULT_MAX_COUNT } from '../src/disk_cache.js'
 
 const STALE_MS = 25 * 3600 * 1000
@@ -113,6 +114,16 @@ describe('sweepCacheRoots', () => {
     expect(sweepCacheRoots()).toBe(3)
     for (const p of aged) expect(fs.existsSync(p)).toBe(false)
     expect(fs.existsSync(live)).toBe(true)
+  })
+
+  it('reaps a stale background-run record nobody stores a new one beside', () => {
+    // HAND-DERIVED: storing a record prunes its folder, so without the periodic sweep the last records of a finished session stayed forever.
+    const stale = writeFile(path.join(home, BGRUN_RECORD_SUBDIR), 'bgrun-old.json', true)
+    const fresh = writeFile(path.join(home, BGRUN_RECORD_SUBDIR), 'bgrun-new.json', false)
+
+    expect(sweepCacheRoots()).toBe(1)
+    expect(fs.existsSync(stale)).toBe(false)
+    expect(fs.existsSync(fresh)).toBe(true)
   })
 
   it('reaps stale cache files under an extra root too', () => {

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { listBlobs, loadBlob, storeBlob } from '../src/disk_cache.js'
-import { BGRUN_RECORD_SUBDIR, noteBackgroundRun } from '../src/hooks_bashoutput.js'
+import { BGRUN_RECORD_SUBDIR } from '../src/bash_output_cache.js'
+import { noteBackgroundRun } from '../src/hooks_bashoutput.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 let home: string

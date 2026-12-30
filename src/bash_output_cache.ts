@@ -24,6 +24,9 @@ const GIT_STATE_UNKNOWN = 'unknown'
 /** Subdir under the token-goat home where bash-output blobs live. */
 export const BASH_OUTPUT_SUBDIR = 'bash_outputs'
 
+/** Folder of the run records, apart from the bash outputs so a record never takes one of their places under the file limit. */
+export const BGRUN_RECORD_SUBDIR = 'bgrun_records'
+
 /** The `command` of the bookkeeping blob markMcpServerWrite stores in this subdir: it holds no output, so no listing may offer it. */
 export const MCP_WRITE_MARKER_COMMAND = 'mcp-write-marker'
 
