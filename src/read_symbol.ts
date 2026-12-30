@@ -314,7 +314,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
       // An EXACT name match in the project cannot be a typo: the caller spelled the symbol correctly and the lookup above only came back empty because a scope filter (--kind/--file) narrowed it away. Reporting that as "Did you mean: alphaOne" for the query `alphaOne` prints a correction byte-identical to what was typed, and pairs it with a "No matches" line that reads as proof the symbol does not exist -- so the caller concludes it is absent and falls back to a full Read. Name the scope that hid it instead.
       if (exactMatches.length > 0) {
         const total = exactMatches.length < DIDYOUMEAN_LIMIT ? exactMatches.length : countSymbols({ name: opts.name, rootDir })
-        const where = exactMatches.map((s) => `${s.kind} at ${formatSymbolLocation(toDisplayPath(rootDir, s.filePath), s.lineStart)}`).join('; ')
+        const where = exactMatches.map((s) => `${s.kind} at ${formatSymbolLocation(displaySafeText(toDisplayPath(rootDir, s.filePath)), s.lineStart)}`).join('; ')
         const more = total > exactMatches.length ? ` (+${total - exactMatches.length} more)` : ''
         const flags = [opts.kind !== undefined ? '--kind' : null, opts.file !== undefined ? '--file' : null].filter((f): f is string => f !== null)
         const widen = flags.length > 0 ? `drop ${flags.join('/')} to see it` : 'widen the search scope to see it'

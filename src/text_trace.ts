@@ -340,7 +340,7 @@ function formatFrameBody(frame: TraceFrame, projectRoot: string, seen: Map<strin
     return [`    # body: No symbols enclosing line ${frame.lineNo} in ${echoedValue(frame.file)}`]
   }
   // The symbol's name is stored file text, so it is redacted here: resolveBody redacts the body, not the name beside it.
-  const header = redactReadText(`    # body: ${resolved.name}  ${resolved.kind}  ${formatSymbolLocation(resolved.filePath, resolved.lineStart, resolved.lineEnd)}`)
+  const header = redactReadText(`    # body: ${displaySafeText(resolved.name)}  ${displaySafeText(resolved.kind)}  ${formatSymbolLocation(displaySafeText(resolved.filePath), resolved.lineStart, resolved.lineEnd)}`)
   if (seen.has(resolved.key)) {
     return [`${header} (same as above)`]
   }

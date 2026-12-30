@@ -93,7 +93,7 @@ function readManifest(filePath: string): {
     manifest = JSON.parse(stripBom(contents)) as unknown
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`Invalid package manifest ${displaySafeText(filePath)}: ${displaySafeText(detail)}`, { cause: error })
+    throw new Error(`Invalid package manifest ${displaySafeText(filePath)}: ${displaySafeText(redactReadText(detail))}`, { cause: error })
   }
   if (!isRecord(manifest)) throw new Error(`Invalid package manifest ${displaySafeText(filePath)}: expected an object`)
 
