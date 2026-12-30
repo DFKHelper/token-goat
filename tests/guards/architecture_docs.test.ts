@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 import { createRepoLocalExecutableDecoys } from '../helpers/repo_local_executable_decoys.js'
 import { scrubRepoLocalGitEnv } from '../helpers/git-env.js'
@@ -74,6 +74,11 @@ describe('Architecture documentation freshness and coverage', () => {
 })
 
 describe('sync-arch-docs engine', () => {
+  // The synced template costs a git init, a git add and an engine write: built here once, the first row that copies it pays only for its own check.
+  beforeAll(() => {
+    synced()
+  })
+
   it.runIf(process.platform === 'win32')('does not execute git.exe from a nested directory in the repository being analyzed', () => {
     const fixture = makeRepo()
     gitOut(fixture.dir, ['commit', '-m', 'fixture'])

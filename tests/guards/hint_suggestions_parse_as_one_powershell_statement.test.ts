@@ -148,9 +148,11 @@ describe('a comma or @ outside the quotes of a suggestion', () => {
   it.skipIf(POWERSHELL === null)('keeps a comma list inside quotes one argument in bash and in PowerShell', () => {
     const exe = POWERSHELL ?? ''
     const quoted = 'token-goat csv-query "f.csv" --columns "a,b,c" --head 3'
-    expect(powershellRunAll(exe, [quoted])[0]?.calls).toEqual([['csv-query', 'f.csv', '--columns', 'a,b,c', '--head', '3']])
     const bare = 'token-goat csv-query "f.csv" --columns a,b,c --head 3'
-    expect(powershellRunAll(exe, [bare])[0]?.calls, 'the oracle must see the bare list change the argument').toEqual([['csv-query', 'f.csv', '--columns', 'a b c', '--head', '3']])
+    // One PowerShell start reads both commands, in order.
+    const [quotedRun, bareRun] = powershellRunAll(exe, [quoted, bare])
+    expect(quotedRun?.calls).toEqual([['csv-query', 'f.csv', '--columns', 'a,b,c', '--head', '3']])
+    expect(bareRun?.calls, 'the oracle must see the bare list change the argument').toEqual([['csv-query', 'f.csv', '--columns', 'a b c', '--head', '3']])
     if (POSIX_SH !== null) expect(shRunAll(POSIX_SH, [quoted])[0]?.calls).toEqual([['csv-query', 'f.csv', '--columns', 'a,b,c', '--head', '3']])
   })
 
