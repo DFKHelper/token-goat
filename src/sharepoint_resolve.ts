@@ -42,10 +42,10 @@ export function parseShareUrl(url: string): ParsedShareUrl {
   pathname = pathname.replace(/^\/:[a-z]:\/[a-z]\//i, '/')
   const segments = pathname.split('/').filter(Boolean)
 
-  const personalIdx = segments.indexOf('personal')
-  if (personalIdx !== -1) {
-    const siteName = segments[personalIdx + 1] ?? ''
-    const libraryPath = segments.slice(personalIdx + 2).join('/')
+  // Only the first segment makes a link personal: a team-site folder that happens to be called `personal` is not one.
+  if (segments[0] === 'personal') {
+    const siteName = segments[1] ?? ''
+    const libraryPath = segments.slice(2).join('/')
     return { tenant, siteType: 'personal', siteName, libraryPath }
   }
 
