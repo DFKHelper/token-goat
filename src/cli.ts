@@ -869,7 +869,7 @@ export function fenceWrappedCommand(argv: readonly string[], from = 2): string[]
     const tok = argv[i]!
     if (tok === '--') break
     if (tok.length > 1 && tok.startsWith('-')) {
-      if (WRAPPER_VALUE_FLAGS.has(tok)) i++
+      if (WRAPPER_VALUE_FLAGS.has(tok) || PROGRAM_VALUE_OPTIONS.has(tok)) i++
       continue
     }
     return [...argv.slice(0, i), '--', ...argv.slice(i)]

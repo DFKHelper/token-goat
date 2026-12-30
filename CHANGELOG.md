@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat run --cwd C:/x npm test` now runs the command after the `--cwd` value instead of taking that value for the program, so the wrapped command keeps its directory.
+- `prune-cache --max-age-hours` now refuses an age that is not wholly a number of zero or more (`7d`, `-5`, an empty value) with a message naming a valid form such as 24 or 0.5, and deletes nothing; plain numbers like `0`, `24` and `0.5` are still accepted.
+- `cache-audit` now treats hooks at either user or project scope as enough, so an install with project hooks only no longer shows an issue; it still reports an issue when neither scope has them.
 - The command stored with a Bash output (and shown by `recall` and `bash-history`) now masks a password given to a flag (`--password x`, `--token=x`, `-u name:pw`, `-su name:pw`, quoted values included) and keeps the flag and the user name; a repeat of the same command still finds its output, and two commands that differ only in the secret are never shown each other's output; a command run with `--password` that was typed in some other form (an environment variable, a config file) is not covered. Upgrading reindexes, because the redaction code is part of what the index records.
 - `token-goat outline`, `section` and `symbol` output now goes stale when the working tree changes, like a lint run's, so a stored answer is no longer served after an edit.
 - A repeated `curl` download that sends data or credentials in a bundled short flag (`-fsSX POST`, `-sSd '{}'`, `-su name:pw`, `-dfoo=bar`) is no longer refused as already downloaded, and a plain download (`curl -fsSL -o file url`) is still refused; a short flag the check does not know counts as not plain, so that repeat is allowed.

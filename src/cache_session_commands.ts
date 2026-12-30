@@ -247,11 +247,12 @@ export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; j
   }
 
   if (opts.maxAgeHours !== undefined) {
-    const parsed = parseFloat(opts.maxAgeHours)
-    if (Number.isNaN(parsed)) {
-      throw new Error(`--maxAgeHours must be a valid number, got ${echoedValue(opts.maxAgeHours)}`)
+    // The whole text must be digits with an optional fraction: parseFloat read `7d` as 7 and `-5` was clamped to 0, so an unclear age deleted what the user meant to keep.
+    const age = opts.maxAgeHours.trim()
+    if (!/^\d+(?:\.\d+)?$/.test(age)) {
+      throw new Error(`--maxAgeHours must be a valid number of hours, zero or more (for example 24 or 0.5), got ${echoedValue(opts.maxAgeHours)}`)
     }
-    maxAgeMs = Math.max(0, parsed) * 3600 * 1000
+    maxAgeMs = Number(age) * 3600 * 1000
   }
 
   const removed: Record<string, number> = {}
@@ -288,18 +289,21 @@ interface AuditFinding {
 /** Check settings.json hook installation and env-var gates; report what was checked and what was found. */
 export function cmdCacheAudit(opts: { json?: boolean }): void {
   const findings: AuditFinding[] = []
-  const userOk = isInstalled('user')
-  findings.push({
-    check: 'hooks:user',
-    ok: userOk,
-    detail: userOk
-      ? 'token-goat hooks installed at user scope (~/.claude/settings.json)'
-      : 'hooks not installed at user scope — run: ' + commandForEntry('token-goat install'),
-  })
+  // Hooks at either scope are enough, so a scope that lacks them is an issue only when the other lacks them too, and then it is the user scope that carries it.
+  const userInstalled = isInstalled('user')
   const projOk = isInstalled('project')
   findings.push({
+    check: 'hooks:user',
+    ok: userInstalled || projOk,
+    detail: userInstalled
+      ? 'token-goat hooks installed at user scope (~/.claude/settings.json)'
+      : projOk
+        ? 'hooks not installed at user scope (optional — project scope has them)'
+        : 'hooks not installed at user scope — run: ' + commandForEntry('token-goat install'),
+  })
+  findings.push({
     check: 'hooks:project',
-    ok: projOk,
+    ok: true,
     detail: projOk
       ? 'token-goat hooks installed at project scope (./.claude/settings.json)'
       : 'hooks not installed at project scope (optional — user scope is sufficient)',
