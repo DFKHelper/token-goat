@@ -54,7 +54,7 @@ describe('a capped fence keeps its closing tag', () => {
     const { runPrSlice } = await import('../src/read_commands.js')
     const hunk = Array.from({ length: LINES }, (_, i) => `+added line ${i}`)
     const diffText = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', `@@ -0,0 +1,${LINES} @@`, ...hunk].join('\n')
-    spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: diffText })
+    spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: diffText })
     expectClosedThenMarker(capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets' })), UNTRUSTED_GITHUB_TAG)
   })
 

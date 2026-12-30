@@ -32,7 +32,7 @@ function fail(args: string[]): { lines: string[]; stderr: string; stdout: string
 
 describe('a failing command names itself on its first stderr line', () => {
   it.each([
-    [['read', 'nope.ts::foo'], 'token-goat: Symbol "foo" not found in "nope.ts"'],
+    [['read', 'nope.ts::foo'], 'token-goat: File not found: "nope.ts"'],
     [['outline', 'nope.ts'], 'token-goat: Could not read: "nope.ts"'],
     [['section', 'nope.md::X'], 'token-goat: File not found: "nope.md"'],
     [['csv-query', 'nope.csv'], 'token-goat: Could not read: "nope.csv"'],

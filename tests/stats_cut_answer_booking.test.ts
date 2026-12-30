@@ -103,7 +103,7 @@ describe('pr-slice', () => {
   it('books no more than the preview the files list would have shown through gh', () => {
     process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
     const files = Array.from({ length: 900 }, (_, i) => ({ path: `src/made/up/path_${i}.ts`, additions: i, deletions: 1 }))
-    spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ files }) })
+    spawnSyncMock.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ files }) })
     let code: number | undefined
     quiet(() => {
       code = runPrSlice({ pr: '42', slice: 'files', repo: 'acme/widgets' })

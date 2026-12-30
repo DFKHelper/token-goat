@@ -49,11 +49,12 @@ describe('a policy refusal never gives way to the repeat-deny circuit breaker', 
     expect(outs[2]).not.toContain('Circuit breaker')
   })
 
-  it.each([['claudecode'], ['copilot_cli']])('refuses a new mock credential in a production file on the third identical Write (%s)', async (host) => {
+  it.each([['claudecode'], ['copilot_cli']])('refuses a new mock credential once and says an identical retry passes, so the breaker is never what lets it through (%s)', async (host) => {
     const body = payload('Write', { file_path: join(project, 'src', 'config.ts'), content: 'export const API_KEY = "mock-placeholder-value"\n' })
     const outs = await sendThrice(host, body)
-    expect(outs.map(blocked)).toEqual([true, true, true])
-    expect(outs[2]).not.toContain('Circuit breaker')
+    expect(outs.map(blocked)).toEqual([true, false, false])
+    expect(outs[0]).toContain('an identical retry of this write passes')
+    expect(outs.join('')).not.toContain('Circuit breaker')
   })
 
   it.each([['claudecode'], ['copilot_cli']])('refuses the cloud metadata endpoint on the third identical WebFetch (%s)', async (host) => {
