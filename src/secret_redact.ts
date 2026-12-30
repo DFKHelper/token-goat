@@ -42,14 +42,22 @@ const SECRET_SEPARATOR = String.raw`["']?[ \t]{0,8}[:=][ \t]{0,8}`
 const quotedValue = (quote: string): string =>
   String.raw`(?<=${SECRET_KEY_NAME}${SECRET_SEPARATOR}${quote})(?!\[REDACTED:)(?:\\[^\n]|[^${quote}\\\n]){4,}`
 
-/** A value after a long key name: an optional quote, then the unquoted value (excluding source expressions). */
-const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}["']?)(?!${SOURCE_EXPRESSION})(?!${SCHEME_AND_CREDENTIAL})${UNQUOTED_VALUE}`
+/** An unquoted value that is exactly one no-value word and ends where UNQUOTED_VALUE would end: at the end, whitespace, a quote or bracket, or a separator that is followed by whitespace, the end or the next `key=`. A word with more behind it is a value. */
+const BARE_NO_VALUE_WORD =
+  String.raw`(?:None|null|undefined|true|false)(?:(?=[\s'"[\]{}]|(?![\s\S]))|[,;](?=\s|(?![\s\S]))|` +
+  String.raw`[&;#,:](?=[ \t]*[A-Za-z_][A-Za-z0-9_.-]*[ \t]*[:=]))`
 
-/** A value after the bare `token` keyword, excluding source-shaped values. */
-const BARE_TOKEN_VALUE = String.raw`(?<=token${SECRET_SEPARATOR})${BARE_TOKEN_NOT_SOURCE}${UNQUOTED_VALUE}`
+/** A value that directly follows an opening quote is a string, not a no-value word, so the quoted form stays hidden. */
+const NOT_BARE_NO_VALUE = String.raw`(?:(?<=["'])|(?!${BARE_NO_VALUE_WORD}))`
 
-/** An unspaced `key=value` assignment hides every value except a source call, so receiver paths are not exempt. */
-const ENV_LINE_VALUE = String.raw`(?<=${SECRET_KEY_NAME}=)(?!${SOURCE_CALL})(?!${SCHEME_AND_CREDENTIAL})${UNQUOTED_VALUE}`
+/** A value after a long key name: an optional quote, then the unquoted value (excluding source expressions and a bare no-value word). */
+const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}["']?)${NOT_BARE_NO_VALUE}(?!${SOURCE_EXPRESSION})(?!${SCHEME_AND_CREDENTIAL})${UNQUOTED_VALUE}`
+
+/** A value after the bare `token` keyword, excluding source-shaped values and a bare no-value word. */
+const BARE_TOKEN_VALUE = String.raw`(?<=token${SECRET_SEPARATOR})${NOT_BARE_NO_VALUE}${BARE_TOKEN_NOT_SOURCE}${UNQUOTED_VALUE}`
+
+/** An unspaced `key=value` assignment hides every value except a source call and a bare no-value word, so receiver paths are not exempt. */
+const ENV_LINE_VALUE = String.raw`(?<=${SECRET_KEY_NAME}=)${NOT_BARE_NO_VALUE}(?!${SOURCE_CALL})(?!${SCHEME_AND_CREDENTIAL})${UNQUOTED_VALUE}`
 
 /** The credential after a scheme word that follows a secret-named key: `token: Bearer <credential>`. */
 const SCHEME_VALUE = String.raw`(?<=${SECRET_KEY_NAME}${SECRET_SEPARATOR}["']?(?:Bearer|Basic)[ \t]{1,8})${SCHEME_CREDENTIAL_CHARS}`
