@@ -1,4 +1,5 @@
 /** An Edit that lands on a file whose last Read handed the model only part of it: a structural rewrite (outline, skeleton, body, comment or prose fold) or a window short of the whole file. The Edit is composed from what the model was shown, so it can land on lines the model never saw, and nothing recorded the pairing. postReadHandler now keeps the shape of each file's last Read beside the session, and postEditHandler books a zero-byte `edit_after_fold` row naming that shape and the editing tool. Driven through the real preReadHandler, postReadHandler and postEditHandler; the rows are read back out of the real stats ledger. */
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

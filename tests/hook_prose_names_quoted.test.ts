@@ -1,5 +1,6 @@
 // The Bash hooks name the file a note is about in their own sentence, and they spliced the path in raw: a file whose name holds a backtick opened an inline-code span in the prose that paired with the fence of the command beside it, so the rest of the line read as code and the command as prose. The sentence now names the path through fileSubject, which quotes it the way the suggested command does and says "this file" when no quote mark can hold it outside a code span.
 
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

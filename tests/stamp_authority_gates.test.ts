@@ -1,4 +1,5 @@
 /** The stamp-authority gate must keep every freshness decision honest, not only stop two builds from re-marking each other's rows. A non-owner build accepts a foreign non-empty parser stamp as current, but a content change still reparses, an explicit `token-goat index` takes the authority so a same-version rebuild converges, and a failure to read the authority never caches an answer. Provenance: HAND-DERIVED. The fingerprints and versions are written by this file; the expectations (rows rebuilt vs left alone, who owns the stamps) are computed from the rule in src/stamp_authority.ts's header and the review that found each gap, not read back from a matcher. */
+import './helpers/load_tree_sitter_fold.js'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -8,20 +9,20 @@ import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
 import { fingerprintFile } from '../src/fingerprint.js'
 import { foldDelivery } from '../src/fold_delivery.js'
-import type * as Parser from '../src/parser_treesitter_parse.js'
 import { indexFileSync } from '../src/parser.js'
-import { treeSitterCoreAvailable } from '../src/parser_treesitter_parse.js'
 import { regexFallbackParserStamp } from '../src/parser_stamp.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
 import { claimAuthorityForIndex, claimStampAuthority, compareVersions, holdsStampAuthority, parserStampCurrent } from '../src/stamp_authority.js'
+import type * as Fold from '../src/tree_sitter_fold.js'
+import { treeSitterCoreAvailable } from '../src/tree_sitter_fold.js'
 import { normalizePath } from '../src/util.js'
 import { VERSION } from '../src/version.js'
 import { makeIndexer } from '../src/worker.js'
 
-// Counts every ask for the tree-sitter core binding. The real call is a lazy native require, so a hook that asks on a row it never needed to pays for it.
-vi.mock('../src/parser_treesitter_parse.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof Parser>()
+// Counts every ask for the tree-sitter core binding made through the hook's door to it (tree_sitter_fold.ts), which is the module fold_delivery asks. The real call is a lazy native require, so a hook that asks on a row it never needed to pays for it.
+vi.mock('../src/tree_sitter_fold.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof Fold>()
   return { ...actual, treeSitterCoreAvailable: vi.fn(actual.treeSitterCoreAvailable) }
 })
 

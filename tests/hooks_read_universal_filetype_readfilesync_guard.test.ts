@@ -1,3 +1,4 @@
+import './helpers/load_tree_sitter_fold.js'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -137,8 +138,7 @@ describe('universal file-type handler readFileSync guard (regression)', () => {
       raw: { tool_response: 'source read result' },
     }))
 
-    // The fold scan and served-window reconciliation each read independently; the snapshot and
-    // structural-navigation gates share their single preimage.
+    // The fold scan and served-window reconciliation each read independently; the snapshot and structural-navigation gates share their single preimage.
     expect(mockState.callCount).toBe(3)
   })
 })

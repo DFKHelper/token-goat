@@ -1,5 +1,6 @@
 // A refusal that hands the model a diff changes what it holds, so the snapshot the next Read is compared with must become the file the diff described. Provenance: HAND-DERIVED. The bodies are generated here; the sequence (read v1, a branch switch makes v2, refused with diff 1 to 2, a switch back restores v1) is the reported one, and the Claude Code payload shape is FORMAT-DERIVED from the Read tool's input and tool_response fields as tests/stale_edit_read_repair.test.ts builds them.
 
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 

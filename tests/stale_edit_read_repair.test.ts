@@ -1,5 +1,6 @@
 // A script changes a file the session read, the host's next Edit fails because its own record is old, and the Read that repairs it must pass: refusing it (a diff, "already served", a range lock) leaves the host's record old, so the Edit can never succeed. Provenance: the Claude Code error wording is FORMAT-DERIVED from tests/tool_error_class.test.ts (File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.); payload keys are FORMAT-DERIVED from tests/edit_refusal_allows_read.test.ts; the Copilot CLI shapes are HAND-DERIVED from the adapter's input map as that file derives them, and Copilot CLI's edit tool is not known to send a changed-since-read failure at all.
 
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 

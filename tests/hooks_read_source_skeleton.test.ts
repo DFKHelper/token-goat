@@ -1,4 +1,5 @@
 /** Large-source structural-skeleton replacement coverage (hooks_read_post.ts foldSourceSkeleton). Fixture provenance: HAND-DERIVED. Every source body below is synthetic TypeScript/C# written for this test, sized and shaped to sit either side of this feature's own thresholds; nothing in it is read off the implementation under test, and the declaration lines the must-not-drop assertions name are chosen from the fixture text rather than from anything the fold produces. The `N\tline` numbered rendering is FORMAT-DERIVED from the shape READ_NUMBERED_ROW_RE accepts (the same `numbered` helper tests/hooks_read_markdown_outline.test.ts and tests/code_fold.test.ts use), which is the Read tool's own `cat -n` delivery shape, not this fold's output shape. */
+import './helpers/load_tree_sitter_fold.js'
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'

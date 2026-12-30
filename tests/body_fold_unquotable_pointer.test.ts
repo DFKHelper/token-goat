@@ -1,4 +1,5 @@
 /** A folded function body names `token-goat read "file::symbol@LINE"`; when that spec holds `'` together with `$` no quote mark holds it, and quotedArg (src/hint_suggestion_guard.ts) would print a placeholder that runs nothing. The fold path keeps such a body (foldDelivery) or names a ranged Read instead (planSourceSkeleton), and no printed line holds the placeholder. Fixture provenance: HAND-DERIVED. The source is synthetic TypeScript generated here (twelve 30-line functions, past SKELETON_MIN_BODY_BYTES and SKELETON_MIN_SYMBOLS in src/fold_structure.ts); the unquotable spelling comes from the file's directory name, an apostrophe plus a dollar sign, which the same suite's `canQuoteArg("it's $5")` row (tests/suggestion_single_quoted_args.test.ts) pins as unquotable. */
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

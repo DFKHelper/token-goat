@@ -1,4 +1,5 @@
 /** A hint that hints.quiet_hours dropped is not counted as given. Provenance: HAND-DERIVED. The window is written around the pinned instant by tests/helpers/quiet_hours.ts; the triggers are the ones tests/hints_quiet_hours_kept_for_after.test.ts already pins, and the count is read from the recordStat calls themselves. */
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

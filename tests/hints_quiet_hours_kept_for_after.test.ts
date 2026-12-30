@@ -1,4 +1,5 @@
 /** A once-per-session note that hints.quiet_hours silenced is not spent: the same trigger after the window still gets it. Provenance: HAND-DERIVED. The window is written around the pinned instant by tests/helpers/quiet_hours.ts; the triggers are the ones tests/hooks_bash.test.ts (an unscoped pytest) and tests/hints_quiet_hours_handlers.test.ts (an edited README.md) already pin. */
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

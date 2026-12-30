@@ -1,4 +1,5 @@
 /** Body-fold coverage. Fixture provenance: every numbered-read fixture below is HAND-DERIVED -- the `N\tline` rendering is written from the shape READ_NUMBERED_ROW_RE accepts, and the line contents are synthetic source written for this test. That is the right tier for logic (does the planner cut where it should) and explicitly NOT evidence about the wire format Claude Code emits; the e2e block below covers the shipping path by indexing a real file and driving the real handler, which is what this repo's "critical path" rule requires of anything touching the indexer or a hook. */
+import './helpers/load_tree_sitter_fold.js'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'

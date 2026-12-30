@@ -1,5 +1,6 @@
 // A `token-goat read|section` run through Bash behind a `cd DIR &&` prefix names a file in DIR, but both hooks resolved its path against the event's cwd: the post hook put `cd sub && token-goat read x.ts::foo` on record as a query of ./x.ts, so a later query of ./x.ts, a different file, was told it had already been run while a repeat naming sub/x.ts was not, and the pre hook checked the Read-tool ledger for ./x.ts instead of the file the command reads. Both call sites now resolve against the directory the cd lands in.
 
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

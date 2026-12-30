@@ -1,4 +1,5 @@
 /** The hints a hook prints, the fold notice a Read gets, `trace --bodies`, `answer` and the note anchor error all name something the index stored, and a stored name is file text: a TOML table, a JSON key, a heading or an identifier can itself be a credential. Each row drives the real path over a really indexed scratch file and asserts the credential never reaches the output. Fixture provenance: HAND-DERIVED, the key is the documented Anthropic shape (sk-ant-api03- plus 40 characters) and the token the GitHub shape (ghp_ plus 36 alphanumerics) from the pattern table in src/secret_redact.ts, placed by hand as a TOML table header, a JSON key, a heading and TypeScript identifiers; the filler around them is synthetic. */
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'

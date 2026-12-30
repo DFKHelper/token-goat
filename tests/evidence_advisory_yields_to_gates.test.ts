@@ -1,5 +1,6 @@
 // The cross-session evidence advisory is the weakest thing the pre-read hook can say, so it never replaces what a gate would say about the same file. PROVENANCE: HAND-DERIVED. Each file is written here so its gate's trigger holds by construction (a lock file's name, a markdown file of at least 4000 bytes with three headings, a plain file just over the 100 KB large-file line and under the 128 KiB evidence cap), and the expected gate text is the substring the sibling tests in tests/hooks_read.test.ts assert for the same input with the advisory off.
 
+import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
