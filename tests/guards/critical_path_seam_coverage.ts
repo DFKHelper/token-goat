@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 /** The files that make up the parse -> write -> drain critical path CLAUDE.md prioritizes. */
-export const SEAM_FILES = ['src/worker.ts', 'src/parser.ts', 'src/embeddings.ts', 'src/index_prune.ts'] as const
+export const SEAM_FILES = ['src/worker.ts', 'src/parser.ts', 'src/parser_treesitter_parse.ts', 'src/embeddings.ts', 'src/index_prune.ts'] as const
 
 /** One injectable seam: `<file>::<function>::<parameter>`, or `<file>::<setter>` for an override. */
 export interface Seam {

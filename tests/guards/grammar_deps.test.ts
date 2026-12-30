@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.join(HERE, '..', '..')
-const PARSER_SRC = fs.readFileSync(path.join(ROOT, 'src', 'parser.ts'), 'utf8')
+const PARSER_SRC = ['parser.ts', 'parser_treesitter_parse.ts'].map((f) => fs.readFileSync(path.join(ROOT, 'src', f), 'utf8')).join('\n')
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>

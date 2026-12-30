@@ -154,7 +154,8 @@ describe('dist chunks are shared, not duplicated', () => {
     const held = (files: string[]): string[] => wanted.filter((m) => modulesIn(files).has(m))
     expect(held(eager), 'an embedding module is compiled eagerly').toEqual([])
     expect(held(deferred), 'no deferred chunk holds the embedding modules, so the check above reads nothing').toEqual(wanted)
-    expect(modulesIn(eager).has('src/chunk_vectors.ts'), 'the sync chunk-vector delete is missing from the eager set').toBe(true)
+    // The sync chunk-vector delete left the eager set when the tree-sitter parse moved out of parser.ts: only the index writer imports it, and a hook never reaches the index writer.
+    expect(modulesIn(eager).has('src/chunk_vectors.ts'), 'the index writer reached the hook start-up set again').toBe(false)
   })
 
   it('reaches a regex adapter only through a deferred chunk', () => {
