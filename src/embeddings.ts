@@ -542,6 +542,33 @@ export function insertChunkVector(
 // 'stale' means nothing was written and the caller must not stamp: the file was reindexed to a different sha while this embed ran, or another build owns the stamps and cut the database's chunks differently
 export type EmbedOutcome = 'embedded' | 'unavailable' | 'stale'
 
+function readProvenanceStamp(db: SqliteDatabase): string | undefined {
+  return db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get() as string | undefined
+}
+
+/** The vectors a file already has, keyed by the exact chunk text, and the stamp they were read under. Empty unless the database stamp and the file's own origin row both name this process's embedding stack: the stamp alone is rewritten by a chunker-only reset that keeps older vectors serving, so only the origin row, written by the upsert that made the vectors, says they were made by the present fingerprint. A vector of the wrong length or holding a non-finite number is left out, so its text is embedded again. */
+function readStoredVectors(db: SqliteDatabase, filePath: string): { stamp: string | undefined; vectors: Map<string, Buffer> } {
+  const stamp = readProvenanceStamp(db)
+  const vectors = new Map<string, Buffer>()
+  const current = embeddingProvenance()
+  if (stamp !== current) return { stamp, vectors }
+  const originTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_vector_origin'").pluck().get()
+  if (originTable === undefined) return { stamp, vectors }
+  const origin = db.prepare('SELECT stamp FROM embedding_vector_origin WHERE file_path = ?').pluck().get(foldPath(filePath)) as string | undefined
+  if (origin !== current) return { stamp, vectors }
+  const rows = db.prepare(`SELECT id, text FROM chunks WHERE ${pathEqClause('file_path')}`).all(foldPath(filePath)) as { id: number; text: string }[]
+  const vectorStmt = db.prepare('SELECT embedding FROM chunk_vectors WHERE rowid = ?').pluck()
+  for (const row of rows) {
+    if (vectors.has(row.text)) continue
+    const raw = vectorStmt.get(BigInt(row.id)) as Buffer | Uint8Array | undefined
+    if (raw === undefined || raw.byteLength !== DEFAULT_DIM * 4) continue
+    const bytes = Buffer.from(raw)
+    const view = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+    if (view.every((component) => Number.isFinite(component))) vectors.set(row.text, bytes)
+  }
+  return { stamp, vectors }
+}
+
 export async function upsertChunks(
   db: SqliteDatabase,
   chunks: Chunk[],
@@ -571,15 +598,22 @@ export async function upsertChunks(
   // Asked before the model runs, not only under the lock below: a build that cannot write these vectors would otherwise run the model on every owed file, again and again, only to throw the result away. The lock still decides, since another build can write its stamp in between.
   if (chunkingOwnedByAnotherBuild(db)) return 'stale'
 
-  // Embed all chunk texts.
+  // Embed only the texts that have no stored vector; the rest keep the bytes already stored for the identical text.
+  const stored = readStoredVectors(db, filePath)
   const texts = chunks.map((c) => c.text)
-  let embeddings: number[][]
+  const missing = [...new Set(texts.filter((t) => !stored.vectors.has(t)))]
+  let fresh: number[][]
   try {
-    embeddings = await embedTexts(texts, undefined, pause)
+    fresh = missing.length === 0 ? [] : await embedTexts(missing, undefined, pause)
   } catch (err) {
     // A refused pause wrote nothing and the prior rows are untouched: report it as not done, so the caller leaves the file unstamped and owed, without logging a failure.
     if (err instanceof EmbedPausedError) return 'stale'
     throw err
+  }
+  const freshByText = new Map<string, number[]>()
+  for (const [i, text] of missing.entries()) {
+    const vec = fresh[i]
+    if (vec) freshByText.set(text, vec)
   }
 
   // Insert chunks into the database.
@@ -601,14 +635,21 @@ export async function upsertChunks(
       if (current !== expectedSha) return 'stale'
     }
     // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index. A build that does not own the stamps writes nothing when only the chunking differs, so embed_sha stays empty for the build that does; 'stale' is the outcome that leaves the file unstamped.
+    if (stored.vectors.size > 0 && readProvenanceStamp(db) !== stored.stamp) return 'stale'
     if (reconcileEmbeddingProvenance(db).chunkingIsAnotherBuilds) return 'stale'
     // Delete the file's prior chunks/vectors inside the same transaction as the inserts below, so a failed insert rolls back the delete too instead of leaving the file's embeddings deleted-but-not-replaced.
     deleteFileEmbeddings(db, filePath)
+    db.exec('CREATE TABLE IF NOT EXISTS embedding_vector_origin (file_path TEXT PRIMARY KEY, stamp TEXT NOT NULL)')
+    db.prepare('INSERT OR REPLACE INTO embedding_vector_origin (file_path, stamp) VALUES (?, ?)').run(foldPath(filePath), embeddingProvenance())
 
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]
-      const embedding = embeddings[i]
-      if (!chunk || !embedding) {
+      if (!chunk) {
+        continue
+      }
+      const kept = stored.vectors.get(chunk.text)
+      const embedding = kept === undefined ? freshByText.get(chunk.text) : undefined
+      if (kept === undefined && !embedding) {
         continue
       }
 
@@ -619,7 +660,8 @@ export async function upsertChunks(
         chunk.text,
         chunk.kind,
       )
-      insertChunkVector(vectorInsertStmt, chunkResult.lastInsertRowid, embedding)
+      if (kept !== undefined) vectorInsertStmt.run(BigInt(chunkResult.lastInsertRowid), kept)
+      else insertChunkVector(vectorInsertStmt, chunkResult.lastInsertRowid, embedding!)
     }
     return 'embedded'
   })
@@ -775,6 +817,8 @@ function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DE
   const cleared = db
     .transaction(() => {
       const count = stored !== undefined && keepVectors ? resetStaleChunking(db, stored, current) : resetAllEmbeddings(db, false)
+      // Whatever vectors stay serving after a stamp move were made by the older stack, so no file's vectors may be reused for new text until its next upsert records the present stack again.
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_vector_origin'").pluck().get() !== undefined) db.prepare('DELETE FROM embedding_vector_origin').run()
       db.prepare(
         'INSERT INTO embedding_provenance (id, provenance) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET provenance = excluded.provenance',
       ).run(current)

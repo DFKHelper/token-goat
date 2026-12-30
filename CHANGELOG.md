@@ -8,6 +8,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - `token-goat index --ephemeral` opts into indexing a `/dev/shm` checkout into the current user's ephemeral `/dev/shm/token-goat-ephemeral-<uid>/global.db` directory on Linux (still refusing `/dev/shm` itself and unsafe directories, without queueing ephemeral files into persistent storage). Persistent `/dev/shm` refusals now suggest `--ephemeral`, and upgrading reindexes because `src/constants.ts` changed the parser fingerprint. That folder is now created owner-only (mode 700) whichever folder the command runs from, and an existing folder of yours that other users could read is tightened to owner-only; a link, a file or a folder of another user in its place is still refused and left unchanged.
 - `GhFilter` now strips repeated `gh event listen` tip/hint boilerplate from `gh` stderr without touching stdout payloads or real stderr errors.
+- Re-embedding a file after an edit now keeps the stored vector of every chunk whose text is unchanged and runs the model only on new or changed text (a chunk that moved keeps its vector and gets its new line numbers); a vector is reused only when that file was last embedded by the present model, runtime and chunker fingerprint, has the right length and holds only finite numbers, and anything else is embedded again.
 
 ### Fixed
 
