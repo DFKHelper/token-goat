@@ -163,6 +163,28 @@ describe('a changed line of a private key shown alone in a zero-context diff', (
     expect(out).not.toContain(changed[4] as string)
   })
 
+  it.each([
+    ['a carriage return', (l: string) => `${l}\r`],
+    ['an indent', (l: string) => `    ${l}`],
+    ['a quoted string and a joining plus', (l: string) => `  '${l}\\n' +`],
+    ['a quoted list item', (l: string) => `    "${l}",`],
+  ])('masks one body line changed between two commits when each key line carries %s', (_what, wrap) => {
+    const lines = shortTailKeyLines()
+    const file = path.join(root, 'k.ts')
+    fs.writeFileSync(file, fnText(lines.map(wrap)))
+    commitAll('first')
+    const changed = [...lines]
+    changed[4] = otherLine(lines[4] as string)
+    fs.writeFileSync(file, fnText(changed.map(wrap)))
+    commitAll('second')
+    indexFileSync(normalizePath(file))
+    const { code, out } = capture(() => runDiff({ spec: `${file}::keyFn`, projectRoot: root, ref: 'HEAD~1..HEAD' }))
+    expect(code).toBe(0)
+    expect(out).toContain('@@')
+    expect(out).not.toContain(lines[4] as string)
+    expect(out).not.toContain(changed[4] as string)
+  })
+
   it('hides every changed line shaped like a key body when the file text cannot be read, and no other line', () => {
     const body = `${'A'.repeat(64)}`
     const diff = `@@ -1,2 +1,2 @@\n-${body}\n+${otherLine(body)}\n+  return 1\n- text with spaces\n`

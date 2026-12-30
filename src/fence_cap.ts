@@ -181,14 +181,17 @@ export function hideKeyBlockHunks(diffText: string, blocks: ReadonlyArray<readon
   return hidAny ? lines.join('\n') : diffText
 }
 
-const BODY_SHAPED_LINE = /^[A-Za-z0-9+/]{4,}={0,2}$/
+/** A line that is nothing but base64 text, however a file carries it: indented, ending in a carriage return, or as a quoted string with its escape, comma or joining plus sign. */
+const BODY_SHAPED_LINE = /^[\s'"`]*([A-Za-z0-9+/]{4,}={0,2})(?:\\[rn]){0,2}['"`]?(?:\s*\+)?[\s,;)]*$/
 const DIFF_FILE_HEADER = /^(?:\+\+\+|---) /
 
 function bodyShaped(line: string): boolean {
-  return (line[0] === '+' || line[0] === '-') && !DIFF_FILE_HEADER.test(line) && BODY_SHAPED_LINE.test(line.slice(1)) && (line.length - 1) % 4 === 0
+  if ((line[0] !== '+' && line[0] !== '-') || DIFF_FILE_HEADER.test(line)) return false
+  const body = BODY_SHAPED_LINE.exec(line.slice(1))?.[1]
+  return body !== undefined && body.length % 4 === 0
 }
 
-/** True when a changed line of `diffText` could be a lone line of a key body: only base64 characters, a whole number of 4-character groups. */
+/** True when a changed line of `diffText` could be a lone line of a key body: only base64 characters in a whole number of 4-character groups, apart from what BODY_SHAPED_LINE allows around them. */
 export function hasBodyShapedChange(diffText: string): boolean {
   return diffText.split('\n').some(bodyShaped)
 }
