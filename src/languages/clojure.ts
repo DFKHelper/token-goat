@@ -20,6 +20,13 @@ const DEFINERS: ReadonlyMap<string, string> = new Map([
 const isSpace = (ch: string | undefined): boolean => ch !== undefined && /\s/.test(ch)
 const isSymbolChar = (ch: string | undefined): boolean => ch !== undefined && !/[\s()[\]{}"'`,;\\]/.test(ch)
 
+// A symbol may contain an apostrophe after its first character (`inc'`, `update-in'`), though one at its start is the quote reader macro: clojure.org/reference/reader, "Symbols".
+function symbolEnd(text: string, start: number): number {
+  let p = start
+  while (p < text.length && (isSymbolChar(text[p]) || (p > start && text[p] === "'"))) p++
+  return p
+}
+
 /** The end of one datum elided by `#_` (clojure.org/reference/reader, "Discard"): a parenthesized, bracketed, or brace-delimited form (map/vector/set literals all use one of `()[]{}`), a string, a backslash character literal, or a bare symbol/keyword run. */
 function datumEnd(content: string, i: number): number {
   const n = content.length
@@ -69,8 +76,7 @@ function datumEnd(content: string, i: number): number {
     }
     return p
   }
-  let p = i
-  while (p < n && isSymbolChar(content[p])) p++
+  const p = symbolEnd(content, i)
   return p === i ? i + 1 : p
 }
 
@@ -142,7 +148,7 @@ function readToken(masked: string, i: number): { word: string; start: number; en
   while (isSpace(masked[p])) p++
   if (p >= masked.length) return undefined
   const start = p
-  while (isSymbolChar(masked[p])) p++
+  p = symbolEnd(masked, p)
   if (p === start) return undefined
   return { word: masked.slice(start, p), start, end: p }
 }
