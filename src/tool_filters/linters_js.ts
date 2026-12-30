@@ -163,7 +163,11 @@ class TscFilter extends ToolFilter {
           // `path(12,5): error` or `path:12:5 - error`: keep path and line.
           const at = /^(\S+?)(?:\((\d+),\d+\)|:(\d+):\d+ -)/.exec(line)
           const place = at ? `${at[1]}:${at[2] ?? at[3]}` : ''
-          if (place) codePlaces.set(code, [...(codePlaces.get(code) ?? []), place])
+          if (place) {
+            const seen = codePlaces.get(code)
+            if (seen) seen.push(place)
+            else codePlaces.set(code, [place])
+          }
         }
         i = j
       } else {

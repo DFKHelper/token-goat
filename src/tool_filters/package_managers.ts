@@ -1028,7 +1028,8 @@ function compressNpmAuditJson(text: string): string {
 
 // Modern `npm audit` (npm 7+, the only versions in real-world use) prints each advisory as "<pkg>  <range>\nSeverity: <level>\n...\n" with no leading "<level>  <pkg>" header line and no "found N vulnerabilit…" summary prefix -- both of which the old block detector below required. Real npm 11 output looks like: @hono/node-server  <2.0.5 Severity: moderate ... 16 vulnerabilities (6 moderate, 8 high, 2 critical) Detecting blocks by a "<severity>  <pkg>" header line (npm 6's format) or a "found N vulnerabilit…" summary line never matches this, so the whole 10-block cap silently never engaged on any output a currently-shipped npm actually produces.
 const _NPM_AUDIT_SEVERITY_LINE_RE = /^Severity:\s*(critical|high|moderate|low)/i
-const _NPM_AUDIT_LEGACY_HDR_RE = /^(critical|high|moderate|low)\s+\S/i
+const _NPM_AUDIT_NAME_RANGE_RE = /^[^\s#]\S* {2}\S/
+const _NPM_AUDIT_LEGACY_HDR_RE =/^(critical|high|moderate|low)\s+\S/i
 
 function compressNpmAuditHuman(text: string): string {
   // Keep the first 10 advisory blocks and every critical or high one; collapse the rest with a count per severity. Advisory blocks are blank-line-delimited paragraphs (npm audit separates each package's advisory, including its "Depends on ..." dependents, from the next with a single blank line); non-advisory paragraphs (the "# npm audit report" header, the trailing vulnerability-count summary, and the "To address issues ..." hint blocks) are always kept verbatim.
@@ -1044,6 +1045,8 @@ function compressNpmAuditHuman(text: string): string {
       if (modern) return modern[1]!.toLowerCase()
       if (_NPM_AUDIT_LEGACY_HDR_RE.test(l)) return l.trim().split(/\s+/)[0]!.toLowerCase()
     }
+    // npm prints the Severity line only when the severity is not low (npm-audit-report lib/reporters/detail.js), so a block led by a `<name>  <range>` line and carrying an unindented title-and-url line or a `Depends on vulnerable versions of` line, with no severity line, is a low one; its dependents are indented and stay inside it.
+    if (_NPM_AUDIT_NAME_RANGE_RE.test(para[0]!) && para.some((l) => l.startsWith('Depends on vulnerable versions of ') || (!l.startsWith(' ') && l.includes(' - http')))) return 'low'
     return null
   }
 

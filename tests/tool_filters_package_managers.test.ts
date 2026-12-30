@@ -1215,7 +1215,7 @@ describe('NodePackageFilter', () => {
       '',
       blocks.join('\n\n'),
       '',
-      '12 vulnerabilities (0 low, 2 moderate, 10 high, 0 critical)',
+      '12 vulnerabilities (2 moderate, 10 high)',
       '',
       'To address issues that do not require attention, run:',
       '  npm audit fix',
@@ -1230,20 +1230,54 @@ describe('NodePackageFilter', () => {
     expect(result.text).toContain('To address issues')
   })
 
-  // FORMAT-DERIVED: the "Severity: <level>" block layout of npm audit's human report (lib/utils/audit-error.js and @npmcli/arborist's audit report, github.com/npm/cli); the block bodies here are shortened.
+  // FORMAT-DERIVED: block layout read from printVuln in lib/reporters/detail.js and the closing lines of lib/reporters/install.js, github.com/npm/npm-audit-report (both opened this run); a low advisory has no "Severity:" line (detail.js prints it only when the severity is not low), the closing count lists only non-zero severities, and a dependent is indented inside its block; the titles and names are made up.
+  const realBlock = (n: number, severity: string, withDependent = false): string =>
+    [
+      `pkg-${n}  <1.0.${n}`,
+      ...(severity === 'low' ? [] : [`Severity: ${severity}`]),
+      `pkg-${n} has a vulnerability - https://github.com/advisories/GHSA-xxxx-${n}`,
+      'fix available via `npm audit fix`',
+      `node_modules/pkg-${n}`,
+      ...(withDependent ? [`  dep-${n}  *`, `  Depends on vulnerable versions of pkg-${n}`, `  node_modules/dep-${n}`] : []),
+    ].join('\n')
+  const auditReport = (severities: string[], closing: string): string =>
+    ['# npm audit report', '', severities.map((s, i) => realBlock(i + 1, s, i === 10)).join('\n\n'), '', closing, '', 'To address all issues, run:', '  npm audit fix'].join('\n')
+
+  it('folds low advisory blocks past the tenth, which npm prints without a Severity line', () => {
+    const stdout = auditReport(Array.from({ length: 12 }, () => 'low'), '12 low severity vulnerabilities')
+    const text = npmFilter.apply(stdout, '', 1, ['npm', 'audit']).text
+    expect(text).toContain('pkg-10 ')
+    expect(text).not.toContain('pkg-11 ')
+    expect(text).not.toContain('dep-11')
+    expect(text).not.toContain('pkg-12 ')
+    expect(text).toMatch(/collapsed 2 additional advisory blocks \(2 low\)/)
+    expect(text).toContain('# npm audit report')
+    expect(text).toContain('12 low severity vulnerabilities')
+    expect(text).toContain('To address all issues')
+  })
+
   it('keeps a critical or high advisory after the tenth block and counts only the hidden low ones', () => {
-    const block = (n: number, severity: string) =>
-      [`pkg-${n}  <1.0.${n}`, `Severity: ${severity}`, `pkg-${n} has a vulnerability - https://github.com/advisories/GHSA-xxxx-${n}`, `node_modules/pkg-${n}`].join('\n')
-    const severities = [...Array.from({ length: 10 }, () => 'low'), 'low', 'critical', 'low', 'high', 'low']
-    const stdout = ['# npm audit report', '', severities.map((s, i) => block(i + 1, s)).join('\n\n'), '', '15 vulnerabilities (10 low, 3 low)', '', 'To address issues that do not require attention, run:', '  npm audit fix'].join('\n')
+    const severities = [...Array.from({ length: 11 }, () => 'low'), 'critical', 'low', 'high', 'low']
+    const stdout = auditReport(severities, '15 vulnerabilities (13 low, 1 high, 1 critical)')
     const text = npmFilter.apply(stdout, '', 1, ['npm', 'audit']).text
     expect(text).toContain('pkg-12 ')
+    expect(text).toContain('Severity: critical')
     expect(text).toContain('pkg-14 ')
+    expect(text).toContain('Severity: high')
     expect(text).not.toContain('pkg-11 ')
     expect(text).not.toContain('pkg-13 ')
     expect(text).not.toContain('pkg-15 ')
     expect(text).toMatch(/collapsed 3 additional advisory blocks \(3 low\)/)
-    expect(text).toContain('To address issues')
+    expect(text).toContain('15 vulnerabilities (13 low, 1 high, 1 critical)')
+    expect(text).toContain('To address all issues')
+  })
+
+  it('keeps a block whose severity cannot be read', () => {
+    const odd = ['odd-pkg  <2.0.0', 'something npm never prints', 'node_modules/odd-pkg'].join('\n')
+    const stdout = ['# npm audit report', '', Array.from({ length: 11 }, (_, i) => realBlock(i + 1, 'low')).join('\n\n'), '', odd, '', '12 low severity vulnerabilities'].join('\n')
+    const text = npmFilter.apply(stdout, '', 1, ['npm', 'audit']).text
+    expect(text).toContain('odd-pkg  <2.0.0')
+    expect(text).toMatch(/collapsed 1 additional advisory blocks \(1 low\)/)
   })
 })
 
