@@ -91,8 +91,6 @@ describe('the built hook folds a whole-file source read from a cold start', () =
     for (const kind of KINDS) {
       // tests/bash_structural_fold.test.ts already runs this way in.
       if (entry === 'token-goat hook' && kind === 'claude-cat') continue
-      // Open finding, not a pass: the resident server answers a Bash dump of a source file or a markdown file with no fold at all, while the same payload folds in-process; no cause is established, so no row asserts either way.
-      if (entry === 'hook server' && (kind === 'claude-cat' || kind === 'copilot-cat')) continue
       it(`${entry}: ${kind} keeps the skeleton`, async () => {
         const rel = freshCopy()
         const payload = payloadFor(kind, rel, `bundle-fold-${entry.length}-${kind}`)
@@ -100,7 +98,8 @@ describe('the built hook folds a whole-file source read from a cold start', () =
           const sb = sandbox()
           startServer(sb, 0)
           await waitForSlots(sb, [0])
-          const out = relay(sb, 'post_tool_use', JSON.stringify(payload), { env: kind.startsWith('copilot') ? { TOKEN_GOAT_HARNESS_OVERRIDE: 'copilot_cli' } : {} }) ?? ''
+          // The server runs a call from the directory its client was started in, and a relative `cat` path that resolves under the system temp directory is a scratch file the shell fold declines (classifyCatPath). The sandbox's own project directory sits under it, so the client starts from the repository, as the in-process rows' spawn does by inheritance.
+          const out = relay(sb, 'post_tool_use', JSON.stringify(payload), { cwd: ROOT, env: kind.startsWith('copilot') ? { TOKEN_GOAT_HARNESS_OVERRIDE: 'copilot_cli' } : {} }) ?? ''
           expectFolded(out)
         } else {
           expectFolded(runEntry(entry, kind, payload))
