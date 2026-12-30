@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { globalDbPath } from './constants.js'
-import { getDb } from './db.js'
+import { getDb, getReadDb } from './db.js'
 import { canonicalize } from './path_containment.js'
 import { isTooShallowToPrune } from './known_roots.js'
 import { findProject } from './project.js'
@@ -27,7 +27,7 @@ export function nearestIndexedRoot(filePath: string, dbPath: string = globalDbPa
   const file = foldPath(normalizePath(filePath))
   let best: string | undefined
   let bestLength = -1
-  for (const { root } of getDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
+  for (const { root } of getReadDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
     if (isTooShallowToPrune(root)) continue
     const folded = foldPath(normalizePath(root)).replace(/\/+$/, '')
     if (folded.length <= bestLength) continue
@@ -43,7 +43,7 @@ export function nearestIndexedRoot(filePath: string, dbPath: string = globalDbPa
 export function indexedRootsUnder(dir: string, dbPath: string = globalDbPath()): string[] {
   const top = foldPath(normalizePath(dir)).replace(/\/+$/, '')
   const found: string[] = []
-  for (const { root } of getDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
+  for (const { root } of getReadDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
     if (isTooShallowToPrune(root)) continue
     const folded = foldPath(normalizePath(root)).replace(/\/+$/, '')
     if (folded === top || folded.startsWith(`${top}/`)) found.push(root)
@@ -81,7 +81,7 @@ export function recordedRootMatch(dir: string | undefined, dbPath: string = glob
   try {
     const root = indexedRootOf(dir)
     if (root === null) return undefined
-    const stmt = getDb(dbPath).prepare(`SELECT root FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`)
+    const stmt = getReadDb(dbPath).prepare(`SELECT root FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`)
     const lookup = (candidate: string): string | undefined => (stmt.get(foldPath(candidate)) as { root: string } | undefined)?.root
     const exact = lookup(root)
     if (exact !== undefined) return { root: exact, ancestor: false }
