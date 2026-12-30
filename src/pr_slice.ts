@@ -2,6 +2,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { EXTERNAL_TOOL_TIMEOUT_MS, resolveSpawnTarget } from './process_util.js'
+import { unquoteGitPath } from './pack.js'
 
 let _ghAvailable: boolean | undefined
 
@@ -176,7 +177,15 @@ export function fetchPrDiff(pr: string, repo: string): string {
   return res.stdout
 }
 
-const DIFF_GIT_HEADER_RE = /^diff --git a\/(.+) b\/(.+)$/
+const DIFF_GIT_HEADER_RE = /^diff --git (?:a\/(.+) b\/(.+)|"a\/(.+)" "b\/(.+)")$/
+
+// The two paths of a `diff --git` header, with the quoted form git writes for a non-ASCII name decoded; null for any other line.
+function diffHeaderPaths(line: string): [string, string] | null {
+  const m = DIFF_GIT_HEADER_RE.exec(line)
+  if (m === null) return null
+  if (m[1] !== undefined && m[2] !== undefined) return [m[1], m[2]]
+  return [unquoteGitPath(m[3] ?? ''), unquoteGitPath(m[4] ?? '')]
+}
 
 /** Extracts just the diff block for one file (`diff --git a/<path> b/<path>` through the next such header, or end of text) out of a full unified diff produced by `gh pr diff`. Returns null when no block matches the given path. `git`'s diff headers always use forward slashes, even for a Windows repo (git's internal path representation is POSIX-style regardless of platform), but `filePath` here is a raw CLI argument that a Windows user may naturally type with backslashes (e.g. pasted from Explorer, or copied from another token-goat command's backslash-normalized output). Without converting backslashes to forward slashes before comparing, that never-matches the header and every `diff:src\foo.ts`-style invocation silently reports "No diff found" even though the file is genuinely in the diff. */
 export function extractFileDiff(diffText: string, filePath: string): string | null {
@@ -184,9 +193,9 @@ export function extractFileDiff(diffText: string, filePath: string): string | nu
   const lines = diffText.split(/\r?\n/)
   let start = -1
   for (let i = 0; i < lines.length; i++) {
-    const m = DIFF_GIT_HEADER_RE.exec(lines[i] ?? '')
-    if (m === null) continue
-    if (m[1] === wantPath || m[2] === wantPath) {
+    const paths = diffHeaderPaths(lines[i] ?? '')
+    if (paths === null) continue
+    if (paths[0] === wantPath || paths[1] === wantPath) {
       start = i
       break
     }
@@ -195,7 +204,7 @@ export function extractFileDiff(diffText: string, filePath: string): string | nu
 
   let end = lines.length
   for (let i = start + 1; i < lines.length; i++) {
-    if (DIFF_GIT_HEADER_RE.test(lines[i] ?? '')) {
+    if (diffHeaderPaths(lines[i] ?? '') !== null) {
       end = i
       break
     }
@@ -213,7 +222,7 @@ export interface PrReviewComment {
 }
 
 /** Rows one request returns: a full first page of review comments, or a full read of changed files, may be a cut of a longer list. */
-export const PR_COMMENTS_PAGE_ROWS = 30
+export const PR_COMMENTS_PAGE_ROWS = 100
 export const PR_FILES_LIST_ROWS = 100
 
 /** Whether a list of `count` rows, read with a `rows` cap, may have been cut short. */
@@ -226,9 +235,9 @@ export function listCutNotice(noun: string, count: number): string {
   return `Showing the first ${count} ${noun}; the list may be longer.`
 }
 
-/** Fetches review comments via `gh api repos/<repo>/pulls/<pr>/comments`. Returns gh's default first page (not paginated) -- a surgical slice, not a full comment-history dump. */
+/** Fetches review comments via `gh api repos/<repo>/pulls/<pr>/comments`. Returns one page of 100 (not paginated) -- a surgical slice, not a full comment-history dump. */
 export function fetchPrComments(pr: string, repo: string): PrReviewComment[] {
-  const res = spawnSync(resolveSpawnTarget('gh'), ['api', `repos/${repo}/pulls/${pr}/comments`], {
+  const res = spawnSync(resolveSpawnTarget('gh'), ['api', `repos/${repo}/pulls/${pr}/comments?per_page=${PR_COMMENTS_PAGE_ROWS}`], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     timeout: EXTERNAL_TOOL_TIMEOUT_MS,

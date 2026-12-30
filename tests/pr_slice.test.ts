@@ -263,7 +263,7 @@ describe('runPrSlice', () => {
     expect(stdout).toContain('reviewer1')
     expect(stdout).toContain('nit: rename this')
     const call = spawnSyncMock.mock.calls[1]
-    expect(call?.[1]).toEqual(['api', 'repos/acme/widgets/pulls/42/comments'])
+    expect(call?.[1]).toEqual(['api', 'repos/acme/widgets/pulls/42/comments?per_page=100'])
   })
 
   it('comments slice: --json emits a JSON array', async () => {

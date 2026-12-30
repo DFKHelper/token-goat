@@ -66,15 +66,15 @@ describe('pr-slice says when a list is cut (Case 3)', () => {
 
   it('text comments names the cut when the first page is full', async () => {
     const runPrSlice = await loadRunPrSlice()
-    mockGh(reviewComments(30))
+    mockGh(reviewComments(100))
     const { code, out } = runCapturingStdout(runPrSlice, { pr: '42', slice: 'comments', repo: 'acme/widgets' })
     expect(code).toBe(0)
-    expect(out).toMatch(/first 30 review comments; the list may be longer/)
+    expect(out).toMatch(/first 100 review comments; the list may be longer/)
   })
 
   it('json comments sets truncated when the first page is full', async () => {
     const runPrSlice = await loadRunPrSlice()
-    mockGh(reviewComments(30))
+    mockGh(reviewComments(100))
     const { code, out } = runCapturingStdout(runPrSlice, { pr: '42', slice: 'comments', repo: 'acme/widgets', json: true })
     expect(code).toBe(0)
     expect(JSON.parse(out).truncated).toBe(true)
