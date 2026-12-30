@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor } from './dirty_queue.js'
-import { getDb } from './db.js'
+import { getDb, getReadDb } from './db.js'
 import { indexedRootsUnder, isIndexedRoot, nearestIndexedRoot } from './indexed_roots.js'
 import { commonGitDir } from './nested_worktrees.js'
 import { reconcileProjectWith } from './reconcile.js'
@@ -69,6 +69,20 @@ const GIT_TIMEOUT_BACKOFF_CAP_CYCLES = 8
 // limit: dropped after 6 git failures to answer in a row; revisit-when: a dropped repo answers git
 const GIT_TIMEOUT_DROP_AFTER = 6
 const gitTimeoutRetry = new Map<string, { failures: number; retryAtCycle: number }>()
+/** A short token that changes whenever a root is recorded or re-recorded in the index at `dbPath`: the row count and the latest record time. `no-db` when the file is missing, null when it cannot be read, and a caller treats null as never equal to anything. */
+function indexedRootsStamp(dbPath: string): string | null {
+  if (!fs.existsSync(dbPath)) return 'no-db'
+  try {
+    const row = getReadDb(dbPath).prepare('SELECT COUNT(*) AS n, COALESCE(MAX(indexed_ms), 0) AS latest FROM indexed_roots').get() as { n: number; latest: number }
+    return `${row.n}:${row.latest}`
+  } catch {
+    return null
+  }
+}
+// limit: a refused request is not asked of git again for 3 minutes unless the indexed roots changed; revisit-when: a folder gains a repository inside that window
+const REFUSAL_MEMORY_MS = 3 * 60_000
+// Per requested folder: when a refusal expires, and the indexed-roots stamp it was made under.
+const refusedRequests = new Map<string, { untilMs: number; rootsStamp: string }>()
 // Per requested root: consecutive git timeouts (timeouts).
 const listingStreaks = new Map<string, { timeouts: number; dropLogged: boolean }>()
 // limit: 256 repositories per counter, oldest evicted; revisit-when: more than 256 repos stall at once
@@ -259,12 +273,26 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   let queued = 0
   // Forced after each step that made progress, so the heartbeat's age is bounded by one git call's own timeout and not by the sweep's length: stopWorker and reclaimStalePidFile judge a daemon by that age, and a sweep over many slow repositories outran the 60 s window and left a live daemon looking dead. Forced because the throttled write is gated on the wall clock, which a step does not reliably outlast.
   const progressed = (): void => writeDrainHeartbeat(dir, true)
+  // Read once per drain, and only when a refusal is remembered, so a drain with nothing to compare adds no query.
+  const rootsStamp = refusedRequests.size > 0 ? indexedRootsStamp(dbPath) : null
+  // A refusal that ends a run of git timeouts is not remembered: git's answer was unreliable until now, so the next request asks again.
+  const refuse = (projectDir: string, message: string, remember: boolean): void => {
+    logOutcome(dir, projectDir, message)
+    const stamp = remember ? indexedRootsStamp(dbPath) : null
+    if (stamp !== null) setTimeoutCount(refusedRequests, requestKey(dir, projectDir), { untilMs: now() + REFUSAL_MEMORY_MS, rootsStamp: stamp })
+  }
   for (const projectDir of requested) {
     // A request whose last sweep failed waits out its own spacing; the others in this drain go on.
     if (heldUntilMs(failedTries[projectDir], now())) {
       failedThisDrain.add(projectDir)
       requeue.push(projectDir)
       continue
+    }
+    // A folder refused a moment ago, with no root recorded since, is refused again without a git call or a second log line.
+    const refused = refusedRequests.get(requestKey(dir, projectDir))
+    if (refused !== undefined) {
+      if (rootsStamp !== null && rootsStamp === refused.rootsStamp && now() < refused.untilMs) continue
+      refusedRequests.delete(requestKey(dir, projectDir))
     }
     try {
       // A repository this worker already resolved and swept inside the window needs no git call to know it is held back.
@@ -308,7 +336,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       if (walk) {
         const walked = fs.existsSync(dbPath) ? nearestIndexedRoot(projectDir, dbPath) : undefined
         if (walked === undefined || fs.existsSync(path.join(walked, '.git'))) {
-          logOutcome(dir, projectDir, 'dropped, git names no repository there')
+          refuse(projectDir, 'dropped, git names no repository there', retry === undefined)
           continue
         }
         targets = [walked]
@@ -325,7 +353,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         const named = own === undefined ? undefined : all.find((r) => foldPath(r) === foldPath(own))
         const below = named !== undefined ? [named] : all.sort((a, b) => (lastSweptMs.get(sweepKey(dir, a)) ?? -Infinity) - (lastSweptMs.get(sweepKey(dir, b)) ?? -Infinity))
         if (below.length === 0) {
-          logOutcome(dir, projectDir, `dropped, ${repoRoot} was not indexed on purpose`)
+          refuse(projectDir, `dropped, ${repoRoot} was not indexed on purpose`, retry === undefined)
           continue
         }
         perPackage = true

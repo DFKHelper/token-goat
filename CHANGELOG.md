@@ -15,6 +15,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The worker remembers for three minutes a reconcile request it refused (a folder in no repository, or in one not indexed on purpose), so a repeat request costs no git call and no second log line.
 - A hook that is refused by a locked stats database now drops its other stats, hint-resolution and recall-index writes for one second instead of waiting out each one; the CLI and the worker, index writes, notes and hint emissions are unchanged, and the stat batch flush still tries on its own retry schedule.
 - A file named by its short path in a compaction summary, or in a later shell command in `waste`, is now matched when the working folder is a link to the folder that holds it.
 - The near-name and exact-name suggestions after a missed `read`, and the project path and note keys in the `payloads` listing, now mask a name that is itself a secret (a GitHub token used as a symbol name or a note key); a normal name prints as before. The key names of a JSON, YAML or XML outline were already masked.
