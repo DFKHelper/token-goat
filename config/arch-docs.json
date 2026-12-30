@@ -311,6 +311,7 @@
     ["src/git_async.ts","Specialized Subsystems"],
     ["src/git_hint.ts","Specialized Subsystems"],
     ["src/git_porcelain.ts","Specialized Subsystems"],
+    ["src/dead_body_check.ts","Specialized Subsystems"],
     ["src/graph_analysis.ts","Specialized Subsystems"],
     ["src/graph_commands.ts","Specialized Subsystems"],
     ["src/graph_inspection.ts","Specialized Subsystems"],

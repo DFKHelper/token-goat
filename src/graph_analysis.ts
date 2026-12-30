@@ -15,7 +15,8 @@ import { UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { guardJsonRows } from './read_commands.js'
 import { deniedFileFilter, resolveSymbolSpecOrEmitError } from './read_spec.js'
-import { buildImportGraph, formatUntraced } from './import_graph.js'
+import { buildImportGraph, formatUntraced, untracedNoticeFor } from './import_graph.js'
+import type { ImportGraph } from './import_graph.js'
 import { detectModules, renderModules } from './modules.js'
 import { estimateTokens } from './overflow_guard.js'
 import { runGit, isTestFile, extractErrorMessage, countNoun, foldPath } from './util.js'
@@ -199,13 +200,39 @@ export function runTestFor(opts: TestForOptions): number {
   const rootDir = resolveProjectRoot({ project: process.cwd() })
   const testFileMap = new Map<string, Set<string>>()
   const getSyms = buildFileSymCache()
-  const targetKey = foldPath(filePath)
+  const targetKey = foldPath(normalizePath(filePath))
   const importVerdicts = new Map<string, boolean>()
+  // The import graph is built at most once per run, and only when a name collision or an empty answer needs it; null when the project has no git-tracked file list to build it from.
+  let importGraph: ImportGraph | null | undefined
+  const getImportGraph = (): ImportGraph | null => {
+    if (importGraph === undefined) {
+      try {
+        importGraph = buildImportGraph(rootDir)
+      } catch {
+        importGraph = null
+      }
+    }
+    return importGraph
+  }
+  let importersOfTarget: Set<string> | undefined
+  const graphSaysImports = (fromFile: string): boolean => {
+    if (importersOfTarget === undefined) {
+      importersOfTarget = new Set<string>()
+      const graph = getImportGraph()
+      if (graph !== null) {
+        for (const [file, importers] of graph.importedBy) {
+          if (foldPath(normalizePath(file)) !== targetKey) continue
+          for (const i of importers) importersOfTarget.add(foldPath(normalizePath(i)))
+        }
+      }
+    }
+    return importersOfTarget.has(foldPath(normalizePath(fromFile)))
+  }
 
   // A reference is recorded by name alone, so it only points at this file when nothing else in the project defines that name. zip_bounds.ts declares interface members called `name`, `start` and `push`, and a constructor; every test file in the repository uses one of those, so all 605 of them were listed where five import the module. A name some other non-test file also defines is therefore evidence only in a test file that imports this one.
   for (const name of new Set(symbols.map((s) => s.name))) {
     const definedElsewhere = querySymbols({ name, rootDir, limit: ALL_SYMBOLS_IN_FILE_LIMIT }).some(
-      (d) => foldPath(d.filePath) !== targetKey && !isTestFile(toDisplayPath(rootDir, d.filePath)),
+      (d) => foldPath(normalizePath(d.filePath)) !== targetKey && !isTestFile(toDisplayPath(rootDir, d.filePath)),
     )
     const refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
     for (const ref of refs) {
@@ -213,7 +240,7 @@ export function runTestFor(opts: TestForOptions): number {
       if (definedElsewhere) {
         let imports = importVerdicts.get(ref.filePath)
         if (imports === undefined) {
-          imports = importsFile(ref.filePath, filePath)
+          imports = graphSaysImports(ref.filePath) || importsFile(ref.filePath, filePath)
           importVerdicts.set(ref.filePath, imports)
         }
         if (!imports) continue
@@ -247,6 +274,9 @@ export function runTestFor(opts: TestForOptions): number {
   }
   if (results.length === 0) {
     emit(`No test files found referencing symbols in ${echoedValue(opts.file)}`)
+    const graph = getImportGraph()
+    const notTraced = graph !== null ? untracedNoticeFor(graph, filePath) : null
+    if (notTraced !== null) emit(displaySafeText(notTraced))
     return 0
   }
   for (const r of results) {

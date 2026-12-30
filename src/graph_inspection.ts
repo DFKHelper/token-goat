@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { querySymbols, queryRefs, distinctSymbolKinds } from './index_reader.js'
 import { displaySafeText, normalizePath, toDisplayPath, displaySafeJson } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
+import { isRustTestFunction, suspectsNamedInOtherBodies } from './dead_body_check.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { REF_BLIND_KIND_REASON, isRefIndexedFile } from './ref_blindness.js'
@@ -131,13 +132,31 @@ export function runDead(opts: DeadOptions): number {
   const typedRefs = typedInputs.length > 0 ? typedRefsForDefs(typedInputs, setAside) : []
   if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, 'the dead-code check'))
   const typed = new Map(typedInputs.map((t, i) => [t.def, typedRefs[i]] as const))
+  const survivors: SymbolEntry[] = []
   for (const { sym } of suspects) {
     if (!isDeadSymbol(sym.name, typed.get(sym)?.length ?? 0)) continue
     if (sym.kind === 'method') {
       const ownScope = enclosingNamedScope(getSyms(sym.filePath), sym.lineStart)
       if (ownScope !== null && hasAncestorDispatchRef(sym.name, ownScope.name, sym.filePath, rootDir)) continue
     }
-    if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, sym.filePath))) {
+    survivors.push(sym)
+  }
+  // A name no reference points at can still be named in another body (a string, a table, a reflective call); only the suspects left after every check above are looked up, and each file is read once.
+  const fileLines = new Map<string, readonly string[] | null>()
+  const readLines = (file: string): readonly string[] | null => {
+    if (!fileLines.has(file)) {
+      try {
+        fileLines.set(file, decodeSource(fs.readFileSync(file)).split(/\r\n|\r|\n/))
+      } catch {
+        fileLines.set(file, null)
+      }
+    }
+    return fileLines.get(file) ?? null
+  }
+  const namedElsewhere = suspectsNamedInOtherBodies(survivors, syms, readLines)
+  for (const sym of survivors) {
+    if (namedElsewhere.has(sym)) continue
+    if (opts.excludeTests === true && (isTestFile(toDisplayPath(rootDir, sym.filePath)) || isRustTestFunction(sym, getSyms(sym.filePath), readLines))) {
       suppressed += 1
       continue
     }

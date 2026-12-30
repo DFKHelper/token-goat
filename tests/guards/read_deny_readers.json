@@ -400,9 +400,9 @@
     "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows; runCallers only takes the answering file's path from resolveSymbolSpec as a lookup hint, and its rows go through resolveCallers' denied-row drop"
   },
   "graph_inspection.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 7,
-    "reason": "guarded at graph_inspection.ts:runDeps+runTypes+runScope: the deny check runs first; runDepsImporters drops denied importers, and runDead and the type scans of runTypes drop denied files, through deniedFileFilter"
+    "reason": "guarded at graph_inspection.ts:runDeps+runTypes+runScope: the deny check runs first; runDepsImporters drops denied importers, and runDead and the type scans of runTypes drop denied files, through deniedFileFilter; the body read in runDead only covers files that survive that drop and its text is compared to names, never printed"
   },
   "graph_traversal.ts": {
     "reads": 0,
