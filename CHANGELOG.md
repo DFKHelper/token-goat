@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A repeated `curl` download that sends data or credentials in a bundled short flag (`-fsSX POST`, `-sSd '{}'`, `-su name:pw`, `-dfoo=bar`) is no longer refused as already downloaded, and a plain download (`curl -fsSL -o file url`) is still refused; a short flag the check does not know counts as not plain, so that repeat is allowed.
 - `upgrade` and the repair it runs no longer turn the VS Code `chat.useClaudeHooks` setting off again after you turned it back on; a plain `install` or `doctor --repair` over a duplicate still turns it off and says so.
 - `doctor --fix` that upgraded token-goat now prints one report with the new build's repair result instead of also running the old build's checks; a failed, skipped or unfinished upgrade, and a repair that failed, still print the full report and exit non-zero.
 - The notices and doctor rows about a Copilot hooks directory now name the install command that fits it (`install --copilot --local` or `install --vscode` for a project, `install --copilot` or `install --vscode --user` for the user directory, by who owns it) rather than one fixed command.

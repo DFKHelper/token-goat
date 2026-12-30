@@ -1699,6 +1699,31 @@ function curlTargetsLoopback(cmd: string): boolean {
   return url !== null && LOOPBACK_URL_RE.test(url)
 }
 
+// Short curl flags that take no value and leave a request a plain GET; upper and lower case differ (`-i` keeps the body, `-I` does not; `-R` is a timestamp switch, `-r` a range).
+const CURL_PLAIN_SWITCHES = new Set('sSLfkvgGiNOJZR#0123456789')
+// Short curl flags whose value (glued to the flag or the next word) changes neither the method nor the body.
+const CURL_PLAIN_VALUE_FLAGS = new Set('AbcCDHemowxyYz')
+const CURL_NON_GET_METHOD_RE = /^(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i
+
+/** True when a bundled short flag (`-sX POST`, `-sSd '{}'`, `-su name:pw`, `-dfoo=bar`) sends a body, credentials or a non-GET method, or when a short flag is not one known to leave a plain GET (the cheap direction); each word is read one letter at a time, so the work is linear in the command. */
+function curlShortFlagsUnsafe(cmd: string): boolean {
+  const words = splitCommandWords(cmd)
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i] ?? ''
+    if (word.length < 2 || word[0] !== '-' || word[1] === '-') continue
+    for (let j = 1; j < word.length; j++) {
+      const letter = word.charAt(j)
+      if (CURL_PLAIN_SWITCHES.has(letter)) continue
+      const glued = word.slice(j + 1)
+      if (letter === 'X' && CURL_NON_GET_METHOD_RE.test(glued !== '' ? glued : (words[i + 1] ?? ''))) return true
+      if (letter !== 'X' && !CURL_PLAIN_VALUE_FLAGS.has(letter)) return true
+      if (glued === '') i++
+      break
+    }
+  }
+  return false
+}
+
 /** Returns true when `cmd` carries an explicit non-GET method, a request-body or upload flag, auth credentials, or a loopback target -- the curl-unsafe-to-cache conditions shared by {@link isCurlGetCommand} and {@link extractCurlDownload}. Callers still check `^curl\b` themselves since only they know whether to return `false` or `null` on mismatch. */
 export function curlHasUnsafeFlags(cmd: string): boolean {
   // Explicit non-GET method, attached (`-XPOST`) or spaced (`-X POST`)
@@ -1712,6 +1737,7 @@ export function curlHasUnsafeFlags(cmd: string): boolean {
   if (/(?:^|\s)--(?:head|range)(?:\s|=|$)/.test(cmd)) return true
   // A local server answers differently after each change to it, so its response is never recalled or downloaded again
   if (curlTargetsLoopback(cmd)) return true
+  if (curlShortFlagsUnsafe(cmd)) return true
   // Auth credentials — skip caching to avoid leaking tokens into the output store. The header check covers both curl's short (-H) and long (--header) spellings — the long form was previously unmatched, so `curl --header 'Authorization: ...' <url>` slipped past this guard and got cached (and recall-hinted) with the credential embedded in the stored command string. It also allows `=` as well as whitespace between the long flag and its value, since curl accepts both `--header 'Authorization: ...'` and `--header='Authorization: ...'` (and same for --user) -- the space-only form previously let the `=` spelling slip past uncached.
   if (/(?:^|\s)(?:-u|--user)\b/.test(cmd)) return true
   if (/(?:-H|--header)(?:\s+|=)['"]?Authorization/i.test(cmd)) return true

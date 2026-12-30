@@ -112,6 +112,49 @@ describe('curlHasUnsafeFlags covers header-only and ranged fetches', () => {
   })
 })
 
+describe('curlHasUnsafeFlags reads short flags one letter at a time', () => {
+  // Provenance: FORMAT-DERIVED from the curl manual (https://curl.se/docs/manpage.html): -X/-d/-F/-T/-u/-U take a value, a bundle may end in one, the value may be glued to it; -s -S -f -L -k -v -g -G -i -N -O -J -Z -# are switches; -o -A -e -m -w -D -C -b -c take a value that is not a request body; -I and -r differ from -i and -R.
+  it.each([
+    'curl -sX POST https://example.com/a',
+    'curl -fsSX POST https://example.com/a',
+    'curl -XPOST https://example.com/a',
+    'curl -fsSXDELETE https://example.com/a',
+    "curl -sSd '{}' https://example.com/a",
+    'curl -dfoo=bar https://example.com/a',
+    'curl -su name:pw https://example.com/a',
+    'curl -sFfile=@a.txt https://example.com/a',
+    'curl -sT up.bin https://example.com/a',
+    'curl -sU proxyuser:pw https://example.com/a',
+    'curl -sSL -o out.json -sd x https://example.com/a',
+    'curl -sSZ https://example.com/a -fsSX PUT',
+    'curl -sSq https://example.com/a',
+  ])('%s is not a plain fetch', (cmd) => {
+    expect(curlHasUnsafeFlags(cmd)).toBe(true)
+  })
+
+  it.each([
+    'curl -fsSL -o out.json https://example.com/a',
+    'curl -fsSX GET -o out.json https://example.com/a',
+    'curl -fsSiL https://example.com/a',
+    'curl -fsSR -o out.json https://example.com/a',
+    'curl -sSA agent -o out.json https://example.com/a',
+    'curl -sSAagent https://example.com/a',
+    'curl -sSL -m 30 -w %{http_code} -O https://example.com/a',
+    'curl -sSD hdr.txt -o out.json https://example.com/a',
+    'curl -sSL --retry 3 -e https://example.com/ https://example.com/a',
+  ])('%s stays a plain fetch', (cmd) => {
+    expect(curlHasUnsafeFlags(cmd)).toBe(false)
+  })
+
+  it('a repeated bundled POST download is allowed through', async () => {
+    expect(await repeatIsRefused('curl -fsSX POST -o out.json https://example.invalid/data.json')).toBe(false)
+  })
+
+  it('a repeated bundled plain download is still refused', async () => {
+    expect(await repeatIsRefused('curl -fsSL -o out.json https://example.invalid/data.json')).toBe(true)
+  })
+})
+
 describe('splitShellSegments knows the escaped quote inside double quotes', () => {
   it('splits a branch switch off an echo of text holding an escaped double quote', () => {
     expect(splitShellSegments('echo "say \\"hi\\"" && git checkout other')).toEqual(['echo "say \\"hi\\""', 'git checkout other'])
