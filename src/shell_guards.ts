@@ -291,12 +291,19 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
   return prose
 }
 
+/** Where a comment that starts at `at` ends: the newline (left for the caller to read as a separator) or the end of the text. */
+function commentEnd(text: string, at: number): number {
+  const newline = text.indexOf('\n', at)
+  return newline < 0 ? text.length : newline
+}
+
 /** One git command's own arguments: up to the first unquoted separator, or the whole tail after a heredoc. */
 function ownSimpleCommandArgs(rest: string): string {
   if (HEREDOC_OPENER.test(rest)) return rest
   for (let i = 0; i < rest.length; i++) {
     const c = rest.charAt(i)
-    if (c === '"' || c === "'" || c === '`' || (c === '$' && rest.charAt(i + 1) === '(')) i = spanEnd(rest, i) - 1
+    if (c === '#' && /[ \t]/.test(rest.charAt(i - 1))) i = commentEnd(rest, i) - 1
+    else if (c === '"' || c === "'" || c === '`' || (c === '$' && rest.charAt(i + 1) === '(')) i = spanEnd(rest, i) - 1
     else if (';&|()\n'.includes(c)) return rest.slice(0, i)
   }
   return rest
@@ -512,6 +519,8 @@ function simpleCommands(command: string): SimpleCommand[] {
       words = []
       spans = []
       i++
+    } else if (c === '#' && word === null) {
+      i = commentEnd(command, i)
     } else if (/\s/.test(c)) {
       if (word !== null) words.push(word)
       word = null
