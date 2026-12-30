@@ -105,12 +105,54 @@ function refToRow(ref: string): number {
 // The builtin number formats Excel reserves for dates and times, from the numFmt table of ECMA-376 Part 1 18.8.30 (the same ids SheetJS lists in its SSF table). 14-22 are the date/time set, 27-36 and 50-58 the East Asian and Thai date and time forms, 45-47 the elapsed-time set. Everything else builtin is numeric, currency, percent or text.
 const BUILTIN_DATE_FORMAT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58])
 
+/** An elapsed-time format: the first bracketed `[h]`, `[m]` or `[s]` counts that unit past its clock limit (ECMA-376 Part 1 18.8.31), and the units after it say how much to print. */
+export interface ElapsedFormat {
+  unit: 'h' | 'm' | 's'
+  /** Digits the leading unit is padded to: `[hh]` is two. */
+  width: number
+  minutes: boolean
+  seconds: boolean
+}
+
+// Builtin id 46 is `[h]:mm:ss` (ECMA-376 Part 1 18.8.30), the only elapsed form with an id.
+const BUILTIN_ELAPSED_FORMAT_CODES = new Map<number, string>([[46, '[h]:mm:ss']])
+
+// One left-to-right pass so a quote, an escape or a padding pair is read before the letters inside it: `_R_S_D_-` pads with R, S, D and a hyphen, `*d` repeats a space, and neither is a date.
+function stripLiterals(formatCode: string): string {
+  return formatCode.replace(/"[^"]*"|\\.|[_*]./g, '')
+}
+
+/** The elapsed format a code describes, or undefined for any other. A bracket inside a quoted literal is text, so literals are stripped first. */
+export function elapsedFormat(formatCode: string): ElapsedFormat | undefined {
+  const stripped = stripLiterals(formatCode)
+  const m = /\[(h+|m+|s+)\]/i.exec(stripped)
+  if (m === null) return undefined
+  const unit = m[1]![0]!.toLowerCase() as 'h' | 'm' | 's'
+  const rest = stripped.slice(m.index + m[0].length)
+  return {
+    unit,
+    width: m[1]!.length,
+    minutes: unit === 'h' && /m/i.test(rest),
+    seconds: unit !== 's' && /s/i.test(rest),
+  }
+}
+
+/** A serial number as elapsed time: whole units from the leading bracket, the rest as clock fields, a minus sign for a negative span, rounded to the second. */
+export function formatElapsed(serial: number, format: ElapsedFormat): string {
+  const total = Math.round(Math.abs(serial) * 86400)
+  const sign = serial < 0 && total > 0 ? '-' : ''
+  const pad = (v: number, width: number): string => String(v).padStart(width, '0')
+  if (format.unit === 's') return sign + pad(total, format.width)
+  if (format.unit === 'm') return sign + pad(Math.floor(total / 60), format.width) + (format.seconds ? `:${pad(total % 60, 2)}` : '')
+  const minutes = format.minutes ? `:${pad(Math.floor((total % 3600) / 60), 2)}` : ''
+  const seconds = format.minutes && format.seconds ? `:${pad(total % 60, 2)}` : ''
+  return sign + pad(Math.floor(total / 3600), format.width) + minutes + seconds
+}
+
 /** Whether a custom `formatCode` describes a date or time. Quoted literals, bracketed colour/locale/condition sections and backslash escapes are stripped first, because a literal `"May"` or a `[$-409]` locale tag would otherwise make a plain currency format read as a date. */
 export function formatCodeIsDate(formatCode: string): boolean {
-  // One left-to-right pass so a quote, an escape or a padding pair is read before the letters inside it: `_R_S_D_-` pads with R, S, D and a hyphen, `*d` repeats a space, and neither is a date.
-  const stripped = formatCode
-    .replace(/"[^"]*"|\\.|[_*]./g, '')
-    .replace(/\[[^\]]*\]/g, '')
+  if (elapsedFormat(formatCode) !== undefined) return true
+  const stripped = stripLiterals(formatCode).replace(/\[[^\]]*\]/g, '')
   return /[ymdhs]/i.test(stripped)
 }
 
@@ -128,27 +170,35 @@ function numberToText(n: number): string {
 interface StyleInfo {
   /** Per-`cellXfs` index: does this style format its cell as a date? */
   dateStyles: boolean[]
+  /** Per-`cellXfs` index: the elapsed-time format of that style, when it has one. */
+  elapsedStyles: Array<ElapsedFormat | undefined>
 }
 
 function parseStyles(xml: string | null, parsed: unknown): StyleInfo {
-  if (xml === null || parsed === null || typeof parsed !== 'object') return { dateStyles: [] }
+  if (xml === null || parsed === null || typeof parsed !== 'object') return { dateStyles: [], elapsedStyles: [] }
   const sheet = (parsed as XmlNode)['styleSheet']
-  if (sheet === undefined || sheet === null || typeof sheet !== 'object') return { dateStyles: [] }
+  if (sheet === undefined || sheet === null || typeof sheet !== 'object') return { dateStyles: [], elapsedStyles: [] }
   const root = sheet as XmlNode
 
   const customDateFormats = new Set<number>()
+  const elapsedById = new Map<number, ElapsedFormat>()
+  for (const [id, code] of BUILTIN_ELAPSED_FORMAT_CODES) elapsedById.set(id, elapsedFormat(code)!)
   for (const fmt of asArray((root['numFmts'] as XmlNode | undefined)?.['numFmt'])) {
     const id = Number(attr(fmt, 'numFmtId'))
     const code = attr(fmt, 'formatCode')
     if (Number.isFinite(id) && code !== undefined && formatCodeIsDate(code)) customDateFormats.add(id)
+    const elapsed = code === undefined ? undefined : elapsedFormat(code)
+    if (Number.isFinite(id) && elapsed !== undefined) elapsedById.set(id, elapsed)
   }
 
   const dateStyles: boolean[] = []
+  const elapsedStyles: Array<ElapsedFormat | undefined> = []
   for (const xf of asArray((root['cellXfs'] as XmlNode | undefined)?.['xf'], true)) {
     const id = Number(attr(xf, 'numFmtId') ?? '0')
     dateStyles.push(Number.isFinite(id) && (BUILTIN_DATE_FORMAT_IDS.has(id) || customDateFormats.has(id)))
+    elapsedStyles.push(elapsedById.get(id))
   }
-  return { dateStyles }
+  return { dateStyles, elapsedStyles }
 }
 
 function parseSharedStrings(parsed: unknown): string[] {
@@ -196,7 +246,9 @@ function buildCell(
 ): ExcelCell | null {
   const type = attr(c, 't') ?? 'n'
   const styleIdx = Number(attr(c, 's') ?? '-1')
-  const isDateStyle = Number.isInteger(styleIdx) && styleIdx >= 0 && styles.dateStyles[styleIdx] === true
+  const isStyled = Number.isInteger(styleIdx) && styleIdx >= 0
+  const elapsed = isStyled ? styles.elapsedStyles[styleIdx] : undefined
+  const isDateStyle = isStyled && elapsed === undefined && styles.dateStyles[styleIdx] === true
 
   const hasV = c['v'] !== undefined
   const hasIs = c['is'] !== undefined
@@ -230,6 +282,11 @@ function buildCell(
     const s = textOf(c['v'])
     raw = s
     text = s
+  } else if (type === 'd') {
+    // ISO 8601 text (ECMA-376 Part 1 18.18.11) is not a serial number, so the numeric path read it as empty; the text is kept as written.
+    const s = textOf(c['v']).trim()
+    raw = s === '' ? null : s
+    text = s
   } else if (type === 'b') {
     const b = textOf(c['v']).trim() === '1'
     raw = b
@@ -245,6 +302,9 @@ function buildCell(
     if (vText.trim() === '' || !Number.isFinite(n)) {
       raw = null
       text = ''
+    } else if (elapsed !== undefined) {
+      raw = n
+      text = formatElapsed(n, elapsed)
     } else if (isDateStyle) {
       const d = serialToDate(n, date1904)
       // A number past what a Date holds (a phone number under a date format) has no date to show, so it stays the plain number.
