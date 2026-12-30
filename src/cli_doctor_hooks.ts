@@ -56,7 +56,7 @@ import { fencedCommand } from './hint_suggestion_guard.js'
 import { HermesConfigParseError, hermesStatus, refreshHermesFiles } from './bridges/hermes_install.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 
-/** Whether the shim at scriptPath matches expected; a refused read throws, never reads as stale. */
+/** Whether the shim at scriptPath matches the one this build writes; a refused read throws, never reads as stale. A shim that launches and answers can still be old: only an install rewrites it, so an upgrade without one keeps every shim fix off the machine. Line endings are normalized so a CRLF conversion is not reported as drift. */
 export function shimIsCurrent(scriptPath: string, expected: string, ctx?: ReadDenyContext): boolean {
   return readCheckedConfigText(scriptPath, ctx).replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
 }

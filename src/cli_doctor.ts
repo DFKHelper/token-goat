@@ -654,7 +654,6 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   return { name, status: 'ok', message: 'preToolUse hook invokes cleanly and returns valid JSON' }
 }
 
-/** Does the shim installed at `scriptPath` match the one this build writes? A shim that launches and answers is not necessarily current: install writes it and only the next install rewrites it, so a token-goat upgrade without a reinstall leaves the old one running, and every fix to the shim itself stays off that machine. On the machine this was found on, the Copilot shim was 153 lines behind and dropped every pre-tool note, the Claude Code one 92 lines, and doctor reported both as fine. Line endings are normalized so an editor's CRLF conversion is not reported as drift. */
 /** Which hook shim files the given hook commands (or whole config text) run: the current `.cjs`, the pre-rename `.js`, or both. */
 function hookShimFilesNamed(texts: readonly string[]): { current: boolean; legacy: boolean } {
   const joined = texts.join('\n')
