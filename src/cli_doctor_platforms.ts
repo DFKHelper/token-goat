@@ -281,9 +281,12 @@ export function checkJetbrains(mcpPaths: readonly string[]): DoctorResult | null
   if (found.length === 0) return null
   for (const { mcpPath, entry } of found) {
     const gone = missingRunPath(entry)
-    // `install --jetbrains` rewrites the user file; a project file is rewritten only with -p/--project (the install command's option).
+    // install --jetbrains writes nothing, so the advice removes the dead entry; a project file needs --project.
     const isUserFile = dedupeByResolvedPath([mcpPath, jetbrainsUserMcpPath()]).length === 1
-    if (gone !== undefined) return mcpPathGoneRow('JetBrains', mcpPath, gone, isUserFile ? commandForEntry('token-goat install --jetbrains') : commandForEntry('token-goat install --jetbrains --project'))
+    if (gone !== undefined) {
+      const removeCommand = isUserFile ? 'token-goat uninstall --jetbrains' : 'token-goat uninstall --jetbrains --project'
+      return { name: 'JetBrains', status: 'warn', message: `the token-goat MCP entry in ${displaySafeText(mcpPath)} points at ${displaySafeText(gone)}, which no longer exists, and no JetBrains product reads it; run ${fencedCommand(commandForEntry(removeCommand))} to remove it.` }
+    }
   }
   return { name: 'JetBrains', status: 'ok', message: `MCP server registered in ${found.map((e) => displaySafeText(e.mcpPath)).join(', ')}.` }
 }
