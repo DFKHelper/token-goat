@@ -8,7 +8,7 @@ import { dataDir } from './constants.js'
 import { reconcileRequestPathFor } from './dirty_queue.js'
 import { repositoryDir } from './git_hint.js'
 import { GIT_PREFIX_RE_SRC, gitRepoRootOrNull, headMovingSegments, hookGitRead, isHeadMovingGitCommand, tokenGoatInvocation } from './hooks_bash_commands.js'
-import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
+import { enqueueDirtyPathSafe, enqueueDirtyPathsSafe, requestReconcileSafe } from './hooks_index.js'
 import { GIT_OPTIONS_WITH_VALUE, parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
 import { resolveIndexPath } from './paths.js'
 import { isNoisePath } from './compact.js'
@@ -154,8 +154,51 @@ function oneFile(word: PsWord | null): string | null {
   return word !== null && !word.unquotedComma && isConcretePath(word.text) ? word.text : null
 }
 
+/** The folder named by a GNU `-t DIR` or `--target-directory[=]DIR` option of `cp` and `mv` and the words left once the option is taken out, `'unknown'` for an option whose separate value would be read as a path (`-S SUFFIX`, `--suffix SUFFIX`, a `-t` with no folder after it), or null when the call has none of these. */
+function splitTargetDirectory(args: readonly PsWord[]): { dir: PsWord; rest: PsWord[] } | 'unknown' | null {
+  let dir: PsWord | null = null
+  const rest: PsWord[] = []
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!
+    const text = word.text
+    const eq = text.indexOf('=')
+    const longName = text.startsWith('--') ? (eq < 0 ? text : text.slice(0, eq)).slice(2).toLowerCase() : ''
+    if (text === '-S' || text === '--suffix') return 'unknown'
+    if (text === '-t' || (eq < 0 && longName.length >= 6 && 'target-directory'.startsWith(longName))) {
+      const value = args[++i]
+      if (value === undefined) return 'unknown'
+      dir = value
+    } else if (eq > 0 && longName.length >= 6 && 'target-directory'.startsWith(longName)) dir = { ...word, text: text.slice(eq + 1) }
+    else rest.push(word)
+  }
+  return dir === null ? null : { dir, rest }
+}
+
+/** The files `cp` or `mv` with a target folder writes: each source's own name inside the folder, and for a move each source as removed. Nothing when a name is not one file or the call holds a folder copied whole. */
+function targetDirectoryTargets(kind: WriteKind, dir: PsWord, rest: readonly PsWord[], into: ShellWriteTargets): void {
+  const target = oneFile(dir)
+  const a = readCmdletArgs(rest)
+  const sources = [...(a.path === null ? [] : [a.path]), ...a.positional]
+  if (target === null || a.destination !== null || sources.length === 0) return
+  if (kind === 'copy' && rest.some((w) => RECURSIVE_COPY_FLAG_RE.test(w.text))) return
+  const names = sources.map(oneFile)
+  if (names.some((n) => n === null)) return
+  for (const n of names as string[]) {
+    into.written.push(path.join(target, path.basename(n)))
+    if (kind === 'move') into.removed.push(n)
+  }
+}
+
 /** The files one PowerShell cmdlet call writes, from its words (the cmdlet name first); nothing when a path is not statically known. */
 function cmdletTargets(kind: WriteKind, args: readonly PsWord[], into: ShellWriteTargets): void {
+  if (kind === 'copy' || kind === 'move') {
+    const split = splitTargetDirectory(args)
+    if (split === 'unknown') return
+    if (split !== null) {
+      targetDirectoryTargets(kind, split.dir, split.rest, into)
+      return
+    }
+  }
   const a = readCmdletArgs(args)
   // Names left over (`mv a b dir/`, `rm a b`) or a folder copied whole name files this extractor cannot list, so it names nothing and the caller asks for the project check.
   if (kind === 'copy' || kind === 'move' || kind === 'remove') {
@@ -528,6 +571,24 @@ function reconcileAlreadyPending(projectDir: string): boolean {
   }
 }
 
+/** A move or rename command word (`mv`, `Move-Item`, `Rename-Item` and their aliases) anywhere in a segment. */
+const MOVE_WORD_RE = /(?:^|[\s;|&('"])(?:move-item|mv|move|mi|rename-item|ren|rni)(?=[\s'")]|$)/i
+
+/** True when the destinations a move named hold a folder on disk and no file: a folder moved or renamed (`mv src/Acme.Core src/Acme.Domain`) leaves the files below it indexed under the old name, whatever dots its name holds, and no path typed on the command line names them. A file moved into a folder names its own file, which is found there. */
+function movedAFolder(destinations: readonly string[], runDir: string): boolean {
+  let folder = false
+  for (const dest of destinations) {
+    try {
+      const stat = fs.statSync(resolveIndexPath(dest, runDir))
+      if (stat.isFile()) return false
+      if (stat.isDirectory()) folder = true
+    } catch {
+      // A name that is not there is neither a folder nor a file.
+    }
+  }
+  return folder
+}
+
 /** Queue what a shell command wrote: each file its PowerShell write cmdlets and .NET writers name goes to `enqueue` (`written` to reindex, `removed` for a file that is gone), and a segment that may have written files it does not name asks the worker to reconcile `runDir`'s project, once while that request is pending. `handled` holds the segments another extractor already named files for, or that are token-goat's own command, which queues its own writes. */
 export function enqueueShellWrites(cmd: string, runDir: string, handled: ReadonlySet<string>, enqueue: { written: (absPath: string) => void; removed: (absPath: string) => void }, shell: ShellKind = 'posix'): string[] {
   const written = new Set<string>()
@@ -555,6 +616,8 @@ export function enqueueShellWrites(cmd: string, runDir: string, handled: Readonl
     if (syntaxMayWrite(segment, 0, false, shell) || (!handled.has(segment) && !named && !aimed && headMayWrite(segment)) || (aimed && !target.known && !handled.has(segment) && gitVerbMayWrite(target.argv))) unnamed = true
     // The drain prunes only the exact path it is given, so a deleted directory leaves its children indexed until the sweep's deletion pass stats their rows: a recursive remove, or a target with no extension (already gone, so a directory cannot be told from a file), asks for that sweep.
     if (found.removed.length > 0 && (RECURSIVE_FLAG_RE.test(segment) || found.removed.some((f) => path.extname(f) === ''))) unnamed = true
+    // A move or rename whose destination is a folder on disk moved files no typed path names, however the folder's name ends.
+    if (!unnamed && found.removed.length > 0 && found.written.length > 0 && MOVE_WORD_RE.test(segment) && movedAFolder(found.written, runDir)) unnamed = true
   }
   written.forEach(enqueue.written)
   removed.forEach(enqueue.removed)
@@ -908,7 +971,7 @@ async function expandGitPathspecs(specs: string[], gitDir: string): Promise<stri
 }
 
 /** The most paths one status sweep enqueues; past it the worker's reconcile, requested on every sweep, finds the rest of the tracked files. */
-const STATUS_SWEEP_CAP = 2000
+export const STATUS_SWEEP_CAP = 2000
 
 /** Every path git currently reports as changed or untracked, plus the source of each rename, absolute. The fallback for rewrites whose file set is not on the command line (stash, patch application, formatter runs). Read with `-z`, which names each path as written: plain porcelain octal-quotes a non-ASCII name and joins a rename as `old -> new`, which a name holding ` -> ` makes ambiguous. Untracked files are listed one by one, since plain porcelain folds a new directory into `dir/`, which names no file the index can take. A file the rewrite put back to its committed content is on no listing at all, so every sweep also asks the worker to reconcile the project. */
 async function workingTreeStatusPaths(gitDir: string): Promise<string[]> {
@@ -934,13 +997,23 @@ async function workingTreeStatusPaths(gitDir: string): Promise<string[]> {
 
 /** Enqueue one rewritten path, filtering the shapes that must never reach the queue: a discard sink, a directory, and anything not actually on disk (a redirect whose target never materialized, or a path parsed out of a command that ran somewhere else). A path under the OS temp dir is refused by enqueueDirtyPathSafe itself, for this detector and the git-mutation one alike. */
 function enqueueRewrittenPath(absPath: string): void {
-  if (/(?:^|[/\\])(?:NUL|nul)$/.test(absPath) || absPath.replace(/\\/g, '/').endsWith('/dev/null')) return
+  if (isRewrittenFile(absPath)) enqueueDirtyPathSafe(absPath, { alreadyResolved: true })
+}
+
+/** True for a path {@link enqueueRewrittenPath} queues: a file on disk that is no discard sink. */
+function isRewrittenFile(absPath: string): boolean {
+  if (/(?:^|[/\\])(?:NUL|nul)$/.test(absPath) || absPath.replace(/\\/g, '/').endsWith('/dev/null')) return false
   try {
-    if (!fs.statSync(absPath).isFile()) return
+    return fs.statSync(absPath).isFile()
   } catch {
-    return
+    return false
   }
-  enqueueDirtyPathSafe(absPath, { alreadyResolved: true })
+}
+
+/** Queue the files among `absPaths` that {@link enqueueRewrittenPath} would queue, in one append: a restore of a whole folder names every tracked file, and an append each costs a queue write and a worker check each. */
+function enqueueRewrittenPaths(absPaths: readonly string[]): void {
+  const files = absPaths.filter(isRewrittenFile)
+  if (files.length > 0) enqueueDirtyPathsSafe(files, { alreadyResolved: true })
 }
 
 /** Record a file a shell command wrote as a session edit, so the Stop note and the manifest see it: only a file on disk inside the run folder's project, never one in the OS temp folder or under a build output (`dist/`, `node_modules/`, caches). Best effort: a failed lookup records nothing. */
@@ -1326,24 +1399,37 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
   // Loaded on use: the hook entry's eager set is size-guarded (tests/guards/dist_chunks_deduped.test.ts), and this pass is the part of it that grows with the shells it knows.
   if (tailMayChangeFiles(tail, shell)) for (const dir of tailReconcileDirs(tail, runDir, scope.startDir, shell)) reconcileDirs.add(dir)
   for (const repo of enqueueShellWrites(head, runDir, handled, { written: (absPath) => { enqueueRewrittenPath(absPath); edits.push(absPath) }, removed: enqueueSweptPath }, shell)) reconcileDirs.add(repo)
+  const rewritten = [...new Set(paths)]
+  // Past the cap the reconcile asked for here finds the files left out.
+  if (rewritten.length > STATUS_SWEEP_CAP) reconcileDirs.add(runDir)
   const reconcileRoots = new Set<string>()
   for (const dir of reconcileDirs) reconcileRoots.add(await reconcileRootOf(dir, runDir))
   for (const root of reconcileRoots) requestReconcileOnce(root)
-  for (const p of new Set(paths)) enqueueRewrittenPath(p)
+  enqueueRewrittenPaths(rewritten.slice(0, STATUS_SWEEP_CAP))
   // Only the files the command named as written count as the session's edits; a `git restore` or `git checkout` puts back text the model may never have seen, so its paths are queued above and recorded nowhere.
   for (const p of new Set(edits)) recordShellEdit(p, runDir)
   // A sweep also runs after a non-zero exit: a formatter or patch that fails part-way has already written files, and every sweep asks the worker to reconcile the project.
-  for (const dir of sweepDirs) for (const p of await workingTreeStatusPaths(dir)) enqueueSweptPath(p)
+  for (const dir of sweepDirs) enqueueSweptPaths(await workingTreeStatusPaths(dir))
 }
 
 /** Enqueue a path the status sweep listed: a file to reindex, or a path that is no longer on disk (deleted, or the source of a rename) so the drain drops its rows. Anything else, such as a submodule directory, names nothing the index holds. */
 function enqueueSweptPath(absPath: string): void {
+  if (isSweptPath(absPath)) enqueueDirtyPathSafe(absPath, { alreadyResolved: true })
+}
+
+/** True for a path the status sweep queues: a file, or a path that is gone. */
+function isSweptPath(absPath: string): boolean {
   try {
-    if (!fs.statSync(absPath).isFile()) return
+    return fs.statSync(absPath).isFile()
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') return
+    return code === 'ENOENT' || code === 'ENOTDIR'
   }
-  enqueueDirtyPathSafe(absPath, { alreadyResolved: true })
+}
+
+/** Queue the paths among `absPaths` that {@link enqueueSweptPath} would queue, in one append. */
+function enqueueSweptPaths(absPaths: readonly string[]): void {
+  const kept = absPaths.filter(isSweptPath)
+  if (kept.length > 0) enqueueDirtyPathsSafe(kept, { alreadyResolved: true })
 }
 

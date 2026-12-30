@@ -37,7 +37,7 @@ import { looksLikeHtml, extractCleanText } from './web_extract.js'
 import { statSync, readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import { IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun } from './util.js'
-import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
+import { enqueueDirtyPathsSafe, requestReconcileSafe } from './hooks_index.js'
 import { dataDir, MAX_CAPTURE_BYTES } from './constants.js'
 import { appendWorkerErrorLog } from './worker_lifecycle.js'
 import { isInsideRoot } from './path_containment.js'
@@ -931,10 +931,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
           unanswered ??= 'git rev-parse --show-toplevel named no root'
         } else {
           // `--no-renames` lists a rename as its old path and its new one, so the old name leaves the index; `-z` gives each name as it is on disk (no quoting, no trim of a name that starts or ends with a space).
-          for (const rel of mutationDiff.stdout.split('\0')) {
-            if (rel.length === 0) continue
-            enqueueDirtyPathSafe(resolveIndexPath(rel, repoRoot), { alreadyResolved: true })
-          }
+          const listed = mutationDiff.stdout.split('\0').filter((rel) => rel.length > 0)
+          // One append for the whole list, capped; the reconcile below covers the paths past the cap.
+          const { STATUS_SWEEP_CAP } = await import('./shell_writes.js')
+          if (listed.length > STATUS_SWEEP_CAP) unanswered ??= `git diff listed ${listed.length} paths and only the first ${STATUS_SWEEP_CAP} were queued`
+          enqueueDirtyPathsSafe(listed.slice(0, STATUS_SWEEP_CAP).map((rel) => resolveIndexPath(rel, repoRoot)), { alreadyResolved: true })
         }
       } else {
         unanswered = `git diff ${diffBase} HEAD exited ${mutationDiff.exitCode}: ${mutationDiff.stderr}`
