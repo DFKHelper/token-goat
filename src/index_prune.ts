@@ -260,6 +260,32 @@ export function pruneSystemTempFiles(dbPath: string = globalDbPath()): string[] 
   return removeFilesBestEffort(db, findSystemTempFiles(dbPath))
 }
 
+/** How old a row under the system temp folder must be, in seconds, before the sweep drops it. */
+const STALE_TEMP_ROW_AGE_SECONDS = 24 * 60 * 60
+
+/** Most temp rows one sweep looks at: the scan stays bounded and the rest wait for the next sweep. limit: 5000 rows a sweep; revisit-when a sweep leaves old temp rows behind. */
+const STALE_TEMP_ROW_SCAN_LIMIT = 5000
+
+/** Indexed paths under the system temp folder whose row is older than a day, leaving out every path under a known project root that is itself under temp (such a project, a test fixture for one, owns its rows) and every row with no index time. Root and path are both compared by {@link isUnderSystemTemp} and the folded root scan, so a temp folder reached through a link (macOS `/var` to `/private/var`) is judged by its real path. */
+export function findStaleTempRows(dbPath: string, knownRoots: readonly string[], nowMs: number): string[] {
+  const db = getDb(dbPath)
+  const cutoffSec = nowMs / 1000 - STALE_TEMP_ROW_AGE_SECONDS
+  const protectedPaths = new Set<string>()
+  for (const root of knownRoots) {
+    if (!isUnderSystemTemp(root)) continue
+    for (const p of foldedPathsUnderRoot(root, dbPath)) protectedPaths.add(p)
+  }
+  const stale: string[] = []
+  const select = db.prepare('SELECT indexed_at FROM files WHERE path = ?')
+  for (const p of findSystemTempFiles(dbPath).slice(0, STALE_TEMP_ROW_SCAN_LIMIT)) {
+    if (protectedPaths.has(p)) continue
+    const row = select.get(p) as { indexed_at: number | null } | undefined
+    if (row === undefined || row.indexed_at === null || row.indexed_at >= cutoffSec) continue
+    stale.push(p)
+  }
+  return stale
+}
+
 /** Every distinct `chunks.file_path` with no matching row in `files`, without deleting anything. Chunks are only ever written after their file's `files` row exists (the worker indexes synchronously first, then fires the embed), so a chunk without a file row is always damage -- a crash between the two deletes in an older, non-transactional `removeFileFromIndex`, a prune racing a lagging embed for a path just deleted, or any other half-applied removal. Such a row is unreachable by every existing prune, because {@link allIndexedPaths} enumerates `SELECT DISTINCT path FROM files`: once the file row is gone, no sweep can even name the path, so {@link pruneDeletedFiles}, {@link pruneBlockedRoot} and {@link pruneSystemTempFiles} all report a clean nothing-to-do while the chunk keeps its text and its vector and keeps being served by `semantic`. Only `reclaim --rebuild`, which wipes the entire index, cleared them. */
 export function findOrphanedChunkPaths(dbPath: string = globalDbPath()): string[] {
   return orphanedChunkGroups(getDb(dbPath)).map((g) => g.representative)
@@ -484,6 +510,14 @@ export function sweepKnownRoots(
 
     prunedRows += dryRun ? deletable.length : removeDeletedFilesBestEffort(db, deletable).length
     prunedRoots.push(root)
+  }
+
+  // Rows of files under the system temp folder that no project under temp owns: a `read` of a scratch copy indexes it on demand and nothing else ever removes it.
+  try {
+    const staleTemp = findStaleTempRows(dbPath, roots.map((r) => r.root), now)
+    prunedRows += dryRun ? staleTemp.length : removeFilesBestEffort(db, staleTemp).length
+  } catch {
+    // Left for the next sweep.
   }
 
   // Unscoped for the reason the chunk pass below is: a cursor row with no known_roots row belongs to no root the loop above visited. Best-effort, like the per-root purge, and left out of a dry run since the result carries no count for it.

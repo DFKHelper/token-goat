@@ -11,10 +11,16 @@ import type { PinnedFile } from './pinned_file.js'
 
 const ATTEMPTS = 3
 let retryDelayMs = 250
+let idleLimitMs = 60_000
 
 /** Test-only: the pause before retry n is this times n. null restores the default. */
 export function setPinnedRetryDelayForTesting(ms: number | null): void {
   retryDelayMs = ms ?? 250
+}
+
+/** Test-only: how long a fetch may receive no byte before it is ended. null restores 60 seconds. */
+export function setPinnedIdleLimitForTesting(ms: number | null): void {
+  idleLimitMs = ms ?? 60_000
 }
 
 /** Error codes on a rejection's cause chain that a retry a quarter second later would only repeat: a host name that does not resolve, a certificate the machine does not trust (as behind an inspecting proxy), and a URL that does not parse. Read off `cause.code` rather than the message, because Node puts the code there and not in the text: "self-signed certificate" arrives as DEPTH_ZERO_SELF_SIGNED_CERT. */
@@ -66,10 +72,10 @@ function forgetFailure(url: string): void {
 }
 
 /** GET `url`, throwing a {@link HostFailure} for anything short of an ok response. Every response that is not used has its body cancelled, so an error page does not hold its connection open until the collector finds it. The message keeps the cause Node's fetch hides one level down, e.g. "fetch failed (connect ECONNREFUSED 127.0.0.1:9)". */
-async function fetchOk(url: string): Promise<Response> {
+async function fetchOk(url: string, signal: AbortSignal): Promise<Response> {
   let response: Response
   try {
-    response = await fetch(url, { redirect: 'follow' })
+    response = await fetch(url, { redirect: 'follow', signal })
   } catch (e) {
     throw new HostFailure(`GET ${url} failed: ${describeCause(e)}`, transient(e), e)
   }
@@ -173,8 +179,34 @@ export async function renameWithRetry(from: string, to: string, rename: (from: s
   }
 }
 
+/** Ends a fetch that receives no byte for the idle limit, by aborting it. `touch` restarts the wait and is called per chunk, so a slow download that keeps moving is never cut. The timer is unref'd and `clear` stops it, so it never holds the process open once the fetch has ended or failed. */
+export function idleGuard(limitMs: number): { signal: AbortSignal; touch: () => void; clear: () => void } {
+  const controller = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  const touch = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => controller.abort(Object.assign(new Error(`no data received for ${limitMs / 1000} s`), { name: 'TimeoutError' })), limitMs)
+    timer.unref()
+  }
+  const clear = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = undefined
+  }
+  touch()
+  return { signal: controller.signal, touch, clear }
+}
+
 async function fetchAndPlace(url: string, file: PinnedFile, target: string): Promise<void> {
-  const response = await fetchOk(url)
+  const guard = idleGuard(idleLimitMs)
+  try {
+    await fetchAndPlaceGuarded(url, file, target, guard)
+  } finally {
+    guard.clear()
+  }
+}
+
+async function fetchAndPlaceGuarded(url: string, file: PinnedFile, target: string, guard: { signal: AbortSignal; touch: () => void }): Promise<void> {
+  const response = await fetchOk(url, guard.signal)
   const body = response.body
   if (!body) throw new Error(`GET ${url} returned no body`)
 
@@ -187,6 +219,7 @@ async function fetchAndPlace(url: string, file: PinnedFile, target: string): Pro
     // `pipeline` rather than a hand-rolled write loop, because it owns the three things that loop kept getting wrong: it propagates an error from either end instead of leaving one on a stream with no listener (which Node re-raises as an uncaught exception, killing the CLI); it settles rather than waiting forever for a `drain` that a failed sink will never emit; and it destroys and closes both ends before returning, so the cleanup below is not unlinking a file somebody still has open.
     await pipeline(async function* () {
       for await (const chunk of bodyChunks(url, body, file.bytes)) {
+        guard.touch()
         written += chunk.byteLength
         // The size is pinned along with the digest, so a response that overruns it is already wrong and there is no reason to keep spending disk on it before saying so.
         if (written > file.bytes) throw new Error(`${file.name} is longer than the pinned ${file.bytes} bytes`)
