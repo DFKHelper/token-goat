@@ -12,6 +12,7 @@ import { echoedValue, fencedCommand, fileSubject, quotedArg } from './hint_sugge
 import { runGit, safeSlice } from './util.js'
 import { jsonc } from './jsonc_text.js'
 import { spanEnd } from './hooks_bash_commands.js'
+import { isRoot } from './unbounded_walk_root.js'
 import type { ParseError } from 'jsonc-parser'
 
 const ELLIPSIS = String.raw`(?:\.{3}|…)`
@@ -414,6 +415,12 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
     message: 'Recursive deletion of a filesystem root is blocked.',
   },
   {
+    rule: 'root-recursive-delete',
+    find: rootDeleteOperandIndex,
+    token: 'rm -rf <folder> /',
+    message: 'Recursive deletion of a filesystem root or the home folder is blocked, whichever place it stands among the folders the delete names.',
+  },
+  {
     rule: 'destructive-git-reset',
     find: destructiveGitResetIndex,
     token: 'git reset --hard',
@@ -428,12 +435,12 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
 ]
 
 /** Downloaders: their quoted arguments are addresses, headers and bodies, never a script the line runs. */
-const DOWNLOAD_COMMANDS = new Set(['curl', 'wget', 'iwr', 'invoke-webrequest'])
+const DOWNLOAD_COMMANDS = new Set(['curl', 'wget', 'iwr', 'invoke-webrequest', 'irm', 'invoke-restmethod'])
 
 /** Shells a download must not reach. */
 const DOWNLOAD_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'pwsh', 'powershell', 'iex', 'invoke-expression'])
 
-const DOWNLOADER_WORD = /\b(?:curl|wget|iwr|invoke-webrequest)\b/i
+const DOWNLOADER_WORD = /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b/i
 
 /** Words and wrapper steps the download scanners resolve in one call; {@link shellScanWork} reads it so a test can show the work grows with the line and no faster. */
 let scanWork = 0
@@ -1007,6 +1014,123 @@ function recursiveForceOptions(options: string): boolean {
   const recursive = letters.includes('r') || words.includes('--recursive')
   const force = letters.includes('f') || words.includes('--force')
   return recursive && force
+}
+
+/** A word of a delete line with its quote marks removed; `quoted` is set when any part of it was quoted, and `at` is where it starts in the line. */
+interface DeleteWord {
+  text: string
+  quoted: boolean
+  at: number
+}
+
+/** True for `-r`, `-rec`, `-Recurse` and `-Recurse:$true`: a PowerShell option name may be cut to any prefix that is still unique. */
+function isPowerShellRecurse(option: string): boolean {
+  const colon = option.indexOf(':')
+  const name = (colon === -1 ? option : option.slice(0, colon)).toLowerCase()
+  return name.length >= 2 && '-recurse'.startsWith(name)
+}
+
+/** True when a word is a redirect (`>out`, `2>&1`); `target` is set when the redirect target is the next word (`>`, `2>>`). */
+function redirectOf(word: DeleteWord): { redirect: boolean; target: boolean } {
+  if (word.quoted) return { redirect: false, target: false }
+  let i = 0
+  while (i < word.text.length && word.text[i]! >= '0' && word.text[i]! <= '9') i++
+  if (word.text[i] !== '<' && word.text[i] !== '>') return { redirect: false, target: false }
+  while (i < word.text.length && (word.text[i] === '<' || word.text[i] === '>' || word.text[i] === '&' || word.text[i] === '|')) i++
+  return { redirect: true, target: i >= word.text.length }
+}
+
+/** True when a delete operand names a filesystem root or the home folder, bare or with a trailing `/*`. An unquoted `~` is the only quote-sensitive spelling: `"~"` is a folder of that name. */
+function deleteOperandIsRoot(word: DeleteWord): boolean {
+  if (word.quoted && word.text.startsWith('~')) return false
+  const last = word.text.length - 1
+  const star = last > 0 && word.text[last] === '*' && (word.text[last - 1] === '/' || word.text[last - 1] === '\\')
+  const body = star ? word.text.slice(0, last) : word.text
+  // A pattern such as `~/*.log` or `/*.log` names the files that match it, the same line the single-operand rule above draws.
+  return !/[*?[]/.test(body) && isRoot(body)
+}
+
+/** Offset of the delete word when the command's words are an `rm` or `Remove-Item` that recurses and names a root or the home folder anywhere among its operands: after `--`, before or after the options, in a comma list. */
+function rootDeleteIn(words: readonly DeleteWord[]): number | null {
+  for (let k = 0; k < words.length; k++) {
+    const name = commandName(words[k]!.text)
+    const powerShell = name === 'remove-item' || name === 'ri'
+    if (name !== 'rm' && !powerShell) continue
+    const options: string[] = []
+    const operands: DeleteWord[] = []
+    let endOfOptions = false
+    let skipTarget = false
+    for (let j = k + 1; j < words.length; j++) {
+      const word = words[j]!
+      if (skipTarget) {
+        skipTarget = false
+        continue
+      }
+      const redirect = redirectOf(word)
+      if (redirect.redirect) {
+        skipTarget = redirect.target
+        continue
+      }
+      if (!endOfOptions && word.text.length > 1 && word.text.startsWith('-')) {
+        if (word.text === '--') endOfOptions = true
+        else options.push(word.text)
+      } else {
+        operands.push(word)
+      }
+    }
+    const recursive = powerShell ? options.some(isPowerShellRecurse) : recursiveForceOptions(options.join(' '))
+    return recursive && operands.some(deleteOperandIsRoot) ? words[k]!.at : null
+  }
+  return null
+}
+
+/** Reads the line once into commands and words the way the shell splits them (quotes group and are dropped; `;`, `&`, `|`, parentheses, backticks and newlines end a command; blanks, commas and braces end a word, except inside `${...}`), and returns the offset of the first delete that names a root or the home folder among any of its operands. */
+function rootDeleteOperandIndex(text: string): number | null {
+  let words: DeleteWord[] = []
+  let word = ''
+  let start = -1
+  let quoted = false
+  let quote = ''
+  const endWord = (): void => {
+    if (start >= 0) {
+      words.push({ text: word, quoted, at: start })
+      scanWork++
+    }
+    word = ''
+    start = -1
+    quoted = false
+  }
+  for (let i = 0; i <= text.length; i++) {
+    const c = i < text.length ? text[i]! : '\n'
+    if (quote !== '' && i < text.length) {
+      if (c === quote) quote = ''
+      else word += c
+      continue
+    }
+    quote = ''
+    if (c === '"' || c === "'") {
+      if (start < 0) start = i
+      quote = c
+      quoted = true
+    } else if (c === '$' && text[i + 1] === '{') {
+      if (start < 0) start = i
+      const close = text.indexOf('}', i)
+      const end = close === -1 ? text.length : close + 1
+      word += text.slice(i, end)
+      i = end - 1
+    } else if (c === ';' || c === '|' || c === '(' || c === ')' || c === '`' || c === '\n' || c === '\r' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<' && text[i + 1] !== '>')) {
+      endWord()
+      const hit = rootDeleteIn(words)
+      if (hit !== null) return hit
+      words = []
+    } else if (c === ' ' || c === '\t' || c === ',' || c === '{' || c === '}') {
+      endWord()
+    } else {
+      if (start < 0) start = i
+      word += c
+    }
+  }
+  return null
 }
 
 /** Git options that take the next word as their value when written without `=`. */

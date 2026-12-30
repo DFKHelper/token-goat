@@ -164,7 +164,7 @@ describe('cross-OS and polyglot static checks', () => {
 
   it('does not use substring matching for home-tilde checks', () => {
     // 600 -> 601: db_write_marks.ts added (601 files); 601 -> 602: semantic_query.ts added (602 files); 602 -> 604: project map modules added; 604 -> 605: browser_screenshot_shrink.ts added; 605 -> 606: image_codecs.ts added. 606 -> 607: chunk_vectors.ts added (607 files); 607 -> 608: hooks_read_cut_notice.ts added, a lazily loaded module for cut-read notices that keeps the hook start-up bundle under its ceiling (608 files). 608 -> 609: hook_answer_merge.ts added, a lazily loaded module that joins hook answers and fits the session-start answer within the host limit (609 files). 609 -> 610: default_import_refs.ts added, the query-time half of following a default import under another name (610 files). 610 -> 611: workspace_imports.ts added, the workspace-package and tsconfig half of the import graph (611 files).
-    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 581, 611, true)
+    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 581, 612, true)
     const offenders = sources.flatMap((file) => tildeMatcherCalls(file))
     expect(offenders, 'use equality or a path-boundary prefix for a leading tilde').toEqual([])
   })
