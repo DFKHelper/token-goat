@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A failed Edit of the AWS CLI's `config` run from inside the `.aws` folder no longer prints any of its text, because the secret-name check now sees the whole path and not just the shown name `config`; the shown name is unchanged, and an ordinary `config` file in another folder still gets its on-disk text.
 - The worker error log now masks secrets in every line it takes, so a remote address with a password or a token that git repeats when it does not answer in time is logged as `[REDACTED:...]`; text that holds no secret is logged as written.
 - Every hook now starts with about 23 KB less code to load, because the install record and the config backup writer are read only when something installs, uninstalls or repairs; upgrading reindexes once, because the move changes a file the parser fingerprint covers.
 - The write guard no longer refuses mock data in more test files: a folder named `Foo.Tests` or `FooTests`, `test-utils`, `tests.py`, a `spec` folder, a `test_` file, and the setup files of vitest and jest now count as test paths, while a folder such as `Contests` is still ordinary source; a mock credential or mock declaration in ordinary source is still refused on the first try, and an identical second try of the same write passes.
