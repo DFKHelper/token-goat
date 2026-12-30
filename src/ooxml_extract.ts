@@ -184,6 +184,85 @@ function replaceElements(xml: string, open: RegExp, close: RegExp, fn: (inner: s
   return out + xml.slice(pos)
 }
 
+/** What `rewriteTags` does to a tag, by exact prefixed name: `drop` removes the tag and keeps what it holds, `dropWithBody` removes the element and everything inside it, `rename` swaps the name on the open and the close tag. */
+export interface TagRewrites {
+  drop?: ReadonlySet<string>
+  dropWithBody?: ReadonlySet<string>
+  rename?: ReadonlyMap<string, string>
+}
+
+/** Flattens or renames wrapper elements at the string level before the parse, because the parser folds same-name siblings into one array at the first one's position and so loses the order of runs that sit beside a wrapper such as `w:hyperlink`. One left-to-right pass: each tag is read to its closing `>` with quoted attribute values skipped whole, so a `>` inside a value is not an end, and a tag with no end stops the pass and copies the rest, which keeps the cost linear in the input however many unclosed tags it holds. Names match whole, so `w:tblPr` is not `w:tbl`. Comments, CDATA and processing instructions are copied as they stand. */
+export function rewriteTags(xml: string, rw: TagRewrites): string {
+  const parts: string[] = []
+  let copyFrom = 0
+  let pos = 0
+  let skipName = ''
+  let skipDepth = 0
+  const flush = (upTo: number): void => {
+    if (skipDepth === 0 && upTo > copyFrom) parts.push(xml.slice(copyFrom, upTo))
+  }
+  while (pos < xml.length) {
+    const lt = xml.indexOf('<', pos)
+    if (lt === -1) break
+    if (xml.startsWith('<!--', lt) || xml.startsWith('<![CDATA[', lt) || xml.startsWith('<?', lt)) {
+      const close = xml.startsWith('<!--', lt) ? '-->' : xml.startsWith('<?', lt) ? '?>' : ']]>'
+      const end = xml.indexOf(close, lt)
+      if (end === -1) break
+      pos = end + close.length
+      continue
+    }
+    let n = lt + 1
+    const closing = xml[n] === '/'
+    if (closing) n++
+    const nameStart = n
+    while (n < xml.length && !/[\s/>]/.test(xml[n] as string)) n++
+    const name = xml.slice(nameStart, n)
+    let quote = ''
+    let end = -1
+    for (let i = n; i < xml.length; i++) {
+      const c = xml[i] as string
+      if (quote !== '') {
+        if (c === quote) quote = ''
+      } else if (c === '"' || c === "'") quote = c
+      else if (c === '>') {
+        end = i
+        break
+      }
+    }
+    if (end === -1) break
+    const selfClosing = xml[end - 1] === '/'
+    pos = end + 1
+    if (skipDepth > 0) {
+      if (name === skipName && !selfClosing) skipDepth += closing ? -1 : 1
+      if (skipDepth === 0) copyFrom = pos
+      continue
+    }
+    if (rw.dropWithBody?.has(name) === true) {
+      flush(lt)
+      if (closing || selfClosing) {
+        copyFrom = pos
+      } else {
+        skipName = name
+        skipDepth = 1
+      }
+      continue
+    }
+    if (rw.drop?.has(name) === true) {
+      flush(lt)
+      copyFrom = pos
+      continue
+    }
+    const renamed = rw.rename?.get(name)
+    if (renamed !== undefined) {
+      flush(lt)
+      parts.push(`<${closing ? '/' : ''}${renamed}`)
+      copyFrom = nameStart + name.length
+    }
+  }
+  if (skipDepth === 0) parts.push(xml.slice(copyFrom))
+  return parts.join('')
+}
+
 /** Rewrites Office Math (OMML, ECMA-376-1 §22.1) into an ordinary same-named text run, at the XML-string level and before the tree is parsed. An equation is a direct sibling of the surrounding `w:r`/`a:r` runs, so its text belongs between them; but fast-xml-parser folds consecutive same-name elements into one array keyed at the position of the first, which destroys the interleaving of `w:r` and `m:oMath` the moment the part is parsed. Matching `m:t` on the parsed tree therefore appends the equation after the paragraph's tail instead of placing it inline -- the same failure already fixed for `<w:tab/>` in the docx reader. Emitting the equation as a run of the host namespace before parsing keeps it in document order. Text is copied still XML-escaped, since the parser decodes it. Word's linear view of `E=mc²` is `E=mc2`, so plain concatenation of the `m:t` runs is the faithful reading; multiple `m:oMath` under one `m:oMathPara` are separate display lines and are joined with a space. */
 export function inlineMathRuns(xml: string, openRun: string, closeRun: string): string {
   const asRun = (text: string): string => (text.length > 0 ? `${openRun}${text}${closeRun}` : '')

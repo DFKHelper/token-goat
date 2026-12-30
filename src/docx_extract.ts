@@ -1,7 +1,7 @@
 /** Word (.docx) narrow-slice reader. Body text lives at `word/document.xml`, a `w:document > w:body` tree of paragraphs (`w:p`), each holding runs (`w:r`) of text (`w:t`). A paragraph is a heading when its `w:pPr.w:pStyle.@_w:val` matches `HeadingN`/`Heading N`/`Title` (the exact style ID Word writes depends on the template, so both forms are checked). */
 
 import { displaySafeText } from './paths.js'
-import { collectElements, collectParagraphTexts, collectTextRuns, decodeZipEntry, dropAlternateContentFallbacks, inlineMathRuns, NotAnOfficeDocumentError, ooxmlPartBudget, type OoxmlPartBudget, parseOoxmlPart, readOoxmlZip } from './ooxml_extract.js'
+import { collectElements, collectParagraphTexts, collectTextRuns, decodeZipEntry, dropAlternateContentFallbacks, inlineMathRuns, NotAnOfficeDocumentError, ooxmlPartBudget, type OoxmlPartBudget, parseOoxmlPart, readOoxmlZip, rewriteTags } from './ooxml_extract.js'
 
 interface ParagraphLike {
   'w:pPr'?: { 'w:pStyle'?: { '@_w:val'?: string } }
@@ -200,13 +200,21 @@ async function mainPartName(entries: Record<string, Uint8Array>, budget: OoxmlPa
   return usual
 }
 
-async function loadDocumentBody(filePath: string): Promise<DocxBody> {
+/** Elements that wrap runs or paragraphs without changing the order they read in: a link, a tracked insertion or move target, a smart tag, a field, a content control, a text-direction or custom-XML wrapper (ECMA-376 Part 1, 17.16.22, 17.13.5.18, 17.13.5.28, 17.5.2). Flattened before the parse so their runs stay beside the runs around them. */
+const RUN_WRAPPERS: ReadonlySet<string> = new Set(['w:hyperlink', 'w:ins', 'w:moveTo', 'w:smartTag', 'w:customXml', 'w:fldSimple', 'w:sdt', 'w:sdtContent', 'w:dir', 'w:bdo'])
+/** Table elements, flattened as well when only the text or the headings are wanted, so a table's paragraphs read where the table sits instead of after every paragraph beside it. `docxTables` keeps them. */
+const TABLE_WRAPPERS: ReadonlySet<string> = new Set(['w:tbl', 'w:tr', 'w:tc'])
+/** The source of a tracked move: the same words show again at the move target, so they are read once, there. */
+const MOVED_AWAY: ReadonlySet<string> = new Set(['w:moveFrom'])
+
+async function loadDocumentBody(filePath: string, keepTables = false): Promise<DocxBody> {
   const entries = await readOoxmlZip(filePath, '.docx')
   const budget = ooxmlPartBudget()
   const mainPart = await mainPartName(entries, budget)
   const xml = decodeZipEntry(entries, mainPart, budget)
   if (xml === null) throw new NotAnOfficeDocumentError(`no word/document.xml found in ${filePath} (not a valid .docx?)`)
-  const parsed = await parseOoxmlPart(inlineMathRuns(inlineCheckMarks(inlineRunSeparators(xml)), '<w:r><w:t xml:space="preserve">', '</w:t></w:r>'))
+  const flat = rewriteTags(xml, { drop: keepTables ? RUN_WRAPPERS : new Set([...RUN_WRAPPERS, ...TABLE_WRAPPERS]), dropWithBody: MOVED_AWAY })
+  const parsed = await parseOoxmlPart(inlineMathRuns(inlineCheckMarks(inlineRunSeparators(flat)),'<w:r><w:t xml:space="preserve">', '</w:t></w:r>'))
   dropAlternateContentFallbacks(parsed)
   const stylesXml = decodeZipEntry(entries, 'word/styles.xml', budget)
   const levels = stylesXml !== null ? headingLevelsByStyleId(await parseOoxmlPart(stylesXml)) : new Map<string, number | null>()
@@ -248,7 +256,7 @@ export async function docxText(filePath: string, opts: { markdownHeadings?: bool
 }
 
 export async function docxTables(filePath: string): Promise<DocxTable[]> {
-  const { parsed } = await loadDocumentBody(filePath)
+  const { parsed } = await loadDocumentBody(filePath, true)
   // A table nested in a cell is a table in its own right: without includeNested it is never reported, and its rows are only visible as the text they leak into the parent cell.
   const tbls = collectElements(parsed, 'w:tbl', { includeNested: true })
   const out: DocxTable[] = []

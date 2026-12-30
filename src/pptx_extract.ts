@@ -2,7 +2,7 @@
 
 import { loadConfig } from './config.js'
 import { findOpenTags } from './languages/markup_scan.js'
-import { assertOoxmlWithinDeadline, collectElements, collectParagraphTexts, decodeZipEntry, inlineMathRuns, NotAnOfficeDocumentError, ooxmlPartBudget, ooxmlWorkDeadline, parseOoxmlPart, readOoxmlZip, sortNumberedParts, type OoxmlPartBudget } from './ooxml_extract.js'
+import { assertOoxmlWithinDeadline, collectElements, collectParagraphTexts, decodeZipEntry, inlineMathRuns, NotAnOfficeDocumentError, ooxmlPartBudget, ooxmlWorkDeadline, parseOoxmlPart, readOoxmlZip, rewriteTags, sortNumberedParts, type OoxmlPartBudget } from './ooxml_extract.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { redactSecrets } from './secret_redact.js'
 
@@ -137,9 +137,12 @@ async function notesPathFor(entries: Record<string, Uint8Array>, slidePath: stri
   return null
 }
 
+/** A field (`a:fld`, a slide number or a date) holds its text in an `a:t` like a run does (ECMA-376 Part 1, 21.1.2.2.4). It is read as an `a:r` so it keeps its place between the runs on either side: the parser would otherwise file it after every `a:r` in the paragraph. */
+const FIELD_AS_RUN: ReadonlyMap<string, string> = new Map([['a:fld', 'a:r']])
+
 /** PowerPoint keeps an equation in an `a14:m` (Math) element inside an `mc:Choice Requires="a14"` branch, holding an OMML `m:oMathPara` ([MS-ODRAWXML]). Rewriting the math into an `a:r` run leaves that run under `a14:m`, one level below the `a:p` that owns the surrounding runs, which puts it back out of document order against any sibling `a:r`; dropping the wrapper makes it a direct paragraph child. */
 export function inlineSlideMath(xml: string): string {
-  const withRuns = inlineMathRuns(xml, '<a:r><a:t xml:space="preserve">', '</a:t></a:r>')
+  const withRuns = inlineMathRuns(rewriteTags(xml, { rename: FIELD_AS_RUN }),'<a:r><a:t xml:space="preserve">', '</a:t></a:r>')
   let bare = ''
   let pos = 0
   for (const tag of findOpenTags(withRuns, /<a14:m(?=[\s>])/g)) {
