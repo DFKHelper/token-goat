@@ -146,6 +146,24 @@ describe('index queues the files it owes an embedding while it walks', () => {
     expect(queued()).toHaveLength(before)
   })
 
+  it('an ephemeral run puts none of its owed files on the real worker queue', async () => {
+    const root = freshProject()
+    const scratch = fs.mkdtempSync(path.join(path.dirname(root), 'eph-'))
+    const before = queued().length
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      await cmdIndex(root, { walk: true, embedBudgetMs: 0, owedQueueBatch: 2, ephemeral: true, dbPath: path.join(scratch, 'global.db') })
+    } finally {
+      out.mockRestore()
+      err.mockRestore()
+      log.mockRestore()
+    }
+    expect(queued()).toHaveLength(before)
+    expect(hooks.calls).toBe(0)
+  })
+
   it('keeps a batch whose write failed for the next try', async () => {
     const root = freshProject()
     hooks.failCalls = new Set([1])
