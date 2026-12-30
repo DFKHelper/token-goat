@@ -12,6 +12,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Fixed
 
 - `search <word>` now names up to three indexed files whose name or stem is that word on a first line before the results, and `search --json` carries the same paths in a new `fileNames` field; the ranking is unchanged and a query of several words, or a word no file is called, prints no such line.
+- `search` now counts every copy of a repeated line in the text channel, so `(+N copies)` is the true number and a page holds as many distinct rows as the limit asks; a copy no longer takes a row of its own, and `--json` carries `copyCount` when the paths listed are fewer than the copies.
 - `search` no longer folds two different functions that share one doc comment into one row; only copies of the same symbol (same name, same text, other file) are folded, and lines of text still fold on their text alone.
 - The project map no longer lists a JavaScript or TypeScript function named like a built-in (`splice`, `basename`, `describe`, `test`, `warn` and about forty others), because every call of the built-in was counted as a reference to it; a class of such a name, a function of another language and any other name are ranked as before.
 - The project map (`map`, `baseline`) now keeps a class or interface declared in a plain script with no import, export or require, and any name in a file whose default export wraps it in a call (`export default memo(Name)`); a plain function of such a script and the private helpers of a module that exports names are still left off.

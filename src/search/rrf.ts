@@ -6,6 +6,8 @@ export const DEFAULT_RRF_K = 60;
 export const FUSION_GAP_LINES = 20;
 /** Span in lines a cluster may grow to by fusing; a single hit that is already wider (a big symbol) is exempt. */
 export const FUSION_SPAN_CAP = 200;
+/** limit: copy paths one row lists, in its --json and its text; the true count rides beside them. revisit-when: a reported search needs the path of a copy past the twentieth. */
+export const MAX_COPY_PATHS = 20;
 /** Order in which named hits form clusters: the channels that report definitions first. */
 const CHANNEL_PRECEDENCE: readonly SearchChannel[] = ['symbol', 'heading', 'text', 'semantic'];
 
@@ -201,6 +203,8 @@ export function fuseChannelHits(
         score: Number(rawScore.toFixed(6)),
         channelHits: entry.hits,
         ...(matchHit ? { matchLine: matchHit.lineStart, matchPreview: matchHit.preview } : {}),
+        // Copies the text channel folded before its page filled; collapseIdenticalCopies adds any it finds across rows.
+        ...(matchHit?.copyPaths !== undefined ? { copyPaths: matchHit.copyPaths, copyCount: matchHit.copyCount ?? matchHit.copyPaths.length } : {}),
       });
     }
   }
@@ -235,15 +239,18 @@ export function collapseIdenticalCopies(results: FusedSearchResult[]): FusedSear
     kept.push(result);
   }
   return kept.map((result) => {
-    const copyPaths = copiesOf.get(result);
-    if (!copyPaths) return result;
+    const merged = copiesOf.get(result) ?? [];
+    const total = (result.copyCount ?? result.copyPaths?.length ?? 0) + merged.length;
+    if (total === 0) return result;
+    const copyPaths = [...(result.copyPaths ?? []), ...merged].slice(0, MAX_COPY_PATHS);
     // The CLI prints matchPreview in place of preview for a text-matched result, so the note goes on both.
-    const note = ` (+${copyPaths.length} copies)`;
+    const note = ` (+${total} copies)`;
     return {
       ...result,
       preview: `${result.preview}${note}`,
       ...(result.matchPreview !== undefined ? { matchPreview: `${result.matchPreview}${note}` } : {}),
       copyPaths,
+      ...(total > copyPaths.length ? { copyCount: total } : { copyCount: undefined }),
     };
   });
 }

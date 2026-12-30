@@ -11,7 +11,7 @@ import { getOwnProjectFileEntries } from '../index_reader.js';
 import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
-import { collapseIdenticalCopies, fuseChannelHits } from './rrf.js';
+import { collapseIdenticalCopies, fuseChannelHits, MAX_COPY_PATHS } from './rrf.js';
 import { keepAllowedRows, noteUnsearchedDenied, readDenial, ReadDeniedError } from '../read_deny.js';
 import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
@@ -194,14 +194,31 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
 
     // Every file is scanned before any hit is kept, then the files that mention the query most go first and each gives one line per round: stopping at the first `limit` matching lines handed every slot to whatever sorted first, so a changelog or a docs folder that mentions a name often could crowd out the file that defines it.
     matched.sort((a, b) => b.count - a.count);
+    // A line already taken from another file is a copy: it is counted on that row and takes no slot, so the page fills with different lines. At most `limit` previews and MAX_COPY_PATHS paths each are held, however many files match.
     const hits: ChannelHit[] = [];
-    for (let round = 0; round < PER_FILE_HITS && hits.length < limit; round++) {
+    const copiesOfHit = new Map<ChannelHit, { paths: string[]; count: number }>();
+    const hitByPreview = new Map<string, ChannelHit>();
+    for (let round = 0; round < PER_FILE_HITS; round++) {
       for (const file of matched) {
         const hit = file.lines[round];
         if (!hit) continue;
-        hits.push({ channel: 'text' as SearchChannel, filePath: file.filePath, lineStart: hit.line, lineEnd: hit.line, preview: hit.preview, rank: hits.length + 1 });
-        if (hits.length >= limit) break;
+        const earlier = hitByPreview.get(hit.preview);
+        if (earlier !== undefined && earlier.filePath !== file.filePath) {
+          const copies = copiesOfHit.get(earlier) ?? { paths: [], count: 0 };
+          copies.count++;
+          if (copies.paths.length < MAX_COPY_PATHS) copies.paths.push(file.filePath);
+          copiesOfHit.set(earlier, copies);
+          continue;
+        }
+        if (hits.length >= limit) continue;
+        const added: ChannelHit = { channel: 'text' as SearchChannel, filePath: file.filePath, lineStart: hit.line, lineEnd: hit.line, preview: hit.preview, rank: hits.length + 1 };
+        hits.push(added);
+        if (earlier === undefined) hitByPreview.set(hit.preview, added);
       }
+    }
+    for (const [i, hit] of hits.entries()) {
+      const copies = copiesOfHit.get(hit);
+      if (copies !== undefined) hits[i] = { ...hit, copyPaths: copies.paths, copyCount: copies.count };
     }
 
     const degradedParts: string[] = [];
