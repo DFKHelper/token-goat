@@ -239,7 +239,14 @@ describe('PreCompact adaptive manifest budget (real relay dispatch + real git st
   it('does not report a cut row as printed because a longer row shares its prefix', () => {
     const dir = '/tg-prefix-probe'
     const sid = `${SESSION_ID}-prefix`
-    seedEdits(sid, [`${dir}/a.tsx`, `${dir}/a.ts`])
+    // Edits print newest first, so the longer name needs the later time: two edits in one millisecond tie, and a slow machine splits the tie either way.
+    let clock = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => ++clock)
+    try {
+      seedEdits(sid, [`${dir}/a.ts`, `${dir}/a.tsx`])
+    } finally {
+      nowSpy.mockRestore()
+    }
 
     const wide = defaultConfig()
     wide.compact_assist.max_manifest_chars = 100_000
