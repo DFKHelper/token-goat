@@ -11,6 +11,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { CAN_SYMLINK } from './helpers/can-symlink.js'
+
 import { invalidateConfigCache } from '../src/config.js'
 import { createMcpServer } from '../src/mcp_server.js'
 
@@ -147,6 +149,38 @@ describe('mcp confinement: specFilePart must agree with the execution layer', ()
     const result = await client.callTool({ name: 'section', arguments: { spec: 'api.md::Foo::bar()', projectRoot: root } })
     expect(result.isError).toBeFalsy()
     expect(textOf(result)).toContain(`${IN_ROOT} scoped`)
+  })
+
+  it.runIf(CAN_SYMLINK)('section: the same heading reads when the project root is reached through a link', async () => {
+    makeDirs()
+    // HAND-DERIVED: `api.md::Foo` is absent, so it has no real path of its own; its folder does, and that folder is the root the link names.
+    fs.writeFileSync(path.join(root, 'api.md'), `# Title\n\n## Foo::bar()\n\n${IN_ROOT} scoped\n`)
+    const linkedRoot = path.join(outside, 'linked-root')
+    fs.symlinkSync(root, linkedRoot, 'junction')
+    const { client, close } = await connectedClient()
+    cleanup = close
+
+    const result = await client.callTool({ name: 'section', arguments: { spec: 'api.md::Foo::bar()', projectRoot: linkedRoot } })
+    expect(textOf(result)).toContain(`${IN_ROOT} scoped`)
+    expect(result.isError).toBeFalsy()
+
+    const missing = await client.callTool({ name: 'section', arguments: { spec: 'gone/none.md::Foo', projectRoot: linkedRoot } })
+    expect(missing.isError).toBe(true)
+    expect(textOf(missing)).not.toContain('outside the project root')
+  })
+
+  it.runIf(CAN_SYMLINK)('read: an absent file behind an in-root link to an outside folder is refused as outside', async () => {
+    makeDirs()
+    // HAND-DERIVED: nothing exists at the path, but the folder it would be made in lies outside the root.
+    fs.symlinkSync(outside, path.join(root, 'way-out'), 'junction')
+    const { client, close } = await connectedClient()
+    cleanup = close
+
+    for (const spec of ['way-out/none.txt@1-2', 'way-out/deep/er/none.txt@1-2']) {
+      const result = await client.callTool({ name: 'read', arguments: { spec, projectRoot: root } })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('outside the project root')
+    }
   })
 
   // ---- Positive case: a legitimate range spec must still work -----------------------------

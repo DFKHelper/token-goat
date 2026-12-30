@@ -167,8 +167,28 @@ function realPathForContainment(p: string): string | null {
     return fs.realpathSync.native(p)
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
-    return code === 'ENOENT' || code === 'ENOTDIR' ? p : null
+    return code === 'ENOENT' || code === 'ENOTDIR' ? absentPathForContainment(p) : null
   }
+}
+
+/** Steps up from an absent path before the caller's spelling is kept: far deeper than any real project, and it bounds the lookups a long made-up path can cost. */
+const MAX_ABSENT_ANCESTORS = 64
+
+/** Where an absent `p` would be: the real path of its nearest existing folder with the missing rest appended. The root it is compared with is a real path, so the caller's own spelling judged an absent name under a root reached through a link (or an 8.3 short name) to be outside it, and judged an absent name behind an in-root link to an outside folder to be inside. `null` when a folder on the way cannot be resolved, for the reason {@link realPathForContainment} gives. */
+function absentPathForContainment(p: string): string | null {
+  let dir = path.dirname(p)
+  for (let step = 0; step < MAX_ABSENT_ANCESTORS; step++) {
+    try {
+      return path.join(fs.realpathSync.native(dir), path.relative(dir, p))
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return null
+    }
+    const up = path.dirname(dir)
+    if (up === dir) return p
+    dir = up
+  }
+  return p
 }
 
 /** Case-folded on Windows, where the same directory has many valid spellings and a case-sensitive compare would reject legitimate in-root reads. ASCII only -- `toLowerCase()` folds pairs NTFS keeps apart, and that admits a real outside directory as the root; see {@link foldCaseForContainment}. */
