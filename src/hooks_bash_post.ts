@@ -864,7 +864,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       // Recorded at its host path, which is the key except for a drive-letter key on WSL, so the recall names a file the shell there can open.
       const outputOnDisk = hostPathOfTypedPath(curlDl.outputPath, runDir ?? process.cwd())
       if (existsSync(outputOnDisk)) {
-        recordCurlDownload(curlDl.url, outputOnDisk)
+        recordCurlDownload(curlDl.key ?? curlDl.url, outputOnDisk)
       }
     }
 

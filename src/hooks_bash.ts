@@ -98,6 +98,7 @@ import {
   classifyCatPath,
   compressionOptedOut,
   hasShellStateStatement,
+  hasDirectoryChange,
 } from './bash_extractors.js'
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
 import { mentionRetryPasses } from './write_guard_hooks.js'
@@ -107,7 +108,7 @@ import { safeSlice } from './util.js'
 /** Token budget for an inline interpreter file read run under the wrapper: room for one registry entry or config block printed whole, well under a whole-file dump. */
 const INTERPRETER_READ_TOKEN_CAP = 2000
 
-// Runs an inline interpreter file read under a token cap instead of refusing it. Many are projections, `json.load(open('r.json'))['118615']`, that print a few lines no token-goat command beats by a second round trip; refused, each cost the agent a retry and often a second refusal before it found a spelling the hook let through. A projection now passes whole, and a whole-file dump comes back capped with its recall id and the same surgical command the refusal named. The refusal stays wherever the wrapper cannot run: compression off, a pipeline or chain, a background `&`, a script past the command-line ceiling, VS Code. The hint passes the suggestion guard here because the relay only guards a refusal: printed after the capped output, a path that broke its quoting would reach the model unguarded.
+// Runs an inline interpreter file read under a token cap instead of refusing it. Many are projections, `json.load(open('r.json'))['118615']`, that print a few lines no token-goat command beats by a second round trip; refused, each cost the agent a retry and often a second refusal before it found a spelling the hook let through. A projection now passes whole, and a whole-file dump comes back capped with its recall id and the same surgical command the refusal named. The refusal stays wherever the wrapper cannot run: compression off, a line whose later segment changes the folder (`cd`, `pushd`, `popd`), a background `&`, a script past the command-line ceiling, VS Code. The hint passes the suggestion guard here because the relay only guards a refusal: printed after the capped output, a path that broke its quoting would reach the model unguarded.
 function cappedInterpreterRead(event: HookEvent, rawCmd: string, cmd: string, hint: string, denial: string): HookOutput {
   return maybeCompressRewrite(event, rawCmd, cmd, { maxTokens: INTERPRETER_READ_TOKEN_CAP, hint: stripUnsafeSuggestions(hint) }) ?? (copilotResultIsCompressedAfterRun(rawCmd) ? passOutput() : denyOutput(denial))
 }
@@ -181,6 +182,8 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
+  // The capped read skips the check above, yet a folder change after the read would die in the wrapper's child shell all the same, so such a line is left to run as written.
+  if (cap !== undefined && hasDirectoryChange(rawCmd.slice(cdHead.length))) return null
   if (event.raw['_tg_harness'] === 'codex' && codexLeavesAlone(rawCmd.slice(cdHead.length))) return null
   // No usable shell to run the wrapper under (Windows with no Git-Bash): leave the command to run normally in the harness bash, uncompressed, rather than wrapping it into a cmd.exe execution. Off Windows the only wrapper built is quoted for bash, which the PowerShell tool does not run.
   if (isPwshHarness(event) ? !canRunPowerShell() : isPs(event) || !canRunWrappedShell()) return null
@@ -769,16 +772,16 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // Item 2: curl -o download recall — keyed by URL so a re-download to a different temp path still gets a recall hint pointing to the previously saved file.
   const curlDl = extractCurlDownload(cmd)
   if (curlDl !== null) {
-    const prevPath = getCurlDownloadPath(curlDl.url)
+    const prevPath = getCurlDownloadPath(curlDl.key ?? curlDl.url)
     const prevOnDisk = prevPath !== null && commandPathIsTouchable(prevPath, event)
       ? hostPathOfTypedPath(prevPath, preHookCwd ?? process.cwd())
       : null
     if (prevPath !== null && prevOnDisk !== null && !existsSync(prevOnDisk)) {
       // The previously downloaded file is gone (deleted/moved since). Forget the stale session record and let the re-download proceed instead of denying.
-      clearCurlDownload(curlDl.url)
+      clearCurlDownload(curlDl.key ?? curlDl.url)
     } else if (prevPath !== null && prevOnDisk !== null && Date.now() - statSync(prevOnDisk).mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
       // A download recorded long ago no longer says what the URL serves now; let the retry run and drop the record.
-      clearCurlDownload(curlDl.url)
+      clearCurlDownload(curlDl.key ?? curlDl.url)
     } else if (prevPath !== null && prevOnDisk !== null && statSync(prevOnDisk).size >= loadConfig().hints.bash_dedup_min_bytes) {
       recordStat('session_hint', 0, 0)
       const shownPrev = displaySafePath(prevPath)
