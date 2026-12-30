@@ -11,6 +11,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `pr-slice` also finds a file in a diff header where git quotes only one of the two names, a rename between a plain and a non-ASCII name, and ends the block before it; plain names with spaces read as before.
+- A link inside a project whose target climbs above the filesystem root, such as `/../name`, is no longer read relative to the working directory and so no longer counts as inside the project; a link to a file inside the project, absolute or relative, stays readable, and a link to a Windows drive root with `..` after it is read from that drive root.
+- `uninstall --purge` prints the path of a hook target it kept with control and format characters escaped.
 - `pr-slice` no longer runs `gh auth status` first, so a valid active login is not refused because another account on the machine has expired; it makes the real request and prints `gh`'s own error, and still says `gh` is not on PATH when the program is missing.
 - `pr-slice` now reads the repository from `https://user@github.com/o/r.git` and `ssh://git@github.com/o/r.git` remotes, never printing a password in the URL; any other host, such as `github.com.evil.test`, `evil.test/github.com/o/r` or `github.com@evil.test`, is still refused.
 - `pr-slice` now finds a file whose name has non-ASCII letters, which git writes in quotes in the diff header, and asks GitHub for 100 review comments a page instead of 30; the list is said to be possibly longer only when a page comes back full.

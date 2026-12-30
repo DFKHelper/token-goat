@@ -15,7 +15,7 @@ import { stringLiterals } from './hook_guard.js'
 import { parseJsonOrJsonc } from './jsonc_text.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { foldPath } from './path_containment.js'
-import { isKnownDataName, PROOF_FILE_NAMES } from './paths.js'
+import { displaySafeText, isKnownDataName, PROOF_FILE_NAMES } from './paths.js'
 import { atomicWriteText, removeFileInScope } from './util.js'
 
 export interface PurgeResult {
@@ -524,7 +524,7 @@ export function removeHookTargetFile(target: string, opts: ScanOptions = {}): bo
   if (!fs.existsSync(target)) return false
   const why = referenceReason(target, opts)
   if (why !== undefined) {
-    emitErr(`token-goat: kept ${target}: ${why}`)
+    emitErr(`token-goat: kept ${displaySafeText(target)}: ${why}`)
     return false
   }
   return removeFileInScope(target)

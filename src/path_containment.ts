@@ -124,7 +124,10 @@ const MAX_WALK_SEGMENTS = MAX_RESOLVE_PATH_BYTES * (MAX_LINK_HOPS + 1);
 function rootAndSegments(p: string): { root: string; segs: string[] } {
   const parts = p.replace(/\\/g, '/').split('/');
   const up = parts.indexOf('..');
-  const head = up === -1 ? parts.join('/') : parts.slice(0, up).join('/');
+  let head = up === -1 ? parts.join('/') : parts.slice(0, up).join('/');
+  // A `..` right after an absolute head climbs from the filesystem root, and an empty head there IS the root, not the working directory; a bare drive letter is that drive's root.
+  if (up > 0 && head === '') head = '/';
+  else if (up > 0 && /^[a-z]:$/i.test(head)) head += '/';
   const canon = canonicalize(head === '' ? '.' : head);
   const m = /^(\/\/[^/]+\/[^/]+|[a-z]:\/|\/)/i.exec(canon);
   const root = m === null ? '/' : (m[1] as string);
