@@ -1,4 +1,4 @@
-/** The hook folds a source read through tree-sitter, whose parse code a hook start does not load (tree_sitter_fold.ts). A fold that meets the unloaded code must end with the answer the eager import gave: the Read side loads and runs again, the shell side is warmed by hooks_tree_sitter_warm.ts. Every row runs the registered handlers through runHook with the slot reset, as a fresh hook process has it. */
+/** The hook folds a source read through tree-sitter, whose parse code a hook start does not load (tree_sitter_fold.ts). A fold that meets the unloaded code must end with the answer the eager import gave: the Read side loads and runs again, the shell side is warmed by postBashHandler through hooks_tree_sitter_warm.ts. Every row runs the registered handlers through runHook with the slot reset, as a fresh hook process has it. */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'

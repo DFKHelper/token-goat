@@ -3,6 +3,7 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import { noteBackgroundRun } from './hooks_bashoutput.js'
+import { warmTreeSitterForShellRead } from './hooks_tree_sitter_warm.js'
 import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd, isBackgroundCall } from './hooks_common.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
@@ -871,6 +872,8 @@ function runStartedAt(raw: Record<string, unknown>): number | undefined {
 
 /** post_tool_use handler for the Bash tool. Caches the output of monitoring and build commands so that `preBashHandler` can emit a recall hint the next time the same command is run, avoiding a redundant re-execution and the token cost of re-reading the output. */
 export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
+  // Loads the parse code a whole-file source dump is folded with, before the sync fold below can ask for it.
+  await warmTreeSitterForShellRead(event).catch(() => undefined)
   return withRequestGitState(async () => {
   try {
     // A script the pre hook wrote for a call that never reached a shell stays until a sweep removes it, and this runs after every Bash call.

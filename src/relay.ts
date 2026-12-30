@@ -23,8 +23,7 @@ import { shouldSuppressDuplicateVscodeHook } from './vscode_duplicate.js'
 import { NATIVE_FALLBACK_ENV, writeHookStdout } from './hook_watchdog.js'
 import { registerReset } from './reset.js'
 
-// Side-effect imports: each registers its handlers with the hook registry; hooks_tree_sitter_warm goes first because it must run before hooks_bash_post, which hooks_recovery imports; hooks_recovery next so its advisory handlers run before any that ends the dispatch loop.
-import './hooks_tree_sitter_warm.js'
+// Side-effect imports: each registers its handlers with the hook registry; hooks_recovery goes first so its advisory handlers run before any that ends the dispatch loop.
 import './hooks_recovery.js'
 import './hooks_read.js'
 import './hooks_read_post.js'
