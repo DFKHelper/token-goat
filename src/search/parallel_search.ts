@@ -12,7 +12,7 @@ import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
 import { collapseIdenticalCopies, fuseChannelHits, MAX_COPY_PATHS } from './rrf.js';
-import { keepAllowedRows, noteUnsearchedDenied, readDenial, ReadDeniedError } from '../read_deny.js';
+import { keepAllowedRows, noteUnsearchedDenied, readDenialJudge, ReadDeniedError } from '../read_deny.js';
 import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
@@ -164,9 +164,10 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     // Counted over every project file before any budget or query applies, so the line is the same whatever the query and never names a file. The one pass that asks the path, existence and Read rules: the scan below visits only the files it kept, and asks the Read rule again just before each read.
     const keptFiles: Array<{ filePath: string }> = [];
     let deniedCount = 0;
+    const firstPassDenial = readDenialJudge();
     for (const file of fileEntries.values()) {
       if (!projectPathIsConsultable(file.filePath, rootDir ?? process.cwd()) || !fs.existsSync(file.filePath)) continue;
-      if (readDenial(file.filePath) !== null) deniedCount++;
+      if (firstPassDenial(file.filePath) !== null) deniedCount++;
       else keptFiles.push(file);
     }
     noteUnsearchedDenied(deniedCount);
@@ -183,6 +184,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
     const queryWords = [...new Set(lowerQuery.split(/\s+/).filter((w) => w !== ''))];
     const apartFiles: typeof matched = [];
 
+    const scanPassDenial = readDenialJudge();
     for (const file of keptFiles) {
       if (totalBytesScanned >= scanBudgetBytes) {
         capped = true;
@@ -194,7 +196,7 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
       const fullPath = file.filePath;
       try {
         // Before the budget check: a refused file is never read, so it is never named as skipped for size either; its count is said above. Asked again here because a rule can change between the two passes.
-        if (readDenial(fullPath) !== null) continue;
+        if (scanPassDenial(fullPath) !== null) continue;
         if (!fs.existsSync(fullPath)) continue;
         const stat = fs.statSync(fullPath);
         if (totalBytesScanned + stat.size > scanBudgetBytes) {

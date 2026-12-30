@@ -173,9 +173,9 @@ export function holdsMcpResult(sessionId: string): boolean {
   return sessionId !== '' && getBashOutput(mcpOutputId(sessionId, SESSION_HELD_KEY)) !== null
 }
 
-/** Note that this session holds a stored MCP result, so a later edit has something to end. Written once per session: the repeat is a read. */
+/** Note that this session holds a stored MCP result, so a later edit has something to end. Written on each store, since the shared cache may drop the marker while results it covers remain. */
 export function noteMcpResultHeld(sessionId: string): void {
-  if (!sessionId || getBashOutput(mcpOutputId(sessionId, SESSION_HELD_KEY))) return
+  if (!sessionId) return
   writeSessionMarker(sessionId, SESSION_HELD_KEY)
 }
 

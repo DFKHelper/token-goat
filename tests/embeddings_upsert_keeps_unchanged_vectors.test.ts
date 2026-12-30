@@ -16,6 +16,7 @@ vi.mock('../src/embed_runtime.js', async (importOriginal) => ({
 import { closeAllDbs, getDb } from '../src/db.js'
 import { DEFAULT_DIM, deleteFileEmbeddings, embeddingProvenance, ensureEmbeddingProvenance, setPipelineFnForTesting, upsertChunks } from '../src/embeddings.js'
 import type { Chunk } from '../src/embeddings.js'
+import { searchSemantic } from '../src/semantic_query.js'
 import Database from '../src/sqlite_driver.js'
 
 function vec0Working(): boolean {
@@ -195,6 +196,67 @@ describe('upsertChunks keeps the vectors of text it already holds', () => {
     const stored = rows(db)
     expect(stored.map((r) => r.text)).toEqual([T(1), T(1), T(5)])
     for (const r of stored) expect(asFloats(r.embedding)).toEqual(expectedBytes(r.text))
+  })
+
+  const chunkIds = (db: ReturnType<typeof getDb>): number[] => db.prepare('SELECT id FROM chunks WHERE file_path = ? ORDER BY start_line, id').pluck().all(FILE) as number[]
+  const vectorIds = (db: ReturnType<typeof getDb>): number[] => (db.prepare('SELECT rowid FROM chunk_vectors ORDER BY rowid').pluck().all() as Array<number | bigint>).map(Number)
+
+  it.skipIf(!vec0Working())('keeps the chunk row and vector row of every unchanged text across an edit of one chunk', async () => {
+    const db = setup()
+    const before = [chunk(1, 3, T(1)), chunk(4, 6, T(2)), chunk(7, 9, T(3)), chunk(10, 12, T(4))]
+    await upsertChunks(db, before, 'sha-1')
+    const idsBefore = chunkIds(db)
+
+    await upsertChunks(db, [before[0]!, before[1]!, chunk(7, 9, T(33)), before[3]!], 'sha-1')
+
+    const idsAfter = chunkIds(db)
+    expect(idsAfter.filter((id) => idsBefore.includes(id))).toEqual([idsBefore[0], idsBefore[1], idsBefore[3]])
+    expect(idsAfter).not.toContain(idsBefore[2])
+    expect(vectorIds(db)).toEqual([...idsAfter].sort((a, b) => a - b))
+  })
+
+  it.skipIf(!vec0Working())('has a search result carry the new line numbers of a chunk that kept its vector row', async () => {
+    const db = setup()
+    await upsertChunks(db, [chunk(1, 3, T(1)), chunk(4, 6, T(2))], 'sha-1')
+    const keptId = db.prepare('SELECT id FROM chunks WHERE text = ?').pluck().get(T(1)) as number
+
+    await upsertChunks(db, [chunk(1, 2, T(9)), chunk(5, 7, T(1)), chunk(8, 10, T(2))], 'sha-1')
+
+    expect(db.prepare('SELECT id FROM chunks WHERE text = ?').pluck().get(T(1))).toBe(keptId)
+    const hits = await searchSemantic(db, T(1), 5, undefined, 1e9)
+    const hit = hits.find((h) => h.text === T(1))
+    expect([hit?.startLine, hit?.endLine, hit?.filePath]).toEqual([5, 7, FILE])
+  })
+
+  it.skipIf(!vec0Working())('keeps both rows of a text held twice when the file only moves', async () => {
+    const db = setup()
+    await upsertChunks(db, [chunk(1, 3, T(1)), chunk(4, 6, T(1))], 'sha-1')
+    const idsBefore = chunkIds(db)
+
+    await upsertChunks(db, [chunk(2, 4, T(1)), chunk(5, 7, T(1))], 'sha-1')
+
+    expect(chunkIds(db)).toEqual(idsBefore)
+    expect(vectorIds(db)).toEqual([...idsBefore].sort((a, b) => a - b))
+    expect(rows(db).map((r) => [r.start_line, r.end_line])).toEqual([[2, 4], [5, 7]])
+  })
+
+  it.skipIf(!vec0Working())('replaces the row whose stored vector is not finite and keeps the sound one', async () => {
+    const db = setup()
+    await upsertChunks(db, [chunk(1, 3, T(1)), chunk(4, 6, T(2))], 'sha-1')
+    const [poisonedId, soundId] = chunkIds(db) as [number, number]
+    const poisoned = new Float32Array(DEFAULT_DIM).fill(0.5)
+    poisoned[3] = Number.POSITIVE_INFINITY
+    db.prepare('DELETE FROM chunk_vectors WHERE rowid = ?').run(BigInt(poisonedId))
+    db.prepare('INSERT INTO chunk_vectors (rowid, embedding) VALUES (?, ?)').run(BigInt(poisonedId), Buffer.from(poisoned.buffer))
+
+    await upsertChunks(db, [chunk(1, 3, T(1)), chunk(4, 6, T(2))], 'sha-1')
+
+    const idsAfter = chunkIds(db)
+    expect(idsAfter).toHaveLength(2)
+    expect(idsAfter).toContain(soundId)
+    expect(idsAfter).not.toContain(poisonedId)
+    for (const r of rows(db)) expect(asFloats(r.embedding)).toEqual(expectedBytes(r.text))
+    expect(vectorIds(db)).toEqual([...idsAfter].sort((a, b) => a - b))
   })
 
   it.skipIf(!vec0Working())('leaves the old rows when an embed fails', async () => {

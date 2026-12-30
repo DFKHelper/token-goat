@@ -5,7 +5,7 @@ import { redactReadText } from './fence_cap.js'
 import { displaySafeText, displaySafeJson } from './paths.js'
 import { pushAll, decodeSource, escapeRegExp } from './util.js'
 import { sourceLines } from './source_lines.js'
-import { noteUnsearchedDenied, readDenial } from './read_deny.js'
+import { noteUnsearchedDenied, readDenialJudge } from './read_deny.js'
 
 const DEFAULT_KINDS = ['TODO', 'FIXME', 'HACK', 'XXX', 'NOTE']
 
@@ -41,9 +41,9 @@ function isMarkerOccurrence(matched: string, hasColon: boolean): boolean {
   return hasColon || matched === matched.toUpperCase()
 }
 
-function scanFileForTodos(filePath: string, kindSet: Set<string>): TodoItem[] {
+function scanFileForTodos(filePath: string, kindSet: Set<string>, denialOf: (file: string) => string | null): TodoItem[] {
   // A denied file's text is never read; cmdTodo says how many were left out, once, whatever the file holds.
-  if (readDenial(filePath) !== null) return []
+  if (denialOf(filePath) !== null) return []
   let text: string
   try {
     text = decodeSource(fs.readFileSync(filePath))
@@ -113,9 +113,10 @@ export function cmdTodo(
   const kindSet = new Set<string>(requested.length > 0 ? requested : DEFAULT_KINDS)
   const { files, missing, truncated } = collectTodoFiles(patterns)
   const items: TodoItem[] = []
-  noteUnsearchedDenied(files.filter((f) => readDenial(f) !== null).length)
+  const denialOf = readDenialJudge()
+  noteUnsearchedDenied(files.filter((f) => denialOf(f) !== null).length)
   for (const f of files) {
-    pushAll(items, scanFileForTodos(f, kindSet))
+    pushAll(items, scanFileForTodos(f, kindSet, denialOf))
   }
   // A named path that does not exist is an error: the existing paths are still scanned above, but the exit code says something was not searched.
   for (const p of missing) {

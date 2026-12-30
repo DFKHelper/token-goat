@@ -312,7 +312,7 @@ function exportedDeclaratorNames(text: string, from: number): string[] {
 export function defaultExportNames(text: string, ext: string): string[] {
   const e = readerExtension(ext.toLowerCase())
   if (!['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'].includes(e)) return []
-  const code = blankCommentsAndLiterals(text, /^\.[jt]sx$/.test(e))
+  const code = blankCommentsAndLiterals(text, /^\.[jt]sx$/.test(ext.toLowerCase()))
   const id = '([\\p{ID_Start}$_][\\p{ID_Continue}$\\u200C\\u200D]*)'
   const names: string[] = []
   const add = (s: string | undefined): void => {

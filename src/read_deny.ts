@@ -538,7 +538,7 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
 }
 
 /** {@link readDenial} for a caller that judges many paths in one sweep: the host rules are read on the first call and not again, so the cost follows the paths judged. A check that could not run refuses every path, as readDenial does. */
-function readDenialJudge(ctx: ReadDenyContext = {}): (target: string) => string | null {
+export function readDenialJudge(ctx: ReadDenyContext = {}): (target: string) => string | null {
   let judge: ((target: string) => void) | undefined
   let broken: unknown
   return (target) => {

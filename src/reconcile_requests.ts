@@ -176,13 +176,12 @@ export function resetSweepWindow(dir: string, root: string): void {
   if (deferred !== undefined && last !== undefined) deferred.dueMs = Math.min(deferred.dueMs, last + SWEEP_MIN_INTERVAL_MS)
 }
 
-function noteSweepResult(dir: string, root: string, queuedFiles: number): void {
+function noteSweepResult(dir: string, root: string, queuedFiles: number, mark: string | null): void {
   const key = sweepKey(dir, root)
   if (queuedFiles > 0) {
     quietWindows.delete(key)
     return
   }
-  const mark = readGitMark(path.resolve(root))
   // A repository whose mark cannot be read keeps the base window: a later change to it could not be told from no change.
   if (mark === null) {
     quietWindows.delete(key)
@@ -380,6 +379,8 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         }
         // Read before the listing, so a switch during it leaves a stamp the next start does not trust.
         const gitMark = walk ? null : readGitMark(path.resolve(root))
+        // The mark a quiet sweep stores is this one: a commit reached while the sweep runs must end the longer window, not be noted as swept.
+        const markBeforeSweep = walk ? readGitMark(path.resolve(root)) : gitMark
         let listing: TrackedFilesResult
         try {
           listing = walk ? { files: (await import('./walk_index.js')).collectWalkIndexFiles(root), timedOut: false } : await listTrackedFilesAsync(root, { includeUntracked: true })
@@ -425,7 +426,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         if (result.budgetExhausted || result.gitTimedOut) requeue.push(root)
         if (!result.budgetExhausted) {
           markSwept(dir, root, now())
-          if (!result.gitTimedOut) noteSweepResult(dir, root, result.enqueued)
+          if (!result.gitTimedOut) noteSweepResult(dir, root, result.enqueued, markBeforeSweep)
         }
         logOutcome(dir, projectDir, `swept ${root}: ${result.scanned} scanned, ${result.enqueued} queued${result.gitTimedOut ? ', git did not answer in time listing the files, retrying after the sweep window' : result.budgetExhausted ? ', budget spent, continuing next cycle' : ''}`)
       }

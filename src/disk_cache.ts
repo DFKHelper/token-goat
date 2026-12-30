@@ -347,6 +347,7 @@ const SWEEPABLE_CACHE_SUBDIRS: ReadonlyArray<{ subdir: string; countCapped: bool
   { subdir: 'bash_outputs', countCapped: true },
   { subdir: 'web_outputs', countCapped: true },
   { subdir: 'mcp_outputs', countCapped: true },
+  { subdir: 'bgrun_records', countCapped: true },
   { subdir: 'sessions', countCapped: false },
 ]
 

@@ -29,6 +29,7 @@ export const KNOWN_DATA_NAMES: ReadonlySet<string> = new Set([
   'install-id',
   'bash_outputs',
   'web_outputs',
+  'bgrun_records',
   'content',
   'doc_compacts',
   'worker.pid',

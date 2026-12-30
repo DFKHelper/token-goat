@@ -404,6 +404,12 @@ describe('cache cleaning keeps live sessions', () => {
     expect(count(BASH_OUTPUT_SUBDIR)).toBe(205)
   })
 
+  it('prune-cache reaches the background-run records too', () => {
+    fill('bgrun_records', 5)
+    cmdPruneCache({ maxCount: '2' })
+    expect(count('bgrun_records')).toBe(2)
+  })
+
   it('an age limit still removes old sessions', () => {
     fill(SESSIONS_SUBDIR, 3)
     const old = new Date(Date.now() - 48 * 3600 * 1000)

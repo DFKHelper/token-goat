@@ -666,9 +666,20 @@ export function runnerRecallId(output: string, cmd: string, rawCmd: string): str
   return id
 }
 
-/** True when Claude Code moved a foreground command that ran past its limit to the background: the answer holds `backgroundTaskId` and the command has not finished. Copilot CLI sends no such field, so nothing changes there. */
+// The last line of a Copilot CLI shell reply when the command has not finished (FORMAT-DERIVED: the patterns the installed Copilot CLI 1.0.129 matches in cli-main.js for its started, still_running and moved reasons).
+const COPILOT_UNFINISHED_TRAILER_RE = /^<command (?:started in (?:detached )?background with shellId: |with shellId: [^>]*? (?:is still running (?:in detached background )?after |moved to background (?:by the user|for a new user message)\.|is running in the background after the user moved it off the main turn\.))/
+
+/** True when a Copilot CLI shell reply ends in a line saying the command started in the background, is still running, or was moved to the background: it has no exit code yet. */
+function copilotReplyUnfinished(raw: Record<string, unknown>): boolean {
+  const resp = raw['tool_response']
+  if (typeof resp !== 'string' || raw['_tg_harness'] !== 'copilot_cli') return false
+  const tail = resp.trimEnd().slice(-400)
+  return COPILOT_UNFINISHED_TRAILER_RE.test(tail.slice(tail.lastIndexOf('\n') + 1))
+}
+
+/** True when a foreground command has not finished although the call asked for no background run: Claude Code moved one that ran past its limit (the answer holds `backgroundTaskId`), or a Copilot CLI shell reply ends in its started, still-running or moved line. */
 export function movedToBackground(raw: Record<string, unknown>): boolean {
-  return backgroundTaskIdOf(raw) !== undefined
+  return backgroundTaskIdOf(raw) !== undefined || copilotReplyUnfinished(raw)
 }
 
 /** The id Claude Code gave a background command, which a later BashOutput or TaskOutput poll names; undefined when the answer holds none. */

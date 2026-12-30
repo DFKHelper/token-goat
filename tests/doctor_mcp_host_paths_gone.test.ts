@@ -84,14 +84,15 @@ describe('a dead MCP entry in a project file names the command that rewrites tha
     fs.rmSync(bundle)
     expect(checkCursor(file, false)?.message).not.toContain('--project')
   })
-  it('JetBrains: a project file is rewritten by install --jetbrains --project', () => {
+  it('JetBrains: a project file is removed by uninstall --jetbrains --project', () => {
     const file = write(jetbrainsProjectMcpPath(path.join(dir, 'proj')), jetbrainsText())
     fs.rmSync(bundle)
-    expect(checkJetbrains([file])?.message).toContain('token-goat install --jetbrains --project')
+    expect(checkJetbrains([file])?.message).toContain('token-goat uninstall --jetbrains --project')
   })
-  it('JetBrains: the user file is rewritten by install --jetbrains alone', () => {
+  it('JetBrains: the user file is removed by uninstall --jetbrains alone', () => {
     const file = write(jetbrainsUserMcpPath(), jetbrainsText())
     fs.rmSync(bundle)
+    expect(checkJetbrains([file])?.message).toContain('token-goat uninstall --jetbrains')
     expect(checkJetbrains([file])?.message).not.toContain('--project')
   })
 })
@@ -129,12 +130,14 @@ describe('JetBrains MCP entry whose Node or bundle is gone', () => {
     write(files()[0]!, jetbrainsText())
     expect(checkJetbrains(files())?.status).toBe('ok')
   })
-  it('warns and names the install command when the bundle is gone', () => {
+  it('warns and names uninstall, never the install that writes nothing, when the bundle is gone', () => {
     write(files()[0]!, jetbrainsText())
     fs.rmSync(bundle)
     const row = checkJetbrains(files())
     expect(row?.status).toBe('warn')
-    expect(row?.message).toContain('token-goat install --jetbrains')
+    expect(row?.message).toContain('token-goat uninstall --jetbrains')
+    expect(row?.message).not.toMatch(/token-goat install --jetbrains/)
+    expect(row?.message).not.toContain('again to rewrite')
   })
   it('warns when the Node binary is gone', () => {
     write(files()[0]!, jetbrainsText())

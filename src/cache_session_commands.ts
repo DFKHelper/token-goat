@@ -3,7 +3,7 @@
 import { pruneCacheRecallRows } from './recall_index.js'
 import { blobFileProblem, collectNewestBlobs, listBlobs, pruneBlobs, sweepLimitsFor, tokenGoatHome, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
 import { pruneShrinkCacheDir, shrinkCacheDirIn } from './shrink_temp_copies.js'
-import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, BGRUN_RECORD_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR, sessionFileStem } from './session_store.js'
 import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
@@ -54,7 +54,7 @@ function parseLimitOpt(cmdName: string, limitStr: string | undefined, dflt = 30)
 }
 
 // Confirmed storage subdirs operated on by clean-cache and prune-cache.
-const CACHE_SUBDIRS = [BASH_OUTPUT_SUBDIR, WEB_OUTPUT_SUBDIR, SESSIONS_SUBDIR, SKILLS_OUTPUT_SUBDIR] as const
+const CACHE_SUBDIRS = [BASH_OUTPUT_SUBDIR, BGRUN_RECORD_SUBDIR, WEB_OUTPUT_SUBDIR, SESSIONS_SUBDIR, SKILLS_OUTPUT_SUBDIR] as const
 
 // skills entries are plain .txt/.meta files, not disk_cache.ts's JSON blob envelope, so they need skill_cache.ts's own eviction pass instead of the generic pruneBlobs. Sessions are never cut by count (see SWEEPABLE_CACHE_SUBDIRS): a blob is a live conversation's read-dedup state. An explicit count applies to the output folders only; without one the output folders use the worker sweep's limits, count and bytes both.
 function pruneSubdir(sub: string, maxCount: number | undefined, maxAgeMs: number): number {

@@ -120,6 +120,25 @@ describe('a quiet project is swept less often', () => {
     }
   })
 
+  it('does not note a commit reached during the sweep as already swept', async () => {
+    const h = await harness()
+    try {
+      // The repository moves to another commit while the sweep runs; the mark stored for the window is the one read before it.
+      reconcileProjectWith.mockImplementation(() => {
+        readGitMark.mockReturnValue('git:bbb:2')
+        return sweepResult(0)
+      })
+      appendReconcileRequest(h.dataDir, h.project)
+      await h.mod.drainReconcileRequestsAsync(h.dataDir, undefined, T0)
+      expect(reconcileProjectWith).toHaveBeenCalledTimes(1)
+      reconcileProjectWith.mockReset()
+      // 31 s later the longer 60 s window would still hold; the moved commit ends it, so the sweep runs.
+      expect(await h.sweepsAt(31)).toBe(1)
+    } finally {
+      h.done()
+    }
+  })
+
   it('still holds a burst inside the base window after a branch change', async () => {
     const h = await harness()
     try {

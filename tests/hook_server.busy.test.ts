@@ -155,11 +155,10 @@ describe('busy servers', () => {
     slow.resume()
     const reply = await slow.reply
     expect(reply.ok).toBe(true)
-    // The answer drained whole once its caller read it: every key is there. A text result over 30,000 bytes opens with one `[token-goat: N lines, M bytes]` line (withLargeResultHeader); the JSON after it parses only if the answer arrived whole.
+    // The answer drained whole once its caller read it: every key is there. json-query puts its `[token-goat: N lines, M bytes]` size line on stderr, so stdout is the JSON alone and parses only if the answer arrived whole.
     const stdout = 'stdout' in reply ? reply.stdout : ''
-    const body = stdout.slice(stdout.indexOf('\n') + 1)
-    expect(stdout.startsWith('[token-goat: ')).toBe(true)
-    expect(Object.keys(JSON.parse(body) as object).length).toBe(keys)
+    expect(stdout.startsWith('[token-goat: ')).toBe(false)
+    expect(Object.keys(JSON.parse(stdout) as object).length).toBe(keys)
     await expectServedBySlot(sb, { 0: 2 })
   })
 })

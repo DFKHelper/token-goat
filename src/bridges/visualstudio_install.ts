@@ -20,6 +20,8 @@ const LABEL = 'Visual Studio'
 
 export const VISUALSTUDIO_GUIDANCE_BEGIN = '<!-- token-goat-visualstudio-begin -->'
 export const VISUALSTUDIO_GUIDANCE_END = '<!-- token-goat-visualstudio-end -->'
+/** The first line of the short addendum block, which points at a gate elsewhere in the file and is not a gate itself. */
+export const VISUALSTUDIO_ADDENDUM_HEADING = '## token-goat in Visual Studio'
 
 /** The other token-goat gate blocks that can sit in the same `.github/copilot-instructions.md` (install --vscode -p and install --copilot --local); literal copies because importing their modules would be a cycle, and tests pin them to the real exports. */
 export const SIBLING_GATE_MARKERS: ReadonlyArray<readonly [string, string]> = [
@@ -115,7 +117,7 @@ const SUPPORT_NOTE =
 /** The Visual Studio block: the full gate when it is alone in its file, or a short addendum when another token-goat gate already sits in the same file. */
 export function buildVisualStudioGuidanceBlock(sharesFileWithGate: boolean): string {
   const lead = sharesFileWithGate
-    ? ['## token-goat in Visual Studio', '', `The token-goat gate elsewhere in this file applies in Visual Studio too; there, ${FALLBACK_TOOL_CLAUSE} are the fallback it names.`]
+    ? [VISUALSTUDIO_ADDENDUM_HEADING, '', `The token-goat gate elsewhere in this file applies in Visual Studio too; there, ${FALLBACK_TOOL_CLAUSE} are the fallback it names.`]
     : [buildGuidanceBody(FALLBACK_TOOL_CLAUSE, { gdrive: loadConfig().gdrive.enabled })]
   return [VISUALSTUDIO_GUIDANCE_BEGIN, ...lead, '', RETRIEVE_NOTE, '', commandsForEntry(SUPPORT_NOTE), VISUALSTUDIO_GUIDANCE_END].join('\n')
 }

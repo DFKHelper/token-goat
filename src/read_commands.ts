@@ -564,24 +564,41 @@ export function warnIfFilesStale(filePaths: readonly string[], servedBy: string,
 
 /** Emit text through the overflow guard: caps output at `config.overflow_guard.max_tokens` (when enabled), appending a truncation marker with a hint tailored to `command`. Mirrors the pre-port Python `_emit_text_result` -> `overflow_guard.guard` call, which capped the same three text paths (read's symbol body, read's line-range slice, and section's heading body) before the TS port dropped the wiring. JSON output paths must never call this — line-based truncation would corrupt the JSON payload. */
 export function emitGuarded(text: string, command: string): void {
-  emit(guardText(text, command))
+  if (!DATA_COMMANDS.has(command)) {
+    emit(guardText(text, command))
+    return
+  }
+  // A data command's stdout is parsed by the program it is piped to, so its size line goes to stderr; an MCP answer carries both streams in one text, so the reader still sees it.
+  const body = guardBody(text, command)
+  const header = largeResultHeader(body, undefined)
+  if (header !== '') emitErr(header)
+  emit(body)
 }
+
+/** Commands whose printed result is data a pipe parses (json-query and yaml-query: JSON; xml-query and config-get: values), so nothing may precede it on stdout. */
+const DATA_COMMANDS: ReadonlySet<string> = new Set(['json-query', 'yaml-query', 'xml-query', 'config-get'])
 
 /** Text a read command prints, redacted and then capped: the secret pass runs first so the cap cannot cut a credential short of the length its pattern needs. Every text-mode read command prints through here, from the stored index body or a live disk slice alike. */
 export function guardText(text: string, command: string, resume?: TrimResume): string {
+  const guarded = guardBody(text, command, resume)
+  const header = largeResultHeader(guarded, resume)
+  return header === '' ? guarded : `${header}\n${guarded}`
+}
+
+/** The redacted and capped text, without the size line. */
+function guardBody(text: string, command: string, resume?: TrimResume): string {
   const cfg = loadConfig()
   const redacted = redactReadText(text)
-  const guarded = cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command, resume !== undefined ? { resume } : {}) : redacted
-  return withLargeResultHeader(guarded, resume)
+  return cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command, resume !== undefined ? { resume } : {}) : redacted
 }
 
 /** A text result over this many bytes opens with a line giving its size in lines and where the next windows are. */
 const LARGE_RESULT_BYTES = 30_000
 
-/** Prefix a large text result with one line: the total number of lines and, when the caller can name a window, runnable ranges for the next three windows of about the same size. Nothing is cut, and a result at or under the limit comes back byte for byte. */
-function withLargeResultHeader(text: string, resume: TrimResume | undefined): string {
+/** The one line a large text result opens with, or an empty string at or under the limit: the total number of lines and, when the caller can name a window, runnable ranges for the next three windows of about the same size. Nothing is cut by it. */
+function largeResultHeader(text: string, resume: TrimResume | undefined): string {
   const bytes = Buffer.byteLength(text, 'utf8')
-  if (bytes <= LARGE_RESULT_BYTES) return text
+  if (bytes <= LARGE_RESULT_BYTES) return ''
   const lines = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
   const parts = [`${countNoun(lines, 'line')}, ${countNoun(bytes, 'byte')}`]
   if (resume !== undefined) {
@@ -591,7 +608,7 @@ function withLargeResultHeader(text: string, resume: TrimResume | undefined): st
     for (let start = resume.firstLine; start <= resume.lastLine && cmds.length < 3; start += width) cmds.push(resume.command(start, Math.min(resume.lastLine, start + width - 1)))
     if (cmds.length > 0) parts.push(`windows of about ${LARGE_RESULT_BYTES} bytes: ${cmds.join('; ')}`)
   }
-  return `[token-goat: ${parts.join('; ')}]\n${text}`
+  return `[token-goat: ${parts.join('; ')}]`
 }
 
 /** Cap `text` and fence it under {@link UNTRUSTED_GITHUB_TAG}. A PR's title, description, review comments, and diff are all authorable by anyone who opened the PR or left the comment, so the fence follows that provenance and not the scan result. The scan still runs, purely to name matched pattern(s) in the notice and record the stat. Used by every printed `pr-slice` emit site, each of which has already redacted its text. The `--json` sites use {@link fenceGithubFieldIfMatched} instead -- see the note there. */

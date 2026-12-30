@@ -25,7 +25,7 @@ import type { TypedSetAside } from './ts_refs.js'
 import { compileGrepMatcher, countNoun, excludeTestsHiddenNote, isTestFile } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { forClient } from './mcp_client_text.js'
-import { dropDeniedRows, readDenial } from './read_deny.js'
+import { dropDeniedRows, keepAllowedRows } from './read_deny.js'
 import { buildContextWindow, renderContextWindow, type SourceContextLine } from './util_context.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -477,8 +477,7 @@ const TEXT_MATCH_FILE_CAP = 400
 
 /** One line saying where a name with no reference row is still written in a body (a string, a table, a reflective call), or undefined when nowhere. These are text matches, not recorded references, and the answer to the query stays "none". The same body check `dead` runs, over at most TEXT_MATCH_FILE_CAP files, each read once. */
 function textMatchNote(symName: string, rootDir: string, defs: readonly SymbolEntry[]): string | undefined {
-  const isOpen = (f: string): boolean => readDenial(f) === null && !isIgnoredIndexPath(f, rootDir)
-  const all = querySymbols({ rootDir, limit: UNBOUNDED_QUERY_LIMIT }).filter((r) => isOpen(r.filePath))
+  const all = keepAllowedRows(querySymbols({ rootDir, limit: UNBOUNDED_QUERY_LIMIT }), (r) => r.filePath).filter((r) => !isIgnoredIndexPath(r.filePath, rootDir))
   const files = new Set<string>()
   const scanned = all.filter((r) => files.has(r.filePath) || (files.size < TEXT_MATCH_FILE_CAP && files.add(r.filePath).size > 0))
   const cache = new Map<string, readonly string[] | null>()

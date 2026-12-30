@@ -547,25 +547,29 @@ function readProvenanceStamp(db: SqliteDatabase): string | undefined {
 }
 
 /** The vectors a file already has, keyed by the exact chunk text, and the stamp they were read under. Empty unless the database stamp and the file's own origin row both name this process's embedding stack: the stamp alone is rewritten by a chunker-only reset that keeps older vectors serving, so only the origin row, written by the upsert that made the vectors, says they were made by the present fingerprint. A vector of the wrong length or holding a non-finite number is left out, so its text is embedded again. */
-function readStoredVectors(db: SqliteDatabase, filePath: string): { stamp: string | undefined; vectors: Map<string, Buffer> } {
+function readStoredVectors(db: SqliteDatabase, filePath: string): { stamp: string | undefined; vectors: Map<string, Buffer>; ids: Map<string, number[]> } {
   const stamp = readProvenanceStamp(db)
   const vectors = new Map<string, Buffer>()
+  const ids = new Map<string, number[]>()
   const current = embeddingProvenance()
-  if (stamp !== current) return { stamp, vectors }
-  if (!vectorOriginTableExists(db)) return { stamp, vectors }
+  if (stamp !== current) return { stamp, vectors, ids }
+  if (!vectorOriginTableExists(db)) return { stamp, vectors, ids }
   const origin = db.prepare('SELECT stamp FROM embedding_vector_origin WHERE file_path = ?').pluck().get(foldPath(filePath)) as string | undefined
-  if (origin !== current) return { stamp, vectors }
-  const rows = db.prepare(`SELECT id, text FROM chunks WHERE ${pathEqClause('file_path')}`).all(foldPath(filePath)) as { id: number; text: string }[]
+  if (origin !== current) return { stamp, vectors, ids }
+  const rows = db.prepare(`SELECT id, text FROM chunks WHERE ${pathEqClause('file_path')} ORDER BY id`).all(foldPath(filePath)) as { id: number; text: string }[]
   const vectorStmt = db.prepare('SELECT embedding FROM chunk_vectors WHERE rowid = ?').pluck()
   for (const row of rows) {
-    if (vectors.has(row.text)) continue
     const raw = vectorStmt.get(BigInt(row.id)) as Buffer | Uint8Array | undefined
     if (raw === undefined || raw.byteLength !== DEFAULT_DIM * 4) continue
     const bytes = Buffer.from(raw)
     const view = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
-    if (view.every((component) => Number.isFinite(component))) vectors.set(row.text, bytes)
+    if (!view.every((component) => Number.isFinite(component))) continue
+    if (!vectors.has(row.text)) vectors.set(row.text, bytes)
+    const held = ids.get(row.text)
+    if (held) held.push(row.id)
+    else ids.set(row.text, [row.id])
   }
-  return { stamp, vectors }
+  return { stamp, vectors, ids }
 }
 
 export async function upsertChunks(
@@ -636,22 +640,37 @@ export async function upsertChunks(
     // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index. A build that does not own the stamps writes nothing when only the chunking differs, so embed_sha stays empty for the build that does; 'stale' is the outcome that leaves the file unstamped.
     if (stored.vectors.size > 0 && readProvenanceStamp(db) !== stored.stamp) return 'stale'
     if (reconcileEmbeddingProvenance(db).chunkingIsAnotherBuilds) return 'stale'
-    // Delete the file's prior chunks/vectors inside the same transaction as the inserts below, so a failed insert rolls back the delete too instead of leaving the file's embeddings deleted-but-not-replaced.
-    deleteFileEmbeddings(db, filePath)
+    // A row whose text is still in the file keeps its chunk row and vector row and only has its lines and kind updated: vec0 puts inserts in its newest block and frees a block only when every slot in it is dead, so deleting and re-inserting an unchanged vector leaves a dead slot behind for good. Rows are read again here under the write lock, since the read above predates the embed await.
+    const live = readStoredVectors(db, filePath)
+    const reusable = new Map([...live.ids].map(([text, held]) => [text, [...held]]))
+    const plan: Array<{ chunk: Chunk; reuseId: number | undefined }> = []
+    const keep = new Set<number>()
+    for (const chunk of chunks) {
+      if (!chunk) continue
+      const reuseId = reusable.get(chunk.text)?.shift()
+      if (reuseId === undefined && !stored.vectors.has(chunk.text) && !freshByText.has(chunk.text)) continue
+      if (reuseId !== undefined) keep.add(reuseId)
+      plan.push({ chunk, reuseId })
+    }
+    // Every other prior row of the file goes in this same transaction, so a failed write rolls the delete back too instead of leaving the file's embeddings deleted-but-not-replaced.
+    const priorIds = db.prepare(`SELECT id FROM chunks WHERE ${pathEqClause('file_path')}`).pluck().all(foldPath(filePath)) as number[]
+    const deleteVector = db.prepare('DELETE FROM chunk_vectors WHERE rowid = ?')
+    const deleteChunk = db.prepare('DELETE FROM chunks WHERE id = ?')
+    for (const id of priorIds) {
+      if (keep.has(id)) continue
+      deleteVector.run(id)
+      deleteChunk.run(id)
+    }
     db.exec('CREATE TABLE IF NOT EXISTS embedding_vector_origin (file_path TEXT PRIMARY KEY, stamp TEXT NOT NULL)')
     db.prepare('INSERT OR REPLACE INTO embedding_vector_origin (file_path, stamp) VALUES (?, ?)').run(foldPath(filePath), embeddingProvenance())
 
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i]
-      if (!chunk) {
+    const chunkUpdateStmt = db.prepare('UPDATE chunks SET file_path = ?, start_line = ?, end_line = ?, kind = ? WHERE id = ?')
+    for (const { chunk, reuseId } of plan) {
+      if (reuseId !== undefined) {
+        chunkUpdateStmt.run(chunk.filePath, chunk.startLine, chunk.endLine, chunk.kind, reuseId)
         continue
       }
       const kept = stored.vectors.get(chunk.text)
-      const embedding = kept === undefined ? freshByText.get(chunk.text) : undefined
-      if (kept === undefined && !embedding) {
-        continue
-      }
-
       const chunkResult = chunkInsertStmt.run(
         chunk.filePath,
         chunk.startLine,
@@ -660,7 +679,7 @@ export async function upsertChunks(
         chunk.kind,
       )
       if (kept !== undefined) vectorInsertStmt.run(BigInt(chunkResult.lastInsertRowid), kept)
-      else insertChunkVector(vectorInsertStmt, chunkResult.lastInsertRowid, embedding!)
+      else insertChunkVector(vectorInsertStmt, chunkResult.lastInsertRowid, freshByText.get(chunk.text)!)
     }
     return 'embedded'
   })
