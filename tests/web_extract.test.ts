@@ -39,9 +39,36 @@ describe('looksLikeHtml', () => {
     expect(looksLikeHtml(body)).toBe(false)
   })
 
-  it('detects a marker within the first 512 bytes even near the boundary', () => {
-    const body = 'x'.repeat(500) + '<html>'
+  // The sniff used to find the marker anywhere in the first 512 characters, so this row pinned `'x'.repeat(500) + '<html>'` as HTML; a page now has to begin with the marker, after only white space, a byte order mark, comments or an XML declaration.
+  it('does not take text for a page because a tag sits near the start of it', () => {
+    expect(looksLikeHtml('x'.repeat(500) + '<html>')).toBe(false)
+  })
+
+  // Provenance: HAND-DERIVED. The first two are what `curl -s` returns for a layout source file and a README that mention the tags; the rest are the prefixes a real page may carry before its doctype (HTML Living Standard, "the DOCTYPE" and "comments" sections; XML 1.0 section 2.8 for the declaration).
+  it.each([
+    ['a source file that holds an html tag', 'export default function Layout({ children }) {\n  return (\n    <html lang="en">\n      <body>{children}</body>\n    </html>\n  )\n}\n'],
+    ['markdown that names the body tag', '# Notes\n\nPut the script just before the closing `<body>` tag, and set `<html lang>` on the root.\n'],
+    ['a comment that mentions a tag', '# config\n# the template wraps everything in <html> and <body>\nkey = 1\n'],
+  ])('returns false for %s', (_label, body) => {
+    expect(looksLikeHtml(body)).toBe(false)
+  })
+
+  it.each([
+    ['white space', '\n  \t<!DOCTYPE html><html><body>hi</body></html>'],
+    ['a byte order mark', '\uFEFF<!DOCTYPE html><html><body>hi</body></html>'],
+    ['a byte order mark and white space', '\uFEFF\r\n<html lang="en"><body>hi</body></html>'],
+    ['a comment', '<!-- saved from url=(0022)https://example.com -->\n<!DOCTYPE html><html><body>hi</body></html>'],
+    ['two comments', '<!-- a --><!-- b -->\n<html><body>hi</body></html>'],
+    ['a comment longer than the old window', `<!--${' licence text'.repeat(80)}-->\n<!DOCTYPE html><html><body>hi</body></html>`],
+    ['an XML declaration', '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body>hi</body></html>'],
+    ['an XML declaration and a comment', '<?xml version="1.0"?>\n<!-- c -->\n<html><body>hi</body></html>'],
+  ])('still detects a page that starts with %s', (_label, body) => {
     expect(looksLikeHtml(body)).toBe(true)
+  })
+
+  it('returns false for an unterminated comment, and quickly for a long run of them', () => {
+    expect(looksLikeHtml('<!-- never closed <html><body>'.repeat(50))).toBe(false)
+    expect(looksLikeHtml('<!--'.repeat(5000) + '<html>')).toBe(false)
   })
 })
 

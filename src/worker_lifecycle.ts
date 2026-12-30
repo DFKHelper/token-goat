@@ -556,6 +556,9 @@ export function clearWorkerHealthCheckMarker(dir: string): void {
 /** Minimum time between {@link ensureWorkerAlive} liveness checks, so a burst of edit-hook calls (e.g. a multi-file refactor) doesn't re-check the pid file and attempt a respawn on every single one -- one check per interval is enough to notice and heal a dead daemon promptly. */
 const WORKER_HEALTHCHECK_MIN_INTERVAL_MS = 5 * 60 * 1000
 
+/** How long after a worker start that failed the next hook call may try again; short, so a first failure is not a five-minute outage, and long enough that a start that keeps failing is not retried on every hook call. */
+const WORKER_FAILED_START_RETRY_MS = 30 * 1000
+
 let startupWakeRequested = false
 
 /** Best-effort auto-heal: if the detached worker for `dir` isn't running, start a fresh one. Before this, {@link startDetachedWorker} was only ever invoked from the `worker start` CLI command -- nothing anywhere restarted a daemon that died (crash, a manual `taskkill`, machine sleep/wake races, anything). A dead worker stayed dead indefinitely: the dirty queue kept accumulating, `token-goat read`/`symbol`/`section`/`outline` kept serving stale index content with no automatic recovery, until a human happened to notice and ran `worker start` by hand. Called from {@link postEditHandler in hooks_edit.ts}, the hot path where real work is actually queued for the worker to drain, self-rate-limited via a marker-file mtime ({@link WORKER_HEALTHCHECK_MIN_INTERVAL_MS}) so it isn't re-triggered on every hook call. Fail-soft throughout: marker-file I/O errors, spawn failures, and a lost {@link claimWorkerPidFile} race against a worker that started in the same instant are all swallowed -- this function's job is to nudge a dead worker back to life, never to guarantee one is running or to throw out of a hook handler. */
@@ -620,6 +623,13 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
     startDetachedWorker({ dataDir: dir })
   } catch (e) {
     if (e instanceof WorkerAlreadyRunningError) return
+    // The marker was written before the spawn, so a failed start would otherwise leave the folder without a worker for the whole throttle; date it so only the short retry back-off is left, which also keeps a start that keeps failing from respawning on every hook call.
+    try {
+      const retryAt = new Date(Date.now() - (WORKER_HEALTHCHECK_MIN_INTERVAL_MS - WORKER_FAILED_START_RETRY_MS))
+      fs.utimesSync(markerPath, retryAt, retryAt)
+    } catch {
+      // best-effort: the full throttle then applies, as before.
+    }
     try {
       appendWorkerErrorLog(
         dir,

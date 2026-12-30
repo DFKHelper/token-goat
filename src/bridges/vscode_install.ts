@@ -192,6 +192,8 @@ export interface VscodeInstallResult {
   scope: 'project' | 'user'
   /** True when chat.useClaudeHooks was turned off in VS Code settings to prevent duplicate hook execution. Only a user-scope install does this, and only while token-goat's Claude Code hooks are installed. */
   disabledClaudeHooks?: boolean
+  /** True when a project install turned chat.useClaudeHooks back on, because token-goat had turned it off for a user-scope install and no user-scope hooks remain. */
+  restoredClaudeHooks?: boolean
 }
 
 /** Best-effort check for a token-goat-managed entry already sitting in the *other* scope. Writing this scope on top of that would register token-goat twice -- VS Code merges user- and workspace-scope `mcp.json` when both name the same server, duplicating all of its tool schemas into the workspace. A malformed or unreadable other-scope file is not this call's problem to raise (that surfaces, loudly, the moment someone actually installs into that scope), so this swallows read/parse failures and reports "no managed entry found" rather than throwing. */
@@ -328,14 +330,17 @@ function installVscodeScopedWrite(opts: VscodeScopeOptions): VscodeInstallResult
   if (scope === 'user' && vscodeRunsTokenGoatClaudeHooks()) {
     disabledClaudeHooks = disableVscodeClaudeHooks()
   }
+  // A project install leaves no user-scope hooks to duplicate, so the setting a user-scope install turned off comes back; a value the user changed since is left alone.
+  const restoredClaudeHooks = scope === 'project' && !vscodeHooksInstalled() && restoreVscodeClaudeHooks()
   return {
     mcpPath,
     instructionsPath,
     hooksConfigPath: hooks.configPath,
-    alreadyInstalled: config.text === next && !guidanceChanged && !hooks.changed && !migratedFromUserScope && !disabledClaudeHooks,
+    alreadyInstalled: config.text === next && !guidanceChanged && !hooks.changed && !migratedFromUserScope && !disabledClaudeHooks && !restoredClaudeHooks,
     scope,
     migratedFromUserScope,
     disabledClaudeHooks,
+    restoredClaudeHooks,
   }
 }
 

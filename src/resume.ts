@@ -2,14 +2,14 @@
 import { readFile } from 'node:fs/promises'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
-import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile, sessionFileStem } from './session_store.js'
+import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, listSiblingSessionStates, readSessionStateFile, sessionFileStem } from './session_store.js'
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { resolveProjectRoot } from './project.js'
-import { runGitAsyncLazy, safeSlice } from './util.js'
+import { foldPath, runGitAsyncLazy, safeSlice } from './util.js'
 import { getBashOutput } from './bash_output_cache.js'
-import { listSkills, extractChecklistSection } from './skill_cache.js'
+import { listSkills, listRefusedSkills, extractChecklistSection } from './skill_cache.js'
 import { redactSecrets } from './secret_redact.js'
 import { closeCutFence, renderWebFetchRows } from './manifest.js'
 import { fenceFileText, injectionFencingEnabled } from './untrusted_fence.js'
@@ -46,6 +46,18 @@ const MAX_RESUME_WEB_FETCHES = 8
 /** How many left-out files the packet lists beyond the ones its own sections already mark. The manifest samples 64 paths; a summary that dropped most of them is better answered by `token-goat compact-manifest` than by a long list here, and the cap keeps the sections after this one inside MAX_RESUME_CHARS. */
 const MAX_RESUME_DROPPED = 16
 
+/** Longest a command is printed in the "Recent bash commands" list: the rest stays behind its recall command, since a long command costs context after every compaction. */
+const MAX_RESUME_BASH_COMMAND_CHARS = 300
+
+/** One list row for a recent bash command: masked first so a secret cannot be cut short of its pattern, then made one display-safe line and cut at {@link MAX_RESUME_BASH_COMMAND_CHARS} characters with a visible mark, then the command that recalls its output (left out when `id` is not a hex id, so no recall command is ever invented). */
+function bashRow(command: string, id: string): string {
+  const oneLine = displaySafeText(redactSecrets(command).text)
+  const points = Array.from(oneLine)
+  const cut = points.length > MAX_RESUME_BASH_COMMAND_CHARS
+  const shown = cut ? `${points.slice(0, MAX_RESUME_BASH_COMMAND_CHARS).join('')} ... [cut at ${MAX_RESUME_BASH_COMMAND_CHARS} characters]` : oneLine
+  return /^[0-9a-f]{8,64}$/i.test(id) ? `- ${shown} (recall: token-goat bash-output ${id})` : `- ${shown}`
+}
+
 /** Row suffix for a file the latest compaction summary did not mention. */
 const DROPPED_MARK = ' (not in the compaction summary)'
 
@@ -55,7 +67,11 @@ const SKILL_MAX_CHARS_EACH = 400
 
 /** Build the `## Skills` section: for each of the most recently loaded skills this session (per {@link listSkills}, already sorted newest-first), extract its checklist/DoD section (via {@link extractChecklistSection}) from the skill's on-disk body -- the same source `token-goat skill-body <name>` reads. Falls back to a bare pointer line when no checklist section is found (an unstructured skill, or the source file is no longer readable) so the skill's use this session is still visible even without extractable content, mirroring the Python original's identical fallback. Ports resume.py's "Section 1: Skill checklists" -- dropped entirely in the TS port even though every primitive it needs (listSkills, getSkillFilePath, extractChecklistSection) was already implemented and unit-tested here, just never wired to this call site. Without it, `token-goat resume` silently omitted every skill a session had loaded, unlike the Python predecessor whose resume packet led with exactly this section. */
 async function buildSkillsSection(sessionId: string): Promise<string[]> {
-  const skills = await listSkills(sessionId)
+  const loaded = await listSkills(sessionId)
+  // A skill refused at its first load left only a refusal record; one that was loaded since is already in `loaded`.
+  const listed = new Set(loaded.map((s) => s.name))
+  const refused = listRefusedSkills(sessionId).filter((r) => !listed.has(r.name)).map((r) => ({ name: r.name, sourcePath: r.sourcePath, refused: true }))
+  const skills: Array<{ name: string; sourcePath?: string | null; refused?: boolean }> = [...loaded, ...refused]
   if (skills.length === 0) return []
 
   const skillLines: string[] = ['## Skills']
@@ -80,8 +96,10 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
       // Both halves are repository-controlled -- a checked-in skill file names itself and writes its own DoD -- and this packet is emitted in token-goat's own voice. The name is one token, so it takes the full displaySafeText; the checklist is a multi-line block whose markdown is the point of reproducing it, so it takes the marker half only.
       skillLines.push(`**${displaySafeText(skill.name)}**:`)
       skillLines.push(injectionFencingEnabled() ? fenceFileText(trimmed) : neutralizeSpokenMarkers(trimmed))
+      // The model was handed a slice or the headings of this one, not the text: say how to get it.
+      if (skill.refused === true) skillLines.push(`Refused at first load; full text: \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))}\``)
     } else {
-      skillLines.push(`**${displaySafeText(skill.name)}** — \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))} --section DoD\``)
+      skillLines.push(`**${displaySafeText(skill.name)}** — \`token-goat skill-body ${quotedArg(displaySafeText(skill.name))}\``)
     }
   }
   skillLines.push('')
@@ -112,13 +130,17 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
 
   const isAgentKey = sessionId.includes(AGENT_SALT_SEPARATOR)
   const editedStamp = (f: Record<string, unknown>): number => (typeof f['lastEditedAt'] === 'number' ? f['lastEditedAt'] : 0)
-  // Newest edit first: the cap below keeps the ten most recent, not the ten stored first.
-  const editedPaths = filesArr
-    .filter((f) => f['wasEdited'] === true)
-    .sort((a, b) => editedStamp(b) - editedStamp(a))
-    .map((f) => (typeof f['path'] === 'string' ? f['path'] : ''))
-    .filter(Boolean)
-    .slice(0, 10)
+  // Newest edit first: the cap below keeps the ten most recent, not the ten stored first. The session's own key lists its subagents' edits too, as the manifest does: one scan of the sibling state files (a subagent's own packet lists only its own), each file read once.
+  const siblingFiles = isAgentKey ? [] : listSiblingSessionStates(sessionId).flatMap((s) => s.files as unknown as Array<Record<string, unknown>>)
+  const newestEditByPath = new Map<string, Record<string, unknown>>()
+  for (const f of [...filesArr, ...siblingFiles]) {
+    if (f['wasEdited'] !== true || typeof f['path'] !== 'string' || f['path'] === '') continue
+    const key = foldPath(f['path'])
+    const prev = newestEditByPath.get(key)
+    if (prev === undefined || editedStamp(f) > editedStamp(prev)) newestEditByPath.set(key, f)
+  }
+  const allEdited = [...newestEditByPath.values()].sort((a, b) => editedStamp(b) - editedStamp(a))
+  const editedPaths = allEdited.map((f) => f['path'] as string).slice(0, 10)
   if (editedPaths.length > 0) {
     lines.push(isAgentKey ? '## Edited files' : "## Edited files (the whole session's, newest first; may include other agents' work, and a subagent follows its own task, not this list)")
     for (const p of editedPaths) lines.push(row(p))
@@ -153,14 +175,17 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
     if (Array.isArray(entry) && typeof entry[1] === 'string') {
       const bashEntry = getBashOutput(entry[1])
       // A multi-line command (heredoc, multi-line script) embeds literal newlines into bashEntry.command; pushed raw, each line becomes its own top-level markdown line with only the first prefixed `- `, breaking this list's structure for the model reading it. Collapse to one line, same defect class as mcp_compress.ts's cellText. displaySafeText replaces the old tab/newline squeeze rather than stacking with it: it already escapes C0 controls, and the two together would double-process the same bytes.
-      if (bashEntry !== null) bashRows.push(`- ${displaySafeText(bashEntry.command)}`)
+      if (bashEntry !== null) bashRows.push(bashRow(bashEntry.command, entry[1]))
     }
   }
   if (bashRows.length > 0) lines.push('## Recent bash commands', ...bashRows, '')
 
   // A fetched page is the one kind of session state that cannot be recovered by re-reading the working tree: the URL is gone from the model's context and nothing on disk names it. The blob stores `[key, cacheId]` pairs in the same composite-key shape the compaction manifest renders, so this shares that renderer rather than re-deriving the split -- taking the most recent fetches, since a resume is a recency question. The whole section is dropped on a malformed entry rather than printing a half-row: the cacheId is what makes the row actionable via `web-output`.
   const webFetches = Array.isArray(raw['webFetches']) ? (raw['webFetches'] as Array<unknown>) : []
-  const webEntries = webFetches
+  // Pages fetched before a compaction come first (oldest), so the newest still lead after the reverse below and the cap drops the oldest.
+  const earlierWebFetches = Array.isArray(raw['earlierWebFetches']) ? (raw['earlierWebFetches'] as Array<unknown>) : []
+  const currentWebKeys = new Set(webFetches.map((e) => (Array.isArray(e) ? e[0] : undefined)))
+  const webEntries = [...earlierWebFetches.filter((e) => !(Array.isArray(e) && currentWebKeys.has(e[0]))), ...webFetches]
     .slice(-MAX_RESUME_WEB_FETCHES)
     .reverse()
     .filter((e): e is [string, string] => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string')

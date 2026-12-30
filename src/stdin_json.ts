@@ -46,6 +46,8 @@ export function readStdinJson(
       process.stdin.removeListener('data', onData)
       process.stdin.removeListener('end', onEnd)
       process.stdin.removeListener('error', onError)
+      // A pipe whose sender keeps its end open stays flowing after the listeners are gone and holds the process alive on Linux; a paused one lets it end once the answer is out.
+      if (typeof process.stdin.pause === 'function') process.stdin.pause()
       fn()
     }
 

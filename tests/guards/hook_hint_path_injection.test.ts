@@ -114,7 +114,7 @@ describe('the read hint', () => {
     const filePath = join(projectDir, 'ordinary.ts')
     const payload = { tool_name: 'Read', tool_input: { file_path: filePath }, session_id: 'inject-read-control' }
     expect(hook('pre_tool_use', payload).status).toBe(0)
-    expect(hook('post_tool_use', { ...payload, tool_response: { file: { content: 'x' } } }).status).toBe(0)
+    expect(hook('post_tool_use', { ...payload, tool_response: { file: { content: 'export const ordinary = 1' } } }).status).toBe(0)
     const second = hook('pre_tool_use', payload)
     expect(second.status, second.stderr).toBe(0)
     const text = emittedText(second.stdout)

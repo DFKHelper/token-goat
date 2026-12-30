@@ -5,13 +5,14 @@ import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, extractToolResultText, emitRewrite } from './hooks_common.js'
 import { shortFingerprint } from './fingerprint.js'
 import { getCompactedAt } from './session.js'
-import { storeBlob } from './disk_cache.js'
+import { loadBlob, storeBlob } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { loadConfig } from './config.js'
 import { redactSecrets } from './secret_redact.js'
 import { isRewriteWorthwhile, resolveMinNetSavingsBytes, pytestFilter, looksLikePytestOutput } from './tool_filters/index.js'
 import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
 import { fenceUntrusted } from './untrusted_fence.js'
+import { requestReconcileSafe } from './hooks_index.js'
 
 interface PollToolShape {
   /** Snapshot blob-id prefix, distinct per tool so a `bash_id` and a `task_id` spelled alike never share a snapshot. */
@@ -111,6 +112,38 @@ function compactPytestDelta(delta: string): string {
   return compressed.worthApplying(resolveMinNetSavingsBytes()) ? compressed.withMarker(resolveMinNetSavingsBytes()) : delta
 }
 
+/** Cache id of the record that ties a background command's id to the folder it ran in; the epoch is left out because the sweep is about the disk, not about what the model holds. */
+function runRecordId(sessionKey: string, id: string): string {
+  return `bgrun_${shortFingerprint(`${sessionKey}\x00bgrun\x00${id}`)}`
+}
+
+/** Remember the folder a background command that may write files runs in, under the id a later poll names, so the poll that shows it ended can ask for the reconcile the launch could not (the files were not written yet then). */
+export function noteBackgroundRun(sessionKey: string, id: string, runDir: string): void {
+  const recordId = runRecordId(sessionKey, id)
+  storeBlob(BASH_OUTPUT_SUBDIR, recordId, { id: recordId, command: `bgrun:${runDir}`, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 } satisfies BashOutputEntry)
+}
+
+/** True when a poll's answer says the command ended: Claude Code's BashOutput carries `status` and its TaskOutput carries `task.status`. An allowlist of the ended values, so a poll with no status (Copilot CLI's read_bash and read_powershell send none) or an unknown one counts as still running. */
+function pollShowsEnded(raw: Record<string, unknown>): boolean {
+  const tr = raw['tool_response']
+  if (tr === null || typeof tr !== 'object' || Array.isArray(tr)) return false
+  const task = (tr as Record<string, unknown>)['task']
+  const status = task !== null && typeof task === 'object' ? (task as Record<string, unknown>)['status'] : (tr as Record<string, unknown>)['status']
+  return status === 'completed' || status === 'failed' || status === 'killed'
+}
+
+/** When a poll shows a noted background command ended, ask the worker to reconcile the folder it ran in, once: the record is marked done before the next poll can read it. */
+export function reconcileEndedRun(sessionKey: string, id: string, raw: Record<string, unknown>): void {
+  if (!pollShowsEnded(raw)) return
+  const recordId = runRecordId(sessionKey, id)
+  // Read from disk, not through getBashOutput's in-process map, which would keep answering with the record as it was before it was marked done.
+  const noted = loadBlob(BASH_OUTPUT_SUBDIR, recordId)
+  const command = noted !== null && typeof noted === 'object' ? (noted as Record<string, unknown>)['command'] : undefined
+  if (typeof command !== 'string' || !command.startsWith('bgrun:')) return
+  storeBlob(BASH_OUTPUT_SUBDIR, recordId, { ...(noted as BashOutputEntry), command: 'bgrun-done' } satisfies BashOutputEntry)
+  requestReconcileSafe(command.slice('bgrun:'.length))
+}
+
 const BASH_OUTPUT_POLL: PollTool = { channel: 'bashoutput', blobPrefix: 'bgpoll', idArg: 'bash_id', compactDelta: compactPytestDelta }
 
 export function postBashOutputHandler(event: HookEvent): HookOutput {
@@ -118,6 +151,7 @@ export function postBashOutputHandler(event: HookEvent): HookOutput {
     if (getToolName(event) !== 'BashOutput' || !event.sessionId) return passOutput()
     const bashId = getBashId(getToolInput(event))
     if (bashId === undefined) return passOutput()
+    reconcileEndedRun(sessionStateKey(event), bashId, event.raw)
     return rewritePoll(BASH_OUTPUT_POLL, sessionStateKey(event), bashId, extractToolResultText(event.raw))
   } catch {
     return passOutput()

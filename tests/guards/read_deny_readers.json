@@ -20,9 +20,9 @@
     "reason": "no source path: the read-looking text is a regex, a label or a comment, not a file read"
   },
   "bash_output_cache.ts": {
-    "reads": 2,
+    "reads": 4,
     "accessors": 0,
-    "reason": "count only: file bytes are fingerprinted and only the digest is kept"
+    "reason": "count only: file bytes are fingerprinted and only the digest is kept; the commondir and packed-refs files of git are read to tell a path from a branch or tag and only a yes or no is kept"
   },
   "bash_range_savings.ts": {
     "reads": 1,
@@ -160,9 +160,9 @@
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },
   "cli_cached_output.ts": {
-    "reads": 1,
+    "reads": 4,
     "accessors": 0,
-    "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read"
+    "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read and before readFileEnd, its only caller, whose two reads (the first four bytes, then the window) are both behind it"
   },
   "cli_diagnostics.ts": {
     "reads": 4,
@@ -175,9 +175,9 @@
     "reason": "no source path: the hook payload on fd 0"
   },
   "cli_doctor.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "own state: token-goat install, hook and host config files that doctor checks, and the tail of token-goat's own worker-errors.log"
+    "reason": "own state: token-goat install, hook and host config files that doctor checks, and the tail of token-goat's own worker-errors.log; the fifth read tests an installed skill's SKILL.md for a compact marker and prints none of it"
   },
   "cli_doctor_build.ts": {
     "reads": 1,
@@ -185,9 +185,9 @@
     "reason": "count only: the file bytes are hashed and only the digest is shown"
   },
   "cli_doctor_guidance.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "own state: token-goat install, hook and host config files that doctor checks"
+    "reason": "own state: token-goat install, hook and host config files that doctor checks; the fifth read compares an instruction file's gate block with the text doctor wrote and prints none of it"
   },
   "cli_doctor_index.ts": {
     "reads": 5,
@@ -449,6 +449,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "hooks_edit.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "guarded at hooks_edit.ts:editChangedNothing: asks readDenial before the read, and only compares the text, never emits it"
+  },
   "hooks_read.ts": {
     "reads": 7,
     "accessors": 4,
@@ -480,9 +485,9 @@
     "reason": "own state: session-start core cache in the token-goat data directory; the sweep's readSync lists entry names only, never file text"
   },
   "hooks_skill.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "guarded at hooks_skill.ts:preSkillHandler+postSkillHandler: readDenial runs first"
+    "reason": "guarded at hooks_skill.ts:preSkillHandler+postSkillHandler+recallPrintsOtherSkill: readDenial runs first"
   },
   "hooks_stop.ts": {
     "reads": 1,
@@ -539,6 +544,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "main.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: requiredNodeRange reads the package.json shipped beside the bundle, on the failure path of a Node without node:sqlite, not a project file"
+  },
   "manifest_sweep.ts": {
     "reads": 1,
     "accessors": 0,
@@ -578,6 +588,11 @@
     "reads": 4,
     "accessors": 0,
     "reason": "guarded at pack.ts:collectFiles: readDenial runs before a collected file is opened"
+  },
+  "package_leftovers.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "count only: the package.json of an old token-goat copy beside the install is parsed for its name and only a yes or no is kept"
   },
   "parser.ts": {
     "reads": 5,
@@ -699,6 +714,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "reconcile_stamp.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "names only: git ref and pack files are read to name a branch or commit"
+  },
   "recovery_pairs.ts": {
     "reads": 3,
     "accessors": 0,
@@ -785,7 +805,7 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "skill_cache.ts": {
-    "reads": 9,
+    "reads": 10,
     "accessors": 0,
     "reason": "own state: cache and spool files in the token-goat data directory"
   },
@@ -810,9 +830,9 @@
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },
   "text_commands.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "guarded at text_commands.ts:parseLockFile: assertReadAllowed runs before the lockfile read"
+    "reason": "guarded at text_commands.ts:parseLockFile+npmV1DirectNames: assertReadAllowed runs before the lockfile read, and before the neighbouring package.json read, which counts as absent when denied"
   },
   "text_logfold.ts": {
     "reads": 2,

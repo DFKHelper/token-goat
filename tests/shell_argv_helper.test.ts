@@ -551,7 +551,7 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     }
   })
 
-  // Provenance: CAPTURE, the full-suite run S/suiteB2.txt lines 12456 to 12521, where the reap shell itself was ended by SIGHUP on its step owned-scan and gave up with the owned process alive; the sender was not found, so this row sends the signal from inside the reap, the one place that needs no sender: a hangup at the named step, then a hangup at the kill, and a SIGKILL that no ignore can refuse and that must still be named.
+  // Provenance: CAPTURE, the full-suite run S/suiteB2.txt lines 12456 to 12521, where the reap shell itself ended with status 256 (a hangup or a fatal error of the shell's runtime; the cause was not seen) on its step owned-scan and gave up with the owned process alive; the sender was not found, so this row sends the signal from inside the reap, the one place that needs no sender: a hangup at the named step, then a hangup at the kill, and a SIGKILL that no ignore can refuse and that must still be named.
   it.skipIf(process.platform === 'darwin').each([
     ['a hangup during owned-scan', 'tg_at owned-scan', 'tg_at owned-scan; kill -HUP "$TG_REAP_PID"'],
     ['a hangup at the kill', '[ -z "$tg_all" ] || { kill -KILL', '[ -z "$tg_all" ] || { kill -HUP "$TG_REAP_PID"; kill -KILL'],
@@ -590,6 +590,61 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     const failure = reapOwned(sh, token, 'kill -HUP $$')
     expect(failure, 'a reap whose shell was ended by SIGHUP was read as clean').not.toBeNull()
     expect(failure, 'the failure does not name the signal that ended the reap shell').toMatch(/SIGHUP/)
+    // MSYS reports the signal as status 256, which a fatal error of its runtime reads as too, so the Windows text says both; on Linux and macOS the shell is ended by a real signal, which names only the hangup.
+    if (process.platform === 'win32') expect(failure, 'the failure names a hangup only, though status 256 is also what a fatal error of the shell runtime reads as').toMatch(/fatal error/)
+    else expect(failure, 'a real SIGHUP was reported as a status of 256 or as a fatal error').toMatch(/killed by SIGHUP/)
+    if (process.platform !== 'win32') expect(failure, 'a real SIGHUP was blamed on a fatal error of the shell runtime').not.toMatch(/fatal error/)
+  })
+
+  // Provenance: HAND-DERIVED, the shell ends once without a verdict (a SIGKILL from inside, the only end no ignore refuses) while an owned process lives, so only a second run of the same script with the same token can end that process; the capture that motivated it is S/pr1.txt line 70 on, where the shell ended with status 256 on step owned-scan and the owned processes were left to a sweep.
+  it('runs the reap once more when its shell ended without a verdict, and ends the owned process then', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reaprepeat-'))
+    const mark = path.join(dir, 'mark').replace(/\\/g, '/')
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const script = `if [ ! -e "${mark}" ]; then : >"${mark}"; printf "%s\\n" owned-scan >"$TG_REAP_STEP"; kill -KILL $$; fi\n${REAP_SCRIPT}`
+    const owned = spawn(sh, ['-c', 'echo $$; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, [OWNER_VAR]: token } })
+    try {
+      const pid = await new Promise<string>((resolve, reject) => {
+        owned.once('error', reject)
+        owned.stdout.once('data', (chunk: Buffer) => { resolve(chunk.toString().trim()) })
+      })
+      expect(pid, 'the owned child printed no pid').toMatch(/^[1-9]\d*$/)
+      const failure = reapOwned(sh, token, script)
+      expect(failure, 'the second run of the reap gave a verdict of its own and it was ignored').toBeNull()
+      expect(probeAlive(sh, `${SH_LIVE}; tg_live ${pid}`), 'the owned child is still running after the reap that returned clean').toBe(false)
+    } finally {
+      if (owned.exitCode === null && owned.signalCode === null) owned.kill()
+      reapOwned(sh, token)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // Provenance: HAND-DERIVED, a shell that ends both times without a verdict leaves nothing to trust, so the failure must carry both ends and the step, and say a repeat happened.
+  it('names both ends and the step when the reap shell ended without a verdict twice', () => {
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const failure = reapOwned(sh, token, 'printf "%s\\n" owned-scan >"$TG_REAP_STEP"; kill -KILL $$')
+    expect(failure, 'a reap whose shell ended twice was read as clean').not.toBeNull()
+    expect((failure ?? '').match(/SIGKILL/g)?.length, 'the failure does not name the end of each of the two runs').toBe(2)
+    expect(failure, 'the failure does not say the reap was repeated').toMatch(/repeat/i)
+    expect(failure, 'the failure does not name the step').toContain('owned-scan')
+  })
+
+  // Provenance: HAND-DERIVED, a verdict is an exit of 1 with the script's own text, or silence for the bound passed in; neither is repeated, so a reap that reports a survivor fails the run on its first answer. The runs are counted in a file the script appends to.
+  it.each([
+    ['exits 1 with its own text', 'echo "survivor 123 still alive" >&2; exit 1', undefined],
+    ['prints nothing until it is ended for silence', 'exec sleep 30', 20],
+  ])('runs a reap that %s once only', (_name, body, quietTicks) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reaponce-'))
+    const count = path.join(dir, 'count').replace(/\\/g, '/')
+    try {
+      const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+      const failure = reapOwned(sh, token, `echo run >>"${count}"\n${body}`, quietTicks)
+      expect(failure, 'a reap with a verdict was read as clean').not.toBeNull()
+      expect(fs.readFileSync(count, 'utf8').trim().split('\n'), 'a reap that gave a verdict was run again').toHaveLength(1)
+      if (quietTicks === undefined) expect(failure, 'the reap\'s own text was lost').toContain('survivor 123 still alive')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   // Provenance: HAND-DERIVED, the step name is the one this script writes; the silent stand-in below is a stall on a named step, and the 1 s silence bound is passed in so the row does not wait out the 60 s limit.

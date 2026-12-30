@@ -1,4 +1,6 @@
 /** Line edit of Hermes config.yaml: adds token-goat's hook entries and plugin name beside the lines already there, so every other line, comment and blank line survives byte-identical. */
+import { isDeepStrictEqual } from 'node:util'
+
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
 /** Whether a line is a block sequence item: a `-` then whitespace, or a bare `-`. */
@@ -29,13 +31,18 @@ function itemIndent(lines: string[], keyLine: number, keyIndent: number): number
   return keyIndent + 2
 }
 
-/** The line index of a block key at exactly `indent` within lines[from..to], or -1. An inline value (`key: []`) does not match. */
+/** The line index of a key at exactly `indent` within lines[from..to] that holds a block or an inline empty list (`key: []`), or -1. Any other inline value does not match. */
 function findKey(lines: string[], key: string, from: number, to: number, indent: number): number {
-  const pattern = new RegExp(`^ {${indent}}${key}:(\\s+#.*)?\\s*$`)
+  const pattern = new RegExp(`^ {${indent}}${key}:(\\s+\\[\\s*\\])?(\\s+#.*)?\\s*$`)
   for (let i = from; i <= to; i += 1) {
     if (pattern.test(lines[i] ?? '')) return i
   }
   return -1
+}
+
+/** Turns an inline empty list on the key line into a block key, so items can follow it. */
+function openEmptyList(lines: string[], keyLine: number): void {
+  lines[keyLine] = (lines[keyLine] ?? '').replace(/:\s+\[\s*\]/, ':')
 }
 
 /** A top-level block key line with no inline value, or -1. */
@@ -61,12 +68,27 @@ function addHooks(lines: string[], hooks: Record<string, unknown>, cr: string): 
   for (const [event, entries] of events) {
     const k = findKey(lines, event, h + 1, blockEnd(lines, h, 0), 2)
     if (k === -1) lines.splice(blockEnd(lines, h, 0) + 1, 0, ...dumpLines({ [event]: entries }, 2, cr))
-    else lines.splice(blockEnd(lines, k, 2) + 1, 0, ...dumpLines(entries, itemIndent(lines, k, 2), cr))
+    else {
+      openEmptyList(lines, k)
+      lines.splice(blockEnd(lines, k, 2) + 1, 0, ...dumpLines(entries, itemIndent(lines, k, 2), cr))
+    }
   }
 }
 
-/** Adds the plugin name to `plugins.enabled` at the list's own indent, or creates the key or block. */
+/** Whether `plugins.enabled` already lists `plugin` as a block item, wherever it stands. */
+function pluginListed(lines: string[], plugin: string): boolean {
+  const p = findTopKey(lines, 'plugins')
+  const e = p === -1 ? -1 : findKey(lines, 'enabled', p + 1, blockEnd(lines, p, 0), 2)
+  if (e === -1) return false
+  for (let i = e + 1; i <= blockEnd(lines, e, 2); i += 1) {
+    if ((lines[i] ?? '').trim() === `- ${plugin}`) return true
+  }
+  return false
+}
+
+/** Adds the plugin name to `plugins.enabled` at the list's own indent, or creates the key or block. A name already listed stays where it is. */
 function addPlugin(lines: string[], plugin: string, cr: string): void {
+  if (pluginListed(lines, plugin)) return
   const p = findTopKey(lines, 'plugins')
   if (p === -1) {
     lines.push(...dumpLines({ plugins: { enabled: [plugin] } }, 0, cr))
@@ -74,7 +96,10 @@ function addPlugin(lines: string[], plugin: string, cr: string): void {
   }
   const e = findKey(lines, 'enabled', p + 1, blockEnd(lines, p, 0), 2)
   if (e === -1) lines.splice(blockEnd(lines, p, 0) + 1, 0, ...dumpLines({ enabled: [plugin] }, 2, cr))
-  else lines.splice(blockEnd(lines, e, 2) + 1, 0, ...dumpLines([plugin], itemIndent(lines, e, 2), cr))
+  else {
+    openEmptyList(lines, e)
+    lines.splice(blockEnd(lines, e, 2) + 1, 0, ...dumpLines([plugin], itemIndent(lines, e, 2), cr))
+  }
 }
 
 /** The config text with token-goat's `hooks` entries and plugin name placed by line edit, or undefined when the placement does not reparse to `want` (a flow-style or aliased hooks key, a duplicated key, anything the edit cannot place). Nothing is written here: the caller refuses on undefined. */
@@ -94,7 +119,7 @@ export function placeHermesEntries(original: string, want: Record<string, unknow
   } catch {
     return undefined
   }
-  return JSON.stringify(reparsed) === JSON.stringify(want) ? text : undefined
+  return isDeepStrictEqual(reparsed, want) ? text : undefined
 }
 
 /** Parses the text a removal leaves behind. Blank and comment lines only is an empty mapping, which js-yaml refuses to load. */
@@ -141,15 +166,16 @@ export function removeHermesEntries(original: string, want: Record<string, unkno
   const lines = original === '' ? [] : original.split('\n')
   if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
   for (const [event, entries] of Object.entries(hooks)) {
-    const taken = takeBlock(lines, dumpLines({ [event]: entries }, 2)) ||
-      takeBlock(lines, dumpLines(entries, 4)) ||
-      takeBlock(lines, dumpLines(entries, 2))
+    // Our entries alone come first, so a hook the user added under the same event keeps its key; dropEmptyKey clears a key that became empty.
+    const taken = takeBlock(lines, dumpLines(entries, 4)) ||
+      takeBlock(lines, dumpLines(entries, 2)) ||
+      takeBlock(lines, dumpLines({ [event]: entries }, 2))
     if (!taken) return undefined
   }
   if (plugin !== undefined) {
-    const taken = takeBlock(lines, dumpLines({ plugins: { enabled: [plugin] } }, 0)) ||
-      takeBlock(lines, dumpLines({ enabled: [plugin] }, 2)) ||
-      takePluginItem(lines, plugin)
+    const taken = takePluginItem(lines, plugin) ||
+      takeBlock(lines, dumpLines({ plugins: { enabled: [plugin] } }, 0)) ||
+      takeBlock(lines, dumpLines({ enabled: [plugin] }, 2))
     if (!taken) return undefined
   }
   for (const event of Object.keys(hooks)) dropEmptyKey(lines, event, 2)
@@ -165,5 +191,5 @@ export function removeHermesEntries(original: string, want: Record<string, unkno
   } catch {
     return undefined
   }
-  return JSON.stringify(reparsed) === JSON.stringify(want) ? text : undefined
+  return isDeepStrictEqual(reparsed, want) ? text : undefined
 }

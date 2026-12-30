@@ -3,7 +3,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
-import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
+import { WEB_FETCH_KEY_SEP, epochReadCounts, getEarlierWebFetches, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, getCompactedAt, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
@@ -23,6 +23,8 @@ import { getHarnessName } from './bridges/registry.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
 import { MAX_OPEN_TASK_ROWS, openTaskRows, taskState } from './task_list.js'
+import { listRefusedSkills } from './skill_cache.js'
+import { quotedArg } from './hint_suggestion_guard.js'
 
 /** Cap on read/edit/web rows so a huge session can't blow the token budget. */
 const MAX_ROWS = 40
@@ -112,8 +114,15 @@ function selectManifestFiles(siblings: readonly SerializedSession[]): { files: F
 /** Every web fetch this session reached, the parent thread's and its subagents'. Merged for the same reason {@link selectManifestFiles} merges sibling files: a URL a subagent fetched lives only in that subagent's agent-salted blob, and `getSessionWebFetches` holds the parent's in-memory state alone. This section used to read that map directly, so a research subagent's fetches were absent from the one artifact whose job is to carry them across a compaction -- and a lost URL row costs more than a lost file row, because it takes the cache id that would have recalled the body for free with it. Parent entries are written last so a URL both fetched keeps the parent's cache id. The list is returned newest first, so a row cap or the character budget drops the oldest page and not the last one fetched. The key already carries the prompt (see `WEB_FETCH_KEY_SEP`), so two fetches of one URL under different prompts stay two rows rather than collapsing into whichever was seen last. */
 function selectManifestWebFetches(siblings: readonly SerializedSession[]): [string, string][] {
   const merged = new Map<string, string>()
-  for (const sibling of siblings) for (const [key, cacheId] of sibling.webFetches) merged.set(key, cacheId)
-  for (const [key, cacheId] of getSessionWebFetches()) merged.set(key, cacheId)
+  // Pages fetched before a compaction come first (oldest), then this epoch's: a page fetched again moves to its newest position.
+  const add = (rows: Iterable<readonly [string, string]>): void => {
+    for (const [key, cacheId] of rows) {
+      merged.delete(key)
+      merged.set(key, cacheId)
+    }
+  }
+  for (const sibling of siblings) add([...(sibling.earlierWebFetches ?? []), ...sibling.webFetches])
+  add([...getEarlierWebFetches(), ...getSessionWebFetches()])
   return [...merged.entries()].reverse()
 }
 
@@ -154,6 +163,8 @@ function buildManifestParts(
   const webRows = renderWebFetchRows(webFetches)
   const forRecovery = options?.forRecovery === true
   const taskRows = openTaskRows(taskState.tasks, displaySafeText)
+  // A skill refused at its first load handed over only a slice or its headings; a compaction takes that away, so the recall command is named here.
+  const refusedSkillRows = sessionId === undefined ? [] : listRefusedSkills(sessionId).map((s) => `- ${displaySafeText(s.name)}: \`token-goat skill-body ${quotedArg(displaySafeText(s.name))}\``)
   const sections: FitSection[] = [
     { header: ['## Session context', `Files read: ${readFiles.length}`, `Files edited: ${editedFiles.length}`], priority: 0 },
     ...fileSection('### Edited files', editedFiles, (entry) => `- ${displaySafePath(entry.path)}`, 1),
@@ -161,6 +172,7 @@ function buildManifestParts(
     ...(taskRows.length === 0 ? [] : [{ header: ['', '### Open tasks (as this session last saw them; confirm with TaskList)'], rows: taskRows, priority: 2, reserved: true, maxRows: MAX_OPEN_TASK_ROWS }]),
     ...(notes === null || notesAfterReads ? [] : [notesSection(notes, 2)]),
     ...fileSection('### Surgically read files (symbol/section reads, never read whole)', symbolOnlyFiles, renderSymbolReadRow, 3),
+    ...(refusedSkillRows.length === 0 ? [] : [{ header: ['', '### Skills refused at first load (the full text is one command away)'], rows: refusedSkillRows, priority: 3.5, maxRows: MAX_ROWS }]),
     ...fileSection('### Read files', readFiles, renderReadRow, 4),
     ...(notes === null || !notesAfterReads ? [] : [notesSection(notes, 4.5)]),
     ...(webRows.length === 0 ? [] : [{ header: ['', '### Web URLs fetched'], rows: webRows, priority: 5, maxRows: MAX_ROWS }]),

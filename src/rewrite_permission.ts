@@ -9,7 +9,7 @@ import { detectHarness } from './bridges/registry.js'
 import type { HarnessName } from './bridges/types.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { stripBom } from './encoding.js'
-import { commonGitDir } from './nested_worktrees.js'
+import { checkoutRoots } from './nested_worktrees.js'
 import { foldPathForContainment, isInsideRoot } from './path_containment.js'
 import { isUncOrDevicePath } from './paths.js'
 import type * as HiddenRules from './claude_hidden_rules.js'
@@ -562,7 +562,14 @@ function registrySettings(key: string, res: RegResult, missing: () => string): R
     const none = missing()
     if (none !== '' && res.stderr.trim() === none) return undefined
   }
-  const json = res.status === 0 && !res.stdout.includes('\ufffd') ? asObject(JSON.parse(/^\s*Settings\s+REG_(?:EXPAND_)?SZ\s(.*)$/m.exec(res.stdout)?.[1]?.trim() ?? 'null')) : null
+  let json: Record<string, unknown> | null = null
+  if (res.status === 0 && !res.stdout.includes('\ufffd')) {
+    try {
+      json = asObject(JSON.parse(/^\s*Settings\s+REG_(?:EXPAND_)?SZ\s(.*)$/m.exec(res.stdout)?.[1]?.trim() ?? 'null'))
+    } catch {
+      throw new Error(`unreadable ${key}`)
+    }
+  }
   if (json === null) throw new Error(`unreadable ${key}`)
   return json
 }
@@ -706,12 +713,7 @@ function samePath(a: string, b: string): boolean {
 
 /** The root of the git checkout holding `dir`, resolved through a linked worktree to the main checkout, where Claude Code keeps local settings; undefined outside a repository. */
 function gitMainRoot(dir: string): string | undefined {
-  for (const d of selfAndAncestors(dir)) {
-    if (!fs.existsSync(path.join(d, '.git'))) continue
-    const common = commonGitDir(d)
-    return common !== null && path.basename(common) === '.git' ? path.dirname(common) : d
-  }
-  return undefined
+  return checkoutRoots(dir)?.main
 }
 
 /** Every directory from `dir` up to the filesystem root. */

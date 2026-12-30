@@ -62,7 +62,6 @@ const SAFE: Array<{ file: string; source: string; reason: string }> = [
 // Sites that are still quadratic on a long run of unclosed openers; each is a debt, not a verdict. limit: re-reads to the end of the text from each unclosed opener; revisit-when: the site is rewritten with a one-pass scan and this entry deleted (the stale-entry row below then keeps the list honest).
 const DEBT: Array<{ file: string; source: string }> = [
   { file: 'src/hint_target.ts', source: '<([A-Za-z_][\\w:.-]*)(?=[\\s/>])[^>]*?(\\/?)>' },
-  { file: 'src/hints/file_type_handler.ts', source: '<g[^>]*\\bid=["\']([^"\']+)["\']' },
   { file: 'src/languages/html.ts', source: '<link[^>]*href=(["\'])((?:(?!\\1)[\\s\\S])+)\\1' },
   { file: 'src/languages/html.ts', source: '<script[^>]*src=(["\'])((?:(?!\\1)[\\s\\S])+)\\1' },
   { file: 'src/pptx_extract.ts', source: '<Relationship\\b[^>]*\\bType="[^"]*\\/(chart|diagramData)"' },

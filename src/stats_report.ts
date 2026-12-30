@@ -6,8 +6,9 @@ import { displaySafeText } from './paths.js'
 import { hideErrorText } from './secret_redact.js'
 import type { StatsData } from './render/types.js'
 import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
-import { PRICING_VERSION_UNRECORDED, SOURCE_HINT, hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
+import { PRICING_VERSION_UNRECORDED, hasMixedPricingEras, hookCallsCoverFewerDays, hookCallsDaysCounted, noStatsMessage, statsWriteFailuresLine, summarize, toLocalDateKey, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
+import { checkInstructionGates } from './cli_doctor_guidance.js'
 import { VERSION } from './version.js'
 
 const _BYTES_MODE_ONLY_KINDS = new Set(['webfetch_image', 'gdrive_image'])
@@ -54,6 +55,8 @@ function _totalsLines(summary: StatsSummary): string[] {
     `Bytes saved:    ${unknown ? 'unknown (see Total events)' : fmtBytes(summary.total_bytes_saved)}`,
     `Tokens saved:   ${unknown ? 'unknown (see Total events)' : summary.total_tokens_saved}`,
     `Hook calls:     ${unknown ? 'unknown (see Total events)' : summary.hook_calls}`,
+    // Hook rows are pruned after the kept days, so under a longer window the number above counts fewer days than the window says; the line below says how many.
+    ...(!unknown && hookCallsCoverFewerDays(summary.window_days) ? [`Hook window:    last ${countNoun(hookCallsDaysCounted(summary.window_days), 'day')} (older hook calls are not kept)`] : []),
     // Disclosure, not a correction: `total_tokens_saved` above sums rows written under whichever pricing formula was live when each was recorded, and `tg_version` cannot be read back into "which formula" for a row from before this disclosure existed (PRICING_VERSION_UNRECORDED is the overwhelming majority of all-time rows). Excluding those rows from the headline would discard nearly the whole figure rather than fix it, so the honest move is to keep the sum and say plainly that it spans more than one era, not to quietly present a mixed total as single-formula.
     ...(hasMixedPricingEras(summary)
       ? [
@@ -68,7 +71,7 @@ function _totalsLines(summary: StatsSummary): string[] {
       : []),
     // Omitted when nothing was served stale, like the line above. Counts answers, not tokens, so it stays out of the totals.
     ...staleAnswersLine(summary),
-    `Window:         ${summary.window_days} days`,
+    `Window:         ${summary.window_days > 0 ? `${summary.window_days} days` : 'all time'}`,
     // A gap in the numbers above is explained here and nowhere else: recordStat is best-effort and never tells its caller a write was lost.
     ...(summary.write_failures !== null ? [statsWriteFailuresLine(summary.write_failures)] : []),
     // Who held the lock when those writes failed; present only when lock-holders.log has a failure in the window.
@@ -136,43 +139,61 @@ function _plainTextStats(summary: StatsSummary): void {
       )
     }
   } else {
-    // Hints fired but no direct command was ever invoked -- surface this as a gap instead of letting the section vanish silently (see CHANGELOG).
-    const hintBucket = summary.by_source[SOURCE_HINT]
-    if (hintBucket && hintBucket.events > 0) {
+    // Hints were shown and ignored but no direct command was ever invoked -- surface this as a gap instead of letting the section vanish silently (see CHANGELOG). Only ignored rows count: a hint that was followed, suppressed or is still pending is not "not acted on".
+    const ignored = summary.hints_ignored ?? 0
+    if (ignored > 0) {
       lines.push(
         '',
         '## By Command',
-        `  0 direct command invocations this window -- ${countNoun(hintBucket.events, 'hint')} fired but not acted on.`,
+        `  0 direct command invocations this window -- ${countNoun(ignored, 'hint')} ignored.`,
         '  Run token-goat symbol/read/section/semantic/outline/skeleton directly to capture these savings.',
       )
     }
   }
 
-  if (summary.by_day.length > 0) {
+  const recentDays = _daysWithinLast(summary.by_day, 7)
+  if (recentDays.length > 0) {
     lines.push('', '## Last 7 Days')
-    for (const row of summary.by_day.slice(0, 7)) {
+    for (const row of recentDays) {
       lines.push(
         `  ${row.date} ${row.events.toString().padStart(6)} events  ${fmtBytes(row.bytes_saved).padStart(8)}  ${row.tokens_saved.toString().padStart(8)} tokens`,
       )
     }
   }
 
+  if (summary.by_day.length > 0 && recentDays.length === 0) lines.push('', 'No events in the last 7 days.')
+
   lines.push(...genericHeadsLines(summary))
   console.log(lines.join('\n'))
 }
 
+/** The rows of `by_day` whose local calendar date falls in the last `days` days, today included: the same local dates `by_day` is keyed by (toLocalDateKey), compared as text because the keys are zero-padded. The rows keep their order. */
+function _daysWithinLast<T extends { date: string }>(byDay: readonly T[], days: number, now: Date = new Date()): T[] {
+  const first = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)))
+  return byDay.filter((d) => d.date >= first)
+}
+
 /** Build the StatsData payload consumed by the rich TTY renderer from a StatsSummary. */
 /** Test seam for the builder: exported so a test can pin summarize -> build -> render as one chain. */
-export const _buildStatsDataForTest = (summary: StatsSummary, windowDays: number): StatsData =>
-  _buildStatsData(summary, windowDays)
+export const _buildStatsDataForTest = (summary: StatsSummary, windowDays: number, rootDir?: string): StatsData =>
+  _buildStatsData(summary, windowDays, rootDir)
 
-function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
+/** True when the instruction-gate check finds no gate for `rootDir`; false when it finds one or cannot run, so the advice never names a repair the check did not call for. */
+function _gateMissing(rootDir: string | undefined): boolean {
+  try {
+    return checkInstructionGates(rootDir).status !== 'ok'
+  } catch {
+    return false
+  }
+}
+
+function _buildStatsData(summary: StatsSummary, windowDays: number, rootDir?: string): StatsData {
   const now = new Date()
   const periodStart =
     windowDays > 0 ? new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000) : new Date(0)
 
   // Build sparklines from by_day (reverse from newest-first to oldest-first)
-  const sparkDays = [...summary.by_day].reverse().slice(-30)
+  const sparkDays = _daysWithinLast(summary.by_day, 30, now).reverse()
   const sparklines =
     sparkDays.length > 1
       ? {
@@ -187,11 +208,14 @@ function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
     period_end: now,
     version: VERSION,
     window_label: windowDays > 0 ? `last ${countNoun(windowDays, 'day')}` : 'all time',
+    ...(summary.hints_ignored !== undefined ? { hints_ignored: summary.hints_ignored } : {}),
+    ...((summary.hints_ignored ?? 0) > 0 ? { gate_missing: _gateMissing(rootDir) } : {}),
     totals: {
       events: summary.total_events,
       bytes: summary.total_bytes_saved,
       tokens: summary.total_tokens_saved,
       hook_calls: _totalsUnknown(summary) ? null : summary.hook_calls,
+      ...(hookCallsCoverFewerDays(windowDays) ? { hook_calls_days: hookCallsDaysCounted(windowDays) } : {}),
       sparklines,
     },
     by_kind: Object.entries(summary.by_kind)
@@ -237,7 +261,7 @@ function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
   }
 }
 
-type StatsRenderOpts = { windowDays?: number; homeDir?: string; lockHolders?: LockHolderSummary | null }
+type StatsRenderOpts = { windowDays?: number; homeDir?: string; lockHolders?: LockHolderSummary | null; rootDir?: string }
 
 // runStats reads the holders once and passes them in; summarize() no longer reads lock-holders.log.
 function summarizeWithHolders(windowDays: number, opts: StatsRenderOpts | undefined): StatsSummary {
@@ -261,7 +285,7 @@ export function renderShortStats(opts?: StatsRenderOpts & { force?: boolean }): 
     return
   }
 
-  const statsData = _buildStatsData(summary, windowDays)
+  const statsData = _buildStatsData(summary, windowDays, opts?.rootDir)
   process.stdout.write(richRenderStats(statsData, { short: true }) + '\n')
   _printGenericHeads(summary)
   _printWriteFailures(summary)
@@ -282,7 +306,7 @@ export function renderStats(opts?: StatsRenderOpts): void {
     return
   }
 
-  const statsData = _buildStatsData(summary, windowDays)
+  const statsData = _buildStatsData(summary, windowDays, opts?.rootDir)
   process.stdout.write(richRenderStats(statsData) + '\n')
   _printGenericHeads(summary)
   _printWriteFailures(summary)

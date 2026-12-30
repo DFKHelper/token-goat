@@ -38,6 +38,21 @@ export function commonGitDir(root: string): string | null {
   }
 }
 
+/** The nearest git checkout at or above `dir` and the main checkout behind it: `top` is that checkout's own root, `main` the root holding the common git directory (the same as `top` outside a linked worktree, and for a submodule, whose git directory has no `commondir`). Undefined outside a repository. Reads files only, so a hook can call it. */
+export function checkoutRoots(dir: string): { top: string; main: string } | undefined {
+  let d = dir
+  for (let depth = 0; depth < 64; depth++) {
+    if (fs.existsSync(path.join(d, '.git'))) {
+      const common = commonGitDir(d)
+      return { top: d, main: common !== null && path.basename(common) === '.git' ? path.dirname(common) : d }
+    }
+    const parent = path.dirname(d)
+    if (parent === d) break
+    d = parent
+  }
+  return undefined
+}
+
 /** Whether `child` is strictly inside `parent`, both already normalized and folded the way the index folds them. */
 function strictlyInside(child: string, parent: string): boolean {
   const base = parent.endsWith('/') ? parent : `${parent}/`

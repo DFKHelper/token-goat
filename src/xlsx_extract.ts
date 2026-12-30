@@ -5,7 +5,7 @@ import { loadConfig, type Config } from './config.js'
 import { DocumentRefusedError } from './document_refusal.js'
 import { assertOoxmlWithinDeadline, ooxmlWorkDeadline } from './ooxml_extract.js'
 import { displaySafeText } from './paths.js'
-import { quoteCsvCell, queryCsv, type CsvQueryOptions, type CsvQueryResult } from './csv_query.js'
+import { listColumnNames, quoteCsvCell, queryCsv, type CsvQueryOptions, type CsvQueryResult } from './csv_query.js'
 import { readXlsxWorkbook, type ExcelCell, type ExcelWorksheet, type ExcelWorkbook } from './xlsx_reader.js'
 import { redactSecrets } from './secret_redact.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -216,7 +216,7 @@ function headSheetFromWorksheet(ws: ExcelWorksheet, rows: number, columns?: stri
       if (idx !== -1 && !selectedIndices.includes(idx)) {
         selectedIndices.push(idx)
       } else if (idx === -1) {
-        throw new Error(`unknown column: ${req} (available: ${header.filter(Boolean).join(', ')})`)
+        throw new Error(`unknown column: ${req} (available: ${listColumnNames(header.filter(Boolean))})`)
       }
     }
     header = selectedIndices.map((i) => header[i] ?? '')

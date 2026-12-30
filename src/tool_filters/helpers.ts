@@ -158,8 +158,14 @@ export function combineStreams(stdout: string, stderr: string): string {
 export const ERROR_SIGNAL_RE =
   /error:|Error:|ERROR|FAILED|failed|fatal:|Traceback|exception:|Exception:|AssertionError|assert |panic:/i
 
+/** Failure lines of the test runners whose verdict words ERROR_SIGNAL_RE misses: Go's `--- FAIL: TestX`, `FAIL<tab>pkg` and bare `FAIL`, and Jest's and Vitest's `FAIL path` header and `● Suite › test` heading. Case-sensitive on purpose, so prose that says "fail" in lower case is not promoted. Every part is anchored at the line start, so a long line costs one scan, not one per start position. */
+export const TEST_FAILURE_LINE_RE = /^\s*(?:--- FAIL:|FAIL(?:\s|$)|● )/
+
 /** Compiler-warning diagnostics worth keeping when long output is truncated. */
 const COMPILER_WARNING_RE = /\bwarning(?:\s+[a-z]+\d+)?\s*:/i
+
+/** The first severity word of a compiler diagnostic, so a warning line is told from an error line by its own word and not by an `error` in an option (`-Werror`) or a file name (`error.c`). */
+const DIAGNOSTIC_SEVERITY_RE = /\b(warning|error)(?:\s+[a-z]+\d+)?\s*:/i
 
 /** A resource-table row whose status column reads as anything other than healthy, which is the row the command was almost certainly run to find. Deliberately drawn from the state vocabularies the callers of {@link truncateTableRows} actually print (kubectl pod/node phases and container waiting reasons, AWS resource and instance states, and helm 3's release statuses) rather than from {@link ERROR_SIGNAL_RE}, whose `failed`/`error` substring matching hits a resource merely *named* `error-handler` and would have promoted a healthy row on its name alone. Word-bounded for the same reason. The trailing lowercase entries are helm's: helm 3's release.Status values are lowercase strings that `helm list` prints verbatim, so the capitalised kubectl and CloudFormation entries above matched none of them. They are spelled out one by one rather than by making the whole pattern case-insensitive, because `/i` would additionally promote a kubectl or aws row on a lowercase `error`, `pending` or `terminating` anywhere in a name, namespace or image tag, and would still reach none of helm's statuses that the capitalised entries do not already spell, since the overlap is exactly `failed` and `unknown`. */
 export const TABLE_ROW_ANOMALY_RE =
@@ -455,11 +461,21 @@ export function truncateMiddleSmart(
   const maxErrorLines = opts.maxErrorLines ?? 10
   const markerFmt = opts.markerFmt ?? ((n: number) => `--- ${n} lines omitted ---`)
 
-  const errorIndices: number[] = []
+  // Errors and warnings are collected apart: errors take the signal slots first and warnings fill the slots left, so a single compiler error is not pushed out by a long run of warnings.
+  const realErrorIndices: number[] = []
+  const warningIndices: number[] = []
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (ERROR_SIGNAL_RE.test(line) || COMPILER_WARNING_RE.test(line)) errorIndices.push(i)
+    if (COMPILER_WARNING_RE.test(line) && DIAGNOSTIC_SEVERITY_RE.exec(line)?.[1]?.toLowerCase() === 'warning') warningIndices.push(i)
+    else if (ERROR_SIGNAL_RE.test(line) || TEST_FAILURE_LINE_RE.test(line) || COMPILER_WARNING_RE.test(line)) realErrorIndices.push(i)
   }
+  const pickBothEnds = (indices: number[], slots: number): number[] =>
+    indices.length <= slots
+      ? indices
+      : slots <= 0
+        ? []
+        : [...indices.slice(0, Math.ceil(slots / 2)), ...indices.slice(indices.length - Math.floor(slots / 2))]
+  const errorIndices = [...realErrorIndices, ...warningIndices].sort((a, b) => a - b)
   // truncateMiddle adds one note to the lines it keeps, so it gets one line less to stay inside the budget.
   if (errorIndices.length === 0) return truncateMiddle(lines, Math.max(1, maxLines - 1), { markerFmt })
 
@@ -469,13 +485,8 @@ export function truncateMiddleSmart(
   const effTail = Math.min(tailKeep, Math.floor(total / 4), Math.floor(room / 2))
 
   // Error signals are drawn from both ends rather than taking the first `maxErrorLines`. Which end carries the real fault depends on the tool: a compiler's first error is usually the root cause and everything after it a cascade, while a test runner's failure block and verdict sit at the very end. Measured on a 2,407,245-byte `npm test` of this repository, the vitest filter kept 60,720 lines holding 139 error signals; the first ten fell between lines 379 and 3,813, so the actual failing test at line 60,685 -- and the five signals after it -- received no context at all, and the delivered output said a test had failed without saying which. Splitting the budget keeps both ends reachable without ranking one convention above the other.
-  const chosenErrors =
-    errorIndices.length <= maxErrorLines
-      ? errorIndices
-      : [
-          ...errorIndices.slice(0, Math.ceil(maxErrorLines / 2)),
-          ...errorIndices.slice(errorIndices.length - Math.floor(maxErrorLines / 2)),
-        ]
+  const chosenReal = pickBothEnds(realErrorIndices, maxErrorLines)
+  const chosenErrors = [...chosenReal, ...pickBothEnds(warningIndices, maxErrorLines - chosenReal.length)].sort((a, b) => a - b)
 
   // The output costs its kept lines plus one omission note per run of omitted lines, and the budget counts the notes.
   const keep = new Uint8Array(total)

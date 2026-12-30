@@ -3,14 +3,14 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
 import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, quotedArgs, sentenceStart, stripUnsafeSuggestions, jsonQueryExample, xmlXPathQueryCommand } from './hint_suggestion_guard.js'
-import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd } from './hooks_common.js'
+import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd, isBackgroundCall } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
-import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
+import { cliReadFileStamp, getBashOutputId,getCurlDownloadPath, getCurlDownloadStamp, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
 import { resolveIndexPath, displaySafePath, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
-import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand } from './bash_output_cache.js'
+import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand, withRequestGitState } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { isBashCompressTimeoutExplicit, loadConfig } from './config.js'
 import { largeFileDenyBytes } from './hooks_read.js'
@@ -23,7 +23,7 @@ import { agentTypeOf, loadCodexRules, loadingHiddenRuleCheck, permissionNeutralR
 import { rangeSubstituteFor } from './bash_range_savings.js'
 import { hasHalvedRun, msysDamagesCommand, REPAIR_DECLINE_TEXT, repairByScriptFile } from './bash_backslash_repair.js'
 import { hintTarget, sliceCommand, sliceForPath, type HintSlice, type HintTarget } from './hint_target.js'
-import { statSync, existsSync, readFileSync } from 'node:fs'
+import { statSync, readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import { homedir } from 'node:os'
 import {
@@ -101,8 +101,7 @@ import {
   hasDirectoryChange,
 } from './bash_extractors.js'
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
-import { mentionRetryPasses } from './write_guard_hooks.js'
-import { findShellSafetyViolation } from './write_guards.js'
+import { findShellSafetyViolation, mentionRetryPasses } from './shell_guards.js'
 import { safeSlice } from './util.js'
 
 /** Token budget for an inline interpreter file read run under the wrapper: room for one registry entry or config block printed whole, well under a whole-file dump. */
@@ -161,10 +160,18 @@ function codexLeavesAlone(body: string): boolean {
   return process.platform === 'win32' && CMD_BUILTIN_RE.test(body)
 }
 
+/** Qwen Code's foreground shell limit when a call sends no `timeout`, in milliseconds (DEFAULT_FOREGROUND_TIMEOUT_MS in packages/core/src/tools/shell.ts), and how many seconds under its limit the wrapper ends. */
+const QWEN_DEFAULT_TIMEOUT_MS = 120000
+const QWEN_TIMEOUT_MARGIN_SECONDS = 5
+/** A Qwen Code call whose own `timeout` is at or under this many milliseconds is not wrapped, as the margin above would leave the wrapper under a second. */
+const QWEN_UNWRAPPED_TIMEOUT_MS = 10000
+
 /** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound, and so does a Claude Code call that names none while the user set no value of their own. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
   if (event.raw['_tg_harness'] === 'codex') return COMPRESS_TIMEOUT_MAX
   const ms = event.toolInput['timeout']
+  // Qwen Code ends a foreground command at its `timeout` (milliseconds, 120000 when the call has none), which would take the wrapper and everything it captured with it, so the wrapper's limit sits under that.
+  if (event.raw['_tg_harness'] === 'qwen') return Math.max(1, Math.min(COMPRESS_TIMEOUT_MAX, Math.floor((typeof ms === 'number' && ms > 0 ? ms : QWEN_DEFAULT_TIMEOUT_MS) / 1000) - QWEN_TIMEOUT_MARGIN_SECONDS))
   if (typeof ms !== 'number' && event.raw['_tg_harness'] === 'claude' && !isBashCompressTimeoutExplicit()) return COMPRESS_TIMEOUT_MAX
   return typeof ms === 'number' ?Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }
@@ -178,7 +185,10 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   // VS Code's run_in_terminal runs the command in whatever shell the user's terminal uses, and its payload does not say which one, so no quoting of the wrapped command is safe in every one of them: the command is never rewritten there.
   if (event.raw['_tg_harness'] === 'vscode') return null
   // A background call is never wrapped, as a call ending in `&` is not: the wrapper holds all output until the process ends, so a dev server or watcher would show nothing; the poll hooks shorten what is read back.
-  if (event.toolInput['run_in_background'] === true) return null
+  if (isBackgroundCall(event.toolInput)) return null
+  // Qwen Code ends a call at its own `timeout`, and the wrapper must end earlier to print what it captured; a call with ten seconds or less leaves no room for that, so it runs unwrapped rather than ending at one second.
+  const ownTimeoutMs = event.toolInput['timeout']
+  if (event.raw['_tg_harness'] === 'qwen' && typeof ownTimeoutMs === 'number' && ownTimeoutMs > 0 && ownTimeoutMs <= QWEN_UNWRAPPED_TIMEOUT_MS) return null
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
@@ -211,7 +221,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   } else {
     const gateCmd = stripTrailingStderrRedirect(cdHead === '' ? cmd : stripCommandPrefix(rawCmd.slice(cdHead.length)))
     // A package-manager script is looked up in the directory the command runs in, where preBashHandlerInner keys its cached output, not the hook's cwd a cd prefix leaves behind: a workspace's packages can name different runners for one `npm test`.
-    const detected = detectFromCommand(gateCmd, commandRunDir(rawCmd, getCwd(event) ?? null) ?? undefined)
+    const detected = detectFromCommand(gateCmd, commandRunDir(rawCmd, getCwd(event) ?? null, isPwshHarness(event)) ?? undefined)
     if (detected !== null) {
       filterName = detected.filter.name
     } else if (isCompressibleSingleCommand(gateCmd)) {
@@ -246,8 +256,8 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
 /** Files under this many lines are handed over whole, as the Read tool does, when they are also under its byte limit and not credentials. */
 const SHORT_FILE_LINES = 200
 
-function isShortWholeReadable(onDisk: string, size: number, lines: number): boolean {
-  return lines < SHORT_FILE_LINES && size < largeFileDenyBytes() && !isSecretFileName(onDisk)
+function isShortWholeReadable(onDisk: string, size: number, lines: number, event: HookEvent): boolean {
+  return lines < SHORT_FILE_LINES && size < largeFileDenyBytes(event) && !isSecretFileName(onDisk)
 }
 
 /** The line count of a file already confirmed small enough to read; the one place this module reads file text to count lines. */
@@ -256,12 +266,12 @@ function lineCountOf(onDisk: string): number {
 }
 
 /** True when a whole-file `cat` of `hintPath` may pass: a short file, not credentials, and not already held whole this session. */
-function shortCatPasses(hintPath: string, cwd: string): boolean {
+function shortCatPasses(hintPath: string, cwd: string, event: HookEvent): boolean {
   try {
     const onDisk = hostPathOfTypedPath(hintPath, cwd)
     const st = statSync(onDisk)
-    if (!st.isFile() || st.size >= largeFileDenyBytes() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
-    if (!isShortWholeReadable(onDisk, st.size, lineCountOf(onDisk))) return false
+    if (!st.isFile() || st.size >= largeFileDenyBytes(event) || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
+    if (!isShortWholeReadable(onDisk, st.size, lineCountOf(onDisk), event)) return false
     return !wasFileFullyReadThisSession(resolveIndexPath(hintPath, cwd))
   } catch {
     return false
@@ -275,6 +285,7 @@ function wholeFileRange(
   cwd: string,
   ranges: ReadonlyArray<readonly [number, number]>,
   tool: 'sed' | 'awk',
+  event: HookEvent,
 ): { start: number; end: number; cat: NonNullable<ReturnType<typeof classifyCatPath>>; reason: string } | null {
   const [range] = ranges
   if (ranges.length !== 1 || range === undefined || range[0] > 1) return null
@@ -285,7 +296,7 @@ function wholeFileRange(
     const st = statSync(onDisk)
     if (!st.isFile() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return null
     const total = lineCountOf(onDisk)
-    if (total === 0 || range[1] < total || isShortWholeReadable(onDisk, st.size, total)) return null
+    if (total === 0 || range[1] < total || isShortWholeReadable(onDisk, st.size, total, event)) return null
     return { start: range[0], end: range[1], cat, reason: '`' + tool + '` over lines ' + range[0] + '-' + range[1] + ' is the whole file (' + total + ' lines), and loads all of it into context.' }
   } catch {
     return null
@@ -326,7 +337,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // When a cd prefix was stripped, path-based hints below resolve their filePath against the directory that cd would actually leave the shell in, not this hook's own cwd.
   const hintCwd = preHookCwd ?? process.cwd()
   // The directory the command runs in, which a cached output is recorded against and checked for staleness in, and which a `token-goat read` path resolves against: the post hook derives the same one from the same command and cwd.
-  const runDir = commandRunDir(rawCmd, preHookCwd)
+  const runDir = commandRunDir(rawCmd, preHookCwd, isPwshHarness(event))
   // Every hint below that names a file returns through this instead of a bare contextOutput, so the efficacy ledger is handed the path the hint was built from rather than regex-scraping one back out of the rendered sentence (see extractPathCorrelator's doc comment for what that scrape actually recorded). Measurement only -- relay.ts drops the field before the harness sees the output, so the hint text is byte-identical either way. The `token-goat bash-output <id>` recall branches near the end deliberately do NOT use this: their correlator is a cache id, which classifyBashHint already reads straight out of the command it printed, not a path.
   const pathHint = (paths: string | readonly string[], text: string): HookOutput =>
     contextOutput(text, typeof paths === 'string' ? [paths] : paths)
@@ -482,7 +493,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       // Ranges served before the file changed on disk describe text that is no longer there, so they go before anything is measured against them, as the Read path drops them, and so do ranges no content hash vouches for (a file past 2 MiB, a legacy session), since a matching stat alone must not answer "you already read this".
       dropFileLineRangesIfChanged(sedDedupKey, true, hashNow)
       // A range from line 1 to the last line is `cat` spelled another way, and gets `cat`'s answer: pricing it against a surgical read of the same lines finds no saving, since that read is the whole file too, so `awk 'NR>=1 && NR<=324'` over a 324-line, 54KB skill passed with no word while `cat` of it was refused. Checked before the range is recorded, so a refusal does not count the lines as served.
-      const whole = singleLineRangeRead === null ? null : wholeFileRange(filePath, hintPath, hintCwd, ranges, tool)
+      const whole = singleLineRangeRead === null ? null : wholeFileRange(filePath, hintPath, hintCwd, ranges, tool, event)
       if (whole !== null && findRangeOverlap(getFileLineRanges(sedDedupKey), whole.start, whole.end) === null) {
         recordStat('session_hint', 0, 0)
         if (whole.cat.isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), whole.reason))
@@ -573,7 +584,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     recordStat('session_hint', 0, 0)
-    if (shortCatPasses(hintPath, hintCwd)) return passOutput()
+    if (shortCatPasses(hintPath, hintCwd, event)) return passOutput()
     const reason = '`' + cmd0 + '` loads the entire file into context.'
     if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), reason)
@@ -776,13 +787,21 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const prevOnDisk = prevPath !== null && commandPathIsTouchable(prevPath, event)
       ? hostPathOfTypedPath(prevPath, preHookCwd ?? process.cwd())
       : null
-    if (prevPath !== null && prevOnDisk !== null && !existsSync(prevOnDisk)) {
+    let prevStat: { size: number; mtimeMs: number } | null = null
+    if (prevOnDisk !== null) {
+      try { prevStat = statSync(prevOnDisk) } catch { /* gone: handled below */ }
+    }
+    const prevStamp = prevStat === null ? null : getCurlDownloadStamp(curlDl.key ?? curlDl.url)
+    if (prevPath !== null && prevOnDisk !== null && prevStat === null) {
       // The previously downloaded file is gone (deleted/moved since). Forget the stale session record and let the re-download proceed instead of denying.
       clearCurlDownload(curlDl.key ?? curlDl.url)
-    } else if (prevPath !== null && prevOnDisk !== null && Date.now() - statSync(prevOnDisk).mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
+    } else if (prevStat !== null && (prevStamp === null || prevStamp.size !== prevStat.size || prevStamp.mtimeMs !== prevStat.mtimeMs)) {
+      // The file is not what this download wrote: another address or an editor wrote it since, or the record predates the stamp. Refusing would point at other data, so drop the record and let the call run.
+      clearCurlDownload(curlDl.key ?? curlDl.url)
+    } else if (prevStat !== null && Date.now() - prevStat.mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
       // A download recorded long ago no longer says what the URL serves now; let the retry run and drop the record.
       clearCurlDownload(curlDl.key ?? curlDl.url)
-    } else if (prevPath !== null && prevOnDisk !== null && statSync(prevOnDisk).size >= loadConfig().hints.bash_dedup_min_bytes) {
+    } else if (prevPath !== null && prevStat !== null && prevOnDisk !== null && prevStat.size >= loadConfig().hints.bash_dedup_min_bytes) {
       recordStat('session_hint', 0, 0)
       const shownPrev = displaySafePath(prevPath)
       const read = sliceCommand(shownPrev, targetFor(prevPath))
@@ -848,7 +867,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // CLI surgical-read dedup: warn on an exact repeat `token-goat symbol|read|section` invocation, and cross-check against the Read-tool ledger (a file already fully Read this session may already cover the same content).
   const tgRead = extractTgSurgicalRead(cmd, runDir)
   if (tgRead !== null) {
-    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath)
+    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd, tgRead.filePath, runDir) + cliReadFileStamp(tgRead.filePath)
     const notes = []
     if (wasCliReadThisSession(cliKey) && !wasHintShown('cli_repeat::' + cliKey)) {
       markHintShown('cli_repeat::' + cliKey)
@@ -930,7 +949,7 @@ function waitAdvice(command: string): string | null {
 
 /** Public wrapper: intercepts every `context` (hint) output from {@link preBashHandlerInner} for efficacy tracking/suppression — see hint_stats.ts's module doc comment for the category list and honesty design. */
 export function preBashHandler(event: HookEvent): HookOutput {
-  const output = preBashHandlerInner(event)
+  const output = withRequestGitState(() => preBashHandlerInner(event))
   const command = event.toolInput['command']
   if (output.hookType === 'pass' && typeof command === 'string') {
     const advice = waitAdvice(command)

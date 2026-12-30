@@ -27,7 +27,7 @@ function makeTarget(extension = '.ts'): string {
 
 function event(
   eventName: 'pre_tool_use' | 'post_tool_use',
-  options: { offset?: number; limit?: number; content?: string } = {},
+  options: { offset?: number; limit?: number; content?: string; cwd?: string } = {},
 ) {
   const toolInput: Record<string, unknown> = { file_path: target }
   if (options.offset !== undefined) toolInput['offset'] = options.offset
@@ -36,7 +36,7 @@ function event(
     eventName,
     toolName: 'Read',
     toolInput,
-    raw: { tool_response: { content: options.content ?? '' } },
+    raw: { tool_response: { content: options.content ?? '' }, ...(options.cwd !== undefined ? { cwd: options.cwd } : {}) },
   })
 }
 
@@ -84,13 +84,32 @@ describe('read paging ratchets', () => {
     recordFileLineRange(normalized, 1, 10)
     recordFileLineRange(normalized, 11, 20)
 
-    const result = preReadHandler(event('pre_tool_use', { offset: 21, limit: 10 }))
+    const result = preReadHandler(event('pre_tool_use', { offset: 21, limit: 10, cwd: dir }))
 
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('Recently edited')
       expect(result.context).toContain('git diff HEAD --')
       expect(result.context).toContain('token-goat changed --symbol')
+    }
+  })
+
+  it('names the file\'s own folder to git and leaves out `changed` for a file outside the hook folder\'s project', () => {
+    // Provenance: HAND-DERIVED. The hook folder is the repository under test; the file sits in a temp folder outside it.
+    const normalized = normalizePath(target)
+    recordFileEdit(normalized)
+    recordFileRead(normalized, false)
+    recordFileLineRange(normalized, 1, 10)
+    recordFileLineRange(normalized, 11, 20)
+
+    const result = preReadHandler(event('pre_tool_use', { offset: 21, limit: 10 }))
+
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') {
+      expect(result.context).toContain('Recently edited')
+      expect(result.context).toContain('git -C ')
+      expect(result.context).toContain(path.basename(dir))
+      expect(result.context).not.toContain('token-goat changed --symbol')
     }
   })
 
@@ -102,7 +121,7 @@ describe('read paging ratchets', () => {
     recordFileLineRange(normalized, 11, 20)
     recordFileLineRange(normalized, 21, 30)
 
-    const result = preReadHandler(event('pre_tool_use', { offset: 31, limit: 10 }))
+    const result = preReadHandler(event('pre_tool_use', { offset: 31, limit: 10, cwd: dir }))
 
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {

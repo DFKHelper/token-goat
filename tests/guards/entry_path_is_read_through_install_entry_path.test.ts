@@ -16,7 +16,7 @@ const ALLOWED: ReadonlyMap<string, { readonly count: number; readonly reason: st
   ['cli.ts::buildProgram', { count: 1, reason: 'rebuilds argv as typed for commander --help; it names no file of ours and opens nothing' }],
   ['cli.ts::run', { count: 1, reason: 'the default of its argv parameter: the whole word list handed to commander, never read as a file' }],
   ['env_proxy.ts::rerunWithEnvProxy', { count: 1, reason: 'the default of its argv parameter: the words are passed to a re-run of the same node program, as typed' }],
-  ['main.ts::(module)', { count: 2, reason: 'hands the whole word list to run and to the env-proxy rerun, as typed; opens nothing' }],
+  ['main.ts::(module)', { count: 1, reason: 'reads the word list once and hands it to the server attempts and to run, as typed; opens nothing' }],
 ])
 
 /** Argv methods and properties that never hand over the entry itself. */

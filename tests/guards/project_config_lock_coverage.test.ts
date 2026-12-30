@@ -69,8 +69,6 @@ const REVIEWED_OVERRIDABLE: readonly string[] = [
   'hints.write_rewrite_min_lines',
   'hints.write_rewrite_unchanged_pct',
   'hooks.latency_budget_ms',
-  // Not locked, and not read from a project file either: config.ts's hookServerEnabled() reads only the global config and TOKEN_GOAT_HOOK_SERVER, since one resident server answers every project.
-  'hooks.server',
   'image_shrink.enabled',
   'image_shrink.jpeg_quality',
   'image_shrink.ocr_lang',
@@ -90,10 +88,6 @@ const REVIEWED_OVERRIDABLE: readonly string[] = [
   'session_brief.enabled',
   'skill_preservation.enabled',
   'skill_preservation.pre_skill_enabled',
-  // Both fail the lock bar the same way `max_pool_workers` does: their worst case is a slower or a less considerate index, never a capability the repository would not otherwise have. The priority enum deliberately offers nothing above `normal`, so a checked-in file cannot use it to raise a background process over the user's own work.
-  'worker.embed_threads',
-  'worker.max_pool_workers',
-  'worker.priority',
 ]
 
 function isLocked(section: string, key: string): boolean {

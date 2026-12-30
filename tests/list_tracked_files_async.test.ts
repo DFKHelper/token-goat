@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { closeAllDbs } from '../src/db.js'
 import { reconcileProject, reconcileProjectWith } from '../src/reconcile.js'
 import { listTrackedFiles, listTrackedFilesAsync } from '../src/repomap.js'
-import { gitRepoWithCommit } from './helpers/git-repo.js'
+import { gitRepoWithCommit, gitRepoWithSubCommit } from './helpers/git-repo.js'
 
 const scratch: string[] = []
 
@@ -68,13 +68,13 @@ describe('the three ways git can fail to list, in the blocking and the non-block
 
 describe('reconcileProjectWith over a supplied listing', () => {
   it('finds what reconcileProject finds when handed the listing reconcileProject would take', () => {
-    const repo = gitRepoWithCommit()
+    const repo = gitRepoWithSubCommit()
     const dbPath = path.join(scratchDir('tg-reconcile-with-'), 'global.db')
     const opts = { cwd: repo, dbPath, dryRun: true }
     const { elapsedMs: _a, ...whole } = reconcileProject(opts)
     const { elapsedMs: _b, ...split } = reconcileProjectWith(opts, listTrackedFiles(repo))
     expect(split).toEqual(whole)
-    expect(split.added, 'an empty index owes the one tracked file').toEqual([path.join(repo, 'a.txt')])
+    expect(split.added, 'an empty index owes the one tracked source file').toEqual([path.join(repo, 'café.ts')])
   })
 
   it('reads a listing git did not finish as unknown, and examines nothing', () => {

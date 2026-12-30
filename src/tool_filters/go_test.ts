@@ -24,6 +24,23 @@ const RACE_LOCATION_LINE_RE = /^\s+\S.*:\d+(?:\s+\+0x[0-9a-fA-F]+)?\s*$/
 const OK_PKG_RE = /^ok\s+\S+\s+(?:\d|\(cached\))/
 const FAIL_PKG_RE = /^FAIL\t\S+/
 // A panic or runtime fatal aborts the test binary before any `--- FAIL:` line, so the most recent `=== RUN/NAME` line is the only marker of which (sub)test was executing. Emit that buffered line ahead of the panic so it survives.
+const PASSING_PKG_RE = /^(?:ok\s+\S+\s+(?:\d|\(cached\))|\?\s+\S+\s+\[no test files\])/
+const NO_TEST_PKG_RE = /^\?\s/
+const COVERAGE_RE = /\bcoverage:/
+const MAX_PASSING_PKG_LINES = 20
+// Go's flag package reads -json, --json and -json=<bool> (strconv.ParseBool spellings) alike, stops at -args, and the last json flag wins.
+const JSON_FLAG_RE = /^--?json(?:=(.*))?$/
+const GO_TRUE_RE = /^(?:1|t|T|true|TRUE|True)$/
+
+function isJsonRun(argv: string[]): boolean {
+  const end = argv.indexOf('-args')
+  let json = false
+  for (const arg of end === -1 ? argv : argv.slice(0, end)) {
+    const m = JSON_FLAG_RE.exec(arg)
+    if (m !== null) json = m[1] === undefined || GO_TRUE_RE.test(m[1])
+  }
+  return json
+}
 const PANIC_RE = /^(?:panic:|fatal error:)/
 
 const MAX_RACE_GOROUTINE_FRAMES = 5
@@ -40,9 +57,13 @@ export class GoTestFilter extends ToolFilter {
     return positionalArgs(argv.slice(1)).slice(0, 1)[0] === 'test'
   }
 
+  protected override keepsAllLines(argv: string[]): boolean {
+    return isJsonRun(argv)
+  }
+
   override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     // `go test -json` is already compact and machine-readable; compressing it would corrupt the JSON stream. Pass through.
-    if (argv.includes('-json')) return this.combineOutput(stdout, stderr)
+    if (isJsonRun(argv)) return this.combineOutput(stdout, stderr)
 
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
@@ -64,6 +85,9 @@ export class GoTestFilter extends ToolFilter {
     }
     let droppedRun = 0
     let droppedDownload = 0
+    const foldableIdx: number[] = []
+    let passingPkgs = 0
+    let noTestPkgs = 0
     // Race-detector state: a block spans `==========` (before WARNING) through the closing `==========`.
     let inRaceBlock = false
     let raceBlockLines: string[] = []
@@ -254,7 +278,21 @@ export class GoTestFilter extends ToolFilter {
       }
       // Anything else: preserve and exit the fail block.
       inFailBlock = false
+      if (PASSING_PKG_RE.test(line) && !COVERAGE_RE.test(line)) {
+        foldableIdx.push(kept.length)
+        if (NO_TEST_PKG_RE.test(line)) noTestPkgs += 1
+        else passingPkgs += 1
+      }
       kept.push(line)
+    }
+
+    // A long `./...` run prints one passing line per package; past the threshold they are counted instead, so the failing package stays in view of the line cap. A coverage line is kept, since its percentage is the information on it.
+    if (foldableIdx.length > MAX_PASSING_PKG_LINES) {
+      const drop = new Set(foldableIdx)
+      for (let i = kept.length - 1; i >= 0; i--) if (drop.has(i)) kept.splice(i, 1)
+    } else {
+      passingPkgs = 0
+      noTestPkgs = 0
     }
 
     // A test that never reported a result (truncated output, killed binary) keeps its output: it is the one that did not finish.
@@ -264,7 +302,7 @@ export class GoTestFilter extends ToolFilter {
     if (raceBlockLines.length) flushRaceBlock()
 
     // Append an aggregate package summary when both ok and FAIL packages present.
-    const goOkCount = kept.filter((l) => OK_PKG_RE.test(l)).length
+    const goOkCount = kept.filter((l) => OK_PKG_RE.test(l)).length + passingPkgs
     const goFailCount = kept.filter((l) => FAIL_PKG_RE.test(l)).length
     if (goOkCount + goFailCount >= 2) {
       kept.push(`[${goOkCount} packages passed, ${goFailCount} packages failed]`)
@@ -276,6 +314,8 @@ export class GoTestFilter extends ToolFilter {
       raceCount,
       `kept ${countNoun(raceCount, 'DATA RACE block')} verbatim (goroutine stacks collapsed)`,
     )
+    maybeNote(notes, passingPkgs, `folded ${countNoun(passingPkgs, 'passing package line')}`)
+    maybeNote(notes, noTestPkgs, `folded ${countNoun(noTestPkgs, 'package line')} with no test files`)
     maybeNote(notes, passCount, `collapsed ${passCount} PASS testcases`)
     maybeNote(notes, skipCount, `collapsed ${skipCount} SKIP testcases`)
     maybeNote(notes, droppedRun, `dropped ${droppedRun} === RUN/PAUSE/CONT lines`)

@@ -179,7 +179,7 @@ export function sectionReadReceiptMatches(
 }
 
 /** Flags that stop the call printing the whole symbol or section, so its extent no longer says what was shown: a cut (`--grep`, `--max-lines`, `--head`, `--sig`/`--signature`, which print the declaration alone), another output (`--json`/`-j`, `--stats`, `--list`, which prints headings), or usage text (`--help`/`-h`). Any short cluster holding `j` or `h` counts, which only errs toward recording nothing. */
-const NARROWING_FLAG = /\s(?:--(?:grep|max-lines|head|tail|section|stats|json|list|help|sig|signature)\b|-[A-Za-gik-z]*[jh])/
+export const NARROWING_FLAG = /\s(?:--(?:grep|max-lines|head|tail|section|stats|json|list|help|sig|signature)\b|-[A-Za-gik-z]*[jh])/
 /** The `@N` / `@N-M` suffix of `spec`, or null. A `::` before the suffix means the `@` anchors a symbol line, not a range. */
 function rangeSuffix(spec: string): { file: string; start: number; end: number } | null {
   const m = /^(.+)@(\d+)(?:-(\d+))?$/.exec(spec)
@@ -192,7 +192,7 @@ function rangeSuffix(spec: string): { file: string; start: number; end: number }
 const SHELL_OPERATOR = /[|<>;&]/
 
 /** A trailing stderr-only redirect (`2>/dev/null`, `2>&1`, PowerShell's `2>$null`): it hides nothing the model sees on stdout, which is what a read's text is. A stdout redirect (`>/dev/null`, `1>`) is not one. */
-const STDERR_ONLY_TAIL = /(?:[ \t]+2>[ \t]*(?:\/dev\/null|&1|\$null))+[ \t]*$/
+export const STDERR_ONLY_TAIL = /(?:[ \t]+2>[ \t]*(?:\/dev\/null|&1|\$null))+[ \t]*$/
 
 /** The extents served by `token-goat <sub> <spec>` as `extractTgSurgicalRead` classified it (`spec` holds the resolved file path). Best-effort: an unresolvable or ambiguous spec yields nothing, and so does a command whose flags narrow the output. The resolvers load on demand because this runs on the hook path. */
 export async function servedExtents(sub: string, spec: string, cmd: string, projectRoot: string | null): Promise<ServedExtent[]> {
@@ -209,14 +209,36 @@ export async function servedExtents(sub: string, spec: string, cmd: string, proj
   if (sub === 'section') {
     const [{ readSection }, { readFileText }] = await Promise.all([import('./section_reader.js'), import('./read_commands.js')])
     // A denied file served nothing: the hook records no extent rather than failing.
-    const hit = ((): ReturnType<typeof readSection> => {
+    const sectionHit = (heading: string): ReturnType<typeof readSection> => {
       try {
-        return readSection(file, symbol, readFileText)
+        return readSection(file, heading, readFileText)
       } catch (err) {
         if (err instanceof ReadDeniedError) return null
         throw err
       }
-    })()
+    }
+    // `section "f::A,B"` prints A and B unless a heading reads "A,B" itself (runSection's own test), so book what each one resolved and not what the whole text matches loosely.
+    if (symbol.includes(',')) {
+      const { literalHeadingExists } = await import('./read_section.js')
+      const literal = ((): boolean => {
+        try {
+          return literalHeadingExists(file, symbol)
+        } catch (err) {
+          if (err instanceof ReadDeniedError) return true
+          throw err
+        }
+      })()
+      const names = symbol.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
+      if (!literal && names.length > 1) {
+        const listed: ServedExtent[] = []
+        for (const name of names) {
+          const part = sectionHit(name)
+          if (part !== null && part.occurrences === undefined) listed.push({ filePath: file, start: part.lineStart, end: part.lineEnd })
+        }
+        return listed
+      }
+    }
+    const hit = sectionHit(symbol)
     return hit !== null && hit.occurrences === undefined ? [{ filePath: file, start: hit.lineStart, end: hit.lineEnd }] : []
   }
   if (sub !== 'read') return []

@@ -146,6 +146,24 @@ export async function cmdImageText(file: string, opts: { json?: boolean; lang?: 
   recordStat('image_text', bytesSaved, visionTokensSavedByText(null, null, Buffer.byteLength(text, 'utf8'), loadConfig().image_shrink.vision_tier))
 }
 
+/** The format `image-slice` writes: --format when given, else the --out ending (.jpg or .jpeg means jpeg), else png; any other --format is refused rather than answered with a different one. */
+function sliceFormat(format: string | undefined, outPath: string | undefined): 'jpeg' | 'png' {
+  if (format !== undefined) {
+    const f = format.toLowerCase()
+    if (f === 'jpeg' || f === 'jpg') return 'jpeg'
+    if (f === 'png') return 'png'
+    throw new CliError(`--format must be png or jpeg (jpg also works), got: ${echoedValue(format)}`)
+  }
+  return outPath !== undefined && /\.jpe?g$/i.test(outPath) ? 'jpeg' : 'png'
+}
+
+/** A whole number from 1 to 100, as the jpeg encoder takes it. */
+function sliceQuality(raw: string): number {
+  const n = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : Number.NaN
+  if (!(n >= 1 && n <= 100)) throw new CliError(`--quality must be a whole number from 1 to 100, got: ${echoedValue(raw)}`)
+  return n
+}
+
 export async function cmdImageSlice(
   file: string,
   opts: {
@@ -164,8 +182,8 @@ export async function cmdImageSlice(
     ...(opts.y !== undefined ? { y: requireNonNegativeInt('-y', opts.y) } : {}),
     ...(opts.width !== undefined ? { width: requirePositiveInt('--width', opts.width) } : {}),
     ...(opts.height !== undefined ? { height: requirePositiveInt('--height', opts.height) } : {}),
-    ...(opts.format === 'jpeg' || opts.format === 'jpg' ? { format: 'jpeg' as const } : { format: 'png' as const }),
-    ...(opts.quality !== undefined ? { quality: parseInt(opts.quality, 10) } : {}),
+    format: sliceFormat(opts.format, opts.out),
+    ...(opts.quality !== undefined ? { quality: sliceQuality(opts.quality) } : {}),
   }
 
   // The slice is pixels of the named image, written to --out, so a host-denied path is refused first.
@@ -316,8 +334,8 @@ export function registerFormatCommands(program: Command, guard: GuardFn): void {
     .option('-y <px>', 'Y offset (default: 0)')
     .option('-w, --width <px>', 'width in pixels')
     .option('-h, --height <px>', 'height in pixels')
-    .option('--format <fmt>', 'output format (png or jpeg, default: png)')
-    .option('--quality <n>', 'jpeg quality 1-100 (default: 85)')
+    .option('--format <fmt>', 'output format (png or jpeg; default: from the --out ending, else png)')
+    .option('--quality <n>', 'jpeg quality, a whole number from 1 to 100 (default: 85)')
     .option('--out <file>', 'save sliced image to output file path')
     .option('-j, --json', 'output as JSON')
     .action(guard(cmdImageSlice))

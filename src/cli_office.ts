@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 
 import { CliError, out, requireNonNegativeInt, requirePositiveInt } from './cli.js'
 import { _applyFiltersAndPrint } from './cli_cached_output.js'
-import { formatCsvTable, parseWhereSpecs, quoteCsvCell } from './csv_query.js'
+import { formatCsvTable, parseColumnList, parseWhereSpecs, quoteCsvCell } from './csv_query.js'
 import { parse as parseCsv } from 'csv-parse/sync'
 import { docxOutline, docxTables, docxText, formatDocxTables } from './docx_extract.js'
 import { emitErr } from './emit.js'
@@ -18,7 +18,7 @@ import {
   runPdfOutline,
 } from './read_commands.js'
 import { withSettingsRead } from './config.js'
-import { fenceResultCell, guardAndFenceFileText, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
+import { fenceResultCell, guardAndFenceFileText, redactCutPieces, redactKeyedValue, redactReadText, redactResultByColumn } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { parseShareUrl, resolveLocalPath } from './sharepoint_resolve.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -72,7 +72,7 @@ export async function cmdPdfExtract(
 ): Promise<void> {
   assertReadAllowed(file)
   const result = await runPdfExtractText(file, opts.pages, opts.layout === true)
-  const text = redactSecrets(result.text).text
+  const text = redactCutPieces(result.pageTexts ?? [result.text]).join('\n\n')
   const printed = _applyFiltersAndPrint(text, opts, true, UNTRUSTED_FILE_TAG)
   // On stderr after the body, as the recall filters' own notes are: stdout is fenced document text, where a token-goat line would read as part of the document.
   if (result.pagesNote !== undefined) emitErr(result.pagesNote)
@@ -258,9 +258,7 @@ function maskCsvTextByColumn(text: string): string {
 export async function cmdXlsxHead(file: string, opts: { sheet?: string; rows?: string; columns?: string }): Promise<void> {
   assertReadAllowed(file)
   const rows = opts.rows !== undefined ? requireNonNegativeInt('--rows', opts.rows) : 20
-  const columns = opts.columns
-    ? opts.columns.split(',').map((c) => c.trim()).filter(Boolean)
-    : undefined
+  const columns = opts.columns ? parseColumnList(opts.columns) : undefined
   const head = await xlsxHeadSheet(file, opts.sheet, rows, columns)
   const text = withSettingsRead(() => guardAndFenceFileText(maskCsvTextByColumn(head), 'xlsx-head'))
   out(text)
@@ -302,12 +300,7 @@ export async function cmdXlsxRange(file: string, opts: { sheet?: string; range: 
 
 export async function cmdXlsxQuery(file: string, opts: { sheet?: string; columns?: string; where?: string[]; head?: string; json?: boolean; header?: boolean }): Promise<void> {
   assertReadAllowed(file)
-  const columns = opts.columns
-    ? opts.columns
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean)
-    : undefined
+  const columns = opts.columns ? parseColumnList(opts.columns) : undefined
   const wheres = parseWhereSpecs(opts.where)
   const sheet = await xlsxQuerySheet(file, opts.sheet, {
     ...(columns !== undefined ? { columns } : {}),
@@ -453,6 +446,8 @@ export async function cmdDocxText(
   recordDocStat('docx_text', file, printed)
 }
 
+const NO_CUES_FOUND = 'no cues found (not a valid .vtt/.srt file?)'
+
 export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): void {
   assertReadAllowed(file)
   const cues = readTranscript(file)
@@ -460,7 +455,7 @@ export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): vo
     if (opts.json === true) {
       out(displaySafeJson({ durationSeconds: 0, speakers: [], markers: [] }))
     } else {
-      out('no cues found (not a valid .vtt/.srt file?)')
+      out(NO_CUES_FOUND)
     }
     return
   }
@@ -483,6 +478,12 @@ export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): vo
 export function cmdTranscript(file: string, opts: { speaker?: string; from?: string; to?: string; grep?: string }): void {
   assertReadAllowed(file)
   const cues = readTranscript(file)
+  if (cues.length === 0) {
+    // A file with no cue at all is no transcript, which a filter that matched nothing is not: say so in the outline's words and fail.
+    out(NO_CUES_FOUND)
+    process.exitCode = 1
+    return
+  }
   const sliceOpts = parseSliceOptions(opts)
   const sliced = sliceTranscript(cues, sliceOpts)
   if (sliced.length === 0) {

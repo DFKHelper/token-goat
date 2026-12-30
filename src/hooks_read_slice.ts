@@ -7,12 +7,13 @@ import { extractToolResponseField, getFilePath, OUTPUT_FIRST_TOOL_RESPONSE_KEYS,
 import { displaySafePath, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { fencedCommand, leadWithCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
 import { firstLinesCommand, hintTarget, sliceCommand, sliceForPath, structureCommandsRun } from './hint_target.js'
-import { getConsumedSectionTargets } from './session.js'
+import { getConsumedSectionTargets, getSessionFileEntry } from './session.js'
 import { addSectionReadReceipt } from './served_extent.js'
 import { countNoun, decodeSource, statSize, toKB } from './util.js'
 import { TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { load as snapshotLoad } from './snapshots.js'
 import { redactSecrets } from './secret_redact.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import { readDenial } from './read_deny.js'
 import { BYTE_RANGE_ADVICE } from './hints/file_type_handler.js'
 import { readWindowFromDiskStreaming, STREAMING_READ_MIN_BYTES } from './hooks_read_window_stream.js'
@@ -429,7 +430,7 @@ export function buildLineDiff(oldContent: string, newContent: string, label: str
 
 export type SnapshotDiffResult =
   | { readonly kind: 'unchanged'; readonly currentContent: string }
-  | { readonly kind: 'diff'; readonly diff: string; readonly savedBytes: number; readonly currentContent: string }
+  | { readonly kind: 'diff'; readonly diff: string; readonly savedBytes: number; readonly currentContent: string; readonly currentBytes: Buffer }
   | { readonly kind: 'none' }
 
 /** Whether a hook must leave `target` alone: the host denies its Read; a failed check counts as denied. */
@@ -446,18 +447,20 @@ export function loadSnapshotDiff(sessionId: string, normalized: string, basename
     const onDisk = hostPathOfIndexKey(normalized)
     const sz = statSize(onDisk)
     if (sz === null || sz > 256 * 1024) return { kind: 'none' }
-    const currentContent = decodeSource(fs.readFileSync(onDisk))
+    const currentBytes = fs.readFileSync(onDisk)
+    const currentContent = decodeSource(currentBytes)
     // The marker is appended as plain bytes after the cut, so it is looked for in the bytes, before any decoding.
     if (oldSnap.includes(Buffer.from('\n<snapshot truncated at '))) return { kind: 'none' }
     const oldContent = decodeSource(oldSnap)
     if (oldContent === currentContent) return { kind: 'unchanged', currentContent }
-    const { text: rawDiff, truncated } = buildLineDiffDetailed(oldContent, currentContent, basename)
+    // The diff holds changed lines only, so a key's start marker in an unchanged line is not in it: each version is redacted whole (line breaks kept) before the diff is built.
+    const { text: rawDiff, truncated } = buildLineDiffDetailed(redactOrWithhold(oldContent, true), redactOrWithhold(currentContent, true), basename)
     if (rawDiff === '') return { kind: 'none' }
     if (truncated) return { kind: 'none' }
     // A line the file gained since its snapshot may hold a secret the snapshot never did, and this diff is served to the model.
     const diff = redactSecrets(rawDiff).text
     const savedBytes = Math.max(0, currentContent.length - diff.length)
-    return { kind: 'diff', diff, savedBytes, currentContent }
+    return { kind: 'diff', diff, savedBytes, currentContent, currentBytes }
   } catch {
     return { kind: 'none' }
   }
@@ -631,6 +634,16 @@ function parseNumberedReadResult(respText: string, firstLine: number): ParsedRea
   return plainReadResult(respText, firstLine)
 }
 
+/** True when `normalized` names an existing folder, which a read tool answers with a listing and which is no file to book, count or refuse as a repeat. At most one stat: a path the session already holds an entry for was booked as a file, so it is not asked again. */
+export function isFolderView(normalized: string, onDisk: string): boolean {
+  if (getSessionFileEntry(normalized) !== undefined) return false
+  try {
+    return fs.statSync(onDisk).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /** Whether a file the whole-file re-read denies are refusing still holds what the session last read, and how that was decided. */
 export interface RereadIdentity {
   readonly identity: 'identical' | 'changed' | 'unknown'
@@ -650,6 +663,8 @@ export function rereadIdentity(
   } catch {
     return { identity: 'unknown', basis: 'none' }
   }
+  // A folder holds no text to compare: the stat already in hand says so without another call.
+  if (current.isDirectory()) return { identity: 'unknown', basis: 'none' }
   const snap = snapshotLoad(sessionId, normalized)
   if (snap !== null && !snap.includes('\n<snapshot truncated at ') && current.size <= 256 * 1024) {
     try {

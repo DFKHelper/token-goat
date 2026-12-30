@@ -21,11 +21,12 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileReadOrBookedThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileReadOrBookedThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, isStaleEditMarked, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
-import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
+import { readAllSessionManifests, eventContextPressure } from './compact.js'
 import { contextOutput, passOutput, denyOutput } from './hooks_common.js'
+import { store as snapshotStore } from './snapshots.js'
 import { escalateRepeatedFileTypeDeny, fileTypeHost, readFilePrefix, readOverridesFileTypeDeny, readOverridesLargeFileDeny } from './hooks_read_override.js'
 import {
   readRequestedSliceWindow,
@@ -49,6 +50,7 @@ import {
   mergeLineRanges,
   describeReadCoverage,
   holdsWholeFile,
+  isFolderView,
 } from './hooks_read_slice.js'
 
 import type { HookOutput } from './types.js'
@@ -88,7 +90,7 @@ import { isImagePath } from './asset_extensions.js'
 import { compactPathFor, isCompactFresh, readCompactBody } from './doc_compact.js'
 import { findVerifiedFileEvidence, readEvidenceFileText } from './evidence_cache.js'
 import { cutLinesToCap, getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
-import { dataDir, INLINE_SYMBOL_MAX_BYTES } from './constants.js'
+import { dataDir, INLINE_SYMBOL_MAX_BYTES, MAX_CAPTURE_BYTES } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
 import { fileIdentity } from './handle_stat.js'
@@ -121,9 +123,9 @@ const DENY_THRESHOLD_TIER_MULTIPLIERS: Record<'cool' | 'warm' | 'hot' | 'critica
 }
 
 /** First-read deny threshold: files this large are denied even on the first read (too expensive to load), tightened by the current session's context pressure. */
-export function largeFileDenyBytes(): number {
+export function largeFileDenyBytes(event?: HookEvent): number {
   const base = loadConfig().hints.large_read_redirect_bytes
-  const tier = getContextPressure(loadSessionCache(getSessionId()) ?? undefined, getTranscriptPath()).tier
+  const tier = eventContextPressure(event, getSessionId(), getTranscriptPath()).tier
   return Math.round(base * DENY_THRESHOLD_TIER_MULTIPLIERS[tier])
 }
 
@@ -255,16 +257,27 @@ function memoByFileIdentity<T>(
   return value
 }
 
+/** True when the file exists and is over the size `bash-output --file` reads whole; an unreadable path is not. */
+function fileOverCaptureLimit(rawPath: string): boolean {
+  try {
+    return fs.statSync(rawPath).size > MAX_CAPTURE_BYTES
+  } catch {
+    return false
+  }
+}
+
 /** Recall hint for a session artifact file. Names a `bash-output --file` command that actually works: the artifact is on disk but not in the bash-output cache, so a bare `bash-output --tail N` (no id/path) or `bash-output <id>` (id is not a cache key) both error. `--file <path>` reads the file and applies the slice. */
 function sessionArtifactRecall(rawPath: string): string {
   const filePath = displaySafePath(rawPath)
+  // A file over the capture limit is refused whole by --grep and --lines, so only its two ends are offered.
+  if (fileOverCaptureLimit(rawPath)) return 'Use `token-goat bash-output --file ' + quotedArg(filePath) + ' --tail 50` (or `--head 50`) to read an end of the file instead of the full file.'
   return 'Use `token-goat bash-output --file ' + quotedArg(filePath) + ' --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.'
 }
 
 /** The refusal of a cut-short saved result: the unseen lines as `--lines`, since `--tail` cannot reach a middle the host skipped. */
 function unseenArtifactRecall(normalized: string): string {
   const unseen = truncatedUnseenRange(normalized)
-  if (unseen === null) return sessionArtifactRecall(normalized)
+  if (unseen === null || fileOverCaptureLimit(normalized)) return sessionArtifactRecall(normalized)
   return 'Use `token-goat bash-output --file ' + quotedArg(displaySafePath(normalized)) + ' --lines ' + unseen.start + '-' + unseen.end + '` to read the lines the host never showed.'
 }
 
@@ -669,7 +682,7 @@ function firstReadSymbolOutput(decision: ReadPolicyDecision, policyContext: Read
     if (!policyContext.quiet) {
       recordStat('session_hint', 0, 0)
     }
-    return quietContextOutput(decision.message + contextPressureAdvisorySuffix(), [policyContext.shownPath])
+    return quietContextOutput(decision.message + contextPressureAdvisorySuffix(policyContext.event),[policyContext.shownPath])
   }
   return null
 }
@@ -745,9 +758,9 @@ export function quietContextOutput(context: string, correlators?: readonly strin
 }
 
 /** Suffix appended to the large-file structural-nav hint when context pressure is elevated, gated on hints.context_threshold_advisory. Only 'hot'/'critical' warrant surfacing this -- 'cool'/'warm' are the normal operating range and would just be noise on every large-file hint. */
-function contextPressureAdvisorySuffix(): string {
+function contextPressureAdvisorySuffix(event?: HookEvent): string {
   if (!loadConfig().hints.context_threshold_advisory) return ''
-  const tier = getContextPressure(loadSessionCache(getSessionId()) ?? undefined, getTranscriptPath()).tier
+  const tier = eventContextPressure(event, getSessionId(), getTranscriptPath()).tier
   if (tier === 'hot') {
     return ' Context pressure: hot -- consider wrapping up soon or running /compact.'
   }
@@ -878,6 +891,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   const shown = displaySafePath(normalized)
   // The index key the session, snapshots and hints are keyed on is not always a path this host can open: on WSL a drive-letter key (a path typed as `C:\x`, or one recorded by an earlier version) names its mount. Every stat and read below goes through `onDisk`.
   const onDisk = hostPathOfIndexKey(normalized)
+  // A folder is no file: its listing is booked, counted and refused as nothing, so the third view of one is never denied and no line range is suggested for it.
+  if (event.toolName !== 'Grep' && isFolderView(normalized, onDisk)) return passOutput()
   // One read of the file's bytes serves every hash check and the range record in this hook call; the next call makes its own.
   const hashNow = onceCurrentFileHash(normalized)
   // Several gates can inspect the same preimage during one hook decision. Keep a bounded raw-byte copy for the hash/type scan and a decoded view for later text checks, rather than reopening the file for every gate. Large files that were already read as bytes are not retained past this decision's existing scan cap.
@@ -902,6 +917,17 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
       preimageText = preimageBytes?.toString('utf8') ?? fs.readFileSync(onDisk, 'utf8')
     }
     return preimageText
+  }
+  // A failed Edit said the file changed since the model read it, so every refusal that rests on earlier reads (diff, unchanged, already served, overlap, paging, range lock) would hand the model nothing it holds. Size protection and images keep their own path; the mark clears when the host confirms delivery, never here.
+  if (event.toolName !== 'Grep' && !isImageAsset && isStaleEditMarked(normalized) && !isDispatchedFileType(normalized)) {
+    const staleSize = statSize(onDisk)
+    const staleSlice = staleSize !== null && staleSize >= LARGE_FILE_BYTES ? estimateRequestedSlice(event, normalized) : undefined
+    const staleGateSize = staleSize !== null && staleSlice !== undefined ? (staleSlice.kind === 'bytes' ? Math.min(staleSlice.bytes, staleSize) : staleSize) : 0
+    if (staleGateSize < largeFileDenyBytes(event) || readOverridesLargeFileDeny(event, normalized, onDisk)) {
+      recordActualRead(event, normalized)
+      recordActualSlice(event, normalized, hashNow)
+      return passOutput()
+    }
   }
   const rangeWindow = readRequestedSliceWindow(event)
   const rangeSpan = rangeWindow.isExplicitSlice ? requestedSliceSpan(rangeWindow) : undefined
@@ -967,13 +993,15 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     )
   }
 
-  if (normalized.toLowerCase().endsWith('.tsbuildinfo')) {
+  if (normalized.toLowerCase().endsWith('.tsbuildinfo') && !exemptFromEarlyRefusal(event, normalized)) {
     return denyOutput(
       'This is a TypeScript incremental build cache file. You don\'t need to read it directly.',
     )
   }
 
-  if (event.toolName !== 'Grep' && isBuildArtifactPath(normalized)) {
+  // A .tsbuildinfo is also a generated extension, so the exemption its own refusal made above is made here too: it is JSON text, and its Grep, unseen window and read after a change are not a request to read a binary artifact.
+  const tsbuildinfoExempt = normalized.toLowerCase().endsWith('.tsbuildinfo') && exemptFromEarlyRefusal(event, normalized)
+  if (event.toolName !== 'Grep' && !tsbuildinfoExempt && isBuildArtifactPath(normalized)) {
     return denyOutput(
       'Generated/build artifact — read the source file instead.',
     )
@@ -1177,7 +1205,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           slice.kind === 'bytes' && markdownSize !== null
             ? Math.min(slice.bytes, markdownSize)
             : markdownSize
-        const tooLargeForFirstRead = gateSize !== null && gateSize >= largeFileDenyBytes()
+        const tooLargeForFirstRead = gateSize !== null && gateSize >= largeFileDenyBytes(event)
         const config = loadConfig()
         // The gate evaluateFirstReadSymbolPolicy applies to code: a positive byte threshold, and an index entry that still matches the file, so an unindexed or since-edited file keeps the heading tree. The count is the index's own, since `headings` stops at the first 40 H1-H3 lines.
         const policyEvidence = !alreadyRead && gateSize !== null &&
@@ -1224,6 +1252,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
                 if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
                 recordActualRead(event, normalized)
                 recordStat('session_hint', 0, 0)
+                snapshotStore(sessionStateKey(event), normalized, snapDiff.currentBytes)
                 return readDedupDeny(diffBody)
               }
             }
@@ -1414,6 +1443,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
         recordActualRead(event, normalized)
         recordStat('diff_hint', diffCredit, savedTokensFromBytes(diffCredit))
+        // The diff the model is about to hold describes the file as it is now: the next Read compares with this version, not the first one, or a switch back to it reads as unchanged.
+        snapshotStore(sessionId, normalized, snapDiff.currentBytes)
         return readDedupDeny(diffBody)
       }
       // Diff is not a good savings — fall through to generic deny block below
@@ -1459,9 +1490,14 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   // Grep's cost/relevance depends on its pattern, not just the directory/file it's scoped to — re-scoping several Greps at the same path with different patterns is a legitimate workflow, so Grep is exempt from the count-based re-read dedup below (unlike a repeated whole-file Read).
   if (event.toolName !== 'Grep' && !isImageAsset && wasFileReadThisSession(normalized)) {
     const entry = getSessionFileEntry(normalized)
-    const editedPagingHint = entry?.wasEdited === true
-      ? ' Recently edited -- run `git diff HEAD -- ' + quotedArg(shown) + '` or `token-goat changed --symbol` to inspect recent changes.'
-      : ''
+    const hintCwd = getCwd(event) ?? process.cwd()
+    // A file outside the hook folder's project belongs to another repository: git is told that folder, and `changed` (which reads this project's index) is left out.
+    const outsideProject = !isInsideRoot(normalized, (findProject(hintCwd) ?? makeProjectAt(hintCwd)).root)
+    const editedPagingHint = entry?.wasEdited !== true
+      ? ''
+      : outsideProject
+        ? ' Recently edited -- run `git -C ' + quotedArg(path.dirname(normalized)) + ' diff HEAD -- ' + quotedArg(path.basename(normalized)) + '` to inspect recent changes.'
+        : ' Recently edited -- run `git diff HEAD -- ' + quotedArg(shown) + '` or `token-goat changed --symbol` to inspect recent changes.'
     // Both counts are epoch-scoped: a read from before the last compaction no longer describes what the model currently holds, so it neither counts toward a deny nor shows in the "N reads" a deny quotes. `fullReads` is whole-file re-reads only -- a file touched by nothing but a few narrow offset/limit/view-range slices has never actually been read in full, so the count-based denies below (which assume every prior touch handed over the whole file) must gate on it, not on `reads`, which a slice bumps too.
     const counts = entry !== undefined ? epochReadCounts(entry) : { reads: 1, fullReads: 0 }
     const reads = Math.max(1, counts.reads)
@@ -1513,7 +1549,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const blocked = counterfactualCredit(alreadyServed.bytes)
         recordStat('read_served_deny', blocked, savedTokensFromBytes(blocked))
         recordStat('session_hint', 0, 0)
-        // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition is already satisfied -- a plain Edit works fine without token-goat replace/write-file.
+        // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition holds only while the file is as it was: once something outside the session changes it, Claude Code's Edit fails "modified since read" and the failed-edit mark at the top of this handler lets the repair Read pass.
         const alreadyServedMessage =
           'Every line of this file this read would return was already served in this session, byte for byte. ' +
           'Recall it with `token-goat bash-output ' + alreadyServed.id + ' --full`, or pull just the part you need with ' +
@@ -1778,7 +1814,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     const kb = toKB(size)
     const config = loadConfig()
     const hint = surgicalHint(normalized, basename, 1000)
-    if (gateSize >= largeFileDenyBytes() && !readOverridesLargeFileDeny(event, normalized, onDisk)) {
+    if (gateSize >= largeFileDenyBytes(event) && !readOverridesLargeFileDeny(event, normalized, onDisk)) {
       // The read is blocked outright, so it never actually happened — don't record it against re-read dedup. Otherwise a retry (this hook doesn't distinguish offset/limit params from a plain re-read) hits "already read this session" instead of this same actionable deny, leaving no way to follow its own advice.
       const denyCredit = counterfactualCredit(size)
       recordStat('session_hint', denyCredit, savedTokensFromBytes(denyCredit), undefined, 'large-file-deny')
@@ -1799,7 +1835,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     if (!isWithinQuietHours(config.hints.quiet_hours)) {
       recordStat('session_hint', 0, 0)
     }
-    return quietContextOutput((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' is large (' + kb + 'KB).').trimStart() + contextPressureAdvisorySuffix(), [shown])
+    return quietContextOutput((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' is large (' + kb + 'KB).').trimStart() + contextPressureAdvisorySuffix(event), [shown])
   }
 
   // Universal file type handler (catch-all for non-code, non-markdown large files)
@@ -1959,7 +1995,7 @@ export function preReadHandler(event: HookEvent): HookOutput {
     const shrinkReadAlreadyRecorded =
       event.toolName === 'Read' && wasFileReadThisSession(target)
     const largeImageRead =
-      event.toolName === 'Read' && (statSize(target) ?? 0) >= largeFileDenyBytes()
+      event.toolName === 'Read' && (statSize(target) ?? 0) >= largeFileDenyBytes(event)
     // A missing image, one a permission rule covers, or one whose ledger cannot take a write passes: the host reports or asks, and a deny that cannot lift never fires.
     const gateDenies = !shrinkReadAlreadyRecorded && !largeImageRead && statSize(target) !== null &&
       !readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target]) &&

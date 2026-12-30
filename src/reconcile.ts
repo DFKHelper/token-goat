@@ -8,13 +8,14 @@ import { chunkingOwnedByAnotherBuild } from './embeddings.js'
 import { dirtyQueueKey, pendingDirtyPathKeys } from './dirty_queue.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 import { fileIsAbsent, fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
+import { indexSkipsFile } from './index_eligibility.js'
 import { getProjectFileEntries } from './index_reader.js'
 import { normalizePath, resolveIndexPath, toDisplayPath, displaySafeJson } from './paths.js'
 import { indexedPathSpellingIsStale, isParseSkipEligible, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { getDisplayRoot } from './project.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
-import { writeSweepStamp } from './reconcile_stamp.js'
+import { readGitMark, writeSweepStamp } from './reconcile_stamp.js'
 import { projectScopeClause } from './sql_path.js'
 import { countNoun, foldPath } from './util.js'
 
@@ -86,6 +87,8 @@ export interface ReconcileOptions {
   dbPath?: string
   /** Data directory whose dirty queue receives the drifted files. Defaults to the process's data directory; the worker passes the directory it drains. */
   queueDir?: string
+  /** The git state (reconcile_stamp.ts::readGitMark) read before the tracked files were listed, kept with the sweep stamp; null means unreadable. Left out, it is read when the sweep starts. */
+  gitMark?: string | null
 }
 
 /** Reads the resume point left by a previous budget-truncated sweep of `root`, or null when there is none (fresh project, a completed lap already cleared it, or the row cannot be read). Never throws: a corrupt or unreadable cursor degrades to "start from the beginning", not a crash. */
@@ -323,7 +326,7 @@ export function reconcileDriftNote(result: ReconcileResult, handedToWorker: bool
   if (drifted > 0) clauses.push(`${countNoun(drifted, 'file')} that changed outside this session${breakdown}`)
   if (upgraded > 0) clauses.push(`${countNoun(upgraded, 'file')} unchanged on disk but indexed by an older version of token-goat`)
   // Said from what the queue took, not from what the sweep found: the queue refuses every path under the OS temp dir, and a note promising a reindex there told the model its stale lookups would heal on their own.
-  const unqueued = total - result.enqueued
+  const unqueued = total - result.enqueued - result.alreadyPending
   if (unqueued > 0) {
     const refused = unqueued < total ? `${unqueued} of them` : total === 1 ? 'it' : 'they'
     return `token-goat: found ${clauses.join(' and ')}${truncated}, but ${refused} could not be queued for reindexing, so symbol lookups may stay stale until token-goat index runs here.${owed}`
@@ -335,7 +338,8 @@ export function reconcileDriftNote(result: ReconcileResult, handedToWorker: bool
 export function reconcileProject(opts: ReconcileOptions = {}): ReconcileResult {
   const cwd = opts.cwd ?? process.cwd()
   const calledAt = Date.now()
-  const result = reconcileProjectWith({ ...opts, cwd }, listTrackedFiles(cwd, opts.listingTimeoutMs))
+  const gitMark = readGitMark(resolveIndexPath('.', cwd))
+  const result = reconcileProjectWith({ ...opts, cwd, gitMark }, listTrackedFiles(cwd, opts.listingTimeoutMs))
   // The listing is part of what this call cost, as it was before the sweep took it as an argument.
   return { ...result, elapsedMs: Date.now() - calledAt }
 }
@@ -416,6 +420,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     if (entry === undefined) {
       // A file the indexer refuses on purpose (skip_dirs, skip_files, skip_minified, large_file_skip_kb) keeps no row: the drain purges it and stops there. Reporting it as added queued it again on every sweep, so the same files were enqueued forever. A tracked file gone from disk is not an addition, and a file the drain gave up on is reported again once its retry time passes or its mtime moves.
       if (fileIsAbsent(file) || givenUpHeld(givenUp, folded, file, clockMs)) continue
+      // The language is read from the file's head, so this runs only for a file with no row: an unchanged project costs no extra reads. A file that already has a row stays in the scan below.
+      if (indexSkipsFile(file)) continue
       if (ixCfg === undefined || !isParseSkipEligible(file, ixCfg, projectRoot)) added.push(file)
       continue
     }
@@ -551,7 +557,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
       clearReconcileCursor(dbPath, deletionKey)
     }
     // Only a full lap over a real listing whose drift all reached the queue lets session start skip the next sweeps.
-    if (!budgetExhausted && embedDeferred === 0 && !listing.timedOut && tracked.length > 0 && enqueued + alreadyPending === toEnqueue.length) writeSweepStamp(dbPath, projectRoot)
+    if (!budgetExhausted && embedDeferred === 0 && !listing.timedOut && tracked.length > 0 && enqueued + alreadyPending === toEnqueue.length) writeSweepStamp(dbPath, projectRoot, Date.now(), 'gitMark' in opts ? opts.gitMark : readGitMark(projectRoot))
   }
 
   return {

@@ -1,9 +1,12 @@
 /** post_tool_use edit hooks (Write / Edit / MultiEdit / NotebookEdit). Ports `hooks_edit.py::post_edit`: after a successful edit, record every file it touched in the session cache and append each to the dirty queue so the background indexer (Layer 7) reindexes only what changed. Never blocks an edit -- returns `context` for a single edited markdown file (with a section hint) or `pass` otherwise. The dirty-queue path and write logic live in `hooks_index.ts` ({@link appendDirtyPath}) so this writer and the queue drainer share one definition. */
 
 import * as path from 'node:path'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 
-import { getCwd, getFilePaths } from './hooks_common.js'
+import { extractToolResultText, getCwd, getFilePaths, resolveEventPath } from './hooks_common.js'
+import { decodeSource } from './encoding.js'
+import { readDenial } from './read_deny.js'
+import { load as snapshotLoad } from './snapshots.js'
 import type { HookEvent } from './hook_registry.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import { passOutput, contextOutput } from './hooks_common.js'
@@ -19,6 +22,7 @@ import { moveStampAfterEdit, readShapeOf, recordKnownStamp, recordReadShape } fr
 import { isUnderSystemTemp } from './project.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
+import { markMcpSessionEdit } from './mcp_cache.js'
 import { compactPathFor, markCompactStale } from './doc_compact.js'
 import { ensureWorkerAlive } from './worker_lifecycle.js'
 import type { HookOutput } from './types.js'
@@ -27,20 +31,24 @@ import type { HookOutput } from './types.js'
 function postEditHandlerInner(event: HookEvent): HookOutput {
   const filePaths = getFilePaths(event)
   if (filePaths.length === 0) return passOutput()
+  // An MCP server may have shown one of these files, so a result stored before this edit stops being served.
+  if (event.sessionId) markMcpSessionEdit(event.sessionId)
   // One call can edit several files (VS Code's multi_replace_string_in_file and apply_patch arrive with `file_paths`), and every one of them has to reach the dirty queue, or the files after the first stay stale in the index until something else touches them. The section hint below names one file, so it fires only for a single-file edit.
-  const normalizedPaths = filePaths.map((p) => recordEditedFile(event, p))
-  if (normalizedPaths.length !== 1) return passOutput()
-  const normalized = normalizedPaths[0]!
-  return markdownSectionHint(event, normalized)
+  const recorded = filePaths.map((p) => recordEditedFile(event, p))
+  if (recorded.length !== 1 || !recorded[0]!.booked) return passOutput()
+  return markdownSectionHint(event, recorded[0]!.normalized)
 }
 
-/** Record one edited file in the session cache, queue it for reindexing, and mark its compact sidecar stale. Returns the normalized path. */
-function recordEditedFile(event: HookEvent, filePath: string): string {
+/** Record one edited file in the session cache, queue it for reindexing, and mark its compact sidecar stale. Returns the normalized path and whether the edit was booked: an Edit or MultiEdit whose response says nothing and that provably changed nothing is queued for reindexing like any other, but is not booked as an edit. */
+function recordEditedFile(event: HookEvent, filePath: string): { normalized: string; booked: boolean } {
   const normalized = normalizePath(filePath)
-  recordFileEdit(normalized)
-  bookEditAfterPartialRead(event, normalized)
-  if (event.toolName === 'Write') recordKnownStamp(sessionStateKey(event), normalized, getCompactedAt())
-  else moveStampAfterEdit(sessionStateKey(event), normalized, getCompactedAt())
+  const booked = !editChangedNothing(event, normalized)
+  if (booked) {
+    recordFileEdit(normalized)
+    bookEditAfterPartialRead(event, normalized)
+    if (event.toolName === 'Write') recordKnownStamp(sessionStateKey(event), normalized, getCompactedAt())
+    else moveStampAfterEdit(sessionStateKey(event), normalized, getCompactedAt())
+  }
   // The index keys on the absolute path and the worker drains from its own directory, so a relative path (pi's edit and write tools take one) is resolved against the directory the harness ran the tool in before it is queued: left relative, the drain found no such file, read it as a deletion of a path no row carries, and the edit was never indexed.
   const indexPath = resolveIndexPath(filePath, getCwd(event) ?? process.cwd())
   // Nothing under the OS system temp dir should ever become a permanent index citizen -- see isUnderSystemTemp's docstring for the concrete pollution this prevents; skip both the dirty-queue enqueue and the known-root recording.
@@ -72,10 +80,101 @@ function recordEditedFile(event: HookEvent, filePath: string): string {
   }
 
   // A fresh compact sidecar (built via `token-goat compact-doc`) is only valid while the source is unchanged -- mark it stale so pre_read falls back to a full read instead of serving outdated content. markCompactStale is a fail-soft no-op when no sidecar exists for this path.
-  if (loadConfig().hints.stable_doc_compacts) {
+  if (booked && loadConfig().hints.stable_doc_compacts) {
     markCompactStale(compactPathFor(normalized))
   }
-  return normalized
+  return { normalized, booked }
+}
+
+// limit: size of a file read to tell whether an edit with an empty response landed (a larger file is booked as an edit). revisit-when: hook p95 over budget at 1 MB.
+const MAX_LANDED_LOOK_BYTES = 1024 * 1024
+
+interface EditPair {
+  oldText: string
+  newText: string
+}
+
+function firstString(source: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = source[key]
+    if (typeof value === 'string') return value
+  }
+  return undefined
+}
+
+const OLD_KEYS = ['old_string', 'old_str', 'oldString'] as const
+const NEW_KEYS = ['new_string', 'new_str', 'newString'] as const
+
+/** The array under `value` as records, [] when absent, or null when it is not an array of objects. */
+function recordEntries(value: unknown): Record<string, unknown>[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return null
+  const out: Record<string, unknown>[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') return null
+    out.push(entry as Record<string, unknown>)
+  }
+  return out
+}
+
+/** The old/new strings an Edit or MultiEdit carried for `normalized`, or null when any of them is malformed (the caller then books, as it did before): the single pair, each `edits[]` entry (Claude Code MultiEdit), and each `replacements[]` entry naming this file (VS Code multi_replace_string_in_file). */
+function editPairs(event: HookEvent, normalized: string): EditPair[] | null {
+  const input = event.toolInput
+  const pairs: EditPair[] = []
+  const take = (entry: Record<string, unknown>): boolean => {
+    const oldText = firstString(entry, OLD_KEYS)
+    const newText = firstString(entry, NEW_KEYS)
+    if (oldText === undefined || newText === undefined) return false
+    pairs.push({ oldText, newText })
+    return true
+  }
+  if (firstString(input, OLD_KEYS) !== undefined || firstString(input, NEW_KEYS) !== undefined) {
+    if (!take(input)) return null
+  }
+  const edits = recordEntries(input['edits'])
+  const replacements = recordEntries(input['replacements'])
+  if (edits === null || replacements === null) return null
+  for (const entry of edits) if (!take(entry)) return null
+  for (const entry of replacements) {
+    const named = entry['filePath']
+    if (typeof named !== 'string' || named === '') return null
+    if (normalizePath(resolveEventPath(event, named)) !== normalized) continue
+    if (!take(entry)) return null
+  }
+  return pairs
+}
+
+/** Whether one edit is proven not to have landed in `current`: its new string is absent and either its old string is still there (not counted when the new string holds the old one) or the file is what the session last recorded; an empty new string is a deletion, which landed once the old string is gone. */
+function pairDidNotLand(pair: EditPair, current: string, unchangedSinceRecord: boolean): boolean {
+  if (pair.newText === '') return pair.oldText !== '' && current.includes(pair.oldText)
+  if (current.includes(pair.newText)) return false
+  // A new string that holds the old one leaves the old one in a landed edit too, so only an unchanged file proves the edit did not land.
+  if (pair.oldText !== '' && pair.newText.includes(pair.oldText)) return unchangedSinceRecord
+  return (pair.oldText !== '' && current.includes(pair.oldText)) || unchangedSinceRecord
+}
+
+/** True only when `event` is an Edit or MultiEdit whose response says nothing (VS Code sends that after a failed replace_string_in_file) and the file shows that no edit of it landed. A response that states anything, a file that cannot be read or is denied, and a file whose earlier state is unknown all answer false, so the file is booked as before. */
+function editChangedNothing(event: HookEvent, normalized: string): boolean {
+  if (event.toolName !== 'Edit' && event.toolName !== 'MultiEdit') return false
+  const response = event.raw['tool_response']
+  const empty = response === undefined || response === null || (typeof response === 'object' && Object.keys(response).length === 0) || extractToolResultText(event.raw).trim() === ''
+  if (!empty) return false
+  try {
+    const pairs = editPairs(event, normalized)
+    if (pairs === null || pairs.length === 0) return false
+    const target = hostPathOfIndexKey(normalized)
+    const cwd = getCwd(event)
+    if (readDenial(target, cwd === undefined ? {} : { cwd }) !== null) return false
+    const stat = statSync(target)
+    if (!stat.isFile() || stat.size > MAX_LANDED_LOOK_BYTES) return false
+    const current = decodeSource(readFileSync(target))
+    const recorded = snapshotLoad(sessionStateKey(event), normalized)
+    // The store appends this marker after a cut, so a truncated record says nothing about the whole file.
+    const unchangedSinceRecord = recorded !== null && !recorded.includes(Buffer.from('\n<snapshot truncated at ')) && decodeSource(recorded) === current
+    return pairs.every((pair) => pairDidNotLand(pair, current, unchangedSinceRecord))
+  } catch {
+    return false
+  }
 }
 
 /** The `token-goat section` re-read hint for an edited markdown/rst file, or pass for any other file. */

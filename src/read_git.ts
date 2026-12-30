@@ -5,7 +5,7 @@ import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFile
 import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
 import { unquoteGitPath } from './pack.js'
-import { redactReadJson, redactReadText } from './fence_cap.js'
+import { redactDiffHunks, redactHunkSet, redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
 import { parseSymbolsAsIndexed } from './parser.js'
@@ -26,6 +26,7 @@ import {
   pushAll,
   runGit,
 } from './util.js'
+import { readCatFileBatch } from './claude_hidden_rules.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { walkProject } from './baseline.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
@@ -41,9 +42,40 @@ export interface ConflictsCliOptions {
   context?: number
 }
 
+/** The absolute paths git lists as unmerged under `scope` (a folder, or a single file when `scopeIsFile`); none outside a repository or when git did not answer, and then the walk alone answers. */
+function gitUnmergedFiles(scope: string, scopeIsFile: boolean): string[] {
+  const cwd = scopeIsFile ? path.dirname(scope) : scope
+  const top = runGit(['rev-parse', '--show-toplevel'], { cwd })
+  const root = top.stdout.trim()
+  if (top.exitCode !== 0 || root === '') return []
+  const listing = runGit(['diff', '--name-only', '--diff-filter=U', '-z'], { cwd: root })
+  if (listing.exitCode !== 0) return []
+  const want = foldPath(realSpelling(scope))
+  const found: string[] = []
+  for (const rel of listing.stdout.split('\0')) {
+    if (rel === '') continue
+    const abs = path.resolve(root, rel)
+    const here = foldPath(realSpelling(abs))
+    const inside = scopeIsFile ? here === want : !path.relative(want, here).startsWith('..') && !path.isAbsolute(path.relative(want, here))
+    if (inside) found.push(abs)
+  }
+  return found
+}
+
+/** What `conflicts` reports for a file git lists as unmerged that carries no markers, so it is never taken for clean. The text is null when the file is missing from disk; a NUL byte means binary; otherwise the markers are gone and the file is waiting for `git add`. */
+function unmergedWithoutMarkers(filePath: string, text: string | null): ReturnType<typeof parseConflicts> {
+  const head = 'unmerged in git (a conflict is still open) but the file carries no conflict markers'
+  let why: string
+  if (text === null) why = 'the file is missing from disk (deleted on one side): resolve it with git rm, or restore it and git add it'
+  else if (text.includes('\0')) why = 'the file is binary, so git cannot mark it: pick a side and git add it'
+  else why = 'the markers are gone and the file still needs git add (or git rm, if one side deleted it)'
+  return { filePath, regions: [], warnings: [{ filePath, line: 0, message: `${head}: ${why}; see git status` }] }
+}
+
 export function runConflicts(opts: ConflictsCliOptions): number {
   let files: string[]
   let walkCut = false
+  let scopeIsFile = false
   if (opts.path === undefined) {
     const walked = walkProject(process.cwd())
     files = walked.files
@@ -63,9 +95,27 @@ export function runConflicts(opts: ConflictsCliOptions): number {
       walkCut = walked.truncated
     } else {
       files = [abs]
+      scopeIsFile = true
     }
   }
   if (walkCut) emitErr('token-goat: conflicts: the file walk stopped at its limit, so this list is partial; name a narrower directory to cover the rest.')
+
+  // The walk takes the files the index would take, so git is asked too: a conflict in a file the walk skips (a lock file, a dot folder, a text file) is still open in the repository.
+  const unmerged = new Set<string>()
+  const unmergedKey = (f: string): string => foldPath(realSpelling(path.resolve(f)))
+  const scope = opts.path === undefined ? process.cwd() : path.resolve(opts.path)
+  const listed = gitUnmergedFiles(scope, scopeIsFile)
+  if (listed.length > 0) {
+    const have = new Set(files.map(unmergedKey))
+    for (const f of listed) {
+      const key = unmergedKey(f)
+      unmerged.add(key)
+      if (!have.has(key)) {
+        files.push(f)
+        have.add(key)
+      }
+    }
+  }
 
   const contextLines = opts.context !== undefined ? opts.context : 3
   const results: ReturnType<typeof parseConflicts>[] = []
@@ -82,17 +132,20 @@ export function runConflicts(opts: ConflictsCliOptions): number {
       deniedSkipped++
       continue
     }
+    const isUnmerged = unmerged.size > 0 && unmerged.has(unmergedKey(f))
     if (text === null) {
       // A file named on the command line that cannot be read is an error, not "no conflicts"; in a tree it is counted and said so below.
       if (opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)) {
         emitErr(formatCommandError(couldNotReadError(opts.path)))
         return 1
       }
-      unreadable++
+      if (isUnmerged) results.push(unmergedWithoutMarkers(f, null))
+      else unreadable++
       continue
     }
     const parsed = parseConflicts(f, text, contextLines)
     if (parsed.regions.length > 0 || parsed.warnings.length > 0) results.push(parsed)
+    else if (isUnmerged) results.push(unmergedWithoutMarkers(f, text))
   }
 
   noteUnsearchedDenied(deniedSkipped)
@@ -332,11 +385,27 @@ export function keepRequestedFile(diffText: string, filePath: string): string {
   }).join('')
 }
 
+// The folder to run git in for `filePath`: its own folder, so a nested clone or submodule answers for itself and not the repository the caller stands in. A virtual or missing path keeps `fallback`.
+function fileGitDir(filePath: string, fallback: string): string {
+  if (isVirtualIndexedPath(filePath)) return fallback
+  const dir = path.dirname(filePath)
+  try {
+    if (!fs.statSync(dir).isDirectory()) return fallback
+    // A file that sits outside the caller's folder (a link out of the project) keeps the caller's folder.
+    const rel = path.relative(realSpelling(fallback), realSpelling(dir))
+    return rel.startsWith('..') || path.isAbsolute(rel) ? fallback : dir
+  } catch {
+    return fallback
+  }
+}
+
 /** The absolute old path git pairs with `filePath` as a rename in a diff against `ref`, or null. */
 function renameSourceOf(ref: string | undefined, filePath: string, cwd: string): string | null {
   const listing = runGit(['diff', ...(ref !== undefined ? [ref] : []), '--name-status', '-M', '--no-color'], { cwd })
   if (listing.exitCode !== 0) return null
-  const root = resolveProjectRoot({ project: cwd })
+  // git names these paths from the repository's top folder, which is not `cwd` when `cwd` is a folder inside it.
+  const top = runGit(['rev-parse', '--show-toplevel'], { cwd })
+  const root = top.exitCode === 0 && top.stdout.trim() !== '' ? top.stdout.trim() : resolveProjectRoot({ project: cwd })
   const want = foldPath(realSpelling(filePath))
   const { files, renamedFrom } = parseNameStatus(listing.stdout)
   for (const file of files) {
@@ -348,14 +417,27 @@ function renameSourceOf(ref: string | undefined, filePath: string, cwd: string):
 }
 
 /** `git diff` of one indexed file, matched literally (a `[id].ts` is no glob) and cut to its own sections. */
-function runFileDiff(ref: string | undefined, filePath: string, cwd: string): GitResult {
-  const refArgs = ref !== undefined ? [ref] : []
+function runFileDiff(ref: string | undefined, filePath: string, callerCwd: string): FileDiff {
+  const cwd = fileGitDir(filePath, callerCwd)
+  let refArgs = ref !== undefined ? [ref] : []
   // Prefixes pinned as `changed` pins them, so diff.noprefix and diff.mnemonicPrefix cannot change headers.
   const prefixes = ['--src-prefix=a/', '--dst-prefix=b/']
   const run = (paths: readonly string[]): GitResult =>
     runGit(['diff', ...refArgs, '-M', '--no-color', '--unified=0', ...prefixes, '--', ...paths.map(literalPathspec)], { cwd })
   let result = run([filePath])
   if (result.exitCode !== 0) return result
+  // An unmerged file diffs as `diff --cc` with `@@@` headers, which no reader here takes for hunks, so it reads as unchanged: compare it with HEAD instead and say so.
+  let unmerged = false
+  if (ref === undefined && COMBINED_DIFF_RE.test(result.stdout)) {
+    refArgs = ['HEAD']
+    const againstHead = run([filePath])
+    if (againstHead.exitCode === 0) {
+      result = againstHead
+      unmerged = true
+    } else {
+      refArgs = []
+    }
+  }
   // A wholly-added file may be a rename whose old path the pathspec hid (as in unifiedDiffOf): name both.
   if (result.stdout.includes('--- /dev/null')) {
     const from = renameSourceOf(ref, filePath, cwd)
@@ -370,8 +452,16 @@ function runFileDiff(ref: string | undefined, filePath: string, cwd: string): Gi
       if (paired.exitCode === 0) result = paired
     }
   }
-  return { ...result, stdout: keepRequestedFile(result.stdout, filePath) }
+  return { ...result, stdout: keepRequestedFile(result.stdout, filePath), ...(unmerged ? { unmerged: true } : {}) }
 }
+
+/** A `git diff` of a file and, when the file is unmerged, that it is (then the diff is against HEAD). */
+type FileDiff = GitResult & { readonly unmerged?: boolean }
+
+const COMBINED_DIFF_RE = /^diff --(?:cc|combined) /m
+
+/** The one line that says a diff answered for an unmerged file was taken against HEAD. */
+const UNMERGED_DIFF_NOTE = 'token-goat: this file is unmerged, so the diff is against HEAD and includes its conflict markers; run `token-goat conflicts` to list the conflicts.'
 
 // `git diff --name-status` (no `-M`, so the user's diff.renames setting decides, as it did for `--name-only`) is the one listing `changed` takes: the path each row ends in is what `--name-only` printed, and a rename row, which exists only when renames are on, also names the old path the zero-context diff needs and would otherwise cost a second `--name-status` call to learn.
 interface NameStatusListing {
@@ -538,7 +628,10 @@ export function runChanged(opts: ChangedOptions = {}): number {
       // Hunk-level diff unavailable — fall back to file-level scoping below.
     }
 
+    const endSide = rangeNewSide(ref)
     const allSymbols: SymbolEntry[] = []
+    // One batch read gives the range end's text of every file whose hunks are matched below.
+    const endTexts = endSide === undefined ? new Map<string, string>() : readTextsAtRevision(changedFiles.filter((f) => !hunklessFiles.has(f) && hunksByFile.has(f) && !isVirtualIndexedPath(f)), endSide, projectRoot)
     for (const f of changedFiles) {
       if (hunklessFiles.has(f)) continue
       // The indexed rows carry the line numbers of the last parse, so a file edited since then is healed first; the hunks are in the working tree's lines.
@@ -546,10 +639,15 @@ export function runChanged(opts: ChangedOptions = {}): number {
       healStaleIndex(indexPath)
       const fileSymbols = querySymbols({ filePath: indexPath, limit: FIND_SCAN_LIMIT })
       const hunks = hunksByFile.get(f)
+      // The hunks' new-side lines are the range end's lines, so a range ending at a revision matches them against the symbols as that revision parses, not the working tree's.
+      const atEnd = hunks === undefined || endSide === undefined ? undefined : parseSymbolsAtRevision(f, endTexts.get(f), projectRoot)
       const scoped =
         hunks === undefined || isVirtualIndexedPath(f)
           ? fileSymbols
-          : fileSymbols.filter((s: SymbolEntry) => hunks.some((h) => h.start <= s.lineEnd && h.end >= s.lineStart))
+          : fileSymbols.filter((s: SymbolEntry) => {
+              const span = atEnd === undefined ? s : nearestSameSymbol(atEnd, s)
+              return span !== undefined && hunks.some((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
+            })
       pushAll(allSymbols, scoped)
     }
     if (allSymbols.length === 0) {
@@ -583,7 +681,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
     return 0
   }
   for (const f of changedFiles) {
-    emit(f)
+    emit(displaySafeText(f))
   }
   recordReadStat('changed_lookup', fullBytes, changedFiles.join('\n'), ref)
   return 0
@@ -681,6 +779,7 @@ export function runDiff(opts: DiffOptions): number {
           hunks: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
+          ...(diffResult.unmerged === true ? { unmerged: true } : {}),
         })
       }
       emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
@@ -738,6 +837,7 @@ export function runDiff(opts: DiffOptions): number {
             hunks: capped.items,
             truncated: capped.truncated,
             totalCount: capped.totalCount,
+            ...(diffResult.unmerged === true ? { unmerged: true } : {}),
           })
         }
         emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
@@ -769,7 +869,7 @@ export function runDiff(opts: DiffOptions): number {
   }
 
   const emptyHunksJson = (lineStart: number, lineEnd: number): number => {
-    emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart, lineEnd, hunks: [], truncated: false, totalCount: 0 }))
+    emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart, lineEnd, hunks: [], truncated: false, totalCount: 0, ...(diffResult.unmerged === true ? { unmerged: true } : {}) }))
     return 0
   }
 
@@ -779,19 +879,22 @@ export function runDiff(opts: DiffOptions): number {
       if ('error' in emptySpan) return reportCommandError(emptySpan.error)
       return emptyHunksJson(emptySpan.lineStart, emptySpan.lineEnd)
     }
-    emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.${diffResult.unmerged === true ? `\n${UNMERGED_DIFF_NOTE}` : ''}`)
     return 0
   }
 
   const span = diffSpan(match, opts.ref, cwd)
   if ('error' in span) return reportCommandError(span.error)
-  const { hunks } = splitDiffHunks(redactReadText(diffResult.stdout))
+  // Each hunk is redacted alone, after the split, so one lone marker hides its own hunk and not the headers after it.
+  const split = splitDiffHunks(diffResult.stdout).hunks
+  const hunkTexts = redactHunkSet(split.map((h) => h.text))
+  const hunks = split.map((h, i) => ({ ...h, text: hunkTexts[i] as string }))
   const diffFileScoped = isVirtualIndexedPath(match.filePath)
   const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
 
   if (overlapping.length === 0) {
     if (opts.json === true) return emptyHunksJson(span.lineStart, span.lineEnd)
-    emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.${diffResult.unmerged === true ? `\n${UNMERGED_DIFF_NOTE}` : ''}`)
     return 0
   }
 
@@ -807,6 +910,7 @@ export function runDiff(opts: DiffOptions): number {
           hunks: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
+          ...(diffResult.unmerged === true ? { unmerged: true } : {}),
         }),
     )
     return 0
@@ -814,7 +918,8 @@ export function runDiff(opts: DiffOptions): number {
 
   const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), span.lineStart, span.lineEnd)}`
   const diffNote = diffFileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'these hunks cover the whole file rather than this symbol alone')] : []
-  emit(guardText([header, ...diffNote, ...overlapping.map((h) => h.text)].join('\n'), 'diff'))
+  const unmergedNote = diffResult.unmerged === true ? [UNMERGED_DIFF_NOTE] : []
+  emit(guardText([header, ...diffNote, ...unmergedNote, ...overlapping.map((h) => h.text)].join('\n'), 'diff'))
   return 0
 }
 
@@ -849,6 +954,27 @@ function dropExtraLogCommit(stdout: string, max: number): { stdout: string; more
     if (seen > max) return { stdout: lines.slice(0, i).join('\n'), more: true }
   }
   return { stdout, more: false }
+}
+
+/** Redact git log text one commit at a time: the message and the diff of each commit are cut texts of their own, so a lone marker in one commit cannot hide the commits around it. */
+function redactLogText(stdout: string): string {
+  const lines = stdout.split(/\r?\n/)
+  const out: string[] = []
+  let chunk: string[] = []
+  const flush = (): void => {
+    if (chunk.length === 0) return
+    const at = chunk.findIndex((l) => l.startsWith('diff --git'))
+    const head = at === -1 ? chunk : chunk.slice(0, at)
+    out.push(redactReadText(head.join('\n')))
+    if (at !== -1) out.push(redactDiffHunks(chunk.slice(at).join('\n')))
+    chunk = []
+  }
+  for (const line of lines) {
+    if (/^commit [0-9a-f]{40}/.test(line)) flush()
+    chunk.push(line)
+  }
+  flush()
+  return out.join('\n')
 }
 
 function parseLogDashLOutput(stdout: string): LogEntry[] {
@@ -891,6 +1017,41 @@ function parseLogDashLOutput(stdout: string): LogEntry[] {
   return entries
 }
 
+// The symbol in `symbols` (one revision's parse) that is `match`: same name and parent, nearest to where the index places it.
+function nearestSameSymbol(symbols: readonly SymbolEntry[], match: SymbolEntry): SymbolEntry | undefined {
+  const candidates = symbols.filter((s) => s.name === match.name && s.parent === match.parent)
+  return candidates.reduce<SymbolEntry | undefined>((a, b) => (a === undefined || Math.abs(b.lineStart - match.lineStart) < Math.abs(a.lineStart - match.lineStart) ? b : a), undefined)
+}
+
+// The symbols of repo-relative `file` as `revision` holds it, or undefined when the revision has no such file or no symbols parse (the caller then keeps the index's lines).
+function parseSymbolsAtRevision(file: string, text: string | undefined, cwd: string): SymbolEntry[] | undefined {
+  if (text === undefined) return undefined
+  const abs = path.resolve(cwd, file)
+  const symbols = parseSymbolsAsIndexed(text, abs, detectLanguage(abs))
+  return symbols.length === 0 ? undefined : symbols
+}
+
+// The text of each repo-relative file as `revision` holds it, from one `git cat-file --batch` however many files there are. A file git does not hand back (absent at the revision, or the batch failed or was cut short) is left out, and the caller keeps the index's lines for it. A name holding a line break cannot be put in the batch's one-name-per-line input, so it is read by its own `git show`. limit: one batch is read through runGit's 200 MB buffer; a range whose texts exceed it keeps the index's lines for every file revisit-when: a range that big is reported.
+function readTextsAtRevision(files: string[], revision: string, cwd: string): Map<string, string> {
+  const texts = new Map<string, string>()
+  const batched = files.filter((f) => !/[\r\n]/.test(f))
+  if (batched.length > 0) {
+    const queries = batched.map((f) => `${revision}:${f}`)
+    // GIT_NO_LAZY_FETCH keeps a partial clone from fetching the missing blobs one by one over the network.
+    const answered = readCatFileBatch(queries, (input) => runGit(['cat-file', '--batch'], { cwd, env: { GIT_NO_LAZY_FETCH: '1' }, input }))
+    batched.forEach((f, i) => {
+      const text = answered.get(queries[i] as string)
+      if (text !== undefined) texts.set(f, text)
+    })
+  }
+  for (const f of files) {
+    if (!/[\r\n]/.test(f)) continue
+    const show = runGit(['show', `${revision}:${f}`], { cwd })
+    if (show.exitCode === 0) texts.set(f, show.stdout)
+  }
+  return texts
+}
+
 // The line range `match` had at `ref`, read from that revision's own text. `log -L` traces history from `ref`, so the range must be where the symbol sat there, not where the index places it now.
 function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string, command: 'log' | 'diff'): { lineStart: number; lineEnd: number } | { error: string } {
   const rel = path.relative(realSpelling(cwd), realSpelling(match.filePath)).split(path.sep).join('/')
@@ -898,14 +1059,18 @@ function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string, com
   const show = runGit(['show', `${ref}:./${rel}`], { cwd })
   // Outside a repository no revision holds any file: name the repository, not a file that is missing at that revision.
   if (show.exitCode !== 0 && /not a git repository/i.test(show.stderr)) return { error: `git ${command} failed: not a git repository` }
+  // Only git's own "path not in revision" answer means the file is missing there; a killed or refused git is a failure, never a missing file.
+  if (show.exitCode !== 0 && (show.unfinished === true || !/does not exist in|exists on disk, but not in|is outside repository/i.test(show.stderr))) {
+    const reason = show.stderr.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? 'git did not answer in time'
+    return { error: `git ${command} failed: ${displaySafeText(reason)}` }
+  }
   if (show.exitCode !== 0) return { error: `${echoedValue(match.filePath)} does not exist at ${echoedValue(ref)}` }
   const symbols = parseSymbolsAsIndexed(show.stdout, match.filePath, detectLanguage(match.filePath))
   if (symbols.length === 0) {
     emitErr(`Could not read the symbols of ${echoedValue(match.name)} at ${echoedValue(ref)}; showing the index's lines ${match.lineStart}-${match.lineEnd}.`)
     return { lineStart: match.lineStart, lineEnd: match.lineEnd }
   }
-  const candidates = symbols.filter((s) => s.name === match.name && s.parent === match.parent)
-  const best = candidates.reduce<SymbolEntry | undefined>((a, b) => (a === undefined || Math.abs(b.lineStart - match.lineStart) < Math.abs(a.lineStart - match.lineStart) ? b : a), undefined)
+  const best = nearestSameSymbol(symbols, match)
   if (best === undefined) return { error: `Symbol ${shown} is not in ${echoedValue(match.filePath)} at ${echoedValue(ref)}` }
   return { lineStart: best.lineStart, lineEnd: best.lineEnd }
 }
@@ -922,7 +1087,7 @@ function rangeNewSide(ref: string | undefined): string | undefined {
 function diffSpan(match: SymbolEntry, ref: string | undefined, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
   const side = rangeNewSide(ref)
   if (side === undefined) return { lineStart: match.lineStart, lineEnd: match.lineEnd }
-  return symbolLinesAtRevision(match, side, cwd, 'diff')
+  return symbolLinesAtRevision(match, side, fileGitDir(match.filePath, cwd), 'diff')
 }
 
 // Prints a failure as a token-goat error and returns the exit code it sets.
@@ -938,7 +1103,7 @@ export function runLog(opts: LogOptions): number {
   }
   const match = resolveSymbolSpecOrEmitError('log', opts.spec, opts.projectRoot)
   if (match === null) return 1
-  const cwd = opts.projectRoot ?? process.cwd()
+  const cwd = fileGitDir(match.filePath, opts.projectRoot ?? process.cwd())
   const maxCount = opts.maxCount ?? DEFAULT_LOG_MAX_COUNT
   // One more than the limit, so a longer history shows as longer; 0 stays 0 (git prints nothing then).
   const askCount = maxCount > 0 ? maxCount + 1 : maxCount
@@ -988,7 +1153,7 @@ export function runLog(opts: LogOptions): number {
   }
 
   if (opts.json === true) {
-    const parsed = parseLogDashLOutput(redactReadText(logResult.stdout))
+    const parsed = parseLogDashLOutput(logResult.stdout).map((e) => ({ ...e, message: redactReadText(e.message), diff: redactDiffHunks(e.diff) }))
     if (parsed.length === 0) return reportCommandError(`git log printed history for ${echoedValue(match.filePath)} that has no commit header token-goat can read`)
     const capped = guardJsonRows(parsed)
     emit(
@@ -1010,6 +1175,6 @@ export function runLog(opts: LogOptions): number {
   const logNote = fileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'this history covers the whole file rather than this symbol alone')] : []
   // After the guard, so the cap cannot trim off the line that says the list stops at the limit.
   const moreNote = trimmed.more ? `\n\ntoken-goat: ${forClient(`showing the newest ${maxCount} commits; older history exists, rerun with --max-count ${maxCount * 2} or more to see it`)}` : ''
-  emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff') + moreNote)
+  emit(guardText([header, ...logNote, redactLogText(logResult.stdout)].join('\n'), 'diff') + moreNote)
   return 0
 }

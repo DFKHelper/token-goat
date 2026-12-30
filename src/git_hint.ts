@@ -29,7 +29,17 @@ function readPrefix(file: string): string | null {
 const firstLine = (file: string): string => (readPrefix(file)?.split(/\r?\n/, 1)[0] ?? '').trim()
 
 /** The repository directory for `cwd`: the nearest ancestor's `.git` directory, or the directory a `.git` file (a linked worktree or submodule) points at, relative paths read from the folder holding that file. Null when there is none, a `.git` directory lacks objects/ or refs/ (git skips it), the walk crosses onto another device (a mount point stops git), or a `.git` file names nothing readable. An exported GIT_DIR names a repository independent of the directory, and an exported GIT_CEILING_DIRECTORIES can stop the walk short of it; neither is modelled, so each is unknown too. */
-function repositoryDir(cwd: string): string | null {
+export function repositoryDir(cwd: string): string | null {
+  return locateRepository(cwd)?.gitDir ?? null
+}
+
+/** The folder holding the `.git` entry that {@link repositoryDir} finds for `cwd` (the repository's top folder, a submodule's or linked worktree's own folder), or null where `repositoryDir` is null. Read from files, no process. */
+export function repositoryRoot(cwd: string): string | null {
+  return locateRepository(cwd)?.root ?? null
+}
+
+/** The walk both {@link repositoryDir} and {@link repositoryRoot} share: the folder holding `.git` and the git directory it names. */
+function locateRepository(cwd: string): { root: string; gitDir: string } | null {
   if (process.env['GIT_DIR'] !== undefined || process.env['GIT_CEILING_DIRECTORIES']) return null
   let dir = resolve(cwd)
   // Git walks up from the physical directory, so a junction or symlink is followed first; an unreadable path keeps the unresolved spelling.
@@ -39,11 +49,11 @@ function repositoryDir(cwd: string): string | null {
       const marker = resolve(dir, '.git')
       const info = statSync(marker, { throwIfNoEntry: false })
       // Git skips a `.git` directory that holds no objects/ or refs/ and walks up, so a hollow one means the answer is the spawn's.
-      if (info?.isDirectory()) return ['objects', 'refs'].every((part) => existsSync(resolve(marker, part))) ? marker : null
+      if (info?.isDirectory()) return ['objects', 'refs'].every((part) => existsSync(resolve(marker, part))) ? { root: dir, gitDir: marker } : null
       if (info?.isFile()) {
         const line = firstLine(marker)
         const target = line.startsWith('gitdir:') ? line.slice('gitdir:'.length).trim() : ''
-        return target === '' ? null : resolve(dir, target)
+        return target === '' ? null : { root: dir, gitDir: resolve(dir, target) }
       }
       const parent = dirname(dir)
       // Git stops at a filesystem boundary (unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set), so a change of device leaves the answer to the spawn.

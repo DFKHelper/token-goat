@@ -4,7 +4,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { dataDir } from './constants.js';
-import { findProject } from './project.js';
+import { checkoutRoots } from './nested_worktrees.js';
+import { canonicalize, findProject, projectHash } from './project.js';
 import { fenceUntrustedFileContent } from './injection_scan.js';
 import { redactOrWithhold } from './redact_or_withhold.js';
 import { formatAge } from './skill_cache.js';
@@ -18,6 +19,8 @@ const KEY_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const SET_AT_RE = /^#\s*set\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)$/;
 // An anchored note's symbol is a comment for the same reason. The file is matched greedily and the symbol cannot hold `:` or `@`, so a path containing either still splits on the last `::` and the last `@`.
 const ANCHOR_RE = /^#\s*anchor:\s*(\S.*)::([^:@\s]+)@([0-9a-f]{64})$/;
+// A separate comment line, so a build that predates it still reads the anchor and drops only the stamp.
+const PARSER_RE = /^#\s*parser:\s*(\S+)$/;
 /** The verdicts a note may carry on whether acting on its lesson helped. */
 export const NOTE_VERDICTS = ['helped', 'hurt', 'no effect', 'confounded'] as const;
 export type NoteVerdict = (typeof NOTE_VERDICTS)[number];
@@ -34,6 +37,8 @@ export interface NoteAnchor {
   file: string;
   symbol: string;
   sha: string;
+  /** The index's parser stamp for the file when the note was set; absent on a note older than stamps. */
+  stamp?: string;
 }
 
 /** What a note records beside its lesson: the situation that triggered it, the evidence behind it, and whether acting on it helped. A note with no evidence is shown as unverified. */
@@ -220,6 +225,8 @@ function parseTOML(content: string, unparsed: number[] = [], setAt = new Map<str
       if (time !== undefined && !Number.isNaN(Date.parse(time))) pendingSetAt = time;
       const anchor = ANCHOR_RE.exec(trimmed);
       if (anchor !== null) pendingAnchor = { file: anchor[1] as string, symbol: anchor[2] as string, sha: anchor[3] as string };
+      const stamp = PARSER_RE.exec(trimmed)?.[1];
+      if (stamp !== undefined && pendingAnchor !== undefined) pendingAnchor = { ...pendingAnchor, stamp };
       const cue = CUE_RE.exec(trimmed)?.[1];
       if (cue !== undefined) pendingDetails.cue = cue;
       const evidence = EVIDENCE_RE.exec(trimmed)?.[1];
@@ -303,6 +310,7 @@ function save(filePath: string, entries: Record<string, string>, setAt = new Map
     const anchor = anchors.get(k);
     const anchored = anchor === undefined ? null : anchorLine(anchor);
     if (anchored !== null) lines.push(anchored);
+    if (anchored !== null && anchor?.stamp !== undefined && PARSER_RE.test(`# parser: ${anchor.stamp}`)) lines.push(`# parser: ${anchor.stamp}`);
     const noteDetails = details.get(k);
     if (noteDetails !== undefined) lines.push(...detailLines(noteDetails));
     lines.push(`${k} = "${escaped}"`);
@@ -473,9 +481,9 @@ export function clearAll(projectHash: string): void {
 }
 
 /** Build a compact Markdown block of memory entries for session-start injection. Returns null when no entries stored. A note without evidence carries `[unverified]`. With the project `root` and a `statusOf` resolver, an anchored note whose symbol has changed or gone since it was set carries a marker saying so. */
-export function buildInjection(projectHash: string, root?: string, statusOf?: AnchorStatusOf): string | null {
+export function buildInjection(projectHash: string, root?: string, statusOf?: AnchorStatusOf, scope?: NotesScope): string | null {
   try {
-    const entries = loadDatedEntries(projectHash);
+    const entries = scope === undefined ? loadDatedEntries(projectHash) : loadScopeEntries(scope);
     if (Object.keys(entries).length === 0) {
       return null;
     }
@@ -514,10 +522,69 @@ export function buildInjection(projectHash: string, root?: string, statusOf?: An
 export function projectNotesFor(cwd: string | undefined, statusOf?: AnchorStatusOf): string | null {
   if (cwd === undefined) return null;
   try {
-    const project = findProject(cwd);
-    if (project !== null) adoptMovedNotes(project.root, project.hash);
-    return project === null ? null : buildInjection(project.hash, project.root, statusOf);
+    const scope = notesScopeFor(cwd);
+    if (scope !== null) adoptMovedNotes(scope.root, scope.hash);
+    return scope === null ? null : buildInjection(scope.hash, scope.root, statusOf, scope);
   } catch {
     return null;
   }
+}
+
+/** A folder whose notes file a session reads: its root, and the hash that names the file. */
+export interface NotesRoot {
+  root: string;
+  hash: string;
+}
+
+/** Where the notes of the project containing a folder live. Notes belong to the repository, so `root` and `hash` name its main checkout (a linked worktree and a nested package share them), while `legacy` lists the roots an older binary may have stored notes under: read and deleted, never written. */
+export interface NotesScope extends NotesRoot {
+  legacy: readonly NotesRoot[];
+}
+
+/** The notes scope for `cwd`, or null in no project. The nearest project root counts even when it holds three cloned repositories, so notes set there before the clones stay found. Inside a git checkout the root is the main checkout of the repository, found from the `.git` files alone because hooks call this and must start no process; a nested repository and a submodule are checkouts of their own, and a broken `.git` file leaves the project root as it was. */
+export function notesScopeFor(cwd: string): NotesScope | null {
+  const base = findProject(cwd, { nearestMarked: true });
+  if (base === null) return null;
+  const roots = checkoutRoots(base.root);
+  const main = roots === undefined ? base.root : canonicalize(roots.main);
+  const hash = projectHash(main);
+  const legacy: NotesRoot[] = [];
+  for (const candidate of roots === undefined ? [base.root] : [base.root, canonicalize(roots.top)]) {
+    const candidateHash = projectHash(candidate);
+    if (candidateHash !== hash && !legacy.some((l) => l.hash === candidateHash)) legacy.push({ root: candidate, hash: candidateHash });
+  }
+  return { root: main, hash, legacy };
+}
+
+/** An anchor's file relative to `legacyRoot`, rewritten relative to `root` when `legacyRoot` is a folder inside it; a worktree has the same layout as the main checkout, so its anchors stay as they are. */
+function rebaseAnchor(anchor: NoteAnchor, legacyRoot: string, root: string): NoteAnchor {
+  const inside = path.relative(root, legacyRoot).replace(/\\/g, '/');
+  if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) return anchor;
+  return { ...anchor, file: `${inside}/${anchor.file}` };
+}
+
+/** The notes of `scope` as {@link loadDatedEntries} reads them: the main checkout's notes, then each legacy root's notes whose key is not already there. */
+export function loadScopeEntries(scope: NotesScope): Record<string, NoteEntry> {
+  const merged = loadDatedEntries(scope.hash);
+  for (const legacy of scope.legacy) {
+    for (const [key, note] of Object.entries(loadDatedEntries(legacy.hash))) {
+      if (Object.hasOwn(merged, key)) continue;
+      merged[key] = note.anchor === undefined ? note : { ...note, anchor: rebaseAnchor(note.anchor, legacy.root, scope.root) };
+    }
+  }
+  return merged;
+}
+
+/** Remove `key` from the notes of `scope` and from each of its legacy roots; false when none had it. */
+export function unsetScopeEntry(scope: NotesScope, key: string): boolean {
+  let removed = false;
+  for (const { hash } of [scope, ...scope.legacy]) {
+    if (unsetEntry(hash, key)) removed = true;
+  }
+  return removed;
+}
+
+/** Remove every note of `scope` and of each of its legacy roots. */
+export function clearScope(scope: NotesScope): void {
+  for (const { hash } of [scope, ...scope.legacy]) clearAll(hash);
 }

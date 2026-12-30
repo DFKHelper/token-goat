@@ -290,7 +290,7 @@ describe('opencode v2 hooks relay to the same hook events as v1', () => {
     const hooks = await setupV2(mod, dir)
     const event = { sessionID: 'ses_test', agent: 'build', system: [{ type: 'text', text: 'existing' }], messages: [], options: {}, tools: {} } as V2Event
     await hooks['session.compaction']!(event)
-    expect(calls).toEqual([{ event: 'pre_compact', payload: { session_id: 'ses_test' } }])
+    expect(calls).toEqual([{ event: 'pre_compact', payload: { session_id: 'ses_test', cwd: dir } }])
     expect(event['system']).toEqual([{ type: 'text', text: 'existing' }, { type: 'text', text: 'manifest text' }])
   })
 

@@ -108,6 +108,24 @@ describe('store refuses content that holds a secret', () => {
     expect(store('sess-secret-b', 'notes.md', Buffer.from(SECRET_LINE))).toBeNull()
     expect(load('sess-secret-b', 'notes.md')).toBeNull()
   })
+
+  // Sample is HAND-DERIVED: an invented value on a line that names a database password.
+  it('stores no snapshot of a Markdown file with a named password and its value', () => {
+    const doc = '# Setup\n\nDATABASE_PASSWORD=plumtreeforty\n'
+    expect(store('sess-secret-c', 'setup.md', Buffer.from('# Setup\n'))).not.toBeNull()
+    expect(store('sess-secret-c', 'setup.md', Buffer.from(doc))).toBeNull()
+    expect(load('sess-secret-c', 'setup.md')).toBeNull()
+  })
+
+  it('still stores a Markdown file that only talks about passwords', () => {
+    const doc = '# Setup\n\nRotate the database password every quarter and never commit it.\n'
+    expect(store('sess-secret-d', 'setup.md', Buffer.from(doc))).not.toBeNull()
+  })
+
+  it('still stores this repo README', () => {
+    const readme = fs.readFileSync(path.join(ROOT, 'README.md'))
+    expect(store('sess-secret-e', 'README.md', readme)).not.toBeNull()
+  })
 })
 
 describe('load_kind', () => {

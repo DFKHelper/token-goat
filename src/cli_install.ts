@@ -130,6 +130,31 @@ export function writePregenIndex(dir: string, names: readonly string[]): void {
   atomicWriteText(path.join(dir, 'pregen.json'), JSON.stringify(pregenData, null, 2))
 }
 
+/** Stores a compact for every installed Claude skill whose SKILL.md carries a compact marker and writes `pregen.json` listing them; returns how many. This is the only writer of `pregen.json`, which `doctor --context` reads. */
+export async function pregenerateSkillCompacts(): Promise<number> {
+  const skillDir = path.join(claudeConfigDir(), 'skills')
+  if (!fs.existsSync(skillDir)) return 0
+  const entries = fs.readdirSync(skillDir, { withFileTypes: true })
+  const skillNames: string[] = []
+  const sessionId = getSessionId()
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const skillFile = path.join(skillDir, entry.name, 'SKILL.md')
+    if (fs.existsSync(skillFile)) {
+      const body = fs.readFileSync(skillFile, 'utf-8')
+      const compact = extractCompactFromMarker(body)
+      if (compact === null) continue
+      const sourceSha = contentHash(body)
+      await storeCompact(sessionId, entry.name, compact, sourceSha)
+      skillNames.push(entry.name)
+    }
+  }
+
+  if (skillNames.length > 0) writePregenIndex(skillOutputsDir(), skillNames)
+  return skillNames.length
+}
+
 /** True when Hermes's hook commands are refused for these paths: prints the refusal, sets exit 1, writes nothing. */
 function refuseHermesBeforeWrites(): boolean {
   try {
@@ -158,6 +183,12 @@ function hostStep(name: string, continueOnFailure: boolean, failures: string[], 
     failures.push(`${name}: ${extractErrorMessage(e)}`)
   }
 }
+
+/** Every host flag `install` registers (src/cli_cmd_integrations.ts), so `--auto` counts a lone named host as explicit; tests/cli_install_host_flags.test.ts compares it with the registered options. */
+export const HOST_FLAG_KEYS = [
+  'codex', 'gemini', 'qwen', 'kimi', 'pi', 'opencode', 'hermes', 'openclaw', 'copilot', 'grok', 'antigravity',
+  'vscode', 'visualstudio', 'zed', 'cursor', 'jetbrains', 'neovim', 'aider',
+] as const
 
 export async function cmdInstall(opts: {
   project?: boolean
@@ -239,20 +270,7 @@ export async function cmdInstall(opts: {
         if (item.id === 'claudecode' || item.id === 'claude') opts.claudecode = true
       }
     }
-    const hasExplicitHarness =
-      opts.all === true ||
-      opts.vscode === true ||
-      opts.visualstudio === true ||
-      opts.copilot === true ||
-      opts.jetbrains === true ||
-      opts.neovim === true ||
-      opts.aider === true ||
-      opts.cursor === true ||
-      opts.codex === true ||
-      opts.zed === true ||
-      opts.opencode === true ||
-      opts.gemini === true ||
-      opts.claudecode === true
+    const hasExplicitHarness = opts.all === true || opts.claudecode === true || HOST_FLAG_KEYS.some((key) => opts[key] === true)
     if (!anyDetected && !hasExplicitHarness) {
       out('No developer ecosystems detected in current workspace.')
       return
@@ -328,6 +346,9 @@ export async function cmdInstall(opts: {
           out(`Codex CLI integration already installed → ${displaySafePath(codexResult.configPath)}`)
         } else {
           out(`Installed token-goat Codex CLI integration → ${displaySafePath(codexResult.configPath)}, ${displaySafePath(codexResult.agentsPath)}`)
+        }
+        if (codexResult.agentsOverridePath !== null) {
+          out(`Codex reads ${displaySafePath(codexResult.agentsOverridePath)} in place of AGENTS.md, so the token-goat guidance in AGENTS.md will not be read until that file is gone.`)
         }
         printBridgeVerificationNotice('codex')
       } catch (e) {
@@ -419,6 +440,7 @@ export async function cmdInstall(opts: {
       } else {
         out(`Installed token-goat OpenClaw integration → ${displaySafePath(openclawResult.configPath)}, ${displaySafePath(openclawResult.pluginPath)}`)
       }
+      for (const notice of openclawResult.notices) out(notice)
       printBridgeVerificationNotice('openclaw')
     })
   }
@@ -509,6 +531,7 @@ export async function cmdInstall(opts: {
       } else {
         out(VSCODE_USER_SCOPE_MULTIROOT_NOTE)
       }
+      if (vscodeResult.restoredClaudeHooks) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
       if (vscodeResult.disabledClaudeHooks) {
         out(VSCODE_CLAUDE_HOOKS_TURNED_OFF_NOTE)
       } else if (vscodeRunsTokenGoatClaudeHooks()) {
@@ -579,7 +602,7 @@ export async function cmdInstall(opts: {
           ? `Aider coding conventions (${aiderResult.scope} scope) already installed → ${displaySafePath(aiderResult.conventionsPath)}`
           : `Installed token-goat Aider coding conventions (${aiderResult.scope} scope) → ${displaySafePath(aiderResult.conventionsPath)}`,
       )
-      if (aiderResult.scope === 'project') out(projectHooksCommitNote([aiderResult.conventionsPath]))
+      for (const notice of aiderResult.notices) out(notice)
     })
   }
 
@@ -612,31 +635,8 @@ export async function cmdInstall(opts: {
 
   // Pre-generate compacts for all installed skills.
   try {
-    const skillDir = path.join(claudeConfigDir(), 'skills')
-    if (fs.existsSync(skillDir)) {
-      const entries = fs.readdirSync(skillDir, { withFileTypes: true })
-      const skillNames: string[] = []
-      const sessionId = getSessionId()
-
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue
-        const skillFile = path.join(skillDir, entry.name, 'SKILL.md')
-        if (fs.existsSync(skillFile)) {
-          const body = fs.readFileSync(skillFile, 'utf-8')
-          const compact = extractCompactFromMarker(body)
-          if (compact === null) continue
-          const sourceSha = contentHash(body)
-          await storeCompact(sessionId, entry.name, compact, sourceSha)
-          skillNames.push(entry.name)
-        }
-      }
-
-      if (skillNames.length > 0) {
-        // Write pregen.json with list of pre-generated skills.
-        writePregenIndex(skillOutputsDir(), skillNames)
-        out(`Pre-generated ${skillNames.length} skill compacts.`)
-      }
-    }
+    const pregenerated = await pregenerateSkillCompacts()
+    if (pregenerated > 0) out(`Pre-generated ${pregenerated} skill compacts.`)
   } catch {
     // fail-soft: install succeeded even if pre-gen fails
   }

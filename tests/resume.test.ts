@@ -60,6 +60,55 @@ describe('buildResumePacket', () => {
     }
   })
 
+  // HAND-DERIVED: AWS's documented example access key id, the credential shape tests/edit_near_miss.test.ts already uses; the 300-character cut is the figure the task fixed.
+  const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE'
+  const bashRowOf = (packet: string): string => packet.split('\n').find((l) => l.startsWith('- ')) as string
+
+  it('cuts a long bash command at 300 characters with a visible mark and names its recall command', async () => {
+    const sessionId = 'sid-long-bash'
+    const command = `echo ${'x'.repeat(600)} END_OF_COMMAND`
+    const id = await storeBashOutput(command, 'ok\n', 0)
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [[command, id]] })).toBe(true)
+    const packet = (await buildResumePacket(sessionId)) as string
+    const row = bashRowOf(packet)
+    expect(row).not.toContain('END_OF_COMMAND')
+    expect(row).toContain('x'.repeat(290))
+    expect(row).not.toContain('x'.repeat(301))
+    expect(row).toMatch(/cut at 300 characters/)
+    expect(row).toContain(`token-goat bash-output ${id}`)
+  })
+
+  it('keeps a short bash command whole, with its recall command', async () => {
+    const sessionId = 'sid-short-bash'
+    const id = await storeBashOutput('npm test', 'ok\n', 0)
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [['npm test', id]] })).toBe(true)
+    const row = bashRowOf((await buildResumePacket(sessionId)) as string)
+    expect(row).toContain('- npm test')
+    expect(row).not.toMatch(/cut at/)
+    expect(row).toContain(`token-goat bash-output ${id}`)
+  })
+
+  it('masks a credential before the cut, so one that spans character 300 leaves no readable prefix', async () => {
+    const sessionId = 'sid-cut-secret'
+    const command = `echo ${'y'.repeat(288)} ${AWS_KEY} tail`
+    expect(command.indexOf(AWS_KEY)).toBeLessThan(300)
+    expect(command.indexOf(AWS_KEY) + AWS_KEY.length).toBeGreaterThan(300)
+    const id = await storeBashOutput(command, 'ok\n', 0)
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [[command, id]] })).toBe(true)
+    const packet = (await buildResumePacket(sessionId)) as string
+    expect(packet).not.toContain('AKIAIOSF')
+    expect(packet).not.toContain(AWS_KEY)
+    expect(packet).not.toContain('AKIA')
+  })
+
+  it('masks a credential in a short command too', async () => {
+    const sessionId = 'sid-short-secret'
+    const command = `aws s3 ls --key ${AWS_KEY}`
+    const id = await storeBashOutput(command, 'ok\n', 0)
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files: [], bashOutputs: [[command, id]] })).toBe(true)
+    expect(((await buildResumePacket(sessionId)) as string)).not.toContain(AWS_KEY)
+  })
+
   it('neutralizes token-goat\'s own spoken markers in repository-controlled paths (regression: every path row was interpolated verbatim, so a file named `[tg] ...` -- which a repository can simply contain -- put an authority prefix into the recovery context the model reads as an instruction)', async () => {
     const sessionId = 'sid-marker-in-path'
     // HAND-DERIVED: the marker text is what denyOutput and the rewrite hooks sign with, written here independently of the neutralizer's own regex.
@@ -332,7 +381,7 @@ describe('buildResumePacket — Skills section', () => {
     await storeOutput(sessionB, 'nopath-skill', bodyB, { sourcePath: pathB })
 
     const packet = (await buildResumePacket(sessionA)) ?? ''
-    expect(packet).toContain('token-goat skill-body "nopath-skill" --section DoD')
+    expect(packet).toContain('token-goat skill-body "nopath-skill"`')
     expect(packet).not.toContain('bravo project step')
   })
 
@@ -371,7 +420,7 @@ describe('buildResumePacket — Skills section', () => {
     expect(packet).not.toBeNull()
     expect(packet).toContain('## Skills')
     expect(packet).toContain('plain-skill')
-    expect(packet).toContain('token-goat skill-body "plain-skill" --section DoD')
+    expect(packet).toContain('token-goat skill-body "plain-skill"`')
   })
 
   // CAPTURE: the webFetches rows below are produced by recordWebFetch + exportSessionState, the same pair that writes a real session blob, rather than by hand-assembling the composite key here. A key spelled from this test's own reading of webFetchKey would agree with a wrong split by construction, which is the defect this fixture exists to catch.

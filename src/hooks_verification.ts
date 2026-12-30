@@ -2,7 +2,8 @@
 
 import { registerHook, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { unwrapCompressCommand } from './hooks_bash_commands.js'
+import { resolveBashCall, unwrapCompressCommand } from './hooks_bash_commands.js'
+import { peekBashStartCwd } from './session.js'
 import { getCwd, getToolInput, getToolName, passOutput } from './hooks_common.js'
 
 /** Every test, lint, typecheck and build command verification_state.ts accepts carries one of these words (a script check by its file name or `--self-test`), so a command without one can skip the load. A superset on purpose: tests/hooks_stop.test.ts pins that it never misses a command isVerificationCommand accepts. */
@@ -24,7 +25,12 @@ export async function noteFailedVerificationHandler(event: HookEvent): Promise<H
     const [failure, verification] = await Promise.all([import('./hooks_tool_failure.js'), import('./verification_state.js')])
     const errorText = failure.extractFailureText(event.raw)
     const interrupted = event.raw['is_interrupt'] === true
-    if (errorText !== '') verification.noteFailedVerificationRun(command, errorText, interrupted, getCwd(event))
+    if (errorText !== '') {
+      // The directory the command ran in: its own leading `cd` applied to where the call started, which the pre hook held under this call's id (left held here, the failed-call handler after this one consumes it).
+      const toolUseId = event.raw['tool_use_id']
+      const startCwd = (typeof toolUseId === 'string' && toolUseId !== '' ? peekBashStartCwd(toolUseId) : null) ?? getCwd(event) ?? null
+      verification.noteFailedVerificationRun(command, errorText, interrupted, startCwd ?? undefined, Date.now(), resolveBashCall(command, startCwd).runDir ?? undefined)
+    }
   }
   return passOutput()
 }

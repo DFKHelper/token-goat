@@ -433,6 +433,8 @@ export interface CategoryEfficacy {
   bytesEmitted: number | null
   /** Count of this category's emissions with no bytes_emitted figure recorded -- pre-migration rows (see hint_emissions.bytes_emitted's schema comment in db.ts) plus any emission a caller logged without one. */
   legacyEmissions: number
+  /** The host these counts cover, or null when the rows were scoped to one session instead of a host. */
+  harness: string | null
 }
 
 interface EmissionRow {
@@ -504,7 +506,9 @@ export function meetsSavingsFloor(bytesSaved: number): boolean {
 
 export interface HintStatsTotals {
   /** All-time bytes saved across every hint kind (see stats.ts's KIND_TO_SOURCE) already recorded via the pre-existing `stats` ledger -- unaffected by this feature, just read here. This is a much larger population than `spentBytes`: it covers every hint-emitting call site across the whole codebase, while `hint_emissions` (the source of `spentBytes`) only tracks emissions from the categories in {@link HINT_CATEGORIES}. The two are NOT comparable and must never be subtracted from one another -- see the regression note on {@link getHintStatsTotals}. */
-  savedBytes: number
+  savedBytes: number | null
+  /** Why `savedBytes` is null: the stats totals could not be read in full. Absent when it was read. */
+  savedUnknownReason?: string
   /** All-time sum of hint_emissions.bytes_emitted across every category and harness -- `null` when nothing has been tracked yet (an empty store or a store made up entirely of legacy emissions; see `legacyEmissions`), never a fake 0. */
   spentBytes: number | null
   /** All-time count of emissions with no bytes_emitted figure, across every category and harness -- non-zero here means `spentBytes` is computed from a subset of real emissions, not the full history. */

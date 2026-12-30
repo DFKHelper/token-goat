@@ -158,8 +158,8 @@ async function postToolUse(directory, tool, sessionID, args, text, exitCode) {
 }
 
 // Returns the session manifest to hand opencode before it compacts, or undefined.
-async function compactionManifest(sessionID) {
-  const resp = await callHook("pre_compact", { session_id: sessionID })
+async function compactionManifest(directory, sessionID) {
+  const resp = await callHook("pre_compact", { session_id: sessionID, cwd: directory })
   return resp && typeof resp.systemMessage === "string" && resp.systemMessage ? resp.systemMessage : undefined
 }
 
@@ -184,7 +184,7 @@ export const TokenGoatPlugin = async ({ directory }) => {
     },
 
     "experimental.session.compacting": async (input, output) => {
-      const manifest = await compactionManifest(input.sessionID)
+      const manifest = await compactionManifest(directory, input.sessionID)
       if (manifest) output.context.push(manifest)
     },
   }
@@ -278,7 +278,7 @@ const tokenGoatV2 = {
     })
 
     await ctx.session.hook("compaction", async (event) => {
-      const manifest = await compactionManifest(event.sessionID)
+      const manifest = await compactionManifest(directory, event.sessionID)
       if (manifest) event.system.push({ type: "text", text: manifest })
     })
   },

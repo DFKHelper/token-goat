@@ -16,7 +16,7 @@ import { UNTRUSTED_WEB_TAG } from './injection_scan.js'
 import { fenceUntrusted } from './untrusted_fence.js'
 import { requireTrackedFiles } from './repomap.js'
 import { collectWalkIndexFiles, MAX_FILES_SCANNED_FORCED } from './walk_index.js'
-import { dataDir, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
+import { dataDir, devShmEphemeralDir, ensureEphemeralDirPrivate, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
 import { assetEmbedSha, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { withDeclaredSkipScopeRoot } from './skip_scope.js'
 import { chunkingOwnedByAnotherBuild, deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
@@ -33,8 +33,7 @@ import { fingerprintFile } from './fingerprint.js'
 import { readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
 import { getFileEntry } from './index_reader.js'
 import { claimAuthorityForIndex, parserStampCurrent } from './stamp_authority.js'
-import { detectLanguageOfFile } from './parser_types.js'
-import { isEmbeddableDocument } from './doc_embed_extract.js'
+import { indexSkipsFile } from './index_eligibility.js'
 import { displaySafeText, hostPathOfTypedPath, resolveIndexPath, displaySafeJson } from './paths.js'
 import { redactReadJson } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -51,6 +50,7 @@ import { runSemantic, runSemanticMulti } from './read_semantic.js'
 import { runSemanticDistances } from './semantic_distances.js'
 import {
   runExitText,
+  warnConfigFaultOnce,
   requireInt,
   requireNonNegativeInt,
   requirePositiveInt,
@@ -78,7 +78,7 @@ import { buildCommandManifest, filterCommandManifest, formatCommandManifest } fr
 import { ensureNewline, extractErrorMessage, cappedSourceBytesSaved, isUnderBlockedRoot, countNoun } from './util.js'
 import { findProject } from './project.js'
 import { colorStdout, stripAnsiEscapes } from './render/ansi.js'
-import { loadConfig, getLastConfigParseError, getLastProjectConfigParseError, lastProjectConfigLockedKeys, withConfigProjectRoot } from './config.js'
+import { loadConfig, getLastProjectConfigParseError, lastProjectConfigLockedKeys, withConfigProjectRoot } from './config.js'
 import { COMPRESSION_PROFILES, parseCompressionProfile } from './config_types.js'
 import { applyIndexingPriority } from './process_priority.js'
 import { runStats } from './cli_stats.js'
@@ -322,7 +322,7 @@ function isPersistentDevShmIndexPath(root: string, dbPath: string): boolean {
 
 export async function cmdIndex(
   pathArg?: string,
-  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number; owedQueueBatch?: number } = {},
+  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number; owedQueueBatch?: number; ephemeral?: boolean; ephemeralDir?: string } = {},
 ): Promise<void> {
   if (opts.embed === true && opts.deferEmbed === true) {
     throw new CliError('--embed and --defer-embed cannot be combined: --embed waits for every file here, --defer-embed leaves them to the worker.')
@@ -330,15 +330,33 @@ export async function cmdIndex(
   // A typed root can be spelled at a drive mount (`/mnt/c/x` or `/c/x` reaching a Windows process unconverted, `C:\x` under WSL). hostPathOfTypedPath opens it where this host keeps it; used as typed, the mount named a folder that does not exist here and the run reported `Indexed 0 files` as a success.
   const root = pathArg === undefined ? process.cwd() : hostPathOfTypedPath(pathArg)
   if (!fs.existsSync(root)) throw new CliError(`${echoedValue(pathArg ?? root)} does not exist.`)
-  const dbPath = opts.dbPath ?? globalDbPath()
-  if (root === '/dev/shm' || isPersistentDevShmIndexPath(root, dbPath)) {
+  let dbPath: string
+  if (opts.dbPath !== undefined) {
+    dbPath = opts.dbPath
+  } else if (opts.ephemeral === true) {
+    if (process.platform !== 'linux') {
+      throw new CliError('--ephemeral requires /dev/shm on Linux; set TOKEN_GOAT_DATA_DIR to a temporary directory instead.')
+    }
+    // A test seam for the folder's name; the command line never sets it, and the built bundle covers the real name.
+    const ephDir = opts.ephemeralDir ?? devShmEphemeralDir()
+    if (!ensureEphemeralDirPrivate(ephDir)) {
+      throw new CliError(`Refusing to use ephemeral storage at ${echoedValue(ephDir)}: path is not a safe directory owned by the current user.`)
+    }
+    dbPath = path.join(ephDir, 'global.db')
+  } else {
+    dbPath = globalDbPath()
+  }
+  if (root === '/dev/shm') {
     throw new CliError('Refusing to index a /dev/shm root into persistent token-goat storage.')
+  }
+  if (isPersistentDevShmIndexPath(root, dbPath)) {
+    throw new CliError('Refusing to index a /dev/shm root into persistent token-goat storage. Re-run with --ephemeral to index into ephemeral /dev/shm storage.')
   }
   const force = opts.force === true
   // An explicit index takes the stamp authority (a version tie included; --force from any build) before any row is read, so this run reparses foreign stamps. See stamp_authority.ts.
   claimAuthorityForIndex(getDb(dbPath), force)
   const useWalk = opts.walk === true || opts.forceWalk === true
-  let files = requireTrackedFiles(root, { includeUntracked: true })
+  let files = requireTrackedFiles(root, { includeUntracked: true, walk: useWalk })
   if (files.length === 0) {
     if (!useWalk) {
       throw new CliError(
@@ -380,8 +398,10 @@ export async function cmdIndex(
   let notYetQueued: string[] = []
   const owedQueueBatch = Math.max(1, opts.owedQueueBatch ?? INDEX_OWED_QUEUE_BATCH)
   let nextOwedFlushAt = owedQueueBatch
+  // An ephemeral index outside the data folder is read by no worker, so nothing of it goes on the queue.
+  const queueTargetsCurrentDataDir = opts.ephemeral !== true || path.resolve(path.dirname(dbPath)) === path.resolve(dataDir())
   const flushOwed = (force: boolean): void => {
-    if (notYetQueued.length === 0 || (!force && notYetQueued.length < nextOwedFlushAt)) return
+    if (!queueTargetsCurrentDataDir || notYetQueued.length === 0 || (!force && notYetQueued.length < nextOwedFlushAt)) return
     const n = enqueueDirtyPathsSafe(notYetQueued, { alreadyResolved: true })
     if (n > 0) {
       notYetQueued = []
@@ -433,7 +453,7 @@ export async function cmdIndex(
       continue
     }
     // PDF/DOCX/PPTX/XLSX have no Language entry (no code symbols) so they report 'unknown', but they must still reach indexFileEmbeddings below for extracted-text embedding. The language is read from the file's head, as the walk that listed it did: a path-only check skipped every `.p`, `.w`, `.m` and `.t` a content sniff admits, so it was never indexed or counted.
-    if (detectLanguageOfFile(key) === 'unknown' && !isEmbeddableDocument(key)) continue
+    if (indexSkipsFile(key)) continue
     // indexing.skip_dirs / large_file_skip_kb: filter here, before the sha/entry work below. Without this pre-filter, indexFileSync's internal purge would run and then the unconditional indexFileEmbeddings call below would immediately re-embed a file meant to be fully excluded (origin's indexFileEmbeddings has no skip_dirs/size-cap branch).
     if (isParseSkipEligible(key, ixCfg, walkRootKey)) {
       removeFileFromIndex(getDb(dbPath), key)
@@ -589,23 +609,28 @@ export async function cmdIndex(
 
   // Zero for a non-empty list means nothing reached the queue, so the notice below must not say the worker has the files.
   flushOwed(true)
+  const rerunIndex = opts.ephemeral === true ? `token-goat index --ephemeral --embed ${quotedArg(root)}` : 'token-goat index'
   if (embedsDeferred > 0) {
-    ensureWorkerAlive()
-    const offlineNotice = offlineEmbedNotice(countNoun(embedsDeferred, 'file'), root)
+    // No worker reads an ephemeral index outside the data folder, so none is started for it.
+    if (queueTargetsCurrentDataDir) ensureWorkerAlive()
+    const offlineNotice = offlineEmbedNotice(countNoun(embedsDeferred, 'file'), root, rerunIndex)
     if (offlineNotice !== null) err(offlineNotice)
+    else if (!queueTargetsCurrentDataDir) err(`token-goat: index: ${countNoun(embedsDeferred, 'file')} not embedded yet: the embedding model is not downloaded, and no background worker reads an ephemeral index. To embed them, run \`${WARM_COMMAND}\` and then \`token-goat index --ephemeral --embed ${quotedArg(root)}\`.`)
     else err(`token-goat: index: ${countNoun(embedsDeferred, 'file')} not embedded yet: the embedding model is not downloaded. The background worker downloads it and embeds them; to do it now, run \`${WARM_COMMAND}\` and then \`token-goat index\` again.`)
   }
   if (embedsDeferredNoWorker > 0) {
     const files = countNoun(embedsDeferredNoWorker, 'file')
-    err(offlineEmbedNotice(files, root) ?? `token-goat: index: ${files} not embedded: the embedding model is not downloaded, and the background worker does not embed files under the system temp directory. To embed them, run \`${WARM_COMMAND}\` and then \`token-goat index\` again.`)
+    err(offlineEmbedNotice(files, root, rerunIndex) ?? `token-goat: index: ${files} not embedded: the embedding model is not downloaded, and the background worker does not embed files under the system temp directory. To embed them, run \`${WARM_COMMAND}\` and then \`${rerunIndex}\` again.`)
   }
   if (embedsOwnedElsewhere > 0) {
     err(`token-goat: index: ${countNoun(embedsOwnedElsewhere, 'file')} not embedded: a newer build of token-goat owns the embeddings in this index, and this build writes none into it. Update this install to embed them.`)
   }
-  if (embedsBackground > 0) ensureWorkerAlive()
-  if (notYetQueued.length > 0) {
-    err(`token-goat: index: ${countNoun(notYetQueued.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`token-goat index --embed\`.`)
-  } else if (embedsBackground > 0) {
+  if (embedsBackground > 0 && queueTargetsCurrentDataDir) ensureWorkerAlive()
+  if (leftForWorker.length > 0 && !queueTargetsCurrentDataDir) {
+    err(`token-goat: index: ${countNoun(leftForWorker.length, 'file')} left unembedded in ephemeral storage (${dbPath}). To embed them here, run \`token-goat index --ephemeral --embed ${quotedArg(root)}\`.`)
+  } else if (notYetQueued.length > 0) {
+    err(`token-goat: index: ${countNoun(notYetQueued.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`${opts.ephemeral === true ? rerunIndex : 'token-goat index --embed'}\`.`)
+  } else if (embedsBackground > 0 && queueTargetsCurrentDataDir) {
     err(`token-goat: index: ${countNoun(embedsBackground, 'file')} left for the background worker to embed; \`semantic\` uses keyword search for them until it finishes. To embed them here instead, run \`token-goat index --embed\`.`)
   }
   // A run where every file failed and none indexed is a total indexing failure, not a no-op success -- callers scripting on `$?` must be able to detect it.
@@ -1066,12 +1091,21 @@ async function cmdGdriveSections(fileId: string, opts: { heading?: string; fresh
 
 // --- Program assembly -------------------------------------------------------
 
-/** Commands that only query the index, so they may answer through a read-only connection when the index cannot be written (a read-only sandbox, a write-denied data directory): see db.ts's allowReadOnlyIndex. A command that writes the index as part of its job (index, worker, doctor, note, hook, mcp-serve, ...) must never be listed, because a writer given the read-only handle fails at its first write instead of at the open. */
+/** Commands that only query the index, so they may answer through a read-only connection when the index cannot be written (a read-only sandbox, a write-denied data directory): see db.ts's allowReadOnlyIndex. A command that writes the index as part of its job (index, worker, doctor, note-add, note with a writing action, hook, mcp-serve, ...) must never be listed, because a writer given the read-only handle fails at its first write instead of at the open. */
 const READ_ONLY_INDEX_COMMANDS: ReadonlySet<string> = new Set([
   'symbol', 'read', 'brief', 'section', 'semantic', 'search', 'skeleton', 'outline', 'refs', 'answer', 'ask', 'map',
   'exports', 'imports', 'find', 'locate', 'callers', 'call-chain', 'impact', 'dead', 'deps', 'types', 'scope',
-  'similar', 'context-for', 'test-for', 'importers', 'peek',
+  'similar', 'context-for', 'test-for', 'importers', 'peek', 'note-get', 'note-list',
 ])
+
+/** The `note` actions that only read: `list` checks anchored notes against the index, `get` prints one value. `set`, `unset` and `clear` write, and an unknown action is refused by the command itself, so neither gets the read-only handle. */
+const READ_ONLY_NOTE_ACTIONS: ReadonlySet<string> = new Set(['list', 'get'])
+
+/** Whether `command`, a direct child of the program, may answer through a read-only index connection: a listed command, or `note` with a reading action. */
+function readsIndexOnly(command: Command): boolean {
+  if (READ_ONLY_INDEX_COMMANDS.has(command.name())) return true
+  return command.name() === 'note' && READ_ONLY_NOTE_ACTIONS.has((command.args[0] ?? '').toLowerCase())
+}
 
 /** Commander's own `helpInformation` for the top-level program, captured before `buildProgram` shadows it with the compact grouped index. `help --full` calls this to emit the long per-command listing the compact index replaces; without it the long form is unreachable, since the override is an own property that hides the prototype method for every later caller. */
 let originalHelpInformation: (() => string) | null = null
@@ -1090,7 +1124,7 @@ export function buildProgram(): Command {
 
   // Applied via a preAction hook (not inside `guard` below) so --cwd works for every command, not only the ones wrapped in `guard` -- the surgical-read commands (symbol, read, scope, ...) call runExit/runExitText directly and never go through guard, so a chdir living only inside guard silently no-ops for them. This hook fires before any command's action handler, guard-wrapped or not, and before anything resolves the project root or loads config.
   program.hook('preAction', (thisCommand, actionCommand) => {
-    if (actionCommand.parent === program && READ_ONLY_INDEX_COMMANDS.has(actionCommand.name())) {
+    if (actionCommand.parent === program && readsIndexOnly(actionCommand)) {
       allowReadOnlyIndex(() => err('token-goat: the index database cannot be written here, so this run reads it without writing: no stats are recorded and changed files are not reindexed.'))
     }
     const opts = thisCommand.opts<{ cwd?: string; notice?: string }>()
@@ -1111,12 +1145,7 @@ export function buildProgram(): Command {
     async (...args: unknown[]): Promise<void> => {
       process.exitCode = undefined
       // loadConfig() silently falls back to defaults on a config.toml parse failure, same as when the file is simply missing -- surface the distinction here, once per invocation, so a corrupt config doesn't look identical to "no config yet" for every command.
-      loadConfig()
-      const parseErr = getLastConfigParseError()
-      if (parseErr !== null) {
-        // The parser quotes the offending line of the file back, so this banner carries file bytes in a line prefixed with token-goat's own name.
-        err(`token-goat: config.toml failed to parse (${displaySafeText(parseErr)}); using defaults — run \`token-goat config validate\` for details`)
-      }
+      warnConfigFaultOnce()
       // Same distinction as above, for the optional per-project .token-goat.toml override -- it fails open (global-only config still loads), but a corrupt project file should not look identical to "no project override" for every command.
       const projectParseErr = getLastProjectConfigParseError()
       if (projectParseErr !== null) {

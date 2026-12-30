@@ -10,6 +10,7 @@ import { buildGuardedCommand, type GuardShell } from '../src/hook_guard.js'
 import { spawnOwned } from '../src/process_tree.js'
 import { powerShellCommandArgs, resolvePowerShell, resolveWindowsBash } from '../src/shell.js'
 import { killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
+import { withPrivateCache } from './helpers/pwsh_private_cache.js'
 
 // Provenance: HAND-DERIVED. Node's own failure exits are 1 (uncaught error, syntax error), 9, 13 and signals.
 const WIN = process.platform === 'win32'
@@ -39,6 +40,11 @@ function prog(shell: GuardShell): Prog | null {
 }
 
 const SHELLS = (['sh', 'powershell', 'cmd'] as const).filter((s) => prog(s) !== null)
+
+// The rows run concurrently, and pwsh rewrites its start-up profile at exit without a lock, so each PowerShell start gets a cache folder of its own.
+function withShellEnv<T>(shell: GuardShell, use: (base: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
+  return shell === 'powershell' ? withPrivateCache(use) : use(process.env)
+}
 
 const SHIMS: Record<string, string> = {
   truncated: 'const x = ;\n',
@@ -105,6 +111,9 @@ interface RunResult {
   marker: string
 }
 
+// How long one run may take before its tree is ended.
+const RUN_LIMIT_MS = 60_000
+
 // Caps the children this file runs at once: the rows run concurrently, and each spawn takes a slot before it starts.
 const SLOT_LIMIT = 4
 let slotsFree = SLOT_LIMIT
@@ -158,9 +167,9 @@ async function run(
   const pathDirs = extra.pathFirst === undefined ? shellDirs : [extra.pathFirst, ...shellDirs]
   return withSlot(
     () =>
-      new Promise<RunResult>((resolve, reject) => {
+      withShellEnv(shell, (base) => new Promise<RunResult>((resolve, reject) => {
         const owned = spawnOwned(p.program, p.args(shell === 'powershell' ? psPrefix + command : command), {
-          env: { ...process.env, ...extra.env, PATH: pathDirs.join(path.delimiter) },
+          env: { ...base, ...extra.env, PATH: pathDirs.join(path.delimiter) },
           windowsHide: true,
           cwd: dir,
           windowsVerbatimArguments: p.verbatim === true,
@@ -168,7 +177,12 @@ async function run(
         })
         const { child } = owned
         // Ends the shell with everything it started, as the row's own time limit; the exit of this process does the same.
-        const limit = setTimeout(() => owned.kill(), 60_000)
+        const startedAt = performance.now()
+        let limitReached = false
+        const limit = setTimeout(() => {
+          limitReached = true
+          owned.kill()
+        }, RUN_LIMIT_MS)
         const out: Buffer[] = []
         const err: Buffer[] = []
         child.stdout?.on('data', (c: Buffer) => out.push(c))
@@ -178,17 +192,39 @@ async function run(
         child.stdin?.end(input)
         child.on('error', (error) => {
           clearTimeout(limit)
-          reject(error)
+          reject(new Error(`${shell} run did not start or could not be signalled after ${String(Math.round(performance.now() - startedAt))} ms: ${error.message}`))
         })
-        child.on('close', (status: number | null) => {
+        child.on('close', (status: number | null, signal: NodeJS.Signals | null) => {
           clearTimeout(limit)
           owned.endLeftovers()
           const bytes = Buffer.concat(out)
+          // A null status is never an answer: say which of the three ways it came about, so the next occurrence names itself.
+          if (status === null) {
+            const how = limitReached ? `ended by the run's own ${String(RUN_LIMIT_MS)} ms limit` : 'ended by a signal from outside the run'
+            reject(new Error(`${shell} run has no exit status: ${how}, signal ${signal ?? 'none'}, after ${String(Math.round(performance.now() - startedAt))} ms of ${String(RUN_LIMIT_MS)} ms, stdout ${String(bytes.length)} bytes, stderr ${String(Buffer.concat(err).length)} bytes`))
+            return
+          }
           resolve({ status, stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), bytes, marker })
         })
-      }),
+      })),
   )
 }
+
+describe('a run that ends without an exit status names why', () => {
+  // Provenance: HAND-DERIVED. A shell script that signals itself ends by SIGKILL, so Node reports a null status and the signal name.
+  it.runIf(!WIN && SHELLS.includes('sh'))('a shell ended by a signal fails the run naming the signal, the elapsed time and the limit', async () => {
+    const script = path.join(root, 'ends-by-signal.sh')
+    fs.writeFileSync(script, '#!/bin/sh\nkill -KILL $$\n')
+    fs.chmodSync(script, 0o755)
+    const failure = await run('sh', undefined, undefined, '', script).then(
+      () => 'the run resolved',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    )
+    expect(failure).toMatch(/signal SIGKILL/)
+    expect(failure).toMatch(/after \d+ ms/)
+    expect(failure).toContain('60000 ms')
+  })
+})
 
 describe('a broken Node shim falls through to the safe answer', () => {
   for (const shell of SHELLS) {
@@ -502,10 +538,10 @@ interface MarkerOptions {
 
 // Runs the guard round a route written by `body`; releases the route on reading the marker line on stdout.
 function runMarkerShim(shell: GuardShell, body: string, opts: MarkerOptions = {}): Promise<MarkerRun> {
-  return withSlot(() => runMarkerRound(shell, body, opts))
+  return withSlot(() => withShellEnv(shell, (base) => runMarkerRound(shell, body, opts, base)))
 }
 
-async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptions): Promise<MarkerRun> {
+async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptions, base: NodeJS.ProcessEnv): Promise<MarkerRun> {
   const dir = path.join(root, `m${String(n++)}`)
   fs.mkdirSync(dir)
   const tmp = path.join(dir, 'tmp')
@@ -521,7 +557,7 @@ async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptio
   const p = prog(shell)!
   const child = spawn(p.program, p.args(command), {
     cwd: dir,
-    env: { ...process.env, TMPDIR: tmp },
+    env: { ...base, TMPDIR: tmp },
     windowsHide: true,
     windowsVerbatimArguments: p.verbatim === true,
     detached: !WIN,
@@ -551,7 +587,8 @@ async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptio
       stderr,
       state: read('state') === '' ? 'route never held' : read('state'),
       runs: read('runs').length,
-      tmpLeft: fs.readdirSync(tmp),
+      // On macOS the .NET runtime inside pwsh may put its own `.dotnet` lock folder in TMPDIR; the guard never writes that name, so it is not a leftover of ours.
+      tmpLeft: fs.readdirSync(tmp).filter((f) => f !== '.dotnet'),
     }
   } finally {
     endTree(child, p.program)

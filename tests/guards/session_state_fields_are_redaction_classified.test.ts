@@ -78,6 +78,15 @@ const SESSION_FIELD_COVERAGE: ReadonlyMap<string, FieldCoverage> = new Map([
     },
   ],
   [
+    'earlierWebFetches',
+    {
+      coverage: 'redacted-at-writer',
+      reason:
+        'Rows are moved verbatim from webFetches (markCompacted) or read back from a state file whose ' +
+        'keys were built by webFetchKey, which redacts url and prompt before the key exists; the value is an opaque cacheId.',
+    },
+  ],
+  [
     'webFetches',
     {
       coverage: 'redacted-at-writer',

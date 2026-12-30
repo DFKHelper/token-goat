@@ -199,3 +199,47 @@ export function parseJsonOrJsonc(
     throw strictError
   }
 }
+
+/** True for text whose braces balance and that holds an unquoted object key; quoted strings and comments are skipped, so a quoted key or a word in a comment does not count. */
+export function looksLikeUnquotedKeyJson5(raw: string): boolean {
+  let depth = 0
+  let sawUnquotedKey = false
+  let i = 0
+  // The last significant character, so a bare word counts as a key only after an opening brace or a comma.
+  let prev = ''
+  while (i < raw.length) {
+    const ch = raw.charAt(i)
+    const next = raw.charAt(i + 1)
+    if (ch === '"' || ch === "'") {
+      i++
+      while (i < raw.length && raw.charAt(i) !== ch) i += raw.charAt(i) === '\\' ? 2 : 1
+      i++
+      prev = ch
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw.charAt(i) !== '\n') i++
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      const end = raw.indexOf('*/', i + 2)
+      i = end === -1 ? raw.length : end + 2
+      continue
+    }
+    if (ch === '{' || ch === '[') depth++
+    else if (ch === '}' || ch === ']') depth--
+    if (depth < 0) return false
+    if ((prev === '{' || prev === ',') && /[A-Za-z_$]/.test(ch)) {
+      let k = i
+      while (k < raw.length && /[\w$]/.test(raw.charAt(k))) k++
+      while (k < raw.length && /\s/.test(raw.charAt(k))) k++
+      if (raw.charAt(k) === ':') sawUnquotedKey = true
+      i = k
+      prev = 'w'
+      continue
+    }
+    if (!/\s/.test(ch)) prev = ch
+    i++
+  }
+  return depth === 0 && sawUnquotedKey
+}

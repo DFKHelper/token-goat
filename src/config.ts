@@ -1,3 +1,4 @@
+import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { parse, stringify } from 'smol-toml'
@@ -128,9 +129,11 @@ function validatedStr(raw: unknown, def: string): string {
   return typeof raw === 'string' ? raw : def
 }
 
-function validatedStrList(raw: unknown, def: string[]): string[] {
+function validatedStrList(raw: unknown, def: string[], expandHome = false): string[] {
   if (!Array.isArray(raw)) return def
-  return raw.filter((x): x is string => typeof x === 'string')
+  const list = raw.filter((x): x is string => typeof x === 'string')
+  // The one place a leading ~ becomes the home folder: the folder lists are matched against absolute paths, where a literal `~` names a folder that does not exist.
+  return expandHome ? list.map((e) => (HOME_ROOT_RE.test(e) ? path.join(os.homedir(), e.slice(2)) : e)) : list
 }
 
 function validatedIntList(raw: unknown, def: number[]): number[] {
@@ -349,6 +352,7 @@ interface CacheEntry {
   // The per-project read and lock results are part of what a hit must restore: loadConfig() returns early, so without these a hit would report no parse error and no ignored keys for a file that has them.
   projectParseError: string | null
   projectLockedKeys: string[]
+  keptLastGood: boolean
 }
 
 let _cached: CacheEntry | null = null
@@ -483,6 +487,8 @@ export function globalValueRejection(key: string, rawValue: unknown, persistedCf
     if (eff === null || typeof eff !== 'object' || !Object.prototype.hasOwnProperty.call(eff, part)) return null
     eff = (eff as Record<string, unknown>)[part]
   }
+  // An enum key is checked before the equal-value return: the loader keeps a value its own table refuses (worker.priority = high), so equal to what it holds is no proof the value is allowed.
+  if (typeof rawValue === 'string' && validateEnumField(key, rawValue) !== undefined) return `not one of ${(ownGet(ENUM_FIELD_VALUES, key) ?? []).join(', ')}`
   if (rawValueEquals(rawValue, eff)) return null
   return rejectionReason(key, rawValue, eff, persistedCfg)
 }
@@ -501,7 +507,31 @@ export function loadConfigOrDefaults(load: () => Config): Config {
 const CONFIG_READ_RETRY_MS = 50
 let _lastGoodGlobalRaw: Record<string, unknown> | null = null
 let _configUnread = false
-registerReset(() => { _lastGoodGlobalRaw = null; _configUnread = false })
+// True when the settings in force are the last good ones, because the file in front of this process does not parse.
+let _keptLastGood = false
+registerReset(() => { _lastGoodGlobalRaw = null; _configUnread = false; _keptLastGood = false })
+
+/** True when config.toml does not parse and this process has no earlier good settings, so what it holds is the defaults rather than anyone's choices. */
+export function isConfigFallback(): boolean {
+  return _lastConfigParseError !== null && !_configUnread && !_keptLastGood
+}
+
+/** The warning for a config.toml that does not parse, or null when the last load found none: the line, the cause, which settings are in force, and for a backslash fault the cure. The same sentence goes to stderr, the session-start text and the worker log. Not display-safe: the caller escapes it for its own sink. */
+export function configFaultNotice(): string | null {
+  const err = _lastConfigParseError
+  if (err === null || _configUnread) return null
+  const lines = err.split('\n')
+  const caret = lines.findIndex((l) => l.trim() === '^')
+  let lineNo = ''
+  for (let i = caret - 1; i >= 0; i--) {
+    const m = /^(\d+):/.exec(lines[i] ?? '')
+    if (m) { lineNo = ` at line ${m[1]}`; break }
+  }
+  const cause = (lines[0] ?? '').replace(/^Invalid TOML document:\s*/, '')
+  const cure = /escape/.test(cause) ? " A backslash inside double quotes is an escape: write the value in single quotes ('C:\\Users\\me', '\\d{8}')." : ''
+  const inForce = _keptLastGood ? 'keeping the last good settings until it parses' : 'using defaults, so excluded folders, offline mode and redaction patterns are off'
+  return `config.toml failed to parse${lineNo} (${cause}); ${inForce}.${cure} Run \`token-goat config validate\` for details.`
+}
 
 /** True when the most recent loadConfig() found config.toml present but unreadable (a lock, a permission error), so the settings it returned may not be the user's. */
 export function isConfigUnread(): boolean {
@@ -559,10 +589,13 @@ export function loadConfig(projectRoot?: string): Config {
     _lastConfigParseError = _cached.parseError
     _lastProjectConfigParseError = _cached.projectParseError
     setLastProjectConfigLockedKeys(_cached.projectLockedKeys)
+    _keptLastGood = _cached.keptLastGood
     return _cached.config
   }
 
   let raw: Record<string, unknown> = {}
+  let parseFailed = false
+  _keptLastGood = false
   if (unread) {
     raw = _lastGoodGlobalRaw ?? {}
     _lastConfigParseError = readError
@@ -572,6 +605,9 @@ export function loadConfig(projectRoot?: string): Config {
       _lastConfigParseError = null
     } catch (e) {
       _lastConfigParseError = extractErrorMessage(e)
+      // A process that had good settings keeps them until the file parses again; one that never had any starts on the defaults.
+      parseFailed = true
+      if (_lastGoodGlobalRaw !== null) { raw = _lastGoodGlobalRaw; _keptLastGood = true }
     }
   } else {
     _lastConfigParseError = readError
@@ -592,7 +628,7 @@ export function loadConfig(projectRoot?: string): Config {
 
   const cfg = deepFreeze(_buildConfig(raw, projectRaw))
   if (unread) return cfg
-  _lastGoodGlobalRaw = raw
+  if (!parseFailed) _lastGoodGlobalRaw = raw
 
   _cached = {
     config: cfg,
@@ -603,6 +639,7 @@ export function loadConfig(projectRoot?: string): Config {
     parseError: _lastConfigParseError,
     projectParseError: _lastProjectConfigParseError,
     projectLockedKeys: stripLockedProjectKeys(projectRaw).dropped,
+    keptLastGood: _keptLastGood,
   }
   return cfg
 }
@@ -635,7 +672,7 @@ function withoutConfigEnv<T>(fn: () => T): T {
 
 /** Build a {@link Config} from `raw` TOML-shaped data with no env-var overlay — exactly what is (or would be) persisted to disk. Used by {@link loadPersistedConfig} and by `config set`'s write-time range check, so a transient TOKEN_GOAT_* env override active for one invocation never gets baked permanently into config.toml by a mutate-then-save command. */
 export function buildPersistedConfig(raw: Record<string, unknown>): Config {
-  return withoutConfigEnv(() => _buildConfig(raw))
+  return withoutConfigEnv(() => _buildConfig(raw, {}, true))
 }
 
 /** Like {@link loadConfig} but without env-var overlay — the config exactly as it exists on disk. `config set` / `project exclude` / `project prune` must load through this (not loadConfig()) before mutating and saving, or a TOKEN_GOAT_* env override active only for the current invocation would get written to config.toml permanently. */
@@ -656,7 +693,7 @@ export function nativeHooksEnabled(): boolean {
   return (nativeHooksModeFromEnv(process.env['TOKEN_GOAT_NATIVE_HOOKS']) ?? loadPersistedConfig().hooks.native) !== 'off'
 }
 
-function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, unknown> = {}): Config {
+function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, unknown> = {}, keepHomeRoots = false): Config {
   // Layer the per-project override (if any) on top of the global raw data before any field is read below, so every validatedInt/validatedBool/bounds-checked field, the legacy-sentinel guards, and the cross-field clamps all see one already-merged raw tree — the exact same validation path the global-only config always went through, with no divergent logic for the project layer.
   const { cleaned: safeProjectRaw, dropped: lockedKeys } = stripLockedProjectKeys(projectRaw)
   setLastProjectConfigLockedKeys(lockedKeys)
@@ -888,7 +925,8 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
 
   const wk_raw = section(raw, 'worker')
   const wk = getDefaultConfig('worker') as WorkerConfig
-  wk.blocked_roots = validatedStrList(wk_raw['blocked_roots'], wk.blocked_roots)
+  // The persisted view keeps a ~ entry as typed so a save never rewrites it; every other load expands it.
+  wk.blocked_roots = [...validatedStrList(wk_raw['blocked_roots'], wk.blocked_roots, !keepHomeRoots)]
   wk.max_pool_workers = validatedInt(wk_raw['max_pool_workers'], wk.max_pool_workers, ...boundsOf('worker.max_pool_workers'))
   wk.max_pool_workers = envInt('TOKEN_GOAT_WORKER_MAX_POOL', wk.max_pool_workers, ...boundsOf('worker.max_pool_workers'))
   wk.embed_threads = validatedInt(wk_raw['embed_threads'], wk.embed_threads, ...boundsOf('worker.embed_threads'))
@@ -959,7 +997,7 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   mcp.confine_reads_to_project_root = envBool('TOKEN_GOAT_MCP_CONFINE_READS', mcp.confine_reads_to_project_root)
   mcp.allowed_roots = validatedStrList(mcp_raw['allowed_roots'], mcp.allowed_roots)
   // Delimiter-separated like PATH (';' on Windows, ':' elsewhere) so an operator writes the list the same way the platform already spells one. envStrList trims and drops blank entries, so a trailing or doubled delimiter cannot leave an empty-string root that matches nothing and reads as a silently broken allowlist.
-  mcp.allowed_roots = envStrList('TOKEN_GOAT_MCP_ALLOWED_ROOTS', mcp.allowed_roots, path.delimiter)
+  mcp.allowed_roots = validatedStrList(envStrList('TOKEN_GOAT_MCP_ALLOWED_ROOTS', mcp.allowed_roots, path.delimiter), [], !keepHomeRoots)
 
   const hs_raw = section(raw, 'hint_stats')
   const hs = getDefaultConfig('hint_stats') as HintStatsConfig
@@ -1104,6 +1142,29 @@ export const CONFIG_KEY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
+
+/** The home-folder spelling of a folder-list entry: `~`, `~/x` or `~\x`. The loader, `config set` and `config validate` all test entries with this one pattern. */
+export const HOME_ROOT_RE = /^~(?:$|[\\/])/
+
+/** The folder lists matched against absolute paths, so each entry must be absolute or start with `~`. */
+export const FOLDER_LIST_KEYS: readonly string[] = ['worker.blocked_roots', 'mcp.allowed_roots']
+
+/** Entries of {@link FOLDER_LIST_KEYS} in a raw config tree that are neither absolute (by the running system's rules) nor a home spelling: they would be resolved against each process's own cwd, so they match nothing reliably. */
+export function nonAbsoluteFolderEntries(raw: Record<string, unknown>): Array<{ key: string; entries: string[] }> {
+  const found: Array<{ key: string; entries: string[] }> = []
+  for (const key of FOLDER_LIST_KEYS) {
+    const [sectionName = '', name = ''] = key.split('.')
+    const section = raw[sectionName]
+    const list = section !== null && typeof section === 'object' ? (section as Record<string, unknown>)[name] : undefined
+    if (!Array.isArray(list)) continue
+    const bad = list.filter((e): e is string => typeof e === 'string' && e !== '' && !HOME_ROOT_RE.test(e) && !path.isAbsolute(e))
+    if (bad.length > 0) found.push({ key, entries: bad })
+  }
+  return found
+}
+
+/** String lists whose entries may hold a comma (a regex quantifier range or a character class), so the variable and `config set` split them on line breaks only. */
+export const LINE_SPLIT_LIST_KEYS: ReadonlySet<string> = new Set(['redaction.custom_patterns'])
 
 /** Settings the loader works out from another setting when the file lacks them (a complement, a cut-down to a sibling's value); a save writes one only when the file already has it, the caller named it, or its value differs from what loading the file gives, since the loaded value is not something anyone wrote. */
 export const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([

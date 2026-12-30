@@ -170,6 +170,7 @@ export function statsJsonPayload(summary: StatsSummary): Record<string, unknown>
     total_bytes_saved: unknown ? null : summary.total_bytes_saved,
     total_tokens_saved: unknown ? null : summary.total_tokens_saved,
     hook_calls: unknown ? null : summary.hook_calls,
+    hook_calls_days_counted: summary.hook_calls_days_counted,
     totals_unknown_reason: summary.totals_unknown_reason,
     db_missing: summary.db_missing,
     write_failures: summary.write_failures,

@@ -33,3 +33,59 @@ export function sweepStaleShrinkCopies(now: number = Date.now(), dir: string = o
   }
   return removed
 }
+
+/** How long the shrink re-encode cache under the data folder keeps a copy: the day the sibling blob caches use. */
+export const SHRINK_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+/** The shrink re-encode cache folder under a token-goat home. */
+export function shrinkCacheDirIn(home: string): string {
+  return path.join(home, 'image_shrink_cache')
+}
+
+/** Total bytes the shrink re-encode cache may hold before the oldest copies go. */
+export const SHRINK_CACHE_MAX_BYTES = 256 * 1024 * 1024
+
+/** Delete regular files named with {@link SHRINK_COPY_PREFIX} in the shrink cache folder `dir` that are older than `maxAgeMs`, then the oldest of the rest until the folder fits `maxBytes`; return how many went. Reads each entry with lstat, so a link is neither followed nor removed, and nothing outside `dir` is touched. Never throws: a locked or vanished file is skipped. */
+export function pruneShrinkCacheDir(dir: string, now: number = Date.now(), maxAgeMs: number = SHRINK_CACHE_MAX_AGE_MS, maxBytes: number = SHRINK_CACHE_MAX_BYTES): number {
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return 0
+  }
+  const kept: { full: string; mtimeMs: number; size: number }[] = []
+  let removed = 0
+  const drop = (full: string): boolean => {
+    try {
+      fs.unlinkSync(full)
+      return true
+    } catch {
+      return false
+    }
+  }
+  for (const name of names) {
+    if (!name.startsWith(SHRINK_COPY_PREFIX)) continue
+    const full = path.join(dir, name)
+    try {
+      const st = fs.lstatSync(full)
+      if (!st.isFile()) continue
+      if (now - st.mtimeMs > maxAgeMs) {
+        if (drop(full)) removed++
+        continue
+      }
+      kept.push({ full, mtimeMs: st.mtimeMs, size: st.size })
+    } catch {
+      // One bad entry must not stop the sweep.
+    }
+  }
+  let total = kept.reduce((sum, f) => sum + f.size, 0)
+  kept.sort((a, b) => a.mtimeMs - b.mtimeMs)
+  for (const f of kept) {
+    if (total <= maxBytes) break
+    if (drop(f.full)) {
+      removed++
+      total -= f.size
+    }
+  }
+  return removed
+}

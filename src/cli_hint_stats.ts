@@ -1,6 +1,6 @@
 /** CLI handler for `token-goat hint-stats`. Presentation only — efficacy tracking, suppression, and the manual-mark ledger all live in hint_stats.ts; see that module's doc comment for what is measured automatically vs. approximated per category, and why "harness" stands in for "model" here. */
 
-import { getHintStatsSummary, getHintStatsTotals, getHintSpendTotals } from './hint_stats_read.js'
+import { getHintStatsSummary, getHintStatsTotals, getHintSpendTotals, getOtherHostEmissions } from './hint_stats_read.js'
 import { resetHintStats, markCategoryEffective, markCategoryIneffective, isSuppressionCategory, type CategoryEfficacy, type HintCategory, type HintStatsTotals } from './hint_stats.js'
 import { readStatsWriteFailures, statsWriteFailuresLine } from './stats.js'
 import { pad, countNoun } from './util.js'
@@ -79,14 +79,15 @@ function printSummary(rows: readonly CategoryEfficacy[]): void {
 function printTotals(totals: HintStatsTotals): void {
   const spent = totals.spentBytes === null ? 'n/a' : String(totals.spentBytes)
   const legacyNote = totals.legacyEmissions > 0 ? ` (excludes ${countNoun(totals.legacyEmissions, 'legacy emission')} recorded before spend tracking)` : ''
+  const saved = totals.savedBytes === null ? `unknown (${displaySafeText(totals.savedUnknownReason ?? 'the stats totals could not be read')})` : String(totals.savedBytes)
   // saved and spent are deliberately NOT netted against each other: saved is an all-time total across every hint kind stats.ts maps to SOURCE_HINT, while spent sums only the much smaller hint_emissions ledger. They are disjoint populations -- see getHintStatsTotals's doc comment.
   process.stdout.write(
-    `\nTOTAL   saved-bytes=${totals.savedBytes} (all-time, every hint kind)   spent-bytes=${spent} (hint_emissions ledger only)${legacyNote}\n`,
+    `\nTOTAL   saved-bytes=${saved} (all-time, every host and hint kind)   spent-bytes=${spent} (hint_emissions ledger, every host)${legacyNote}\n`,
   )
 }
 
 // The session form of printTotals. saved-bytes is left out rather than printed all-time beside a per-session spend, where it would read as this session's saving: the stats ledger it comes from records no session id, so no per-session figure exists.
-function printSessionTotals(totals: Omit<HintStatsTotals, 'savedBytes'>): void {
+function printSessionTotals(totals: Omit<HintStatsTotals, 'savedBytes' | 'savedUnknownReason'>): void {
   const spent = totals.spentBytes === null ? 'n/a' : String(totals.spentBytes)
   const legacyNote = totals.legacyEmissions > 0 ? ` (excludes ${countNoun(totals.legacyEmissions, 'legacy emission')} recorded before spend tracking)` : ''
   process.stdout.write(
@@ -130,8 +131,16 @@ export function runHintStatsCommand(opts: HintStatsCommandOptions = {}): void {
     if (noEmissions) process.stdout.write('No hint emissions were recorded for this session, so every per-session figure below is 0.\n')
   }
   // Categories are registered statically, so an untouched store still renders a full table of zeros -- which reads as "these hints fire and never work" rather than "nothing recorded yet". Those two conclusions call for opposite actions (retire the hints vs. go collect data), so say which one it is. The table still prints underneath: the registered category list is useful on its own, and dropping it would narrow existing output. `unobservable` belongs in this test: a store holding only correlator-less rows has recorded plenty, it just scored none of it, and calling that "absence of data" would send a reader to collect more of exactly the data that is already there and still unscoreable. `pending` belongs for the same reason: those rows were recorded, they just have not been scored yet.
-  if (session === undefined && noEmissions) {
-    process.stdout.write('No hint emissions recorded yet — the zeros below are absence of data, not measured ineffectiveness.\n')
+  if (session === undefined) {
+    const host = displaySafeText(rows[0]?.harness ?? 'unknown')
+    process.stdout.write(`Host: ${host} -- the rows below count only this host's emissions; the TOTAL line spans every host.\n`)
+    const others = noEmissions ? getOtherHostEmissions() : []
+    if (noEmissions && others.length > 0) {
+      const list = others.map((o) => `${displaySafeText(o.harness)} (${countNoun(o.rows, 'row')})`).join(', ')
+      process.stdout.write(`No hint emissions recorded for ${host}; other hosts have rows: ${list}. Run hint-stats from that host's own shell to see them.\n`)
+    } else if (noEmissions) {
+      process.stdout.write('No hint emissions recorded yet — the zeros below are absence of data, not measured ineffectiveness.\n')
+    }
   }
   // The ledger behind the numbers below is best-effort: a write that failed is logged out of band and appears in no count, so say so beside the table it explains.
   const writeFailures = readStatsWriteFailures()

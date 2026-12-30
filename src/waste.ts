@@ -290,6 +290,51 @@ export interface NeverTouchedFile {
   tokens: number
 }
 
+/** The spellings a later command may use for a read path, searched in the call input's JSON text: as recorded (JSON-escaped), with forward slashes, with doubled backslashes (a Windows separator in JSON text), relative to the folder the read ran in in each of those, and, for a drive path, with the drive letter in either case and in the Git Bash form /c/... */
+function pathSpellings(filePath: string, cwd: string | null): string[] {
+  const bases = new Set<string>([filePath.replace(/\\/g, '/')])
+  const drive = /^([A-Za-z]):\/(.*)$/s.exec(filePath.replace(/\\/g, '/'))
+  if (drive !== null) {
+    const letter = drive[1] ?? ''
+    const rest = drive[2] ?? ''
+    for (const l of [letter.toLowerCase(), letter.toUpperCase()]) {
+      bases.add(`${l}:/${rest}`)
+      bases.add(`/${l}/${rest}`)
+    }
+  }
+  if (cwd !== null) {
+    const rel = path.relative(cwd, filePath).replace(/\\/g, '/')
+    if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) bases.add(rel)
+  }
+  const forms = new Set<string>([JSON.stringify(filePath).slice(1, -1)])
+  for (const base of bases) {
+    forms.add(base)
+    if (!base.startsWith('/')) forms.add(base.replace(/\//g, '\\\\'))
+  }
+  return [...forms]
+}
+
+/** True when the text in front of position `at` is a lone `./` or `.\` (doubled in JSON text), not the tail of `../` or of a longer name. */
+function afterBareDotSlash(text: string, at: number): boolean {
+  const sepLen = text[at - 1] === '/' ? 1 : text.slice(at - 2, at) === '\\\\' ? 2 : 0
+  if (sepLen === 0 || text[at - sepLen - 1] !== '.') return false
+  const beforeDot = at - sepLen - 2 < 0 ? '' : (text[at - sepLen - 2] as string)
+  return beforeDot === '' || !/[A-Za-z0-9_./\\-]/.test(beforeDot)
+}
+
+/** True when `form` appears in `text` as a whole path: not glued to a longer name before it (extra.ts, lib/src/a.ts, ../src/a.ts) or after it (a.tsx). A leading ./ or .\ (doubled in JSON text) on its own is the same folder, so it does not count as glued. */
+function mentionsWholePath(text: string, form: string): boolean {
+  const word = /[A-Za-z0-9_./\\-]/
+  for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
+    const before = at === 0 ? '' : (text[at - 1] as string)
+    const after = text[at + form.length] ?? ''
+    if (before !== '' && word.test(before) && !afterBareDotSlash(text, at)) continue
+    if (after !== '' && /[A-Za-z0-9_-]/.test(after)) continue
+    return true
+  }
+  return false
+}
+
 /** Files read via Read whose path is never referenced again afterward: no later Read/Edit/Write/NotebookEdit of the same path, and no later tool_use whose input mentions the path anywhere (e.g. a Grep scoped to it, or a Bash command operating on it). Aggregated per file across all of that file's Read calls, anchored at the *first* Read of the file -- a second Read of the same path is itself a "referenced again" event, so it must count as touching the file rather than reset the window. */
 export function neverTouchedAgain(costs: ToolCallCost[]): NeverTouchedFile[] {
   const readsByFile = new Map<string, ToolCallCost[]>()
@@ -300,15 +345,18 @@ export function neverTouchedAgain(costs: ToolCallCost[]): NeverTouchedFile[] {
     readsByFile.set(c.filePath, arr)
   }
 
+  // Each call's input is serialized once for the whole run, not once per file read.
+  const inputTexts = readsByFile.size > 0 ? costs.map((c) => safeStringify(c.input)) : []
   const out: NeverTouchedFile[] = []
   for (const [filePath, reads] of readsByFile) {
     const firstSeq = Math.min(...reads.map((r) => r.seq))
     // The input is searched as JSON text, where a backslash of a Windows path is doubled and a quote escaped, so the path is searched in that form.
-    const jsonForm = JSON.stringify(filePath).slice(1, -1)
-    const touchedLater = costs.some((c) => {
+    const forms = pathSpellings(filePath, reads[0]?.cwd ?? null)
+    const touchedLater = costs.some((c, i) => {
       if (c.seq <= firstSeq) return false
       if (c.filePath === filePath) return true
-      return safeStringify(c.input).includes(jsonForm)
+      const text = inputTexts[i] as string
+      return forms.some((f) => mentionsWholePath(text, f))
     })
     if (!touchedLater) {
       out.push({ filePath: redactOrWithhold(filePath, true), tokens: reads.reduce((n, r) => n + r.tokens, 0) })

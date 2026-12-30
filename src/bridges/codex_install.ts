@@ -10,7 +10,7 @@ import { parse, stringify } from 'smol-toml'
 import {
   recordCreatedBy, removeCreatedBackupsKeepingComments, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
-import { codexHomeDir, codexConfigPath, removeHookTargetFile } from '../purge.js'
+import { codexHomeDir, codexConfigPath, codexTrustConfigPath, codexUnresolvedHomeDir, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { installEntryPath, powershellHookLine } from '../process_util.js'
@@ -81,6 +81,16 @@ export { codexHomeDir, codexConfigPath } from '../purge.js'
 /** Absolute path to `AGENTS.md` in the Codex home. */
 export function codexAgentsPath(): string {
   return path.join(codexHomeDir(), 'AGENTS.md')
+}
+
+/** The `AGENTS.override.md` path when that file holds text, else null: Codex reads a non-blank one in place of `AGENTS.md`, so guidance written there goes unread. An unreadable file counts as none. */
+function nonBlankAgentsOverride(): string | null {
+  const overridePath = path.join(codexHomeDir(), 'AGENTS.override.md')
+  try {
+    return readUserConfigFile(overridePath).trim() === '' ? null : overridePath
+  } catch {
+    return null
+  }
 }
 
 /** Absolute path the Codex hook shim script is installed to. */
@@ -326,6 +336,8 @@ export interface CodexInstallResult {
   readonly configPath: string
   readonly agentsPath: string
   readonly hookScriptPath: string
+  /** The non-blank `AGENTS.override.md` in the Codex home, which Codex reads in place of `AGENTS.md`; null when there is none. Never edited. */
+  readonly agentsOverridePath: string | null
   /** True when every artifact was already present and up to date (no write needed). */
   readonly alreadyInstalled: boolean
 }
@@ -398,6 +410,7 @@ function moveTrustKeys(state: Record<string, { trusted_hash?: string }>, moves: 
 
 function installCodexFiles(): CodexInstallResult {
   const configPath = codexConfigPath()
+  const trustPath = codexTrustConfigPath()
   const agentsPath = codexAgentsPath()
   const scriptPath = codexHookScriptPath()
 
@@ -414,7 +427,10 @@ function installCodexFiles(): CodexInstallResult {
   const config = readCodexConfig(configPath, { strict: true })
   const hooks: NonNullable<CodexConfig['hooks']> = config.hooks ?? {}
   // Taken before the groups are rewritten below: a strip moves a user group to a lower index, and Codex keys its trust by that index.
-  const userHookKeysBefore = userHookTrustKeys(configPath, hooks)
+  const userHookKeysBefore = userHookTrustKeys(trustPath, hooks)
+  // An older install keyed its trust under the unresolved CODEX_HOME, where Codex never looks; the entries it wrote for token-goat's own hooks leave, the user's own stay.
+  const unresolvedHome = codexUnresolvedHomeDir()
+  const unresolvedPlan = unresolvedHome === null ? null : planStateCleanup(path.join(unresolvedHome, 'config.toml'), structuredClone(hooks) as Record<string, unknown>)
 
   let hooksChanged = false
   // State keys carrying a group's own real array position (see the write loop near the end of this function) go stale the moment that position changes; the migration cleanup below records the exact key of every token-goat entry it strips so the stale-key purge further down can drop it instead of leaving orphaned trust hashes behind.
@@ -434,7 +450,7 @@ function installCodexFiles(): CodexInstallResult {
       if (keptHooks.length === hookList.length) continue
       const originalIdx = idx + removedGroups
       hookList.forEach((h, hi) => {
-        if (isCodexTokenGoatCommand(h.command)) staleStateKeysToRemove.push(`${configPath}:${eventArg}:${originalIdx}:${hi}`)
+        if (isCodexTokenGoatCommand(h.command)) staleStateKeysToRemove.push(`${trustPath}:${eventArg}:${originalIdx}:${hi}`)
       })
       hooksChanged = true
       if (keptHooks.length > 0) {
@@ -488,8 +504,18 @@ function installCodexFiles(): CodexInstallResult {
       hooksChanged = true
     }
   }
+  if (unresolvedPlan !== null && unresolvedHome !== null) {
+    const unresolvedPrefix = `${path.join(unresolvedHome, 'config.toml')}:`
+    for (const [key, entry] of Object.entries(hooksState)) {
+      if (!key.startsWith(unresolvedPrefix)) continue
+      if (unresolvedPlan.ownKeys.has(key) || (typeof entry?.trusted_hash === 'string' && unresolvedPlan.ownHashes.has(entry.trusted_hash))) {
+        delete hooksState[key]
+        hooksChanged = true
+      }
+    }
+  }
   // After the purge above: a moved user entry can land on a stale key's slot, and the purge must not delete it.
-  if (moveTrustKeys(hooksState, userTrustKeyMoves(configPath, hooks, userHookKeysBefore))) hooksChanged = true
+  if (moveTrustKeys(hooksState, userTrustKeyMoves(trustPath, hooks, userHookKeysBefore))) hooksChanged = true
   for (const event of CODEX_HOOK_EVENTS) {
     const eventArg = CODEX_EVENT_ARG[event]
     const groups = (hooks[event] as CodexMatcherGroup[] | undefined) ?? []
@@ -500,7 +526,7 @@ function installCodexFiles(): CodexInstallResult {
         for (let hookIndex = 0; hookIndex < hookList.length; hookIndex++) {
           const h = hookList[hookIndex]
           if (h && isCodexTokenGoatCommand(h.command)) {
-            const stateKey = `${configPath}:${eventArg}:${groupIndex}:${hookIndex}`
+            const stateKey = `${trustPath}:${eventArg}:${groupIndex}:${hookIndex}`
             const hash = computeCodexHookHash(eventArg, h.command, g.matcher)
             if (hooksState[stateKey]?.trusted_hash !== hash) {
               hooksState[stateKey] = { ...hooksState[stateKey], trusted_hash: hash }
@@ -522,7 +548,7 @@ function installCodexFiles(): CodexInstallResult {
       for (let hookIndex = 0; hookIndex < hookList.length; hookIndex++) {
         const h = hookList[hookIndex]
         if (h && isCodexTokenGoatCommand(h.command)) {
-          const stateKey = `${configPath}:${eventArg}:${groupIndex}:${hookIndex}`
+          const stateKey = `${trustPath}:${eventArg}:${groupIndex}:${hookIndex}`
           const hash = computeCodexHookHash(eventArg, h.command)
           if (hooksState[stateKey]?.trusted_hash !== hash) {
             hooksState[stateKey] = { ...hooksState[stateKey], trusted_hash: hash }
@@ -550,6 +576,7 @@ function installCodexFiles(): CodexInstallResult {
     configPath,
     agentsPath,
     hookScriptPath: scriptPath,
+    agentsOverridePath: nonBlankAgentsOverride(),
     alreadyInstalled: !hooksChanged && !agentsChanged,
   }
 }
@@ -569,7 +596,7 @@ export function uninstallCodex(): boolean {
   let keepBackups = false
   if (hooks !== undefined) {
     // Planned from the config as read, before the strip moves any group.
-    const plan = planStateCleanup(configPath, structuredClone(hooks) as Record<string, unknown>)
+    const plan = planStateCleanup(codexTrustConfigPath(), structuredClone(hooks) as Record<string, unknown>)
     const hooksRemoved = stripOwnHooksFromMap(hooks, isCodexTokenGoatCommand)
     // Only token-goat's own trust entries go: the ones keyed to a group just stripped, or whose hash is of a token-goat command. A user's own entries stay, renamed where the strip moved their group.
     const hooksState = hooks['state'] as Record<string, unknown> | undefined
@@ -640,7 +667,7 @@ export function wiredCodexHookWords(): WiredHookEntry[] {
   const scriptPath = codexHookScriptPath()
   const expected = new Set([...Object.values(CODEX_EVENT_ARG), ...Object.values(CODEX_GLOBAL_EVENT_ARG)].map((arg) => codexHookCommandFor(scriptPath, arg, { sync: false })))
   const hooksState = (hooks['state'] as Record<string, { trusted_hash?: string }> | undefined) ?? {}
-  const configPath = codexConfigPath()
+  const configPath = codexTrustConfigPath()
   const out: WiredHookEntry[] = []
   for (const [event, groups] of Object.entries(hooks)) {
     if (event === 'state' || !Array.isArray(groups)) continue
@@ -673,6 +700,7 @@ export function wiredCodexHookWords(): WiredHookEntry[] {
 /** Is the Codex CLI integration currently present? True only when every (event, matcher) pair carries a token-goat hook entry, the shim script exists on disk, the AGENTS.md delimited block is present, and every hook entry has its trusted_hash recorded under [hooks.state]. A partial install (e.g. config.toml wired but the shim script deleted by hand, or an untrusted/stale hash in hooks.state) reads as not installed, so {@link installCodex} will top up what's missing. */
 export function isCodexInstalled(): boolean {
   const configPath = codexConfigPath()
+  const trustPath = codexTrustConfigPath()
   const config = readCodexConfig(configPath)
   const hooks = config.hooks
   if (hooks === undefined) return false
@@ -687,7 +715,7 @@ export function isCodexInstalled(): boolean {
       // Locate the entry's real position rather than assuming it sits at CODEX_MATCHERS's own index: a foreign or previous-version group ahead of ours in the array shifts every position, and a state key built from the wrong index never matches what installCodex actually wrote.
       const position = findTokenGoatEntryPosition(groups, matcher, (c) => c === expectedCommand)
       if (position === undefined) return false
-      const stateKey = `${configPath}:${eventArg}:${position.groupIndex}:${position.hookIndex}`
+      const stateKey = `${trustPath}:${eventArg}:${position.groupIndex}:${position.hookIndex}`
       const expectedHash = computeCodexHookHash(eventArg, expectedCommand, matcher)
       if (hooksState[stateKey]?.trusted_hash !== expectedHash) return false
     }
@@ -699,7 +727,7 @@ export function isCodexInstalled(): boolean {
     // Same real-position lookup as above, but matcher-blind: a global (matcher-less) event can have a foreign group ahead of ours, so the hardcoded ":0:0" state key was wrong under the same conditions, and both write sides (anyGroupHasTokenGoat and the [hooks.state] loop below it) scan every group regardless of `matcher`, so demanding a matcher-less group here would report not-installed forever for an entry install itself writes and trusts.
     const position = findAnyTokenGoatEntryPosition(groups, (c) => c === expectedCommand)
     if (position === undefined) return false
-    const stateKey = `${configPath}:${eventArg}:${position.groupIndex}:${position.hookIndex}`
+    const stateKey = `${trustPath}:${eventArg}:${position.groupIndex}:${position.hookIndex}`
     const expectedHash = computeCodexHookHash(eventArg, expectedCommand)
     if (hooksState[stateKey]?.trusted_hash !== expectedHash) return false
   }

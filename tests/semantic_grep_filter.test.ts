@@ -190,8 +190,8 @@ describe('runSemantic --grep (FTS fallback branch)', () => {
     // searchSymbolsFts caps results with a SQL LIMIT, so filtering its output after the fact for a small `--limit` would silently under-fetch: it must be called with an over-fetched candidate size, not the raw requested limit.
     expect(searchSymbolsFtsMock).toHaveBeenCalledTimes(1)
     const calledLimit = searchSymbolsFtsMock.mock.calls[0]?.[1]
-    expect(calledLimit).toBe(Math.min(MAX_OVER_FETCH, 1 * OVER_FETCH_FACTOR))
-    expect(calledLimit).toBeGreaterThan(1)
+    // A filter that drops rows after the fetch fetches the full bound: n times the factor cut a list the --grep filter then emptied.
+    expect(calledLimit).toBe(MAX_OVER_FETCH)
   })
 
   it('filters before slicing to --limit: a low-ranked matching hit still surfaces even though it would fall outside the unfiltered top-N', async () => {

@@ -117,6 +117,8 @@ describe('runSemantic --exclude-tests (embeddings branch)', () => {
     expect(code).toBe(0)
     expect(text).toContain('src/lowRanked.ts')
     expect(text).not.toContain('tests/t0.ts')
+    // The dense half is asked for the widest window, since the filter runs after the fetch: a limit of 1 would otherwise fetch a handful of rows and see only tests.
+    expect(searchSemanticMock.mock.calls[0]?.[2]).toBe(MAX_OVER_FETCH)
   })
 
   it('composes with --grep: a hit must satisfy both filters', async () => {
@@ -211,8 +213,8 @@ describe('runSemantic --exclude-tests (FTS fallback branch)', () => {
     // searchSymbolsFts caps results with a SQL LIMIT, so filtering its output after the fact for a small --limit would silently under-fetch. The over-fetch used to be gated on --grep alone; --exclude-tests needs it for exactly the same reason, so a regression that left the gate keyed to --grep only would call through with the raw limit and fail here.
     expect(searchSymbolsFtsMock).toHaveBeenCalledTimes(1)
     const calledLimit = searchSymbolsFtsMock.mock.calls[0]?.[1]
-    expect(calledLimit).toBe(Math.min(MAX_OVER_FETCH, 1 * OVER_FETCH_FACTOR))
-    expect(calledLimit).toBeGreaterThan(1)
+    // A filter that drops rows after the fetch fetches the full bound, as --grep does: n times the factor cut a list the filter then emptied.
+    expect(calledLimit).toBe(MAX_OVER_FETCH)
   })
 
   it('filters before slicing to --limit: a low-ranked non-test hit still surfaces even though it would fall outside the unfiltered top-N', async () => {

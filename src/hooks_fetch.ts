@@ -90,7 +90,38 @@ function webFetchCallUrl(toolInput: Record<string, unknown>): string | null {
   return fromPrompt.length > 0 ? fromPrompt.join(' ') : null;
 }
 
-const PROMPT_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
+const PROMPT_URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
+
+const PROMPT_URL_TRAILING = '.,;:!?*\u201d\u2019\u00bb';
+
+const PROMPT_URL_HOST_STOP = /[,;!*]/;
+
+/** The address a sentence names, without the prose around it: cut at the first closing bracket that has no opener before it, cut a host at the first `,;!*` (none is a host character, and the URL parser keeps them in the host so a deny rule or the metadata check would judge `evil.com,`), then drop trailing punctuation. Brackets, commas and stars that sit inside a path stay. */
+function trimPromptUrl(match: string): string {
+  let end = match.length;
+  let round = 0;
+  let square = 0;
+  let curly = 0;
+  for (let i = match.indexOf('//') + 2; i < match.length; i++) {
+    const ch = match[i];
+    if (ch === '(') round++;
+    else if (ch === '[') square++;
+    else if (ch === '{') curly++;
+    else if (ch === ')' && --round < 0) end = Math.min(end, i);
+    else if (ch === ']' && --square < 0) end = Math.min(end, i);
+    else if (ch === '}' && --curly < 0) end = Math.min(end, i);
+    if (end !== match.length) break;
+  }
+  let url = match.slice(0, end);
+  const authorityStart = url.indexOf('//') + 2;
+  const authorityEnd = url.slice(authorityStart).search(/[/?#]/);
+  const authority = authorityEnd === -1 ? url.slice(authorityStart) : url.slice(authorityStart, authorityStart + authorityEnd);
+  const hostStart = authority.lastIndexOf('@') + 1;
+  const stop = authority.slice(hostStart).search(PROMPT_URL_HOST_STOP);
+  if (stop !== -1) url = url.slice(0, authorityStart + hostStart + stop);
+  while (url.length > 0 && PROMPT_URL_TRAILING.includes(url[url.length - 1] ?? '')) url = url.slice(0, -1);
+  return url;
+}
 
 /** The URLs a prompt-only WebFetch call names. Gemini CLI's web_fetch takes `prompt` alone and reads up to 20 URLs from that text (gemini-cli 0.74.1, docs/tools/web-fetch.md), and hooks_cli.ts maps the tool to WebFetch, so a call that names no `url` or `urls` is judged on the URLs in its prompt. */
 function promptUrls(toolInput: Record<string, unknown>): string[] {
@@ -98,7 +129,8 @@ function promptUrls(toolInput: Record<string, unknown>): string[] {
   if (typeof prompt !== 'string') {
     return [];
   }
-  return [...new Set(prompt.match(PROMPT_URL_RE) ?? [])].slice(0, 20);
+  const trimmed = (prompt.match(PROMPT_URL_RE) ?? []).map(trimPromptUrl).filter((url) => /^https?:\/\/[^/?#]/i.test(url));
+  return [...new Set(trimmed)].slice(0, 20);
 }
 
 /** Shared prologue for the session-scoped caching/dedup paths (preFetchHandler's recall check, postFetchHandler's storeWebOutput): only a WebFetch call with a valid url AND a session id is in scope -- caching is inherently session-keyed, so a call with no session id has nothing to cache against. Everything else passes through untouched. */
@@ -282,7 +314,7 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
 
     // Ship the compressed copy already computed and cached above instead of discarding it -- previously storedBody was only ever consumed by the injection-detected branch, so a compressed HTML body's savings never reached the model. Gated on compression having actually happened (storedBody !== body) so an unchanged body is never re-credited, and on the same net-benefit floor bash_compress uses so a rewrite whose savings don't clear the recall notice's own cost isn't credited as compression.
     if (storedBody !== body && cacheId !== null) {
-      const noticeFor = (id: string): string => `\n[token-goat: WebFetch body compressed via extractCleanText; use \`token-goat web-output ${id} --raw\` to recall it]`
+      const noticeFor = (id: string): string => `\n[token-goat: WebFetch body compressed via extractCleanText; use \`token-goat web-output ${id} --raw --full\` to recall it]`
       const notice = noticeFor(cacheId)
       const noticeBytes = Buffer.byteLength(notice, 'utf-8')
       const originalBytes = Buffer.byteLength(body, 'utf-8');
@@ -301,8 +333,9 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
 
-    // Reached when the compression rewrite did not fire or did not pay off. The fence is a security action, not a compression one, so it must not inherit the net-benefit floor or the compress_bodies gate above.
-    return emitRewriteIfChanged(body, fencedStored, 'fetch');
+    // Reached when the compression rewrite did not fire or did not pay off. The fence is a security action, not a compression one, so it must not inherit the net-benefit floor or the compress_bodies gate above. Nothing was stored, so no recall id exists: the cleaned text would be the only copy and a later `web-output` could never return the page. Ship the redacted, fenced original instead.
+    const shipped = storedBody !== body && cacheId === null ? fenceWithMatches(bodyRedacted.text, injectionMatches) : fencedStored;
+    return emitRewriteIfChanged(body, shipped, 'fetch');
   } catch {
     return passOutput();
   }

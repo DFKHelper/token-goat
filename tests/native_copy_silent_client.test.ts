@@ -58,6 +58,23 @@ describe('a new native client that gives no answer', () => {
     expect(written).not.toContain('newer')
   })
 
+  // HAND-DERIVED: a checkout is a package root holding `.git` (src/install_entry.ts isDevCheckoutEntry), so its install command is the dev form.
+  it('names the dev install when the running build is a checkout', () => {
+    const saved = process.argv[1]
+    fs.mkdirSync(path.join(root, 'pkg', 'dist'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'pkg', '.git'), { recursive: true })
+    const entry = path.join(root, 'pkg', 'dist', 'token-goat.mjs')
+    fs.writeFileSync(entry, 'bundle')
+    process.argv[1] = entry
+    try {
+      const buildAnswer = (bin: string): BuildAnswer => (bin === dest ? { build: '2.9.0' } : null)
+      expect(syncNativeCopy(src, dest, { buildAnswer })).toBe(true)
+    } finally {
+      process.argv[1] = saved as string
+    }
+    expect(written).toContain('`token-goat install --dev`')
+  })
+
   it('is told apart from a client that answered without a build, which is the older one by its own report', () => {
     const buildAnswer = (bin: string): BuildAnswer => (bin === dest ? { build: '2.9.0' } : { build: undefined })
     expect(syncNativeCopy(src, dest, { buildAnswer })).toBe(true)

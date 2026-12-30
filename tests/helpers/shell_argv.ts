@@ -62,10 +62,12 @@ function splitRuns(stdout: string, decode: (payload: string) => string[], count:
 
 const SIGNAL_NAMES: Readonly<Record<number, string>> = { 1: 'SIGHUP', 2: 'SIGINT', 3: 'SIGQUIT', 6: 'SIGABRT', 9: 'SIGKILL', 13: 'SIGPIPE', 15: 'SIGTERM' }
 
-/** MSYS reports a native parent that its shell was ended by signal N as status N*256, never as a signal name. A real exit status is 0-255, so a positive multiple of 256 is that signal, named here so a failure says what ended the shell. */
+/** MSYS reports a native parent that its shell was ended by signal N as status N*256, never as a signal name. A real exit status is 0-255, so a positive multiple of 256 is a signal, named here so a failure says what ended the shell; the same number also results when the runtime itself ends a process with exit value 1 (its two bytes are swapped for a native parent, pinfo.cc), so status 256 is named as either, and the shell's own stderr is part of the failure. */
 function signalFromStatus(status: number | null | undefined): string {
   if (status === null || status === undefined || status < 256 || status % 256 !== 0) return ''
   const signal = status / 256
+  // Status 256 is also what a native parent reads when the MSYS runtime ends its process with exit value 1 on a fatal error of its own, which no trap can stop; the status alone cannot tell the two apart.
+  if (signal === 1) return `ended with status 256: SIGHUP, or a fatal error inside the shell's own runtime, which reads the same`
   return `killed by ${SIGNAL_NAMES[signal] ?? `signal ${signal}`} (status ${status})`
 }
 
@@ -300,6 +302,8 @@ interface WorkerRun {
   error?: Error | undefined
   /** The shell exited but its streams never closed, so a process it started still holds the output: that process may be running and must be reaped. */
   held?: boolean
+  /** The run was ended by the caller's own silence or deadline bound, so its end is a verdict about the run and not a death of the shell. */
+  ended?: boolean
 }
 
 function runInWorker(sh: string, args: string[], env: NodeJS.ProcessEnv, opts: { quietTicks?: number; killWhen?: () => boolean; deadlineMs?: number }): WorkerRun {
@@ -325,7 +329,7 @@ function runInWorker(sh: string, args: string[], env: NodeJS.ProcessEnv, opts: {
     }
     const got = receiveMessageOnPort(port1)?.message as (Omit<WorkerRun, 'error'> & { error?: string }) | undefined
     if (got === undefined) return { status: null, signal: null, stdout: '', stderr: 'the worker ended without a result', error: new Error('no result') }
-    return { ...got, error: got.error === undefined ? undefined : new Error(got.error), stderr: ended === '' ? got.stderr : `${got.stderr}\n${ended}`.trim() }
+    return { ...got, error: got.error === undefined ? undefined : new Error(got.error), stderr: ended === '' ? got.stderr : `${got.stderr}\n${ended}`.trim(), ended: ended !== '' }
   } finally {
     port1.close()
     void worker.terminate()
@@ -344,17 +348,27 @@ export function probeAlive(sh: string, script: string): boolean {
 export function reapOwned(sh: string, token: string, script: string = REAP_SCRIPT, quietTicks: number = 60_000 / RUN_TICK_MS): string | null {
   // The script names its step in this file, so a reap that fails, or is ended for silence, says where it stood.
   const stepFile = path.join(os.tmpdir(), `tg-reap-step-${token}`)
-  const res = runInWorker(sh, ['-c', script], { ...process.env, TG_REAP_TOKEN: token, TG_REAP_STEP: stepFile.replace(/\\/g, '/') }, { quietTicks })
-  let step: string
-  try {
-    step = fs.readFileSync(stepFile, 'utf8').trim()
-  } catch {
-    step = ''
-  } finally {
-    fs.rmSync(stepFile, { force: true })
+  const runOnce = (): { res: WorkerRun; step: string } => {
+    const res = runInWorker(sh, ['-c', script], { ...process.env, TG_REAP_TOKEN: token, TG_REAP_STEP: stepFile.replace(/\\/g, '/') }, { quietTicks })
+    let step: string
+    try {
+      step = fs.readFileSync(stepFile, 'utf8').trim()
+    } catch {
+      step = ''
+    } finally {
+      fs.rmSync(stepFile, { force: true })
+    }
+    return { res, step }
   }
-  if (!(res.error || res.signal || res.status !== 0)) return null
-  return `${spawnFailure(res)}; it was on step: ${step === '' ? 'none (it had not written a step)' : step}`
+  const describe = (run: { res: WorkerRun; step: string }): string => `${spawnFailure(run.res)}; it was on step: ${run.step === '' ? 'none (it had not written a step)' : run.step}`
+  const failed = (res: WorkerRun): boolean => Boolean(res.error || res.signal || res.status !== 0)
+  const first = runOnce()
+  if (!failed(first.res)) return null
+  // A shell that died (a signal, or a status that is a multiple of 256) gave no verdict. The reap only finds and ends processes carrying this token, so a second run is safe, and it is the only one made: a verdict (an exit of 1 with the script's own text, a silence or deadline bound, a spawn error) is never repeated.
+  if (first.res.error || first.res.ended || (signalFromStatus(first.res.status) === '' && !first.res.signal)) return describe(first)
+  const second = runOnce()
+  if (!failed(second.res)) return null
+  return `the reap shell died without a verdict and was repeated once with the same token: first run: ${describe(first)}; second run: ${describe(second)}`
 }
 
 

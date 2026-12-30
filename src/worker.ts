@@ -8,17 +8,17 @@ import { dataDir, globalDbPath } from './constants.js'
 import { type CpuClock, CpuSaturationGuard, type CpuSaturationSample, DutyCycleThrottle, isSqliteLockError, type LockStormAdvice, LockStormBreaker, type LockStormBreakerOptions, resolveBacklogMaxCores, resolveDrainMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedExcludedSecretFile, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
 
-import { configProjectRootFor, getLastConfigParseError, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
+import { configFaultNotice, configProjectRootFor, getLastConfigParseError, isConfigFallback, isConfigUnread, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueueKey, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
-import { sweepCacheRoots } from './disk_cache.js'
+import { sweepCacheRoots, tokenGoatHome } from './disk_cache.js'
 import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
@@ -40,7 +40,7 @@ import { registerReset } from './reset.js'
 import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { skipScopeRootFor } from './skip_scope.js'
-import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
+import { pruneShrinkCacheDir, shrinkCacheDirIn, sweepStaleShrinkCopies } from './shrink_temp_copies.js'
 import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
@@ -136,6 +136,7 @@ let activeLockStorm: {
 let retryPendingAfterDrain = false
 // Data directories whose worker log already names the current unread spell of config.toml.
 const configUnreadLogged = new Set<string>()
+const configFaultLogged = new Map<string, string>()
 // limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
@@ -502,7 +503,7 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
   // Dispatches the actual embed call once a global slot is available, releasing it as soon as that call settles (success or failure) so it frees up for the next queued file regardless of outcome. Release is attached as a sibling `.then(release, release)` on the SAME promise `indexFileEmbeddings` returns (rather than wrapped via `.finally()` into a new promise that `runEmbed` then returns) so it costs no extra microtask hop on the chain the rest of this function builds on top of `runEmbed()`'s return value -- preserving indexFileEmbeddings' previous direct-call timing (including for tests that assert on it without awaiting extra ticks) for the common case where a slot is immediately free. Only when the global cap is already saturated does this queue in embedSlotWaiters, deferring dispatch until a running embed elsewhere finishes and calls its release closure.
   const dispatchEmbed = (): Promise<unknown> => {
     // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back, and refuse the queue behind it in the same step.
-    if (modelDownloadHeld()) {
+    if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) {
       makeReleaseEmbedSlot(true)()
       return Promise.resolve(undefined)
     }
@@ -749,7 +750,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
         return parseUnchanged ? false : undefined
       }
       // Embeddings are fired and forgotten here, never awaited: the worker's drain loop is synchronous by design (drainOnce/processDirtyBatch must return instantly so the dirty queue clears promptly), and chunk/vector freshness can safely lag a beat behind symbol freshness since semantic search tolerates staleness in a way exact symbol lookups do not. indexFileEmbeddings already swallows its own errors internally, and embedFileSerialized ends its chain with a .catch so the promise returned here can never reject -- that backstop lives there, not on this line, and removing it would leave this un-awaited call able to take the daemon down with an unhandled rejection. Returning the promise (rather than voiding it) lets a caller that wants to - such as a test - await it explicitly instead of racing it. Routed through embedFileSerialized so two overlapping drains of the same rapidly re-edited file chain onto one another instead of racing -- see its doc comment for the stale-overwrite bug this closes. The model is not on this machine and its download is held (offline, or failed moments ago): an embed now would only fail again. The file keeps a NULL embed_sha, so runWorkerLoop's backlog sweep embeds it once embeddingsReady turns true.
-      if (modelDownloadHeld()) return parseUnchanged ? false : undefined
+      if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) return parseUnchanged ? false : undefined
       return embedFileSerialized(absPath, dbPath, sha, configRoot)
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.
@@ -988,6 +989,17 @@ export function drainOnce(
     return 0
   }
   configUnreadLogged.delete(dir)
+  // A file that does not parse is named once per version of its text. A worker with no earlier good settings has only the defaults, so it indexes nothing (no new file outside the roots it knows) and leaves the queue alone until the file parses; one that had good settings keeps working on them.
+  const fault = configFaultNotice()
+  const faultKey = fault === null ? undefined : (getLastConfigParseError() ?? fault)
+  if (faultKey !== configFaultLogged.get(dir)) {
+    if (faultKey === undefined) configFaultLogged.delete(dir)
+    else {
+      configFaultLogged.set(dir, faultKey)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} ${fault ?? ''}${isConfigFallback() ? ' The worker indexes nothing until it parses and leaves the dirty queue alone.' : ''}\n`)
+    }
+  }
+  if (isConfigFallback()) return 0
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
   const dbPath = path.join(dir, 'global.db')
@@ -1500,6 +1512,7 @@ export async function runWorkerLoop(
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
   let embedBacklogCursor: string | null = ''
+  let sweepOwesEmbedWalk = false
   let memoryRetirement: { hasRemainingWork: boolean } | undefined
   memoryRetirementLatched = false
   newerSchemaSeen = false
@@ -1771,7 +1784,9 @@ export async function runWorkerLoop(
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
     try {
       const sweepOutcome = { busy: 0, queued: 0, held: 0 }
-      await drainReconcileRequestsAsync(dir, sweepOutcome)
+      const swept = await drainReconcileRequestsAsync(dir, sweepOutcome)
+      // A sweep that ran stands in for paths a full queue dropped: the files it left without vectors are owed an embed, so the next idle pass over them starts from the top.
+      if (swept > 0) sweepOwesEmbedWalk = true
       processed += sweepOutcome.busy
       // A request waiting out its retry spacing keeps the worker up, at the poll interval and not in a burst.
       if (sweepOutcome.held > 0) lastBusyMs = Date.now()
@@ -1803,6 +1818,11 @@ export async function runWorkerLoop(
         // Embeddings back on, or their dependencies back: every file indexed in between owes an embed wherever the walk had got to, a walk that already finished included, so it starts again from the top. Only idle cycles look, so a switch off and back on while the queue kept the worker busy shows up only as the `disabled:` markers its drains stamped meanwhile.
         if (ready && (!embeddingsWereReady || stamps !== disabledStampsSeen)) embedBacklogCursor = ''
         embeddingsWereReady = ready
+        // Once per sweep, and only between walks: a sweep that lands mid-walk waits for it to finish, since restarting it would keep the files late in path order out of reach when sweeps keep coming. A finished walk over an unchanged project does not start again on every idle cycle.
+        if (ready && sweepOwesEmbedWalk && embedBacklogCursor === null) {
+          embedBacklogCursor = ''
+          sweepOwesEmbedWalk = false
+        }
         if (ready) disabledStampsSeen = stamps
         if (ready && embedBacklogCursor !== null) {
           // A walk that is resting between batches still counts as work, so the idle exit does not fire in the middle of it.
@@ -1841,6 +1861,12 @@ export async function runWorkerLoop(
       }
       // The shrunk image copies hosts read from the OS temp dir were otherwise swept only by the next copy a process writes, so the last ones of a session stayed indefinitely. The sweep keeps anything inside its one-hour delivery window.
       sweepStaleShrinkCopies()
+      // The re-encode cache under the data folder was pruned only by an image Read, so a session that stopped reading images kept its copies for good.
+      try {
+        pruneShrinkCacheDir(shrinkCacheDirIn(tokenGoatHome()))
+      } catch {
+        // Best-effort housekeeping; a cleanup failure must not kill the daemon either.
+      }
       lastSnapshotCleanupMs = Date.now()
     }
     // Auto-prune dead file rows across every known project root -- see sweepKnownRoots' docstring for the safety guarantees (grace period before treating an unreachable root as gone, anomaly-ratio guard against a mount-point outage under a live root). This is what keeps the shared global.db from silently accumulating dead rows indefinitely the way it used to, when pruning only ever ran via a manually-invoked `token-goat index`.

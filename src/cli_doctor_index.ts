@@ -11,9 +11,10 @@ import { pendingDirtyPathKeys } from './dirty_queue.js'
 import { isWorkerRunning, readSetAside, readWorkerCooldown } from './worker_lifecycle.js'
 import { emptyIndexMessage, suggestedIndexCommand, getProjectIndexCounts, getEmbeddingCoverage, getParserFreshness, EMBED_COVERAGE_WARN_FRACTION } from './index_health.js'
 import { loadConfig } from './config.js'
-import { modelFilesPresent } from './embed_model.js'
+import { currentVectorTarget, modelFilesPresent, SQLITE_VEC_REINSTALL, sqliteVecHasBuild, type VectorTarget } from './embed_model.js'
 import { isEmbedFresh, oversizeEmbedSha } from './parser.js'
 import { parserFingerprintForLanguage } from './parser_stamp.js'
+import { chunkVectorsTableExists } from './chunk_vectors.js'
 import { getDb, rebuildFtsAtCurrentTokenizer } from './db.js'
 import Database from './sqlite_driver.js'
 import {
@@ -419,7 +420,7 @@ export function repairSearchTables(dbPath: string): string | null {
 
 
 /** Why indexed files have no embeddings, counted with the indexer's own freshness gate under the current configuration. `owed` is the files whose stamp that gate rejects, which the worker puts back on its queue while idle (see requeueStaleEmbeddings in worker.ts): a NULL stamp left by a worker stopped with embeds still queued, or a stamp the configuration has since overtaken. `overSizeCap` is the files over indexing.large_file_symbol_only_kb, indexed for symbols only on purpose. Temp-dir files are counted in neither, because nothing ever embeds them. On the live index these differed by two orders of magnitude, 25,840 owed against 202 over the cap in one project, which is why the warning names each separately instead of calling the cap the usual reason. */
-export function unembeddedReasons(dbPath: string, rootDir: string | undefined, symbolOnlyKb: number, maxChunks: number): { owed: number; overSizeCap: number } {
+export function unembeddedReasons(dbPath: string, rootDir: string | undefined, symbolOnlyKb: number, maxChunks: number, depsAvailable = true): { owed: number; overSizeCap: number } {
   const db = getDb(dbPath)
   const scope = rootDir === undefined ? null : projectScopeClause('path')
   const rows = db
@@ -430,7 +431,7 @@ export function unembeddedReasons(dbPath: string, rootDir: string | undefined, s
   for (const row of rows) {
     if (isUnderSystemTemp(row.path)) continue
     if (row.embed_sha === oversizeEmbedSha(row.sha, symbolOnlyKb)) overSizeCap += 1
-    else if (!isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, true, symbolOnlyKb, maxChunks)) owed += 1
+    else if (!isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, depsAvailable, symbolOnlyKb, maxChunks)) owed += 1
   }
   return { owed, overSizeCap }
 }
@@ -449,7 +450,7 @@ function unembeddedReasonText(reasons: { owed: number; overSizeCap: number }, si
 }
 
 /** Check that `semantic` can actually see the corpus, not just that the corpus was parsed. The symbol side has had `checkSymbolCount` for exactly this reason; the embedding side had nothing, and the two fail independently. Every terminal skip in indexFileEmbeddings (parser.ts) stamps a real embed_sha so the worker stops re-reading the file -- correct individually, and it also means a skipped file is indistinguishable from an embedded one at the freshness gate and will never be retried. Nothing summed those skips, so an index where almost nothing embedded looked identical to a healthy one, and `semantic` answered from the remainder using the same "no matches" wording it uses after searching everything. That is the failure this reports. A low number here is not automatically a defect -- it is usually a threshold doing its job -- so the message names `indexing.large_file_symbol_only_kb` and its current value rather than asserting a cause, because that setting is the dominant reason files land in the skip branches and is the one the reader can act on. */
-export function checkEmbeddingCoverage(dbPath: string, rootDir?: string): DoctorResult {
+export function checkEmbeddingCoverage(dbPath: string, rootDir?: string, target: VectorTarget = currentVectorTarget()): DoctorResult {
   if (!fs.existsSync(dbPath)) {
     return { name: 'Embedding coverage', status: 'ok', message: 'no database yet' }
   }
@@ -459,6 +460,17 @@ export function checkEmbeddingCoverage(dbPath: string, rootDir?: string): Doctor
     return { name: 'Embedding coverage', status: 'ok', message: 'disabled (indexing.embeddings_enabled = false)' }
   }
   try {
+    // Counting stored text pieces says nothing about whether they can be searched: when sqlite-vec did not load, the pieces are there and 'semantic' still matches keywords only.
+    if (!chunkVectorsTableExists(getDb(dbPath))) {
+      if (!sqliteVecHasBuild(target)) {
+        return { name: 'Embedding coverage', status: 'ok', message: `semantic search is unavailable on ${target.platform}-${target.arch}: sqlite-vec publishes no build for it, so 'semantic' matches keywords only` }
+      }
+      return {
+        name: 'Embedding coverage',
+        status: 'warn',
+        message: `the vector extension sqlite-vec did not load, so 'semantic' falls back to keyword matches whatever is embedded. Reinstall it with ${fencedCommand(SQLITE_VEC_REINSTALL)}`,
+      }
+    }
     const { indexedFiles, embeddedFiles } = getEmbeddingCoverage(dbPath, rootDir)
     if (indexedFiles === 0) {
       // An empty index is already reported by the Symbols check; saying it twice adds nothing.

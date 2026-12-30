@@ -218,6 +218,8 @@ export function makeNodeTestRunnerFilter(cfg: NodeTestRunnerConfig): ToolFilter 
       let passFile = 0
       let tick = 0
       let inFail = false
+      let failIndent = 0
+      let prevBlank = false
       let blockLines = 0
       let inBlock = false
       let inFailuresSection = false
@@ -237,10 +239,14 @@ export function makeNodeTestRunnerFilter(cfg: NodeTestRunnerConfig): ToolFilter 
         inBlock = false
       }
 
+      const indentOf = (l: string): number => l.length - l.trimStart().length
+
       for (const line of lines) {
+        const wasBlank = prevBlank
+        prevBlank = !line.trim()
         // Jest --verbose duplicate "Failures:" section: drop the header and its repeated failure bodies (already shown inline); a summary line ends it.
         if (cfg.failuresSection) {
-          if (line.trim() === 'Failures:') {
+          if (line.trim() === 'Failures:' && (!inFail || (wasBlank && line === 'Failures:'))) {
             flushExternalFrames()
             flush()
             inFail = false
@@ -259,8 +265,10 @@ export function makeNodeTestRunnerFilter(cfg: NodeTestRunnerConfig): ToolFilter 
           }
         }
 
-        // File-level PASS header (outside a fail block) → count, drop.
-        if (cfg.passFileRe.test(line) && !inFail) {
+        // File-level PASS header → count, drop; inside a fail block only one not indented deeper than the FAIL header closes it.
+        if (cfg.passFileRe.test(line) && (!inFail || indentOf(line) <= failIndent)) {
+          flushExternalFrames()
+          inFail = false
           flush()
           passFile += 1
           continue
@@ -270,6 +278,7 @@ export function makeNodeTestRunnerFilter(cfg: NodeTestRunnerConfig): ToolFilter 
           flushExternalFrames()
           flush()
           inFail = true
+          failIndent = indentOf(line)
           kept.push(line)
           continue
         }
@@ -279,13 +288,6 @@ export function makeNodeTestRunnerFilter(cfg: NodeTestRunnerConfig): ToolFilter 
           flush()
           kept.push(line)
           inFail = false
-          continue
-        }
-        // Blank line ends a fail block.
-        if (!line.trim() && inFail) {
-          flushExternalFrames()
-          inFail = false
-          kept.push(line)
           continue
         }
         // Inside a fail block: pass everything through verbatim.

@@ -1,6 +1,8 @@
 /** Narrow CSV projection/filter for `token-goat csv-query`, so a multi-thousand row CSV never needs a full `Read` just to answer "what's in column X where Y = Z". Deliberately no query language beyond column projection + one equality filter -- matches the project's "no premature abstraction" bar. */
 
 import { displaySafeText } from './paths.js'
+// A whole number written in plain digits: a minus at most, no point, no exponent, no leading zero.
+export const PLAIN_INTEGER = /^-?(0|[1-9]\d*)$/
 import { compileGuardedRegexCached } from './regex_guard.js'
 
 import { parse } from 'csv-parse/sync'
@@ -196,6 +198,14 @@ function matchesWhere(row: Record<string, string>, where: CsvWhere): boolean {
     case '<=': {
       // `Number('')` is 0, not NaN, so a blank cell would otherwise be silently coerced to the literal value 0 and wrongly match filters like `col<10` or `col>-1`. Treat a blank cell as "no value" -- it never satisfies a numeric comparison -- unless the cell is genuinely the string "0" (which is non-blank and compares normally below).
       if (cell.trim() === '') return false
+      // Two plain integers compare as integers: as numbers, ids past 2^53 round onto each other and the order is wrong.
+      const cellText = cell.trim()
+      const valText = where.value.trim()
+      if (PLAIN_INTEGER.test(cellText) && PLAIN_INTEGER.test(valText)) {
+        const a = BigInt(cellText)
+        const b = BigInt(valText)
+        return where.op === '>' ? a > b : where.op === '<' ? a < b : where.op === '>=' ? a >= b : a <= b
+      }
       const cellNum = cellNumber(cell) ?? Number.NaN
       const valNum = cellNumber(where.value) ?? Number.NaN
       const useNum = !Number.isNaN(cellNum) && !Number.isNaN(valNum)
@@ -228,7 +238,7 @@ export function queryCsv(source: string, options: CsvQueryOptions): CsvQueryResu
 
   for (const c of columns) {
     if (!realHeader.includes(c)) {
-      throw new Error(`unknown column: ${c} (available: ${realHeader.join(', ')})`)
+      throw new Error(`unknown column: ${c} (available: ${listColumnNames(realHeader)})`)
     }
   }
   // Cells are trimmed by the parser, so an equal or not-equal value is trimmed too; the value is cut after the column is resolved because the raw spec text feeds that resolution.
@@ -236,7 +246,7 @@ export function queryCsv(source: string, options: CsvQueryOptions): CsvQueryResu
 
   for (const w of wheres) {
     if (!realHeader.includes(w.column)) {
-      throw new Error(`unknown column: ${w.column} (available: ${realHeader.join(', ')})`)
+      throw new Error(`unknown column: ${w.column} (available: ${listColumnNames(realHeader)})`)
     }
   }
 
@@ -270,6 +280,23 @@ export function quoteCsvCell(cell: string): string {
     return `"${cell.replace(/"/g, '""')}"`
   }
   return cell
+}
+
+/** A `--columns` value read as one CSV line, so a name holding a comma is quoted as `"last, first"`; an unquoted list splits at commas as before, and a value the CSV parser refuses falls back to that plain split. */
+export function parseColumnList(text: string): string[] {
+  let names: string[]
+  try {
+    const rows = parse(text, { columns: false, skip_empty_lines: true, trim: true, relax_quotes: true, relax_column_count: true }) as string[][]
+    names = rows[0] ?? []
+  } catch {
+    names = text.split(',')
+  }
+  return names.map((c) => c.trim()).filter(Boolean)
+}
+
+/** Column names for an "available" list, each quoted when it holds a comma or quote so the list can be copied into `--columns`. */
+export function listColumnNames(names: string[]): string {
+  return names.map(quoteCsvCell).join(', ')
 }
 
 export function formatCsvTable(result: CsvQueryResult, activeFilters: string[] = []): string {

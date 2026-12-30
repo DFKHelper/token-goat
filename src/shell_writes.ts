@@ -6,10 +6,15 @@ import * as path from 'node:path'
 import { splitShellSegments } from './bash_extractors.js'
 import { dataDir } from './constants.js'
 import { reconcileRequestPathFor } from './dirty_queue.js'
+import { repositoryDir } from './git_hint.js'
 import { GIT_PREFIX_RE_SRC, gitRepoRootOrNull, headMovingSegments, hookGitRead, isHeadMovingGitCommand, tokenGoatInvocation } from './hooks_bash_commands.js'
 import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
 import { GIT_OPTIONS_WITH_VALUE, parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
 import { resolveIndexPath } from './paths.js'
+import { isNoisePath } from './compact.js'
+import { isInsideRoot } from './path_containment.js'
+import { findProject, isUnderSystemTemp } from './project.js'
+import { recordFileEdit } from './session.js'
 import type { GitResult } from './util.js'
 import { appendWorkerErrorLog } from './worker_lifecycle.js'
 
@@ -378,9 +383,10 @@ function matchParen(text: string, open: number): number {
   return -1
 }
 
-/** The word starting at `from` the way a redirect target reads it: up to unquoted whitespace or `| & < > ;`, a `$(...)` kept whole. Returns the raw text and the index after it, or null when a quote or substitution is left open. */
-function readTargetWord(text: string, from: number): { raw: string; end: number } | null {
+/** The word starting at `from` the way a redirect target reads it: up to unquoted whitespace or `| & < > ;`, a `$(...)` kept whole. In a POSIX shell a backslash before a space or tab keeps it in the word; in PowerShell the backslash is an ordinary character; with no shell given such a word is `ambiguous`, since the two readings name different files. Returns the raw text and the index after it, or null when a quote or substitution is left open. */
+function readTargetWord(text: string, from: number, shell?: ShellKind): { raw: string; end: number; ambiguous: boolean } | null {
   let quote = ''
+  let ambiguous = false
   let i = from
   for (; i < text.length; i++) {
     const ch = text[i]!
@@ -393,6 +399,11 @@ function readTargetWord(text: string, from: number): { raw: string; end: number 
       }
       continue
     }
+    if (ch === '\\' && shell !== 'powershell' && (text[i + 1] === ' ' || text[i + 1] === '\t')) {
+      if (shell === undefined) ambiguous = true
+      i++
+      continue
+    }
     if (ch === "'" || ch === '"') quote = ch
     else if (ch === '$' && text[i + 1] === '(') {
       const close = matchParen(text, i + 1)
@@ -400,11 +411,11 @@ function readTargetWord(text: string, from: number): { raw: string; end: number 
       i = close
     } else if (/[\s|&<>;]/.test(ch)) break
   }
-  return quote === '' ? { raw: text.slice(from, i), end: i } : null
+  return quote === '' ? { raw: text.slice(from, i), end: i, ambiguous } : null
 }
 
 /** Scan `text` for its redirects and substitutions. Single quotes hide everything; double quotes hide redirects and process substitutions but not `$(...)` or backticks, as in both shells. A backslash escapes only a parenthesis, because PowerShell reads it as an ordinary character and a path such as `"C:\dir\"` must still close its quote. */
-export function scanShellSyntax(text: string): ShellSyntax {
+export function scanShellSyntax(text: string, shell?: ShellKind): ShellSyntax {
   const out: ShellSyntax = { redirects: [], substitutions: [], unparseable: false }
   let quote = ''
   let i = 0
@@ -433,7 +444,7 @@ export function scanShellSyntax(text: string): ShellSyntax {
       }
       const inner = text.slice(i + 2, close)
       if (inner.startsWith('(') && inner.endsWith(')')) {
-        const arithmetic = scanShellSyntax(inner.slice(1, -1))
+        const arithmetic = scanShellSyntax(inner.slice(1, -1), shell)
         out.substitutions.push(...arithmetic.substitutions)
         out.unparseable ||= arithmetic.unparseable
       } else out.substitutions.push(inner)
@@ -481,12 +492,14 @@ export function scanShellSyntax(text: string): ShellSyntax {
         j++
       } else if (text[j] === '|') j++
       while (text[j] === ' ' || text[j] === '\t') j++
-      const word = readTargetWord(text, j)
+      const word = readTargetWord(text, j, shell)
       if (word === null) {
         out.unparseable = true
         return out
       }
-      const target = word.raw.replace(/["']/g, '')
+      // An escaped space read with no shell named is no file name this extractor can trust: it goes down as an unnamed target, which asks for a sweep.
+      const unquoted = word.raw.replace(/["']/g, '')
+      const target = word.ambiguous ? '' : shell === 'posix' ? unquoted.replace(/\\([ \t])/g, '$1') : unquoted
       if (!NULL_DEVICE_RE.test(target)) out.redirects.push(target)
       i = j
       continue
@@ -498,8 +511,8 @@ export function scanShellSyntax(text: string): ShellSyntax {
 }
 
 /** Files one segment redirects output to, wherever the redirect sits (`a>b`, `&> f`, `*> f`, `>>`), when the target is a path this extractor can trust to name one file. `2>&1`-style fd duplications and the null devices name no file, and a target the shell must expand is left to {@link syntaxMayWrite}. */
-function extractRedirectTargets(segment: string): string[] {
-  return scanShellSyntax(segment).redirects.filter(isConcretePath)
+function extractRedirectTargets(segment: string, shell?: ShellKind): string[] {
+  return scanShellSyntax(segment, shell).redirects.filter(isConcretePath)
 }
 
 /** A recursive switch on a remove: `-r`, `-R`, `-rf`, `-fr`, `--recursive`, `-Recurse` and its abbreviations (not `-Force`, which merely contains an r). */
@@ -536,10 +549,10 @@ export function enqueueShellWrites(cmd: string, runDir: string, handled: Readonl
     for (const f of found.written) written.add(resolveIndexPath(f, runDir))
     for (const f of found.removed) removed.add(resolveIndexPath(f, runDir))
     // A redirect says where the output went, not what the program behind it wrote: a target this extractor can name is queued here, and the segment still goes through the may-write checks below.
-    for (const f of extractRedirectTargets(segment)) written.add(resolveIndexPath(f, runDir))
+    for (const f of extractRedirectTargets(segment, shell)) written.add(resolveIndexPath(f, runDir))
     // A segment that names its files is trusted only when it is the write cmdlet itself: `docker cp a b` holds the token `cp` in an argument and still writes somewhere unnamed.
     const named = namesItsFiles(segment, found)
-    if (syntaxMayWrite(segment) || (!handled.has(segment) && !named && !aimed && headMayWrite(segment)) || (aimed && !target.known && !handled.has(segment) && gitVerbMayWrite(target.argv))) unnamed = true
+    if (syntaxMayWrite(segment, 0, false, shell) || (!handled.has(segment) && !named && !aimed && headMayWrite(segment)) || (aimed && !target.known && !handled.has(segment) && gitVerbMayWrite(target.argv))) unnamed = true
     // The drain prunes only the exact path it is given, so a deleted directory leaves its children indexed until the sweep's deletion pass stats their rows: a recursive remove, or a target with no extension (already gone, so a directory cannot be told from a file), asks for that sweep.
     if (found.removed.length > 0 && (RECURSIVE_FLAG_RE.test(segment) || found.removed.some((f) => path.extname(f) === ''))) unnamed = true
   }
@@ -592,12 +605,12 @@ function namesItsFiles(segment: string, found: ShellWriteTargets): boolean {
 }
 
 /** True when `segment` writes through its own syntax whatever its head is: a redirect to a target no static path names, any redirect inside a substitution, a substitution that runs something that may write, or text the scan cannot parse. A redirect to a static path is not this: the caller queues that path. `depth` counts substitutions nested in substitutions, past which the segment is opaque. */
-function syntaxMayWrite(segment: string, depth = 0, insideSubstitution = false): boolean {
-  const syntax = scanShellSyntax(segment)
+function syntaxMayWrite(segment: string, depth = 0, insideSubstitution = false, shell?: ShellKind): boolean {
+  const syntax = scanShellSyntax(segment, shell)
   if (syntax.unparseable) return true
   if (syntax.redirects.some((target) => insideSubstitution || !isConcretePath(target))) return true
   if (syntax.substitutions.length > 0 && depth >= MAX_WRAPPER_DEPTH) return true
-  return syntax.substitutions.some((inner) => splitShellSegments(inner).some((part) => headMayWrite(part) || syntaxMayWrite(part, depth + 1, true)))
+  return syntax.substitutions.some((inner) => splitShellSegments(inner).some((part) => headMayWrite(part) || syntaxMayWrite(part, depth + 1, true, shell)))
 }
 
 /** True when the stash arguments `args` ask for help: `-h` or `--help` as the first argument after `stash`, or as the first argument after its subcommand (`stash push -h`). Anywhere later it is an option's value, a message or a pathspec, so the form is judged as a write. */
@@ -930,6 +943,19 @@ function enqueueRewrittenPath(absPath: string): void {
   enqueueDirtyPathSafe(absPath, { alreadyResolved: true })
 }
 
+/** Record a file a shell command wrote as a session edit, so the Stop note and the manifest see it: only a file on disk inside the run folder's project, never one in the OS temp folder or under a build output (`dist/`, `node_modules/`, caches). Best effort: a failed lookup records nothing. */
+function recordShellEdit(absPath: string, runDir: string): void {
+  try {
+    if (!fs.statSync(absPath).isFile() || isUnderSystemTemp(absPath)) return
+    const root = findProject(runDir)?.root
+    if (root === undefined || !isInsideRoot(absPath, root)) return
+    // Judged below the root: the folders above it say where the user keeps the project, not what the file is.
+    if (!isNoisePath(`/${path.relative(root, absPath)}`)) recordFileEdit(absPath)
+  } catch {
+    return
+  }
+}
+
 /** Options that make `checkout`, `switch` or `reset` discard working-tree changes, or pick hunks to discard (`-p`, `--patch`), which no commit diff lists. */
 const WORKTREE_DISCARD_FLAGS: readonly string[] = ['-f', '--force', '--hard', '--merge', '--discard-changes', '-p', '--patch']
 
@@ -1034,7 +1060,7 @@ function splitAtDirChange(cmd: string, shell: ShellKind = 'posix'): { head: stri
 }
 
 /** True when a segment may change a file: a program that may write (see {@link segmentMayWriteFiles}), or any redirect, named target or not. */
-function segmentMayChangeFiles(segment: string): boolean {
+export function segmentMayChangeFiles(segment: string): boolean {
   return segmentMayWriteFiles(segment) || scanShellSyntax(segment).redirects.length > 0
 }
 
@@ -1188,6 +1214,16 @@ export function reflogDiffMisses(segment: string): boolean {
   return false
 }
 
+/** The files git leaves in its folder while a merge, cherry-pick, revert or rebase waits for the user. */
+const GIT_OPERATION_MARKERS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'] as const
+
+/** True when one of git's in-progress markers exists in the git folder of `dir` (found through the `.git` file of a linked worktree too), read from disk with no git process. False when no repository folder is found or none of them exists. */
+export function gitOperationInProgress(dir: string): boolean {
+  const gitDir = repositoryDir(dir)
+  if (gitDir === null) return false
+  return GIT_OPERATION_MARKERS.some((name) => fs.existsSync(path.join(gitDir, name)))
+}
+
 /** The repository a reconcile request for `dir` names: `runDir` itself when `dir` is it (the spelling every existing request uses), else the top-level git reports for `dir` (or `dir`), with forward slashes so one repository has one spelling whichever source named it. */
 export async function reconcileRootOf(dir: string, runDir: string): Promise<string> {
   if (path.resolve(dir) === path.resolve(runDir)) return runDir
@@ -1221,6 +1257,11 @@ export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: 
       dirs.add(runDir)
     }
   }
+  // A merge, cherry-pick, revert or rebase that stopped on a conflict, or one whose exit code never reached the hook (a `|| git status`, a pipe, a host that sends no code), left HEAD where it was: the reflog diff would name an older move and miss the merged files, so the reconcile covers it.
+  if (narrow > 0 && exact && gitOperationInProgress(runDir)) {
+    exact = false
+    dirs.add(runDir)
+  }
   if (headMovingSegments(tail, shell).length > 0) for (const dir of tailReconcileDirs(tail, runDir, startDir, shell)) dirs.add(dir)
   const roots = new Set<string>()
   for (const dir of dirs) roots.add(await reconcileRootOf(dir, runDir))
@@ -1239,6 +1280,7 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
   const { head, tail } = splitAtDirChange(cmd, shell)
   const atRunDir = (f: string): string => resolveIndexPath(f, runDir)
   const paths: string[] = []
+  const edits: string[] = []
   // Each directory whose working tree needs a status sweep: the run directory for a patch or formatter, or wherever `git -C` pointed a stash.
   const sweepDirs = new Set<string>()
   // Segments whose files this pass named or swept, or that another pass owns, which the shell-write pass leaves alone.
@@ -1258,7 +1300,7 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
     // A named file is queued whatever the exit code: a `sed -i` that fails on one of its files has already edited the others.
     const named: string[] = [...extractSedInPlaceFiles(segment), ...extractTeeFiles(segment)]
     const concrete = named.filter(isConcretePath)
-    for (const f of concrete) paths.push(atRunDir(f))
+    for (const f of concrete) { paths.push(atRunDir(f)); edits.push(atRunDir(f)) }
     let namesEveryFile = named.length > 0 && concrete.length === named.length
     const restores = GIT_RESTORE_RE.test(segment) && !restoreIsStagedOnly(segment)
     if (GIT_RESTORE_RE.test(segment)) {
@@ -1283,11 +1325,13 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
   }
   // Loaded on use: the hook entry's eager set is size-guarded (tests/guards/dist_chunks_deduped.test.ts), and this pass is the part of it that grows with the shells it knows.
   if (tailMayChangeFiles(tail, shell)) for (const dir of tailReconcileDirs(tail, runDir, scope.startDir, shell)) reconcileDirs.add(dir)
-  for (const repo of enqueueShellWrites(head, runDir, handled, { written: enqueueRewrittenPath, removed: enqueueSweptPath }, shell)) reconcileDirs.add(repo)
+  for (const repo of enqueueShellWrites(head, runDir, handled, { written: (absPath) => { enqueueRewrittenPath(absPath); edits.push(absPath) }, removed: enqueueSweptPath }, shell)) reconcileDirs.add(repo)
   const reconcileRoots = new Set<string>()
   for (const dir of reconcileDirs) reconcileRoots.add(await reconcileRootOf(dir, runDir))
   for (const root of reconcileRoots) requestReconcileOnce(root)
   for (const p of new Set(paths)) enqueueRewrittenPath(p)
+  // Only the files the command named as written count as the session's edits; a `git restore` or `git checkout` puts back text the model may never have seen, so its paths are queued above and recorded nowhere.
+  for (const p of new Set(edits)) recordShellEdit(p, runDir)
   // A sweep also runs after a non-zero exit: a formatter or patch that fails part-way has already written files, and every sweep asks the worker to reconcile the project.
   for (const dir of sweepDirs) for (const p of await workingTreeStatusPaths(dir)) enqueueSweptPath(p)
 }

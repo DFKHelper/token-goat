@@ -3,6 +3,7 @@ import * as path from 'path'
 import { installedLauncher, npmInvocation } from './cli_upgrade.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { displaySafePath } from './paths.js'
+import { installEntryPath } from './process_util.js'
 
 // limit: npm root -g bound, 2x the 29.6 s measured here; revisit-when: npm root -g takes over 60 s on a supported host.
 const NPM_ROOT_TIMEOUT_MS = 60_000
@@ -31,6 +32,14 @@ export function realEntryPath(entryPath: string): string {
 export function globalEntryPath(): string | null {
   const npm = npmInvocation({ platform: process.platform, env: process.env, execPath: process.execPath, exists: (p) => fs.existsSync(p) })
   return npm === null ? null : installedLauncher(npm, { timeoutMs: NPM_ROOT_TIMEOUT_MS })
+}
+
+/** The text to print for `command` when it will be run by the build at `entryPath`: from a git checkout `token-goat install ...` gains `--dev` and `token-goat doctor --fix` becomes `token-goat doctor --repair --dev`, since both are refused there without it; any other build keeps the text. */
+export function commandForEntry(command: string, entryPath: string | undefined = installEntryPath()): string {
+  if (!isDevCheckoutEntry(entryPath)) return command
+  const repair = /^token-goat doctor (?:--fix|--repair)(?= |$)/.exec(command)
+  if (repair !== null) return command.includes(' --dev') ? command : command.replace(repair[0], 'token-goat doctor --repair --dev')
+  return command.startsWith('token-goat install') && !command.includes(' --dev') ? command + ' --dev' : command
 }
 
 /** Refuses a git checkout bundle as the hook entry unless dev is set; the error names the global entry. */

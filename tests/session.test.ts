@@ -581,18 +581,19 @@ describe('a failed read never counts as read', () => {
   it('on a case-insensitive filesystem an all-lower-case spelling joins the entry of another spelling', () => {
     process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS = '1'
     const p = makeTmpFile()
-    recordFileRead(p)
+    recordFileRead(path.join(path.dirname(p), path.basename(p).toUpperCase()))
     recordFileRead(p.toLowerCase())
     const entries = [...getSessionFiles().values()]
     expect(entries.length).toBe(1)
     expect(entries[0]?.readCount).toBe(2)
   })
 
-  it('on a case-sensitive filesystem two spellings stay two files', () => {
+  // HAND-DERIVED: the folder names stand for a per-run temp folder whose random part holds no capital and one that holds capitals; recordFileRead needs no file on disk.
+  it.each(['tg-sess-all-lower-case', 'tg-SESS-Mixed-Case'])('on a case-sensitive filesystem two spellings stay two files under %s', (folder) => {
     process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS = '0'
-    const p = makeTmpFile()
+    const p = path.join(path.parse(os.tmpdir()).root, folder, 'file.txt')
     recordFileRead(p)
-    recordFileRead(p.toLowerCase())
+    recordFileRead(path.join(path.dirname(p), path.basename(p).toUpperCase()))
     expect(getSessionFiles().size).toBe(2)
   })
 })

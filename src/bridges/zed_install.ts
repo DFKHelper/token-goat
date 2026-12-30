@@ -13,8 +13,11 @@ import { batchShimBody, installNodePath, quoteShellPath } from '../process_util.
 const CONTEXT_SERVERS_KEY = 'context_servers'
 const TOKEN_GOAT_ENTRY_KEY = 'token-goat'
 
-/** How long Zed waits for the context server's `initialize` handshake before logging a timeout and giving up; matches the value dogfooded live above. */
-const ZED_TIMEOUT_MS = 30_000
+/** Zed reads a context server's `timeout` in seconds (capped at 600), so 30 is the 30-second wait for the `initialize` handshake that 30000 was meant to be. */
+const ZED_TIMEOUT_SECONDS = 30
+
+/** The value earlier releases wrote by mistake, in milliseconds; an entry of ours that still holds it is refreshed. */
+const ZED_PREVIOUS_TIMEOUT = 30_000
 
 /** Zed's own config directory, mirroring how `./vscode_install.ts` resolves VS Code's: `%APPDATA%\Zed` on Windows (confirmed live), `~/.config/zed` elsewhere (FORMAT-DERIVED from https://zed.dev/docs/configuring-zed, honoring `$XDG_CONFIG_HOME` when set on Linux and FreeBSD only: macOS reads just `~/.config/zed`). Reads `process.env['APPDATA']`/`process.env['XDG_CONFIG_HOME']` directly (not hardcoded) so tests and dogfooding can isolate it the same way every other bridge here isolates `HOME`/`APPDATA`/`LOCALAPPDATA`. */
 function zedConfigDir(): string {
@@ -56,15 +59,18 @@ const ZED_SHIM_ARGS = ['mcp-serve']
 
 /** The `context_servers.token-goat` entry token-goat writes: `command`, a non-empty `args` and `timeout`. */
 export function zedManagedServer(): { command: string; args: string[]; timeout: number } {
-  return { command: zedShimPath(), args: [...ZED_SHIM_ARGS], timeout: ZED_TIMEOUT_MS }
+  return { command: zedShimPath(), args: [...ZED_SHIM_ARGS], timeout: ZED_TIMEOUT_SECONDS }
 }
 
-/** True for the entry older versions wrote: exactly `command` (our shim) and the default `timeout`, no `args`. Any other key or value is the user's own and is never rewritten. */
+/** True for an entry older versions wrote: `command` (our shim) and the old millisecond `timeout`, with no `args` or with exactly our own `args`. Any other key or value is the user's own and is never rewritten. */
 function isLegacyZedServer(value: unknown): boolean {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const entry = value as Record<string, unknown>
+  if (entry['command'] !== zedShimPath() || entry['timeout'] !== ZED_PREVIOUS_TIMEOUT) return false
   const keys = Object.keys(entry).sort()
-  return keys.length === 2 && keys[0] === 'command' && keys[1] === 'timeout' && entry['command'] === zedShimPath() && entry['timeout'] === ZED_TIMEOUT_MS
+  if (keys.length === 2) return keys[0] === 'command' && keys[1] === 'timeout'
+  const args = entry['args']
+  return keys.length === 3 && keys[0] === 'args' && Array.isArray(args) && args.length === ZED_SHIM_ARGS.length && args.every((a, i) => a === ZED_SHIM_ARGS[i])
 }
 
 /** True for an entry token-goat wrote: `command` pointing at our own generated shim path, `timeout` a number. */

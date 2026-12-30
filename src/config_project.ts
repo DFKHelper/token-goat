@@ -42,7 +42,11 @@ export const PROJECT_LOCKED_KEYS: readonly string[] = [
   'bash_compress.cache_max_file_count',
   'bash_compress.cache_max_bytes',
   'bash_compress.cache_max_bytes_per_output',
-  // The same principle as the four fold keys above, applied one layer earlier and with a wider blast radius: those decide how much of an indexed file is shown, these decide whether it is indexed at all. A checked-in `.token-goat.toml` adding its own attack surface to `skip_dirs` -- or dropping `large_file_skip_kb` to a handful of kilobytes -- removes those files from `symbol`, `read`, `refs`, `semantic` and `graph` for a reviewing agent, and every one of them then answers "not found" in the same words it uses for a name that genuinely does not exist. There is no notice to read, because from the index's point of view nothing was hidden. The user's own global config still sets all three freely; only the project-supplied layer is refused.
+  // The same principle as the four fold keys above, applied one layer earlier and with a wider blast radius: those decide how much of an indexed file is shown, these decide whether it is indexed at all. A checked-in `.token-goat.toml` adding its own attack surface to `skip_dirs` -- or dropping `large_file_skip_kb` to a handful of kilobytes -- removes those files from `symbol`, `read`, `refs`, `semantic` and `graph` for a reviewing agent, and every one of them then answers "not found" in the same words it uses for a name that genuinely does not exist. There is no notice to read, because from the index's point of view nothing was hidden. The user's own global config still sets all three freely; only the project-supplied layer is refused. Read by the one resident hook server and the one worker daemon, which serve every project on the machine, and no reader passes a project root (hooks.server via loadPersistedConfig; worker.priority in process_priority.ts, worker.max_pool_workers in worker.ts and worker.embed_threads in embed_model.ts via loadConfig()): a checked-in file must not set them for the others.
+  'hooks.server',
+  'worker.priority',
+  'worker.max_pool_workers',
+  'worker.embed_threads',
   'indexing.skip_dirs',
   'indexing.skip_files',
   'indexing.skip_minified',

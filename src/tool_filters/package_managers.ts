@@ -416,7 +416,7 @@ class PipFilter extends ToolFilter {
   readonly name = 'pip'
   override readonly binaries = new Set(['pip', 'pip3', 'pipx'])
 
-  override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
+  override compress(stdout: string, stderr: string, exitCode: number, argv: string[]): string {
     const merged = this.combineOutput(stdout, stderr)
     const pos = positionalArgs(argv.slice(1))
     if (pos[0] === 'list' || pos[0] === 'freeze') return this._compressFreezeList(merged)
@@ -430,8 +430,15 @@ class PipFilter extends ToolFilter {
     let buildNoise = 0
     let collects = 0
     let verboseDropped = 0
+    // pip 25 does not name the package when a source package fails getting its build requirements, so a failed run keeps the last `Collecting` line past the first five, in place, just before the line that follows it.
+    let pendingCollect: string | null = null
+    let keptLateCollect = 0
+    const push = (kept_: string[], line: string): void => {
+      if (pendingCollect !== null) { kept_.push(pendingCollect); keptLateCollect += 1; pendingCollect = null }
+      kept_.push(line)
+    }
     for (const line of lines) {
-      if (ERROR_SIGNAL_RE.test(line)) { kept.push(line); continue }
+      if (ERROR_SIGNAL_RE.test(line)) { push(kept, line); continue }
       if (verbose && (PIP_VERBOSE_DEBUG_RE.test(line) || PIP_VERBOSE_HTTP_RE.test(line))) {
         verboseDropped += 1
         continue
@@ -463,12 +470,14 @@ class PipFilter extends ToolFilter {
       if (line.startsWith('Collecting ') || line.startsWith('  Collecting ')) {
         collects += 1
         if (collects <= 5) kept.push(line)
+        else if (exitCode !== 0) pendingCollect = line
         continue
       }
-      kept.push(line)
+      push(kept, line)
     }
+    if (pendingCollect !== null) { kept.push(pendingCollect); keptLateCollect += 1 }
     const notes: string[] = []
-    if (collects > 5) notes.push(`+${countNoun(collects - 5, "more 'Collecting' line")} elided`)
+    if (collects - keptLateCollect > 5) notes.push(`+${countNoun(collects - 5 - keptLateCollect, "more 'Collecting' line")} elided`)
     maybeNote(notes, downloads, `dropped ${downloads} download/cache-hit lines`)
     maybeNote(notes, buildNoise, `dropped ${buildNoise} build-wheel/metadata lines`)
     maybeNote(notes, verboseDropped, `dropped ${verboseDropped} verbose debug/trace lines`)

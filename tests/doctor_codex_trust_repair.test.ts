@@ -78,4 +78,18 @@ describe('repairHarnessHooks trusts moved Codex hooks again', () => {
     installCodex()
     expect(repairHarnessHooks(TMP).repairs).toEqual([])
   })
+
+  // Provenance: HAND-DERIVED. A Codex home reached through a link is the case a user with a linked home folder is in; the test makes its own link so every machine runs it.
+  it('leaves a trusted install alone when the Codex home is reached through a link', () => {
+    const real = path.join(TMP, 'real-codex')
+    const link = path.join(TMP, 'linked-codex')
+    fs.mkdirSync(real, { recursive: true })
+    fs.symlinkSync(real, link, 'junction')
+    // The folder under the link does not exist yet, so the install starts with the given spelling and ends with the real one.
+    process.env['CODEX_HOME'] = path.join(link, 'fresh')
+    installCodex()
+    expect(isCodexInstalled()).toBe(true)
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+  })
 })

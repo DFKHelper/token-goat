@@ -22,7 +22,7 @@ import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { recordFileRead, recordSymbolRead, markFileTruncated, unrecordRefusedRead,wasFileReadThisSession, markCompacted, getCompactedAt, epochReadCounts, getSessionFileEntry,exportSessionState, importSessionState, type SerializedSession } from '../src/session.js'
+import { recordFileLineRange, recordFileRead, recordSymbolRead, markFileTruncated, unrecordRefusedRead,wasFileReadThisSession, markCompacted, getCompactedAt, epochReadCounts, getSessionFileEntry,exportSessionState, importSessionState, type SerializedSession } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { makeHookEvent } from './helpers/hook-event.js'
@@ -406,20 +406,39 @@ describe('compaction epoch persistence and merge', () => {
     expect(saveThenMerge('epoch-none', empty(), empty()).compactedAt).toBeUndefined()
   })
 
+  // 6a160fdab: a snapshot imported whole counts as loaded, so a range only in it is carried and left out of the merge. Each side therefore records its ranges after the import, as a hook process does when it serves a line range.
+  function saveRangesAt(sid: string, compactedAt: number, served: string[]): void {
+    importSessionState({ ...empty(), compactedAt })
+    for (const file of served) recordFileLineRange(file, 5, 15)
+    saveSessionState(sid)
+  }
+
+  function servedFile(name: string): string {
+    const file = path.join(tmpHome, name)
+    fs.writeFileSync(file, 'x'.repeat(2000))
+    return file
+  }
+
+  function mergedRangeNames(sid: string): string[] {
+    importSessionState(empty())
+    loadSessionState(sid)
+    return (exportSessionState().fileLineRanges ?? []).map(([p]) => path.basename(p))
+  }
+
   it('drops the sed line-range ledger of a side that predates the winning epoch', () => {
-    const stale: SerializedSession = { ...empty(), compactedAt: 1000, fileLineRanges: [['/a.txt', [[1, 10]]]] }
-    const fresh: SerializedSession = { ...empty(), compactedAt: 9000, fileLineRanges: [['/b.txt', [[5, 15]]]] }
-    const paths = (saveThenMerge('epoch-ranges-drop', stale, fresh).fileLineRanges ?? []).map(([p]) => p)
-    expect(paths).toContain('/b.txt')
-    expect(paths).not.toContain('/a.txt')
+    saveRangesAt('epoch-ranges-drop', 1000, [servedFile('a.txt')])
+    saveRangesAt('epoch-ranges-drop', 9000, [servedFile('b.txt')])
+    const names = mergedRangeNames('epoch-ranges-drop')
+    expect(names).toContain('b.txt')
+    expect(names).not.toContain('a.txt')
   })
 
-  it('keeps both sides\' line ranges when they agree on the epoch', () => {
-    const a: SerializedSession = { ...empty(), compactedAt: 9000, fileLineRanges: [['/a.txt', [[1, 10]]]] }
-    const b: SerializedSession = { ...empty(), compactedAt: 9000, fileLineRanges: [['/b.txt', [[5, 15]]]] }
-    const paths = (saveThenMerge('epoch-ranges-keep', a, b).fileLineRanges ?? []).map(([p]) => p)
-    expect(paths).toContain('/a.txt')
-    expect(paths).toContain('/b.txt')
+  it("keeps both sides' line ranges when they agree on the epoch", () => {
+    saveRangesAt('epoch-ranges-keep', 9000, [servedFile('a.txt')])
+    saveRangesAt('epoch-ranges-keep', 9000, [servedFile('b.txt')])
+    const names = mergedRangeNames('epoch-ranges-keep')
+    expect(names).toContain('a.txt')
+    expect(names).toContain('b.txt')
   })
 
   it('drops the served-output index of a side that predates the winning epoch', () => {

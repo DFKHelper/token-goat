@@ -460,6 +460,8 @@ export async function storeOutput(
     const name = safeSkillName(skillName)
     if (!name) return null
 
+    // A load that went through is listed as a loaded skill, so its refusal record is no longer needed.
+    clearRefusedSkill(sessionId, skillName)
     const sha = contentHash(body)
     const outId = outputIdFor(sessionId, skillName, sha)
     const dir = skillOutputsDir()
@@ -904,6 +906,11 @@ export async function getSkillFilePath(skillName: string, ctx: SkillPathContext 
   }
 }
 
+/** True when two skill file paths name the same file, folding case where the filesystem does. */
+export function sameSkillPath(a: string, b: string): boolean {
+  return foldPath(resolve(a)) === foldPath(resolve(b))
+}
+
 /** True when `skill-body <name>` run from `cwd` by `sessionId` would print the skill that session loaded: the path it resolves is that entry's own file or its stored body. A refusal that points at a recall command asks this first, because a command that prints another skill of the same name is worse than none. */
 export async function skillRecallPrintsLoaded(sessionId: string, skillName: string, cwd: string | null): Promise<boolean> {
   try {
@@ -913,7 +920,7 @@ export async function skillRecallPrintsLoaded(sessionId: string, skillName: stri
     if (loaded === undefined) return false
     const resolved = await getSkillFilePath(name, { cwd, sessionId })
     if (resolved === null) return false
-    const same = (a: string, b: string): boolean => foldPath(resolve(a)) === foldPath(resolve(b))
+    const same = sameSkillPath
     if ((loaded.sourcePath !== undefined && loaded.sourcePath !== '' && same(resolved, loaded.sourcePath)) || same(resolved, storedBodyPath(loaded))) return true
     // An entry whose own file is gone cannot be told from the file now in reach (the same text is stored once for every project), so the file in reach is the one the skill was loaded from.
     return loaded.sourcePath !== undefined && loaded.sourcePath !== '' && !(await fileExists(loaded.sourcePath))
@@ -980,6 +987,70 @@ export async function installedSkillPath(skillName: string): Promise<string | nu
   }
 }
 
+/** Suffix of a refusal record: `<session fragment>@<skill>@refused`. It is no stored output, so the reload refusal and `listSkills` never see it. */
+const REFUSED_SUFFIX = '@refused'
+/** How many refusal records one session keeps; the oldest go first. */
+const MAX_REFUSED_PER_SESSION = 12
+
+/** A skill whose first load was refused: the model got a slice or the headings, which a compaction takes away. */
+export interface RefusedSkill {
+  name: string
+  sourcePath: string
+  ts: number
+}
+
+function refusedPath(sessionId: string, skillName: string): string {
+  return resolve(skillOutputsDir(), `${safeSessionFragment(sessionId)}@${sanitizeSkillId(skillName)}${REFUSED_SUFFIX}`)
+}
+
+/** The refusal records of `sessionId`, newest first. Sync, because the compaction manifest is built synchronously. A subagent's key has its own fragment, so a parent never lists the subagent's. */
+export function listRefusedSkills(sessionId: string): RefusedSkill[] {
+  const found: RefusedSkill[] = []
+  try {
+    const dir = skillOutputsDir()
+    const prefix = `${safeSessionFragment(sessionId)}@`
+    for (const file of readdirSync(dir)) {
+      if (!file.startsWith(prefix) || !file.endsWith(REFUSED_SUFFIX)) continue
+      try {
+        const parsed = JSON.parse(readFileSync(resolve(dir, file), 'utf-8')) as Partial<RefusedSkill>
+        if (typeof parsed.name === 'string' && typeof parsed.sourcePath === 'string' && typeof parsed.ts === 'number') found.push({ name: parsed.name, sourcePath: parsed.sourcePath, ts: parsed.ts })
+      } catch {
+        continue
+      }
+    }
+  } catch {
+    return []
+  }
+  return found.sort((a, b) => b.ts - a.ts)
+}
+
+/** Remember that `skillName` was refused its first load for `sessionId`. A separate record rather than `storeOutput`: a stored output would make the next load read as a reload and be refused as already loaded. Never throws: the refusal it follows must still go out. */
+export async function recordRefusedSkill(sessionId: string, skillName: string, sourcePath: string): Promise<void> {
+  try {
+    if (!safeSkillName(skillName)) return
+    await ensureSkillsDir()
+    const record: RefusedSkill = { name: skillName, sourcePath, ts: nextStoreTs() }
+    await atomicWriteText(refusedPath(sessionId, skillName), JSON.stringify(record))
+    for (const old of listRefusedSkills(sessionId).slice(MAX_REFUSED_PER_SESSION)) {
+      try {
+        unlinkSync(refusedPath(sessionId, old.name))
+      } catch {
+        // already gone
+      }
+    }
+  } catch {
+    // fail-soft: the refusal stands, only its memory across a compaction is lost.
+  }
+}
+
+function clearRefusedSkill(sessionId: string, skillName: string): void {
+  try {
+    unlinkSync(refusedPath(sessionId, skillName))
+  } catch {
+    // none recorded, or already gone
+  }
+}
+
 /** Evict skill-output entries (paired .meta/.txt files, keyed by each entry's stored `ts`) beyond maxCount or older than maxAgeMs. Sync, matching prune-cache / clean-cache's synchronous CLI path (mirrors getCompactAnySessionSync's sync sibling pattern for the same reason). This directory doesn't use disk_cache.ts's generic pruneBlobs: that helper only recognizes single self-contained '<id>.json' blobs, but a skill output is a group of related files (.meta metadata + .txt body) that must be evicted together, so it needs its own eviction pass. Sidecar .hits/@compact files are left in place — they're small and self-heal via storeCompact/incrementSkillHit's own atomic writes on next access. Returns the number of evicted entries (not the number of files removed). */
 export function pruneSkillOutputs(
   maxCount: number = DEFAULT_MAX_COUNT,
@@ -1033,6 +1104,16 @@ export function pruneSkillOutputs(
       kept.sort((a, b) => a.ts - b.ts)
       for (const entry of kept.slice(0, kept.length - maxCount)) {
         removeEntry(entry.outputId)
+      }
+    }
+
+    // A refusal record has no body to share and counts toward no maximum: it goes when it has aged out.
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith(REFUSED_SUFFIX)) continue
+      try {
+        if (statSync(resolve(dir, file)).mtimeMs < cutoff) unlinkSync(resolve(dir, file))
+      } catch {
+        // already gone
       }
     }
 

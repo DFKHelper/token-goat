@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { isImagePath } from './asset_extensions.js'
 import { dataDir } from './constants.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { redactIfDotenv } from './dotenv_redact.js'
@@ -120,12 +121,22 @@ function updateCache(
   }
 }
 
+/** True for a path whose extension names a picture, an icon or a PDF, which no evidence is kept for whatever bytes it holds. */
+function isNeverEvidence(filePath: string): boolean {
+  const lower = filePath.toLowerCase()
+  return isImagePath(filePath) || lower.endsWith('.ico') || lower.endsWith('.pdf')
+}
+
 /** A file's text as its evidence is hashed, recorded and verified: decoded by its byte-order mark the way the indexer reads it, or null for a file that cannot fit the cache, which a stat settles before any of a longer file is read. Every side of the cache reads through here, since a hash taken over one decoding never matches a hash taken over another. `filePath` is the index key the entry is recorded under, read at its host path. */
 export function readEvidenceFileText(filePath: string): string | null {
+  // A picture, icon or PDF is not text: its decoded bytes would be stored as evidence a later session is told to rely on, so it is refused before the file is opened.
+  if (isNeverEvidence(filePath)) return null
   const onDisk = hostPathOfIndexKey(filePath)
   const size = statSize(onDisk)
   if (size === null || size > MAX_FILE_BYTES) return null
   const text = decodeSource(fs.readFileSync(onDisk))
+  // A zero byte left after decoding by the byte-order mark is binary data (UTF-16 text decodes to none).
+  if (text.includes('\0')) return null
   return Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES ? null : text
 }
 
@@ -341,6 +352,8 @@ export function buildDeltaCapsule(projectRoot: string, limit = 8): string | null
   for (const entry of load()) {
     if (changed.length >= limit) break
     if (entry.projectRoot !== root || entry.representation !== 'file') continue
+    // A picture's row from an earlier version is never evidence now, and would read as changed at every session start.
+    if (isNeverEvidence(entry.source)) continue
     try {
       // A file that is gone has nothing left to read afresh: naming it would repeat at every session start and crowd out a changed one.
       if (statSize(hostPathOfIndexKey(entry.source)) === null) continue

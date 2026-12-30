@@ -76,10 +76,42 @@ export function encodeGif(width: number, height: number, rgba: Uint8Array): Buff
   return buf.subarray(0, gifWriter.end())
 }
 
+/** The component count of a JPEG's frame header and the transform byte of its Adobe APP14 segment, read from the segments before the picture data and never past the end of the buffer, so a cut or hostile file gives undefined rather than a throw. */
+export function readJpegColorHeader(buf: Buffer): { components?: number; adobeTransform?: number } {
+  const out: { components?: number; adobeTransform?: number } = {}
+  let i = 2
+  while (i + 3 < buf.length && buf[0] === 0xff && buf[1] === 0xd8) {
+    if (buf[i] !== 0xff) break
+    const marker = buf[i + 1]!
+    if (marker === 0xff) {
+      i += 1
+      continue
+    }
+    // Start of scan or end of image: the picture data follows, and text in it is not a marker.
+    if (marker === 0xda || marker === 0xd9) break
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      i += 2
+      continue
+    }
+    const length = buf.readUInt16BE(i + 2)
+    if (length < 2) break
+    const body = i + 4
+    const end = i + 2 + length
+    const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+    if (isFrame && body + 6 <= buf.length) out.components = buf.readUInt8(body + 5)
+    if (marker === 0xee && length >= 14 && body + 12 <= buf.length && buf.toString('latin1', body, body + 5) === 'Adobe') out.adobeTransform = buf.readUInt8(body + 11)
+    i = end
+  }
+  return out
+}
+
 /** Decode a JPEG to RGBA. This is the one decoder here that cannot call {@link assertDecodableSize} first -- jpeg-js reads the frame header itself and allocates before returning anything this file could measure -- so the bound is handed to the library instead of checked around it, and without these options a JPEG decode is bounded only by whatever jpeg-js happens to default to. The resolution limit is {@link MAX_DECODED_BYTES} in this file's own unit, 67.1MP at 4 bytes a pixel, which is tighter than jpeg-js's 100MP default and is the same ceiling every other decoder here is held to. The memory limit is deliberately not derived from that ceiling: jpeg-js counts its own coefficient buffers, not the RGBA output, and measured on this machine a 20.3MP photo needs about 281MB through its accounting -- roughly 14 bytes a pixel, so a figure computed at 4 would refuse a routine camera photo, and one computed at 14 would come to ~925MB and be looser than the library's own default. 512MB is that default, passed explicitly so the number is one this file states rather than one a future jpeg-js release picks; at ~14 bytes a pixel it is the limit that actually binds first, well before the resolution one. */
 export function decodeJpeg(buf: Buffer): DecodedImage {
+  const header = readJpegColorHeader(buf)
   const decoded = jpeg.decode(buf, {
     useTArray: true,
+    // jpeg-js treats every three-component file as YCbCr unless told otherwise; an Adobe transform byte of 0 on three components means the samples are RGB already.
+    ...(header.components === 3 && header.adobeTransform === 0 ? { colorTransform: false } : {}),
     maxResolutionInMP: MAX_DECODED_BYTES / 4 / 1_000_000,
     maxMemoryUsageInMB: 512,
   })

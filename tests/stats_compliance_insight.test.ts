@@ -18,11 +18,13 @@ describe('stats compliance insight', () => {
       by_command: [
         { command: 'outline', events: 3, bytes: 1000, tokens: 250 },
       ],
+      hints_ignored: 137,
+      gate_missing: true,
     }
 
     const output = stripAnsiEscapes(renderStats(mockStats))
     expect(output).toContain('Low surgical compliance:')
-    expect(output).toContain('3 commands vs 137 advisory hints')
+    expect(output).toContain('3 commands vs 137 ignored hints')
     expect(output).toContain('Run `token-goat doctor --fix` to inject the instruction gate.')
   })
 

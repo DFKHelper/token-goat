@@ -12,10 +12,11 @@ import { emitErr } from './emit.js'
 import { ownGet } from './own_lookup.js'
 import { displaySafeText, toDisplayPath, displaySafeJson } from './paths.js'
 import { autoNoteAnchor, resolveNoteAnchor } from './cli_file_ops.js'
-import { anchorStatus } from './note_anchor.js'
+import { listingAnchorStatus } from './note_anchor.js'
 import { findProject, getDisplayRoot, type Project } from './project.js'
-import { adoptMovedNotes, anchorLabel, clearAll, detailsLabel, loadDatedEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, oneLineNoteValue, recordNotesHome, setEntry, unsetEntry, type NoteDetailsInput, type NoteEntry } from './project_memory.js'
+import { adoptMovedNotes, anchorLabel, clearScope, detailsLabel, loadScopeEntries, MAX_ENTRIES as MAX_NOTE_ENTRIES, noteAgeLabel, normalizeNoteDetails, notesScopeFor, oneLineNoteValue, recordNotesHome, setEntry, unsetScopeEntry, type NoteDetailsInput, type NoteEntry, type NotesScope } from './project_memory.js'
 import { getSessionFiles } from './session.js'
+import { resolveSavedSession } from './compact.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { decodeSource } from './encoding.js'
 import { foldPath, requirePositiveStrictInt } from './util.js'
@@ -87,16 +88,44 @@ interface V1PackageLockDependency {
 // npm v1 lockfiles (lockfileVersion: 1, npm 5/6) have no `packages` map; deps instead live in a nested `dependencies` tree. Recursively flatten it into the same DepEntry shape the v2/v3 `packages` path produces, so downstream output is format-agnostic.
 function collectV1Dependencies(
   deps: Record<string, V1PackageLockDependency>,
-  isDirect: boolean,
+  directNames: ReadonlySet<string> | null,
   out: DepEntry[],
 ): void {
   for (const [name, val] of Object.entries(deps)) {
-    out.push({ name, version: val.version ?? '', kind: isDirect ? 'direct' : 'transitive' })
-    if (val.dependencies !== undefined) collectV1Dependencies(val.dependencies, false, out)
+    out.push({ name, version: val.version ?? '', kind: directNames !== null && directNames.has(name) ? 'direct' : 'transitive' })
+    if (val.dependencies !== undefined) collectV1Dependencies(val.dependencies, null, out)
   }
 }
 
-function parsePackageLockJson(content: string): DepEntry[] {
+/** The names a v1 lock file's project declares directly. A v1 file has no root entry and hoists transitive packages to the top level, so the neighbouring package.json says which are direct; a package.json that is missing, unreadable, malformed or denied by the Read rules counts as absent, and then a top-level package is direct only when no entry in the tree lists it in `requires`. */
+function npmV1DirectNames(lockPath: string | undefined, top: Record<string, V1PackageLockDependency>): Set<string> {
+  if (lockPath !== undefined) {
+    try {
+      const manifest = path.join(path.dirname(lockPath), 'package.json')
+      assertReadAllowed(manifest)
+      const raw = JSON.parse(decodeSource(fs.readFileSync(manifest))) as Record<string, unknown>
+      const names = new Set<string>()
+      for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+        const map = raw[field]
+        if (typeof map === 'object' && map !== null && !Array.isArray(map)) for (const n of Object.keys(map)) names.add(n)
+      }
+      return names
+    } catch {
+      // absent, denied, unreadable or malformed: use the lock file's own requires below
+    }
+  }
+  const required = new Set<string>()
+  const walk = (deps: Record<string, V1PackageLockDependency>): void => {
+    for (const val of Object.values(deps)) {
+      for (const n of Object.keys(val.requires ?? {})) required.add(n)
+      if (val.dependencies !== undefined) walk(val.dependencies)
+    }
+  }
+  walk(top)
+  return new Set(Object.keys(top).filter((n) => !required.has(n)))
+}
+
+function parsePackageLockJson(content: string, lockPath?: string): DepEntry[] {
   const raw = JSON.parse(content) as {
     packages?: Record<string, { version?: string; dev?: boolean; peer?: boolean }>
     name?: string
@@ -104,7 +133,7 @@ function parsePackageLockJson(content: string): DepEntry[] {
   }
   if (raw.packages === undefined && raw.dependencies !== undefined) {
     const deps: DepEntry[] = []
-    collectV1Dependencies(raw.dependencies, true, deps)
+    collectV1Dependencies(raw.dependencies, npmV1DirectNames(lockPath, raw.dependencies), deps)
     return deps
   }
   const pkgs = raw.packages ?? {}
@@ -372,7 +401,7 @@ export function parseLockFile(filePath: string): { deps: DepEntry[]; format: str
     throw new Error(`Unknown lock file ${echoedValue(base)}; supported: ${SUPPORTED_LOCK_NAMES}`)
   }
   const content = decodeSource(fs.readFileSync(filePath))
-  if (base === 'package-lock.json') return { format: 'npm', deps: parsePackageLockJson(content) }
+  if (base === 'package-lock.json') return { format: 'npm', deps: parsePackageLockJson(content, filePath) }
   if (base === 'yarn.lock') return { format: 'yarn', deps: parseYarnLock(content) }
   if (base === 'pnpm-lock.yaml') return { format: 'pnpm', deps: parsePnpmLock(content) }
   if (base === 'poetry.lock') return { format: 'poetry', deps: parseTomlPackages(content) }
@@ -400,7 +429,7 @@ function addNpmCopy(edges: Map<string, string[]>, copies: Map<string, NpmCopy[]>
   edges.set(name, [...new Set([...(edges.get(name) ?? []), ...deps])])
 }
 
-function buildNpmEdges(content: string): NpmEdges | null {
+function buildNpmEdges(content: string, lockPath?: string): NpmEdges | null {
   const raw = JSON.parse(content) as {
     packages?: Record<
       string,
@@ -417,7 +446,7 @@ function buildNpmEdges(content: string): NpmEdges | null {
   if (raw.packages === undefined && raw.dependencies !== undefined) {
     const edges = new Map<string, string[]>()
     const copies = new Map<string, NpmCopy[]>()
-    const directNames = new Set(Object.keys(raw.dependencies))
+    const directNames = npmV1DirectNames(lockPath, raw.dependencies)
     const walk = (deps: Record<string, V1PackageLockDependency>): void => {
       for (const [name, val] of Object.entries(deps)) {
         // A name can recur at deeper nesting with a different resolved version (diamond dependency); each copy keeps its own edges.
@@ -487,7 +516,7 @@ function cmdLockdepsPackage(lockfile: string, format: string, deps: DepEntry[], 
   const primary = matches.find((d) => d.kind === 'direct') ?? (matches[0] as DepEntry)
   const otherVersions = [...new Set(matches.filter((d) => d.version !== primary.version).map((d) => d.version))]
 
-  const graph = format === 'npm' ? buildNpmEdges(decodeSource(fs.readFileSync(lockfile))) : null
+  const graph = format === 'npm' ? buildNpmEdges(decodeSource(fs.readFileSync(lockfile)), lockfile) : null
   const graphAvailable = graph !== null
   const shownCopy = graph?.copies.get(query)?.find((c) => c.version === primary.version) ?? graph?.copies.get(query)?.[0]
   const dependsOn = [...(shownCopy?.deps ?? [])].sort().map(hideAddressCredentials)
@@ -554,12 +583,15 @@ export function cmdLockdeps(filePath: string | undefined, opts: { json?: boolean
 function resolveProject(): Project {
   const project = findProject(process.cwd())
   if (project === null) throw new Error('No project root found from cwd. Is this inside a project (git repo, package.json, etc.)?')
-  adoptMovedNotes(project.root, project.hash)
   return project
 }
 
-function resolveProjectHash(): string {
-  return resolveProject().hash
+/** The notes scope of the project holding the working directory: the same one the session-start hook reads, so list, get and delete agree with what a session is shown. */
+function resolveNotesScope(): NotesScope {
+  const scope = notesScopeFor(process.cwd())
+  if (scope === null) throw new Error('No project root found from cwd. Is this inside a project (git repo, package.json, etc.)?')
+  adoptMovedNotes(scope.root, scope.hash)
+  return scope
 }
 
 /** A note value as the human-facing note lines print it: one line, with control characters escaped. A note can hold text copied from a page or a tool's output, so an ESC sequence in it would otherwise reach the terminal from `note set` and `note list`; `note get` stays byte-verbatim for scripts. */
@@ -586,18 +618,18 @@ export function cmdNote(
   }
 
   if (act === 'list') {
-    const project = resolveProject()
-    const hash = project.hash
+    const project = resolveNotesScope()
     if (opts.json === true) {
-      process.stdout.write(displaySafeJson(Object.fromEntries(Object.entries(loadDatedEntries(hash)).map(([k, note]) => [k, noteJsonView(note)]))) + '\n')
+      process.stdout.write(displaySafeJson(Object.fromEntries(Object.entries(loadScopeEntries(project)).map(([k, note]) => [k, noteJsonView(note)]))) + '\n')
     } else {
-      const pairs = Object.entries(loadDatedEntries(hash))
+      const pairs = Object.entries(loadScopeEntries(project))
       if (pairs.length === 0) {
         process.stdout.write('(no notes set)\n')
       } else {
         const now = Date.now()
+        const statusOf = listingAnchorStatus()
         for (const [k, note] of pairs) {
-          const flag = note.anchor === undefined ? '' : anchorLabel(anchorStatus(project.root, note.anchor))
+          const flag = note.anchor === undefined ? '' : anchorLabel(statusOf(project.root, note.anchor))
           process.stdout.write(`${k}${noteAgeLabel(note, now)}${flag}${displaySafeText(detailsLabel(note))} = ${noteValueForDisplay(note.value)}\n`)
         }
       }
@@ -606,16 +638,14 @@ export function cmdNote(
   }
 
   if (act === 'clear') {
-    const hash = resolveProjectHash()
-    clearAll(hash)
+    clearScope(resolveNotesScope())
     process.stdout.write('Cleared all notes for this project.\n')
     return
   }
 
   if (act === 'get') {
     if (key === undefined) throw new Error('note get requires a key')
-    const hash = resolveProjectHash()
-    const note = ownGet(loadDatedEntries(hash), key)
+    const note = ownGet(loadScopeEntries(resolveNotesScope()), key)
     if (note === undefined) throw new Error(`Key not found: ${echoedValue(key)}`)
     process.stdout.write(note.value + '\n')
     // On stderr so stdout stays exactly the value for scripts; a person at a terminal still sees the marker the session-start block shows.
@@ -626,8 +656,7 @@ export function cmdNote(
 
   if (act === 'unset') {
     if (key === undefined) throw new Error('note unset requires a key')
-    const hash = resolveProjectHash()
-    if (!unsetEntry(hash, key)) throw new Error(`Key not found: ${echoedValue(key)}`)
+    if (!unsetScopeEntry(resolveNotesScope(), key)) throw new Error(`Key not found: ${echoedValue(key)}`)
     process.stdout.write(`Unset: ${key}\n`)
     return
   }
@@ -636,7 +665,7 @@ export function cmdNote(
     if (key === undefined) throw new Error('note set requires a key')
     if (value === undefined) throw new Error('note set requires a value')
     const details = normalizeNoteDetails(opts)
-    const project = resolveProject()
+    const project = resolveNotesScope()
     // An explicit anchor that does not resolve is an error; one found in the note's own text is a convenience, and the note is set either way.
     const anchor = opts.anchor !== undefined ? resolveNoteAnchor(opts.anchor, project.root) : autoNoteAnchor(value, project.root) ?? undefined
     const { previous, evicted } = setEntry(project.hash, key, value, anchor, details)
@@ -757,19 +786,28 @@ interface RecentEntry {
 export function cmdRecent(nStr: string | undefined, opts: { json?: boolean }): void {
   // A limit of 0 would slice the sorted entries list down to zero and print "No files read in this session yet." -- an absolute claim about the session's contents -- even when files were genuinely read. Reject it with the same positive-number wording as a negative value, matching runFind's own --limit validation (read_commands.ts) and graph_commands.ts's --top validation for the same failure mode.
   const n = nStr !== undefined ? requirePositiveStrictInt('recent: limit', nStr) : 20
-  const sessionFiles = getSessionFiles()
-
-  const entries: RecentEntry[] = [...sessionFiles.values()]
+  // A command-line process holds nothing in memory, so it reads the saved session; a hook-process caller with files in memory keeps using them.
+  const inMemory = [...getSessionFiles().values()]
+  const saved = inMemory.length > 0 ? null : resolveSavedSession(process.env['CLAUDE_CODE_SESSION_ID'])
+  const scope = saved === null ? (inMemory.length > 0 ? 'current-session' : 'none') : saved.scope
+  const entries: RecentEntry[] = (saved === null ? inMemory : saved.files)
     .map((e) => ({ path: e.path, readCount: e.readCount, lastReadAt: e.lastReadAt, wasEdited: e.wasEdited }))
     .sort((a, b) => b.lastReadAt - a.lastReadAt)
     .slice(0, n)
 
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ entries, scope: 'current-session' }) + '\n')
+    process.stdout.write(displaySafeJson({ entries, scope }) + '\n')
     return
   }
 
-  process.stdout.write('# Recent files (current session only — use `token-goat hot` for cross-session)\n')
+  if (scope === 'none') {
+    process.stdout.write('# Recent files\nNo saved session found, so no read files can be listed.\n')
+    return
+  }
+  const header = scope === 'most-recent-session'
+    ? '# Recent files (most recent session, not necessarily the current one — use `token-goat hot` for cross-session)\n'
+    : '# Recent files (current session only — use `token-goat hot` for cross-session)\n'
+  process.stdout.write(header)
   if (entries.length === 0) {
     process.stdout.write('No files read in this session yet.\n')
     return

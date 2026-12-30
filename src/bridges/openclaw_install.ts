@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { recordCreatedBy, removeCreatedBackups, removeCreatedTree } from './created_configs.js'
 import { installEntryPath } from '../process_util.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, foldPath, isSingleFilePluginStale } from '../util.js'
-import { parseJsonOrJsonc } from '../jsonc_text.js'
+import { looksLikeUnquotedKeyJson5, parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { userConfigText } from '../util_config.js'
 import { OPENCLAW_PLUGIN_SCRIPT } from './openclaw.js'
@@ -21,6 +21,9 @@ interface OpenclawPluginEntry {
 }
 
 interface OpenclawPlugins {
+  enabled?: unknown
+  allow?: unknown
+  deny?: unknown
   load?: { paths?: string[] }
   entries?: Record<string, OpenclawPluginEntry>
 }
@@ -31,7 +34,10 @@ interface OpenclawSettings {
 }
 
 /** Thrown by {@link installOpenclaw}/{@link uninstallOpenclaw} when `openclaw.json` exists but cannot be read, isn't parseable JSON, isn't a JSON object at the top level, or holds a `plugins.load.paths` that isn't an array. */
-export class OpenclawConfigParseError extends Error {}
+export class OpenclawConfigParseError extends Error {
+  /** True when the text only fails because it is JSON5 with unquoted keys, which no parser here reads: install then leaves the file alone and prints what to add. */
+  unquotedKeys = false
+}
 
 const OPENCLAW_PLUGIN_ID = 'token-goat'
 
@@ -88,7 +94,11 @@ function readOpenclawConfig(p: string, opts: { strict?: boolean; command?: 'inst
   try {
     parsed = parseJsonOrJsonc(raw)
   } catch (e) {
-    if (opts.strict === true) throw refuse('exists but contains invalid JSON', extractErrorMessage(e))
+    if (opts.strict === true) {
+      const failure = refuse('exists but contains invalid JSON', extractErrorMessage(e))
+      failure.unquotedKeys = looksLikeUnquotedKeyJson5(raw)
+      throw failure
+    }
     return {}
   }
   if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
@@ -111,6 +121,17 @@ export interface OpenclawInstallResult {
   readonly pluginPath: string
   /** True when both the plugin file and the config entry were already present (no write needed). */
   readonly alreadyInstalled: boolean
+  /** What the user must still do by hand, one sentence each: a config key that keeps the plugin off, or the lines to add to a file install could not edit. Empty when the plugin will run. */
+  readonly notices: readonly string[]
+}
+
+/** Why the user's own config keeps the plugin off; install never edits these keys. */
+function blockingNotices(plugins: OpenclawPlugins): string[] {
+  const notices: string[] = []
+  if (plugins.enabled === false) notices.push('plugins.enabled is false in the OpenClaw config, so OpenClaw loads no plugin: set plugins.enabled to true for token-goat to run.')
+  if (Array.isArray(plugins.allow) && !plugins.allow.includes(OPENCLAW_PLUGIN_ID)) notices.push(`plugins.allow in the OpenClaw config does not list ${JSON.stringify(OPENCLAW_PLUGIN_ID)}, so OpenClaw skips the plugin: add ${JSON.stringify(OPENCLAW_PLUGIN_ID)} to plugins.allow.`)
+  if (Array.isArray(plugins.deny) && plugins.deny.includes(OPENCLAW_PLUGIN_ID)) notices.push(`plugins.deny in the OpenClaw config lists ${JSON.stringify(OPENCLAW_PLUGIN_ID)}, so OpenClaw skips the plugin: remove ${JSON.stringify(OPENCLAW_PLUGIN_ID)} from plugins.deny.`)
+  return notices
 }
 
 /** Every file the OpenClaw integration writes; the directories above them are what the created-configs ledger tracks too. */
@@ -135,7 +156,16 @@ function installOpenclawFiles(): OpenclawInstallResult {
   const pluginChanged = existingPlugin !== OPENCLAW_PLUGIN_SCRIPT
 
   // strict: true -- a config file that exists but fails to parse must abort before any write, not silently proceed as if it were empty and get clobbered below. Must run before the sidecar write below: writing the sidecar unconditionally, then aborting on a corrupt config, would leave a stray token-goat-entry.json behind despite the install as a whole having failed and the plugin config never having been touched.
-  const settings = readOpenclawConfig(configPath, { strict: true })
+  let settings: OpenclawSettings
+  let json5Config = false
+  try {
+    settings = readOpenclawConfig(configPath, { strict: true })
+  } catch (e) {
+    if (!(e instanceof OpenclawConfigParseError) || !e.unquotedKeys) throw e
+    // Unquoted keys: the plugin and sidecar still go in, the config is not touched.
+    settings = {}
+    json5Config = true
+  }
 
   // process.argv[1] is the absolute path to whichever token-goat entry point launched this install run. Written unconditionally on every successful run past the strict parse above (even when the plugin itself is already up to date) so re-running install after moving/upgrading the token-goat install refreshes a stale sidecar too.
   const entryPath = installEntryPath()
@@ -149,17 +179,20 @@ function installOpenclawFiles(): OpenclawInstallResult {
   const entries = { ...(plugins.entries ?? {}) }
 
   let configChanged = false
-  if (!loadPaths.some((p) => foldPath(p) === foldPath(pluginPath))) {
+  if (json5Config) {
+    // Nothing below may edit the file.
+  } else if (!loadPaths.some((p) => foldPath(p) === foldPath(pluginPath))) {
     loadPaths.push(pluginPath)
     configChanged = true
   }
-  if (entries[OPENCLAW_PLUGIN_ID] === undefined) {
+  if (!json5Config && entries[OPENCLAW_PLUGIN_ID] === undefined) {
     entries[OPENCLAW_PLUGIN_ID] = { enabled: true }
     configChanged = true
   }
+  const notices = json5Config ? [json5Notice(configPath, pluginPath)] : blockingNotices(plugins)
 
   if (!pluginChanged && !configChanged) {
-    return { configPath, pluginPath, alreadyInstalled: true }
+    return { configPath, pluginPath, alreadyInstalled: !json5Config, notices }
   }
 
   if (pluginChanged) {
@@ -172,7 +205,16 @@ function installOpenclawFiles(): OpenclawInstallResult {
     writeSettingsKeepingComments(configPath, settings)
   }
 
-  return { configPath, pluginPath, alreadyInstalled: false }
+  return { configPath, pluginPath, alreadyInstalled: false, notices }
+}
+
+/** What to tell the user when the config holds JSON5 unquoted keys, which cannot be edited without losing text. */
+function json5Notice(configPath: string, pluginPath: string): string {
+  return (
+    `The OpenClaw config ${echoedValue(configPath)} uses unquoted keys, which token-goat cannot edit without losing text, so it was left unchanged. ` +
+    `Add ${JSON.stringify(pluginPath)} to plugins.load.paths and add ${JSON.stringify(OPENCLAW_PLUGIN_ID)}: { enabled: true } to plugins.entries by hand; ` +
+    `if plugins.allow, plugins.deny or plugins.enabled are set, they must also let ${JSON.stringify(OPENCLAW_PLUGIN_ID)} run.`
+  )
 }
 
 export function uninstallOpenclaw(): boolean {

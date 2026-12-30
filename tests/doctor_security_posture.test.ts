@@ -20,12 +20,16 @@ import type { DoctorResult } from '../src/doctor_result.js'
 
 let root: string
 let savedNativeHooks: string | undefined
+let savedHookServer: string | undefined
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-doctor-sec-'))
   // tests/setup/isolate-home.ts sets this for the whole suite, and a default install sets nothing, which is what these assert about.
   savedNativeHooks = process.env['TOKEN_GOAT_NATIVE_HOOKS']
   delete process.env['TOKEN_GOAT_NATIVE_HOOKS']
+  // The same file sets TOKEN_GOAT_HOOK_SERVER to 0 so no test starts a resident server, and a default install sets nothing.
+  savedHookServer = process.env['TOKEN_GOAT_HOOK_SERVER']
+  delete process.env['TOKEN_GOAT_HOOK_SERVER']
   invalidateConfigCache()
 })
 
@@ -33,6 +37,8 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true })
   if (savedNativeHooks === undefined) delete process.env['TOKEN_GOAT_NATIVE_HOOKS']
   else process.env['TOKEN_GOAT_NATIVE_HOOKS'] = savedNativeHooks
+  if (savedHookServer === undefined) delete process.env['TOKEN_GOAT_HOOK_SERVER']
+  else process.env['TOKEN_GOAT_HOOK_SERVER'] = savedHookServer
   invalidateConfigCache()
 })
 
@@ -266,6 +272,11 @@ describe('an environment variable that reopens a project-locked security setting
     ['bash_compress.cache_max_bytes_per_output', 'TOKEN_GOAT_BASH_CACHE_MAX_BYTES_PER_OUTPUT', '1048576', 'replaced'],
     // Neither form of hook command is the weaker one (both run the same shipped code, and the native binary's copy lives in the user's own data directory), so this is reported whenever it is set, like the folds above.
     ['hooks.native', 'TOKEN_GOAT_NATIVE_HOOKS', '0', 'replaced'],
+    // The resident hook server and the worker daemon serve every project on the machine, so a project file cannot set these; the environment still can, and none of them has a safe direction, so any value it sets is reported as replacing the default.
+    ['hooks.server', 'TOKEN_GOAT_HOOK_SERVER', '0', 'replaced'],
+    ['worker.priority', 'TOKEN_GOAT_WORKER_PRIORITY', 'low', 'replaced'],
+    ['worker.max_pool_workers', 'TOKEN_GOAT_WORKER_MAX_POOL', '2', 'replaced'],
+    ['worker.embed_threads', 'TOKEN_GOAT_EMBED_THREADS', '2', 'replaced'],
   ]
 
   const saved = new Map<string, string | undefined>()

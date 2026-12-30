@@ -36,7 +36,7 @@ function hintText(parsed) {
 // Returns '' for anything Kimi cannot act on, which the caller writes as empty
 // stdout rather than '{}' -- see this module's docstring for why that matters
 // on UserPromptSubmit.
-function toKimi(parsed) {
+function toKimi(parsed, eventName) {
   if (!parsed || typeof parsed !== 'object') return ''
   if (parsed.decision === 'block' && typeof parsed.reason === 'string' && parsed.reason) {
     return JSON.stringify({
@@ -45,6 +45,8 @@ function toKimi(parsed) {
     })
   }
   const hint = hintText(parsed)
+  // Kimi's SessionStart reads only hookSpecificOutput.additionalContext; UserPromptSubmit reads both fields, so it keeps the message alone and the text shows once.
+  if (hint && eventName === 'session_start') return JSON.stringify({ hookSpecificOutput: { additionalContext: hint } })
   if (hint) return JSON.stringify({ message: hint })
   return ''
 }
@@ -92,7 +94,7 @@ ${SHIM_SPAWN_LADDER}
   } catch {
     return
   }
-  const out = toKimi(parsed)
+  const out = toKimi(parsed, eventName)
   if (out) process.stdout.write(out)
 }
 

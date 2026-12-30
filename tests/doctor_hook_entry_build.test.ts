@@ -141,4 +141,67 @@ describe('checkHookEntryBuild', () => {
     expect(row?.status).toBe('warn')
     expect(row?.message).toContain('unknown')
   })
+
+  // HAND-DERIVED: bundles are written here with distinct bytes; no host payload is involved.
+  describe('with several distinct bundles wired', () => {
+    const settings = ['user-settings.json', 'project-settings.json', 'local-settings.json']
+
+    function wiredMany(bundles: string[]): string[][] {
+      return bundles.map((b) => ['node', path.join(TMP, 'shim.cjs'), 'pre_tool_use', b])
+    }
+
+    it('names the one outdated bundle and its settings file, wherever it sits among two', () => {
+      const cli = writeBundle('cli', 'new\n')
+      const same = writeBundle('same', 'new\n')
+      const old = writeBundle('old', 'old\n')
+      for (const order of [[old, same], [same, old]]) {
+        const row = checkHookEntryBuild(wiredMany(order), () => cli, settings)
+        expect(row?.status).toBe('warn')
+        expect(row?.message).toContain(old)
+        expect(row?.message).toContain(settings[order.indexOf(old)])
+        expect(row?.message).not.toContain(`hooks run ${same}`)
+      }
+    })
+
+    it('names the one outdated bundle wherever it sits among three', () => {
+      const cli = writeBundle('cli', 'new\n')
+      const a = writeBundle('a', 'new\n')
+      const b = writeBundle('b', 'new\n')
+      const old = writeBundle('old', 'old\n')
+      for (const order of [[old, a, b], [a, old, b], [a, b, old]]) {
+        const row = checkHookEntryBuild(wiredMany(order), () => cli, settings)
+        expect(row?.status).toBe('warn')
+        expect(row?.message).toContain(old)
+        expect(row?.message).toContain(settings[order.indexOf(old)])
+      }
+    })
+
+    it('names every outdated bundle when two of three differ', () => {
+      const cli = writeBundle('cli', 'new\n')
+      const ok = writeBundle('ok', 'new\n')
+      const oldA = writeBundle('old-a', 'old a\n')
+      const oldB = writeBundle('old-b', 'old b\n')
+      const row = checkHookEntryBuild(wiredMany([oldA, ok, oldB]), () => cli, settings)
+      expect(row?.message).toContain(oldA)
+      expect(row?.message).toContain(oldB)
+    })
+
+    it('is ok when every distinct bundle matches, and reports a shared bundle once', () => {
+      const cli = writeBundle('cli', 'new\n')
+      const a = writeBundle('a', 'new\n')
+      const row = checkHookEntryBuild(wiredMany([a, a]), () => cli, settings)
+      expect(row?.status).toBe('ok')
+    })
+
+    it('warns about a missing bundle file beside a matching one, naming its settings file', () => {
+      const cli = writeBundle('cli', 'new\n')
+      const ok = writeBundle('ok', 'new\n')
+      const missing = path.join(TMP, 'gone', 'dist', 'token-goat.mjs')
+      const row = checkHookEntryBuild(wiredMany([ok, missing]), () => cli, settings)
+      expect(row?.status).toBe('warn')
+      expect(row?.message).toContain(missing)
+      expect(row?.message).toContain('does not exist')
+      expect(row?.message).toContain(settings[1])
+    })
+  })
 })

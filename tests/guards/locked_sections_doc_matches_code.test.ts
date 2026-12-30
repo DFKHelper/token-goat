@@ -44,6 +44,7 @@ const COUNT_WORDS: Record<number, string> = {
   26: 'twenty-six',
   27: 'twenty-seven',
   30: 'thirty',
+  34: 'thirty-four',
 }
 
 describe('the project-locked section list in docs/security.md', () => {

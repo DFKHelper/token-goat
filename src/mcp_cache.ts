@@ -15,10 +15,32 @@ const READ_VERBS_RE =
 
 // Second guard layer, not a return to blocklist-only: a compound method name can carry a read-verb token (matching READ_VERBS_RE above) alongside a mutating-verb token, e.g. `get_or_create`, `search_and_update`, `view_and_delete` -- READ_VERBS_RE alone only checks that ONE token is a read verb, not that every token is read-safe, so those three would otherwise be misclassified as read-only. A method is only read-only when it matches the read-verb allowlist AND contains none of these mutating-verb tokens. `request` and `run` are anchored to the START of the method only (not any underscore token), same as the old blocklist: a leading `request_*` (e.g. `request_copilot_review`) or `run_*` (e.g. `run_workflow`, a dispatch/trigger call) is a mutating verb, but both also show up as a trailing noun in genuinely read-only names -- `request` in `get_network_request` / `get_console_message`'s siblings, and `run` in GitHub Actions' `get_workflow_run` / `get_workflow_run_logs` / `get_workflow_run_usage` / `list_workflow_run_artifacts` (an execution-instance noun, not the verb "to run") -- so matching either as a normal mid/trailing token would misclassify those real, commonly-called read-only tools as mutating and permanently block their caching/dedup.
 const MUTATING_VERBS_RE =
-  /^resolve(?=_(?:review|thread|comment|conversation|discussion|alert|issue|incident)(?:_|$))|^(?:request|run)(?=_|$)|(?:^|_)(?:create|update|delete|send|write|push|post|remove|label|unlabel|merge|modify|draft|fork|reply|move|rename|set|add|execute|close|copy|upload|insert|revoke|reset|archive|restore|annotate|register|unregister|star|unstar|like|unlike|vote|block|unblock|invite|kick|ban|click|fill|press|type|navigate|evaluate|drag|hover|handle|snapshot|wait|emulate|new|select|resize|audit|apply|commit|grant|deploy|toggle|pin|trigger|finalize|approve|cancel|sync)(?=_|$)/i
+  /^resolve(?=_(?:review|thread|comment|conversation|discussion|alert|issue|incident)(?:_|$))|^(?:request|run)(?=_|$)|(?:^|_)(?:create|update|delete|send|write|push|post|remove|label|unlabel|merge|modify|draft|fork|reply|move|rename|set|add|execute|close|copy|upload|insert|revoke|reset|archive|restore|annotate|register|unregister|star|unstar|like|unlike|vote|block|unblock|invite|kick|ban|click|fill|press|type|navigate|evaluate|drag|hover|handle|snapshot|wait|emulate|new|select|resize|audit|apply|commit|grant|deploy|toggle|pin|trigger|finalize|approve|cancel|sync|mark|replace|edit|save|start|stop|switch|use|change|clear|enable|disable|install|assign|patch|put|clone|submit|reject|import|retry|publish)(?=_|$)/i
 
 /** Input keys that make an otherwise read-verb MCP call state-changing regardless of tool name, e.g. `createIfEmpty` on `tabs_context_mcp`, `clear` on the claude-in-chrome console/network readers, or `save_to_disk` on a screenshot call. Anthropic's own permission system already treats these flags as mutating (code.claude.com/docs/en/chrome), so the cache must never dedup/serve a stale result for a call carrying one truthy. */
 const STATE_CHANGING_INPUT_KEYS = ['createIfEmpty', 'clear', 'save_to_disk']
+
+// Input keys that carry a statement text, and keys that carry a verb. A name like `mysql_query` or `kubectl_context` reads as a read, yet one call can write, so the input is judged too. Whole words, no nested repetition. A plain search text that merely holds a word such as "update" is judged a write as well: that loses only a saving, while the other direction refuses a real write.
+const STATEMENT_INPUT_KEYS = new Set(['sql', 'query', 'statement', 'statements', 'cypher', 'gql', 'graphql', 'mutation'])
+const VERB_INPUT_KEYS = new Set(['operation', 'action', 'method', 'command', 'mode'])
+const WRITING_WORD_RE = /\b(?:insert|update|delete|drop|create|alter|truncate|replace|merge|upsert|grant|revoke|set|call|exec|execute|copy|vacuum|detach|remove|mutation|subscription)\b/i
+const READING_START_RE = /^\s*(?:get|list|show|view|describe|read|search|find|select|query|status|info|check|inspect|current|fetch|explain|ls|cat|head|tail|stat|version|help|whoami)(?![a-z0-9])/i
+
+/** Whether the input of a call carries a statement that writes, or a verb that does not read. A present key of another shape (object, number) is unknown and counts as a write. */
+function inputWrites(toolInput: Record<string, unknown>): boolean {
+  for (const [key, value] of Object.entries(toolInput)) {
+    const lower = key.toLowerCase()
+    const isStatement = STATEMENT_INPUT_KEYS.has(lower)
+    if (!isStatement && !VERB_INPUT_KEYS.has(lower)) continue
+    if (value === undefined || value === null || value === '') continue
+    if (typeof value !== 'string') {
+      if (isStatement && typeof value === 'object') continue
+      return true
+    }
+    if (isStatement ? WRITING_WORD_RE.test(value) : !READING_START_RE.test(value)) return true
+  }
+  return false
+}
 
 /** Return true when *toolName* is a read-only MCP tool safe to cache. Only `mcp__`-prefixed tools are considered; the trailing method segment is matched against an ALLOWLIST of known-safe read verbs, so any mutating or unrecognized verb fails safe as NOT read-only (never deduped) instead of requiring every mutating verb to be enumerated up front. *toolInput* is also inspected: a truthy `STATE_CHANGING_INPUT_KEYS` flag overrides the name-based verdict, since it makes the specific call mutate state even though the tool name itself reads as read-only. */
 export function isMcpReadOnly(toolName: string, toolInput: Record<string, unknown>): boolean {
@@ -31,8 +53,10 @@ export function isMcpReadOnly(toolName: string, toolInput: Record<string, unknow
   if (parts.length > 1 && /chrome|playwright|puppeteer|browser|selenium|devtools/i.test(parts[1] ?? '') && /^(?:read_page|get_page_text|get_page_content|get_page_html|get_text|get_html|get_dom|find|extract_\w+)$/i.test(method)) return false
   // Screenshots are not idempotent: page content can change between calls, so they must never be cached/dedup'd.
   if (/screenshot/i.test(method)) return false
-  if (READ_VERBS_RE.test(method) && !MUTATING_VERBS_RE.test(method)) {
-    return !STATE_CHANGING_INPUT_KEYS.some((key) => toolInput[key])
+  // Kebab and camel case names are split into parts for the writing-verb test only, so `markAllRead` and `mark-all-read` are writes while the read allowlist stays as strict as before.
+  const splitName = method.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/-/g, '_')
+  if (READ_VERBS_RE.test(method) && !MUTATING_VERBS_RE.test(method) && !MUTATING_VERBS_RE.test(splitName)) {
+    return !STATE_CHANGING_INPUT_KEYS.some((key) => toolInput[key]) && !inputWrites(toolInput)
   }
   return false
 }
@@ -68,6 +92,7 @@ export function storeMcpOutput(
   toolInput: Record<string, unknown>,
   resultText: string,
   offered = false,
+  repeatable = true,
 ): string | null {
   if (!sessionId || !resultText) return null
   const rawSizeBytes = Buffer.byteLength(resultText, 'utf-8')
@@ -90,8 +115,8 @@ export function storeMcpOutput(
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
   }
   if (!storeBlob(BASH_OUTPUT_SUBDIR, id, entry)) return null
-  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash.
-  if (id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, callKey, { latestId: id })
+  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash. A result that held a picture is stored for recall only: the text copy lacks the picture, so a repeat of the call must not be refused on its strength.
+  if (repeatable && id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, callKey, { latestId: id })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('mcp', id, label, `${label}\n${redactedOutput}`, entry.storedAt)
   return id
@@ -118,14 +143,45 @@ export function getMcpOutput(
   // A later call to the same server that was not read-only may have changed what this result described, so the stored copy is no longer an answer.
   const wroteAt = getBashOutput(mcpOutputId(markerSessionId, `write:${toolName.split('__')[1] ?? ''}`))?.storedAt
   if (wroteAt !== undefined && wroteAt >= entry.storedAt) return null
+  // The session's own Edit, Write or shell command may have changed what an MCP server showed (a file it read); only an `mcp__` result is judged by it, since a WebSearch or Agent answer does not describe the working tree.
+  if (toolName.startsWith('mcp__')) {
+    const editedAt = getBashOutput(mcpOutputId(markerSessionId, SESSION_EDIT_KEY))?.storedAt
+    if (editedAt !== undefined && editedAt >= entry.storedAt) return null
+  }
   // The entry's own id: behind a pointer it names the newest answer, which is the text a recall of it prints.
   return entry.id
 }
 
 /** Note that a call to this tool's server was not read-only, so every result stored for that server before now stops being served. The marker is a small blob keyed by session and server, because the hook that stores a result and the hook that serves it run in different processes. */
 export function markMcpServerWrite(sessionId: string, toolName: string): void {
+  writeSessionMarker(sessionId, `write:${toolName.split('__')[1] ?? ''}`)
+}
+
+// Keys of the session-wide markers. A server name never holds `*` or `held`, so neither collides with a per-server marker.
+const SESSION_EDIT_KEY = 'write:*'
+const SESSION_HELD_KEY = 'held:*'
+
+function writeSessionMarker(sessionId: string, key: string): void {
   if (!sessionId) return
-  const id = mcpOutputId(sessionId, `write:${toolName.split('__')[1] ?? ''}`)
+  const id = mcpOutputId(sessionId, key)
   const entry: BashOutputEntry = { id, command: MCP_WRITE_MARKER_COMMAND, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 }
   storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+}
+
+/** True when {@link noteMcpResultHeld} ran for this session. */
+export function holdsMcpResult(sessionId: string): boolean {
+  return sessionId !== '' && getBashOutput(mcpOutputId(sessionId, SESSION_HELD_KEY)) !== null
+}
+
+/** Note that this session holds a stored MCP result, so a later edit has something to end. Written once per session: the repeat is a read. */
+export function noteMcpResultHeld(sessionId: string): void {
+  if (!sessionId || getBashOutput(mcpOutputId(sessionId, SESSION_HELD_KEY))) return
+  writeSessionMarker(sessionId, SESSION_HELD_KEY)
+}
+
+/** Note that the session's own Edit, Write or shell command may have changed what its stored MCP results described, so none stored before now is served. Writes only when the session holds a stored MCP result, so an edit in a session with no MCP use costs one failed read and no write. Returns whether a marker was written. */
+export function markMcpSessionEdit(sessionId: string): boolean {
+  if (!holdsMcpResult(sessionId)) return false
+  writeSessionMarker(sessionId, SESSION_EDIT_KEY)
+  return true
 }

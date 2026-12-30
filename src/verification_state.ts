@@ -14,9 +14,9 @@ import {
   isScriptCheckSegment,
   launcherCarriedCheck,
 } from './verification_commands.js'
-import { readHeadCommit } from './git_hint.js'
+import { readHeadCommit, repositoryRoot } from './git_hint.js'
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { canonicalize, foldPath, isInsideRoot } from './path_containment.js'
@@ -368,12 +368,24 @@ export function noteVerificationRun(
     const status = exitCode ?? (successImpliedWithoutStatus() ? 0 : null)
     // A launcher-carried check may clear a failure by passing but never records one.
     if (status !== null && status !== 0 && !hasDirectCheck(command)) return
-    recordVerificationRun(withBodyFingerprint(storedCommand(command), typed), status, at, headAt(cwd))
+    recordVerificationRun(withBodyFingerprint(storedCommand(command), typed), status, at, headAt(cwd), rootAt(cwd))
     return
   }
   if (exitCode !== null && exitCode !== 0 && isDocumentOnlyFailure(command)) {
     const stored = withBodyFingerprint(storedCommand(command, isFailureCheckSegment), typed)
-    recordVerificationRun(stored, exitCode, at, headAt(cwd))
+    recordVerificationRun(stored, exitCode, at, headAt(cwd), rootAt(cwd))
+  }
+}
+
+/** The unit a command's result belongs to: the folder holding the nearest `.git` above where it ran (a repository is one unit, so a pass in one package covers the whole repository; a nested clone or submodule has its own `.git` and stays apart), else with no repository the nearest project marker above it, else the folder itself; undefined when no folder is known. A run keeps it so a pass in one project is never read as a pass in another. */
+function rootAt(cwd: string | undefined): string | undefined {
+  if (cwd === undefined) return undefined
+  const found = repositoryRoot(cwd) ?? findProject(cwd)?.root ?? cwd
+  // The key is the real path, so one project reached through a link, another letter case, a short Windows name or a system alias (/var for /private/var) is one project; a folder that cannot be resolved keeps the spelling it was found under.
+  try {
+    return canonicalize(realpathSync.native(found))
+  } catch {
+    return found
   }
 }
 
@@ -468,6 +480,7 @@ export function noteFailedVerificationRun(
   isInterrupt: boolean,
   cwd?: string,
   at: number = Date.now(),
+  runDir?: string,
 ): void {
   const command = checkableText(typed)
   // Same rule as the pass path; when the status cannot be told to belong to a check, nothing is recorded.
@@ -479,7 +492,7 @@ export function noteFailedVerificationRun(
   const status = EXIT_CODE_IN_ERROR.exec(errorText)
   const exitCode = status !== null && Number(status[1]) !== 0 ? Number(status[1]) : 1
   const stored = withBodyFingerprint(storedCommand(command, isFailureCheckSegment), typed)
-  recordVerificationRun(stored, exitCode, at, headAt(cwd))
+  recordVerificationRun(stored, exitCode, at, headAt(runDir ?? cwd), rootAt(runDir ?? cwd))
 }
 
 export interface VerificationState {
@@ -529,8 +542,28 @@ function inScope(filePath: string, scope: VerificationScope): boolean {
 /** With a session cwd, a failed run stands only while HEAD there is the stored one; no evidence expires it. */
 function failureIsCurrent(run: VerificationRun, scope: VerificationScope | undefined): boolean {
   if (scope?.cwd === undefined) return true
-  const now = scope.cwd === null ? null : readHeadCommit(scope.cwd)
+  // A run that kept its project root is judged against HEAD there, so a session back in another project does not expire it. A session cwd whose HEAD cannot be read is no evidence either way, so the failure stands only where the cwd names a repository.
+  const where = typeof run.root === 'string' && scope.cwd !== null && readHeadCommit(scope.cwd) !== null ? run.root : scope.cwd
+  const now = where === null ? null : readHeadCommit(where)
   return run.head !== undefined && now !== null && run.head === now
+}
+
+/** Whether a run's pass covers an edited file: a run from an older build has no root and covers every file, as before; one with a root covers the files inside it. A path that cannot be judged is covered, which is the old behaviour. */
+function runCoversFile(run: VerificationRun, filePath: string): boolean {
+  if (typeof run.root !== 'string') return true
+  try {
+    const root = foldPath(canonicalize(run.root))
+    const target = foldPath(canonicalize(filePath))
+    const inside = target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`) || isInsideRoot(filePath, run.root)
+    if (!inside) return false
+    // A nested clone or submodule under the run's repository is another unit: a pass of the outer one does not cover a file whose own repository sits deeper.
+    const own = repositoryRoot(path.dirname(filePath))
+    if (own === null) return true
+    const ownFolded = foldPath(canonicalize(own))
+    return ownFolded === root || !ownFolded.startsWith(root.endsWith('/') ? root : `${root}/`)
+  } catch {
+    return true
+  }
 }
 
 const BODY_MARK = / \[body [0-9a-f]{8}\]$/
@@ -556,21 +589,30 @@ function failureOfOtherBody(
 export function evaluateVerification(stateKey: string, scope?: VerificationScope): VerificationState {
   const state = readSessionStateFile(stateKey)
   const runs = state?.verificationRuns ?? []
-  const latestRun = runs.reduce<VerificationRun | undefined>((latest, run) => (latest === undefined || run.at >= latest.at ? run : latest), undefined)
-  const otherBodyFailure = latestRun === undefined ? undefined : failureOfOtherBody(runs, latestRun)
-  const judged = otherBodyFailure ?? latestRun
-  const latestFailed = judged !== undefined && judged.exitCode !== null && judged.exitCode !== 0
+  const newest = (list: readonly VerificationRun[]): VerificationRun | undefined => list.reduce<VerificationRun | undefined>((latest, run) => (latest === undefined || run.at >= latest.at ? run : latest), undefined)
+  // Each project root is judged by its own latest run, so a pass in one project never hides a failure in another; runs from an older build, which carry no root, form one group of their own.
+  const groups = new Map<string, VerificationRun[]>()
+  for (const run of runs) groups.set(run.root ?? '', [...(groups.get(run.root ?? '') ?? []), run])
+  const judgedByGroup = [...groups.values()].flatMap((group) => {
+    const latest = newest(group)
+    const judgedRun = latest === undefined ? undefined : (failureOfOtherBody(group, latest) ?? latest)
+    return judgedRun === undefined ? [] : [judgedRun]
+  })
+  const failedRuns = judgedByGroup.filter((run) => run.exitCode !== null && run.exitCode !== 0 && failureIsCurrent(run, scope))
+  const judged = newest(failedRuns) ?? newest(judgedByGroup)
+  const latestFailed = failedRuns.length > 0
   // Codex sends no status, so there a run without one is unknown: it is no pass and no failure.
   const unknownIsPass = detectHarness() !== 'codex'
-  const lastPassAt = runs.reduce((at, run) => (run.exitCode === 0 || (run.exitCode === null && unknownIsPass) ? Math.max(at, run.at) : at), -1)
+  const passes = runs.filter((run) => run.exitCode === 0 || (run.exitCode === null && unknownIsPass))
+  const lastPassAtFor = (filePath: string): number => passes.reduce((at, run) => (runCoversFile(run, filePath) ? Math.max(at, run.at) : at), -1)
   const edited = (state?.files ?? []).filter((f) => f.wasEdited && f.lastEditedAt !== undefined && languageHasFlag(detectLanguage(f.path), 'sourceHints') && (scope === undefined || inScope(f.path, scope)))
   const names = (files: typeof edited): string[] => [...new Set(files.map((f) => displaySafePath(f.path.split(/[/\\]/).pop() ?? f.path)))].sort()
   return {
     runs,
     ...(judged !== undefined ? { latestRun: judged } : {}),
-    failingUnresolved: latestFailed && failureIsCurrent(judged, scope),
+    failingUnresolved: latestFailed,
     editedFiles: names(edited),
     editedAnyFile: (state?.files ?? []).some((f) => f.wasEdited),
-    editedSinceLastPass: names(edited.filter((f) => (f.lastEditedAt ?? 0) > lastPassAt)),
+    editedSinceLastPass: names(edited.filter((f) => (f.lastEditedAt ?? 0) > lastPassAtFor(f.path))),
   }
 }

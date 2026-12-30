@@ -121,7 +121,7 @@ async function pagingReason(d: string): Promise<string> {
   for (const offset of [1, 101, 201, 301]) {
     const tool_input = { file_path: file, offset, limit: 100 }
     last = reasonOf(await relayInProcess('pre_tool_use', { ...base, hook_event_name: 'PreToolUse', tool_input }))
-    await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: 'x', numLines: 100, startLine: offset, totalLines: 400 } } })
+    await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: Array.from({ length: 100 }, (_, i) => 'export const v' + (offset - 1 + i) + ' = ' + (offset - 1 + i)).join('\n'), numLines: 100, startLine: offset, totalLines: 400 } } })
   }
   return last
 }
@@ -154,8 +154,15 @@ const COVERED: Row[] = [
     notExpect: 'Lock files are rarely useful',
     run: async (d) => reasonOf(await relayInProcess('pre_tool_use', { session_id: 'refusal-sites-lock-grep', cwd: d, hook_event_name: 'PreToolUse', tool_name: 'Grep', tool_input: { pattern: 'react', path: path.join(d, 'package-lock.json') } })),
   },
-  { site: "normalized.toLowerCase().endsWith('.tsbuildinfo') => denyOutput", label: 'a Read of a .tsbuildinfo cache is refused', expect: 'TypeScript incremental build cache', run: readOf('app.tsbuildinfo', 'refusal-sites-tsb') },
-  { site: 'gateSize >= largeFileDenyBytes() && !readOverridesLargeFileDeny(event, normalized, onDisk) => denyOutput', label: 'a first whole Read of a very large file is refused by size', expect: 'is very large', run: readOf('big.ts', 'refusal-sites-large') },
+  { site: "normalized.toLowerCase().endsWith('.tsbuildinfo') && !exemptFromEarlyRefusal(event, normalized) => denyOutput", label: 'a Read of a .tsbuildinfo cache is refused', expect: 'TypeScript incremental build cache', run: readOf('app.tsbuildinfo', 'refusal-sites-tsb') },
+  {
+    site: "normalized.toLowerCase().endsWith('.tsbuildinfo') && !exemptFromEarlyRefusal(event, normalized) => denyOutput",
+    label: 'a Grep of a .tsbuildinfo cache is not refused by the tsbuildinfo site, nor by the build-artifact site behind it',
+    notExpect: 'TypeScript incremental build cache',
+    allow: true,
+    run: async (d) => reasonOf(await relayInProcess('pre_tool_use', { session_id: 'refusal-sites-tsb-grep', cwd: d, hook_event_name: 'PreToolUse', tool_name: 'Grep', tool_input: { pattern: 'version', path: path.join(d, 'app.tsbuildinfo') } })),
+  },
+  { site: 'gateSize >= largeFileDenyBytes(event) && !readOverridesLargeFileDeny(event, normalized, onDisk) => denyOutput', label: 'a first whole Read of a very large file is refused by size', expect: 'is very large', run: readOf('big.ts', 'refusal-sites-large') },
   {
     site: 'isPagingTracked && window.isExplicitSlice && prevRanges.length >= 3 && isSequentialChain && pagingWindowSpan !== undefined => denyOutput',
     label: 'a fourth sequential line-range slice is refused as paging',
@@ -252,7 +259,7 @@ const COVERED: Row[] = [
 const NOT_YET_COVERED: Record<string, string> = {
   // BEGIN NOT_YET_COVERED
   "hasReadRangeDenials(rangeKey) => denyOutput": "range-lock, overlap or containing-range refusal; needs a prior served range and an overlapping slice",
-  "event.toolName !== 'Grep' && isBuildArtifactPath(normalized) => denyOutput": "kind B: a build-cache path (name only); test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
+  "event.toolName !== 'Grep' && !tsbuildinfoExempt && isBuildArtifactPath(normalized) => denyOutput": "kind B: a build-cache path (name only); test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
   "compactBody !== null => denyOutput": "kind B: a compact body that clears the savings floor; decided by the file's content alone; test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
   "savedBytes >= NB_STRIP_MIN_SAVINGS => denyOutput": "kind B: a notebook whose output stripping clears NB_STRIP_MIN_SAVINGS; decided by the file alone; test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
   "firstReadSymbolDeny => denyOutput": "kind B: first read of a large doc, decided by its index heading count; driven by tests/hooks_read_symbol_policy_e2e.test.ts through the real pre-read handler (the deny names the first heading as a section read; a file one byte under first_read_symbol_bytes is served), not through relayInProcess, so no COVERED row",

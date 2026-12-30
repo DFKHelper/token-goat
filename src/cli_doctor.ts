@@ -7,7 +7,8 @@ import { parse } from 'smol-toml'
 import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
 import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
-import { displaySafeText } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
+import { claudeConfigDir } from './claude_config_dir.js'
 import { availableDiskBytes } from './index_reclaim.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
@@ -16,20 +17,21 @@ import { checkBuild } from './build_stamp.js'
 import { readMarker, type ServerStatus } from './hook_ipc.js'
 import { damagedWorkerCooldown, dataDirWriteRefusal, workerErrorLogPath } from './worker_lifecycle.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
-import { dataDir as defaultDataDir, configPath as defaultConfigPath } from './constants.js'
-import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
+import { dataDir as defaultDataDir, configPath as defaultConfigPath, runningPackageRoot } from './constants.js'
+import { findPackageLeftovers, partialLeftoverLine, removePackageLeftovers, runningPackageParent, stuckLeftoverLine } from './package_leftovers.js'
+import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo, nonAbsoluteFolderEntries } from './config.js'
 import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 import type { Config } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
 import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
 import { lastDownloadFailure, RUNTIME_DOWNLOAD_HOST } from './model_download_gate.js'
 import { runContextStats } from './cli_context_stats.js'
-import { skillOutputsDir } from './skill_cache.js'
+import { extractCompactFromMarker, safeSkillName, skillOutputsDir } from './skill_cache.js'
 import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
 import { GUARD_VERSION } from './hook_guard.js'
-import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, wiredClaudeHookWords } from './install.js'
+import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, settingsPath, wiredClaudeHookWords } from './install.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { resolvePowerShell } from './shell.js'
 import { powerShellTextQueryArgs } from './windows_powershell.js'
@@ -55,6 +57,7 @@ import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLa
 import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
 import { checkHarnessRewriteDue, shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
+import { commandForEntry } from './install_entry.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
 import type { IntegrityCheckResult } from './db_integrity.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
@@ -83,6 +86,24 @@ export function checkInstall(): DoctorResult {
   }
   // The package name is read from the manifest rather than written here: it was hardcoded as `token-goat-ts`, which is not the published name and is an unregistered, claimable npm package. This message prints exactly when a user's install is broken and they are most likely to run the command in it, and it installs globally.
   return { name: 'Installation', status: 'fail', message: `token-goat command not found; run: npm install -g ${PACKAGE_NAME}` }
+}
+
+/** One warning row per old package folder npm left beside the installed package; none when there is none. `parent` defaults to the folder that holds the running package, and a build that is not an installed `token-goat` package has none. */
+export function checkOldPackageFolders(parent: string | null = runningPackageParent(runningPackageRoot())): DoctorResult[] {
+  if (parent === null) return []
+  const { ours, partial } = findPackageLeftovers(parent)
+  const name = 'Installation old copy'
+  return [
+    ...ours.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} is an old copy of token-goat that an upgrade could not delete while a session used it. Close open agent sessions, then run \`token-goat doctor --fix\` to remove it.` })),
+    ...partial.map((dir): DoctorResult => ({ name, status: 'warn', message: `${dir} looks like a leftover of an old token-goat copy but holds no package.json. \`doctor --fix\` leaves it; delete it yourself once no session uses it.` })),
+  ]
+}
+
+/** `doctor --fix`: removes those folders, and returns the lines to print about them. */
+export function fixOldPackageFolders(parent: string | null = runningPackageParent(runningPackageRoot())): string[] {
+  if (parent === null) return []
+  const report = removePackageLeftovers(parent)
+  return [...report.removed.map((dir) => `Removed the old copy of token-goat at ${dir}.`), ...report.stuck.map(stuckLeftoverLine), ...report.partial.map(partialLeftoverLine)]
 }
 
 /** Check whether the optional `typescript` compiler API loaded (`ts_refs.ts`'s type-resolved exact-refs tier needs it). Missing/failed load only degrades `refs` to its name-based tier, so this is a warn, not a fail. */
@@ -260,7 +281,11 @@ export function checkConfigValid(configPath: string): DoctorResult {
   try {
     // Same decoder the loader uses, so doctor agrees with it about a BOM'd file.
     const content = readConfigSource(configPath)
-    parse(content)
+    const bad = nonAbsoluteFolderEntries(parse(content) as Record<string, unknown>)
+    if (bad.length > 0) {
+      const named = bad.map((b) => `${b.key} ${displaySafeJson(b.entries, 0)}`).join('; ')
+      return { name: 'Config', status: 'warn', message: `config file parses, but ${named} ${bad.length === 1 && bad[0]?.entries.length === 1 ? 'is' : 'are'} neither an absolute path nor a ~ path; write the full path` }
+    }
     return {
       name: 'Config',
       status: 'ok',
@@ -385,7 +410,9 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     return null
   }
   const name = scope === 'project' ? 'Copilot CLI (project)' : 'Copilot CLI'
-  const { install, harness } = copilotHooksRecovery(path.dirname(configPath), scope)
+  const recovery = copilotHooksRecovery(path.dirname(configPath), scope)
+  const install = commandForEntry(recovery.install)
+  const harness = recovery.harness
   if (scope === 'project' && !hasCreatedConfig(configPath)) {
     return {
       name,
@@ -479,7 +506,7 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     return {
       name,
       status: 'warn',
-      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')} from an older token-goat build. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
+      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')} from an older token-goat build. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run ${commandForEntry('token-goat doctor --repair')}, then fully restart ${harness}.`,
     }
   }
   const hasNulDirectEntry = hasDirectExec && (
@@ -645,7 +672,7 @@ function hookShimFilesNamed(texts: readonly string[]): { current: boolean; legac
 
 /** The row for a hook shim that the hooks run but that is not on disk: every hook call dies at launch (Copilot's preToolUse fails closed on it), and nothing but an install puts the file back. */
 function missingShimResult(name: string, shimPath: string, harness: string, reinstall: string): DoctorResult {
-  return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand('token-goat doctor --repair')}), then fully restart ${harness}.` }
+  return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand(commandForEntry('token-goat doctor --repair'))}), then fully restart ${harness}.` }
 }
 
 /** The row for a native hook client binary that is gone, so the hook cannot start. */
@@ -660,7 +687,7 @@ function deniedReadRow(name: string, file: string, err: ReadDeniedError): Doctor
 
 /** A shim that exists but could not be read for a reason other than a deny rule: a warning naming the error, never a crash and never a silent stale verdict; `doctor --repair` rewrites it. */
 function unreadableShimRow(name: string, file: string, err: unknown, reinstall: string): DoctorResult {
-  return { name, status: 'warn', message: `could not read hook shim ${file}: ${extractErrorMessage(err)}. Recovery: run ${fencedCommand(reinstall)} or ${fencedCommand('token-goat doctor --repair')} to rewrite it.` }
+  return { name, status: 'warn', message: `could not read hook shim ${file}: ${extractErrorMessage(err)}. Recovery: run ${fencedCommand(reinstall)} or ${fencedCommand(commandForEntry('token-goat doctor --repair'))} to rewrite it.` }
 }
 
 function staleShimMessage(scriptPath: string, harness: string, reinstall: string): string {
@@ -668,7 +695,8 @@ function staleShimMessage(scriptPath: string, harness: string, reinstall: string
 }
 
 /** Checks one installed hook shim against the script this build would write in its place. Null when the shim is not installed, so a harness nobody uses adds no row. */
-export function checkHookShim(name: string, scriptPath: string, expected: string, reinstall: string, wiredCommands: readonly string[] = [], ctx?: ReadDenyContext): DoctorResult | null {
+export function checkHookShim(name: string, scriptPath: string, expected: string, plainReinstall: string, wiredCommands: readonly string[] = [], ctx?: ReadDenyContext): DoctorResult | null {
+  const reinstall = commandForEntry(plainReinstall)
   const legacyPath = path.join(path.dirname(scriptPath), LEGACY_SHIM_FILE)
   const named = hookShimFilesNamed(wiredCommands)
   if (!fs.existsSync(scriptPath)) {
@@ -818,7 +846,7 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     }
     const nowTs = Math.floor(Date.now() / 1000)
     const budgetMs = loadConfig().hooks.latency_budget_ms
-    const label = (r: HookLatencyRow): string => `${r.event} (${r.harness || 'unrecorded harness'})`
+    const label = (r: HookLatencyRow): string => `${r.event} (${r.harness || 'unrecorded harness'}${r.tool === '' ? '' : `, ${displaySafeText(r.tool)}`})`
     // Only a pair with enough samples seen recently can fail the check: a p95 over a handful of calls is one outlier, and a pair last seen days ago describes a build that may no longer be running.
     const judged = rows.filter((r) => r.count >= MIN_LATENCY_SAMPLES && nowTs - r.newest_ts <= LATENCY_RECENT_WINDOW_SECONDS)
     const worst = judged[0] // hookLatencyBreakdown sorts worst p95 first.
@@ -842,6 +870,17 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     return { name, status: 'ok', message: `worst p95 ${shown.p95_ms}ms (${label(shown)}) across ${countNoun(shown.count, 'call')}` }
   } catch (e) {
     return { name, status: 'warn', message: `could not read hook latency stats: ${extractErrorMessage(e)}` }
+  }
+}
+
+/** True when an installed Claude skill's SKILL.md exists and carries no compact marker, so `token-goat install` (pregenerateSkillCompacts in cli_install.ts) skips it and can never add it to `pregen.json`. A skill not found under the Claude config folder is not judged: false. The text is only tested for the marker, never shown. */
+function installedSkillHasNoCompactMarker(skillName: string): boolean {
+  // The name comes from a stored .meta file: a name with a path separator or dots must never steer the read outside the skills folder.
+  if (safeSkillName(skillName) !== skillName) return false
+  try {
+    return extractCompactFromMarker(fs.readFileSync(path.join(claudeConfigDir(), 'skills', skillName, 'SKILL.md'), 'utf-8')) === null
+  } catch {
+    return false
   }
 }
 
@@ -1030,6 +1069,7 @@ function collectDoctorRows(
 
   // Basic checks
   results.push(checkInstall())
+  results.push(...checkOldPackageFolders())
   results.push(checkBuild())
   results.push(checkNodeSecurityFixes())
   results.push(checkTsCompiler())
@@ -1079,7 +1119,7 @@ function collectDoctorRows(
   const claudeProjectOnly = hookEventGaps('user') === null && hookEventGaps('project') !== null
   const claudeShimResult = checkHookShim('Claude Code', claudeHookScriptPath(), CLAUDECODE_HOOK_SCRIPT, claudeProjectOnly || (!isInstalled('user') && isInstalled('project')) ? 'token-goat install --project' : 'token-goat install', [...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')].flat())
   if (claudeShimResult) results.push(claudeShimResult)
-  const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')])
+  const hookEntryBuildResult = checkHookEntryBuild([...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')], undefined, [...wiredClaudeHookWords('user').map(() => settingsPath('user')), ...wiredClaudeHookWords('project').map(() => settingsPath('project'))])
   if (hookEntryBuildResult) results.push(hookEntryBuildResult)
   const claudeGaps = { user: hookEventGaps('user'), project: hookEventGaps('project') }
   const claudeEventsResult = checkClaudeHookEvents(claudeGaps)
@@ -1130,6 +1170,11 @@ function collectDoctorRows(
   }
 
   return { results, antivirusAt }
+}
+
+/** The line under the missing-pregen notice: the install that writes pregen.json, in the form the running build accepts. */
+export function pregenRemediationLine(): string {
+  return `Remediation: ${commandForEntry('token-goat install')} (it writes pregen.json from the skills that carry a compact marker)`
 }
 
 /** Format and print doctor results to stdout. */
@@ -1240,12 +1285,12 @@ export function printDoctorResults(results: DoctorResult[]): void {
     for (const cmd of restrictiveTips) {
       console.log(`    ${cmd}`)
     }
-    console.log("  Or run: token-goat doctor --repair")
+    console.log(`  Or run: ${commandForEntry('token-goat doctor --repair')}`)
   }
 
   if (hasRepairable) {
     console.log('\nAuto-repair available:')
-    console.log("  Run `token-goat doctor --repair` to automatically resolve fixable warnings.")
+    console.log(`  Run \`${commandForEntry('token-goat doctor --repair')}\` to automatically resolve fixable warnings.`)
   }
 
   console.log()
@@ -1300,6 +1345,11 @@ export async function runDoctorAndExit(opts?: string | {
     }
 
     repairErrors = errors
+
+    // An upgrade that ran inside the repair already cleared what it could; this covers the repair that ran no upgrade.
+    const oldCopyLines = options.fix === true ? fixOldPackageFolders() : []
+    for (const line of oldCopyLines) console.log(displaySafeText(line))
+    if (oldCopyLines.length > 0) console.log()
   }
 
   const processes = options.processes ?? (options.fast === true ? [] : undefined)
@@ -1330,7 +1380,8 @@ export async function runDoctorAndExit(opts?: string | {
             if (!entry.isFile() || !entry.name.endsWith('.meta')) continue
             try {
               const meta = JSON.parse(fs.readFileSync(path.join(dir, entry.name), 'utf-8')) as { skillName: string }
-              if (meta.skillName && !pregenNames.has(meta.skillName)) {
+              // A skill with no compact marker is skipped by `token-goat install`, so counting it would keep this notice alive after the advice is followed.
+              if (meta.skillName && !pregenNames.has(meta.skillName) && !installedSkillHasNoCompactMarker(meta.skillName)) {
                 skillsSeen.add(meta.skillName)
               }
             } catch {
@@ -1343,7 +1394,7 @@ export async function runDoctorAndExit(opts?: string | {
         const skills = [...skillsSeen]
         if (skills.length > 0) {
           console.log(`Missing from pregen.json: ${displaySafeText(skills.join(', '))}`)
-          console.log(`Remediation: token-goat skill-compact --all\n`)
+          console.log(pregenRemediationLine() + '\n')
         }
       }
     } catch {

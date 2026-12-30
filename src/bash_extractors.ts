@@ -12,6 +12,7 @@ import { FALSY_ENV_VALUES } from './env.js'
 import { shortFingerprint } from './fingerprint.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
+import { NARROWING_FLAG, STDERR_ONLY_TAIL } from './served_extent.js'
 
 // Defined beside preToolPathDeclined, the rule it applies, so hint_target.ts can gate a path without pulling this module into the core bundle.
 export { commandPathIsTouchable }
@@ -325,6 +326,49 @@ function writesBackSamePath(cmd: string, filePath: string, methods: string): boo
 
 const NODE_WRITE_METHODS = 'writeFileSync|appendFileSync'
 const PS_WRITE_METHODS = 'WriteAllText|WriteAllLines|WriteAllBytes|AppendAllText|AppendAllLines'
+
+const PS_WRITE_CMDLET_RE = /(?:^|[\s|;&(])(?:Set-Content|Add-Content|Out-File|Tee-Object|sc|ac|tee)(?=\s)/gi
+const PS_WRITE_PATH_FLAGS = new Set(['-path', '-literalpath', '-filepath'])
+// Parameters of the write cmdlets that take a value which is not the target, so the value is not read as a positional path.
+const PS_WRITE_VALUE_FLAGS = new Set(['-value', '-encoding', '-width', '-stream', '-inputobject', '-variable', '-delimiter'])
+const PS_REDIRECT_RE = />>?[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s|;&"']+))/g
+
+function samePsPath(token: string, filePath: string): boolean {
+  const norm = (p: string): string => p.replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\.\//, '')
+  return norm(token) === norm(filePath)
+}
+
+/** True when a PowerShell write cmdlet (Set-Content, Add-Content, Out-File, Tee-Object, or a `>`/`>>` redirect) targets `filePath`, named positionally or by -Path, -LiteralPath or -FilePath. A variable as the target (`Set-Content $p`) is not the same path: its value is unknown here. */
+function psCmdletWritesPath(cmd: string, filePath: string): boolean {
+  for (const m of cmd.matchAll(PS_WRITE_CMDLET_RE)) {
+    const rest = cmd.slice((m.index ?? 0) + m[0].length)
+    const stage = /^[^|;&]*/.exec(rest)?.[0] ?? ''
+    const tokens = stage.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+    let named: string | undefined
+    let positional: string | undefined
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i] ?? ''
+      if (t.startsWith('-')) {
+        const flag = t.toLowerCase()
+        if (PS_WRITE_PATH_FLAGS.has(flag)) named = tokens[++i]
+        else if (PS_WRITE_VALUE_FLAGS.has(flag)) i++
+      } else if (positional === undefined) {
+        positional = t
+      }
+    }
+    const target = named ?? positional
+    if (target !== undefined && samePsPath(target, filePath)) return true
+  }
+  for (const m of cmd.matchAll(PS_REDIRECT_RE)) {
+    if (samePsPath(m[1] ?? m[2] ?? m[3] ?? '', filePath)) return true
+  }
+  return false
+}
+
+/** The PowerShell form of {@link writesBackSamePath}: the .NET write methods plus the write cmdlets and redirects. */
+function psWritesBackSamePath(cmd: string, filePath: string): boolean {
+  return writesBackSamePath(cmd, filePath, PS_WRITE_METHODS) || psCmdletWritesPath(cmd, filePath)
+}
 // A temp-path read only floods context when the file is large; a small scratch read stays silent.
 export const PS_TEMP_READ_FLOOD_BYTES = 16 * 1024
 
@@ -357,6 +401,27 @@ export function extractPowerShellWrappedGetContent(cmd: string, event?: HookEven
   return { filePath, ...flags }
 }
 
+/** True when an operator in `operators` stands outside every quote, so more than the read follows (`| head`, `> out`, `; next`); a trailing `2>&1` is not one, and text inside the quotes is the program, not a tail. */
+function hasUnquotedTail(text: string, shell: 'posix' | 'powershell', operators: string): boolean {
+  const s = text.replace(/\s2>&1(?=\s|$)/g, ' ')
+  let quote: string | null = null
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i] as string
+    if (quote !== null) {
+      if (ch === '\\' && quote === '"' && shell === 'posix') i++
+      else if (ch === '`' && quote === '"' && shell === 'powershell') i++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if ((ch === '\\' && shell === 'posix') || (ch === '`' && shell === 'powershell')) i++
+    else if (ch === '"' || ch === "'") quote = ch
+    else if (operators.includes(ch)) return true
+  }
+  return false
+}
+
+const TAIL_OPERATORS = '|;&<>\n'
+
 /** Extracts file path from PowerShell .NET static file read calls: `[System.IO.File]::ReadAllText(...)`, `[IO.File]::ReadAllLines(...)`, `[IO.File]::ReadAllBytes(...)`, `[IO.File]::ReadLines(...)`, etc. */
 export function extractPowerShellFileMethodRead(cmd: string, event?: HookEvent): { filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean } | null {
   let inner = cmd.trim()
@@ -366,9 +431,11 @@ export function extractPowerShellFileMethodRead(cmd: string, event?: HookEvent):
   }
   const m = PS_FILE_METHOD_RE.exec(inner)
   if (!m?.[1]) return null
+  // Inside the wrapper's quotes a `;` still leaves the file printed whole; a pipe or redirect narrows or hides it. Outside them any operator does.
+  if (hasUnquotedTail(inner, 'powershell', w ? '|<>' : TAIL_OPERATORS)) return null
   const filePath = m[1]
   if (isOrchestratorStateFile(filePath)) return null
-  if (writesBackSamePath(inner, filePath, PS_WRITE_METHODS)) return null
+  if (psWritesBackSamePath(inner, filePath)) return null
   if (isTempPath(filePath)) {
     if (!commandPathIsTouchable(filePath, event)) return null
     if (!isLargeFileOnDisk(filePath, PS_TEMP_READ_FLOOD_BYTES)) return null
@@ -501,8 +568,8 @@ export function extractPowerShellJsonPipeline(cmd: string): { filePath: string |
 
 /** Extracts the file path from a WSL-proxied cat command like `wsl bash -c "cat /mnt/c/..."` or `wsl -d Ubuntu bash -c "cat /mnt/c/..."`. Converts /mnt/X/ paths to X:/ and applies the same filtering as extractCatFile. */
 export function extractWslCatFile(cmd: string): { filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean } | null {
-  // Match: wsl [optional -d DISTRO] bash -c "cat [flags] /mnt/X/..."
-  const wslMatch = /^wsl(?:\s+-d\s+\S+)?\s+bash\s+-c\s+"cat(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+\/mnt\/([a-z])\/([^"]*)"/.exec(cmd)
+  // Match: wsl [optional -d DISTRO] bash -c "cat [flags] /mnt/X/..." Anchored after the closing quote and no blank, pipe, redirect, `;`, `&`, `$` or backtick in the path, as extractCatFile does: a pipe, redirect or second command means the file is not printed whole. A trailing `2>&1` is accepted as extractCatFile accepts it. A path holding a space is left unjudged rather than cut at the space.
+  const wslMatch = /^wsl(?:\s+-d\s+\S+)?\s+bash\s+-c\s+"cat(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+\/mnt\/([a-z])\/([^"\s|<>;&$`]+)"(?:\s+2>&1)?\s*$/.exec(cmd)
   if (!wslMatch) return null
   const drive = wslMatch[1]?.toUpperCase()
   const pathRest = wslMatch[2]
@@ -677,6 +744,8 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
     pythonBody = (psHereMatch[1] ?? '').trim()
   } else if (/^(?:python3?|py)(?:\.exe)?\b/i.test(inner)) {
     pythonBody = inner
+    // A heredoc program has its own `<<` and newlines; any other form ends at its closing quote.
+    if (!/<<-?\s*['"]?\w/.test(inner) && hasUnquotedTail(inner, w ? 'powershell' : 'posix', w ? '|<>' : TAIL_OPERATORS)) return null
   }
 
   if (pythonBody === null) return null
@@ -951,6 +1020,7 @@ export function sedOverlapHint(filePath: string, prior: readonly [number, number
 /** Extracts file path from `node -e "fs.readFileSync(...)"` or `node -e "require('....json')"` patterns. Returns null if not this pattern or if temp file. */
 export function extractNodeFileRead(cmd: string): { filePath: string; isDoc: boolean; isConfig: boolean; isSql: boolean } | null {
   if (!/^node\s+-e/.test(cmd)) return null
+  if (hasUnquotedTail(cmd, 'posix', TAIL_OPERATORS)) return null
   const readSync = /readFileSync\(['"]([^'"]+\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|xml|conf|cfg|ini|properties|sql))['"]/i.exec(cmd)
   if (readSync?.[1]) {
     const filePath = readSync[1]
@@ -1030,6 +1100,14 @@ export function extractGetContentSelectFirst(cmd: string): { filePath: string; i
   if (!/\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|sql|sh|ps1|psm1|xml|dtsx|ampkg|xaml)$/i.test(filePath)) return null
   const { isDoc, isConfig, isSql, isXml } = classifyDocConfig(filePath)
   return { filePath, isDoc, isConfig, isSql, isXml, n }
+}
+
+/** True when a counted Get-Content (`-TotalCount N`, or `| Select-Object -First N`) is the whole command, or is followed only by `Out-String`, which joins the lines it was given without dropping any. A later `Select-Object -Skip 200`, `Where-Object`, `Select-String` or a redirect shows other lines than the first N, so the count is no proof of what was shown. */
+export function countedReadIsAlone(cmd: string, shape: 'head' | 'select'): boolean {
+  const bare = cmd.replace(/\s2>&1/g, '').replace(/\s*\|\s*Out-String(?:\s+-\w+(?:\s+\d+)?)*\s*$/i, '')
+  if (/[<>;&`]|\$\(/.test(bare)) return false
+  const pipes = bare.split('|').length - 1
+  return pipes === (shape === 'select' ? 1 : 0)
 }
 
 // Extracts file path from `Get-Content <path> -TotalCount N` / `-Head N` / `-First N` (PowerShell).
@@ -1504,8 +1582,14 @@ export function extractTgImageProbe(
 }
 
 /** The booking key of a surgical read: a signature-only run keeps its own key so it never stands for the plain run of the same spec. */
-export function cliReadKey(sub: string, spec: string, cmd: string): string {
-  return sub + '::' + spec + (/\s--sig(?:nature)?\b/.test(cmd) ? '::sig' : '')
+export function cliReadKey(sub: string, spec: string, cmd: string, filePath?: string | null, runDir?: string | null): string {
+  // A command that names no file (`symbol NAME`) answers from the folder it runs in, so that folder is part of the key.
+  const folder = filePath === null && runDir !== undefined && runDir !== null ? '::in=' + runDir : ''
+  const sig = /\s--sig(?:nature)?\b/.test(cmd)
+  // Any other cut, flag or pipe changes what was printed, so that run keeps a key of its own and never stands for the plain query.
+  const rest = cmd.replace(/\s--sig(?:nature)?\b/g, '')
+  const cut = NARROWING_FLAG.test(rest) || hasUnquotedOperator(rest.replace(STDERR_ONLY_TAIL, ''), ['|', '<', '>', ';', '&'])
+  return sub + '::' + spec + (sig ? '::sig' : '') + (cut ? '::cut=' + rest.trim() : '') + folder
 }
 
 /** Match a `token-goat symbol|read|section|skill-body|skill-compact|map <spec>` invocation. `spec` mirrors read_commands.ts's `file::target` split for read/section; skill-body/skill-compact/map dedup on the raw remainder (map's remainder is just an optional `--compact` flag, or empty). `stats` is intentionally excluded -- its output changes as the session progresses, so deduping it would suppress a legitimately different result. `cwd` is the bash command's working directory (from the hook event), used to resolve a relative file path the same way the CLI itself would. */

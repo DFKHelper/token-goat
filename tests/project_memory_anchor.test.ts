@@ -48,6 +48,17 @@ describe('anchored project notes', () => {
     expect(loadDatedEntries('p')['k']?.anchor).toEqual(ANCHOR)
   })
 
+  // HAND-DERIVED: the stamp line follows the anchor line in the format save writes; the stamp is an arbitrary parser stamp.
+  it('writes the parser stamp on its own line after the anchor, and reads it back; an old note has none', () => {
+    setEntry('p', 'k', 'v', { ...ANCHOR, stamp: 'parser-1' })
+    const lines = fileLines('p')
+    expect(lines[lines.indexOf(LINE) + 1]).toBe('# parser: parser-1')
+    expect(loadDatedEntries('p')['k']?.anchor).toEqual({ ...ANCHOR, stamp: 'parser-1' })
+    setEntry('p', 'old', 'v', ANCHOR)
+    expect(fileLines('p').filter((l) => l.startsWith('# parser:'))).toHaveLength(1)
+    expect(loadDatedEntries('p')['old']?.anchor).toEqual(ANCHOR)
+  })
+
   it('an older reader that knows nothing of anchors still loads the note', () => {
     setEntry('p', 'k', 'v', ANCHOR)
     expect(loadEntries('p')).toEqual({ k: 'v' })

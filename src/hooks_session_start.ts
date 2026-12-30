@@ -6,23 +6,28 @@ import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { passOutput, contextOutput, getCwd } from './hooks_common.js'
-import { loadConfig } from './config.js'
+import { configFaultNotice, loadConfig } from './config.js'
 import { configPath, dataDir, globalDbPath, VERSION } from './constants.js'
 import { checkSymbolBodySize } from './symbol_body_probe.js'
 import { buildDeltaCapsule } from './evidence_cache.js'
 import { ENV_KEYS } from './constants.js'
 import { envBool, envInt } from './env.js'
 import * as path from 'node:path'
-import { getDirtyPaths, requestReconcileSafe } from './hooks_index.js'
+import { fileURLToPath } from 'node:url'
+import { BUILD_STAMP } from './version.js'
+import { requestReconcileSafe } from './hooks_index.js'
+import { dirtyQueueKey, readPendingDirtyPathsStrict } from './dirty_queue.js'
 import { countNoun, ensureDirSync, extractErrorMessage } from './util.js'
-import { claimFirstSavingsReceipt, recordStat } from './stats.js'
+import { HOOK_PROBE_ENV, claimFirstSavingsReceipt, recordStat } from './stats.js'
 import { detectHarness } from './bridges/registry.js'
 import { projectNotesFor } from './project_memory.js'
 import { buildReminder } from './session_reminder.js'
 import { recordSessionStartBegun, recordSessionStartSettled } from './session_start_owed.js'
-import { resolveIndexPath } from './paths.js'
+import { displaySafeText, resolveIndexPath } from './paths.js'
 import { clearListingSlow, listingKnownSlow, markListingSlow, sweptRecently } from './reconcile_stamp.js'
 import { registerReset } from './reset.js'
+import { markCompacted } from './session.js'
+import { recordSessionCompaction } from './hooks_compact.js'
 import { requestProjectMapIfStale } from './project_map_briefing.js'
 
 const SESSION_START_CORE_CACHE_TTL_MS = 60_000
@@ -53,10 +58,13 @@ function sessionStartCacheDir(): string {
   return path.join(dataDir(), 'cache', 'session-start')
 }
 
-function sessionStartCacheKey(cwd: string | undefined, indexed: boolean): string {
+/** The key of the cached core text: the version, the exact build and the folder it runs from (two worktrees of one version differ in both) and the state the text is read from. */
+export function sessionStartCacheKey(cwd: string | undefined, indexed: boolean, build: { stamp: string; dir: string } = { stamp: BUILD_STAMP, dir: path.dirname(fileURLToPath(import.meta.url)) }): string {
   const payload = JSON.stringify({
     v: 1,
     version: VERSION,
+    stamp: build.stamp,
+    bundle: build.dir,
     cwd: cwd ?? '',
     indexed,
     offline: envBool('TOKEN_GOAT_OFFLINE', false),
@@ -148,10 +156,14 @@ async function reconcileNote(cwd: string, indexed: boolean): Promise<string | nu
     const projectRoot = resolveIndexPath('.', cwd)
     // A sweep inside the reuse window stamped the project as covered when it QUEUED drift, not when the worker applied it. Silence is right only once the queue holds nothing for this project; otherwise the index still disagrees with disk, and the note has to say so.
     if (sweptRecently(projectRoot)) {
-      const pending = getDirtyPaths().filter((p) => {
-        const rel = path.relative(projectRoot, resolveIndexPath(p, cwd))
-        return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
-      }).length
+      // The strict read covers dirty.txt and every `.draining` file: a drain in progress moves the queued paths out of dirty.txt, and they still wait there.
+      const queued = new Set<string>()
+      for (const p of readPendingDirtyPathsStrict(dataDir())) {
+        const abs = resolveIndexPath(p, cwd)
+        const rel = path.relative(projectRoot, abs)
+        if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) queued.add(dirtyQueueKey(abs))
+      }
+      const pending = queued.size
       if (pending === 0) return null
       return `token-goat: reindexing ${countNoun(pending, 'file')} queued by an earlier session start. Symbol lookups may be briefly stale.`
     }
@@ -186,9 +198,21 @@ async function postCompactRecovery(event: HookEvent): Promise<string | null> {
   }
 }
 
+/** True when the host says the conversation was emptied: Claude Code `clear`, Copilot CLI `new` (schemas/copilot_cli.hooks.json). `startup`, `resume`, `fork` and `compact` are not. */
+function isContextCleared(event: HookEvent): boolean {
+  const source = event.raw['source']
+  return source === 'clear' || source === 'new'
+}
+
 export async function sessionStartHandler(event: HookEvent): Promise<HookOutput> {
   // Stamped begun first and settled last, so a settled marker on disk always means this run reached its end.
   recordSessionStartBegun(event)
+  if (isContextCleared(event)) {
+    // A clear empties the model's context without a pre_compact, so the epoch moves here: reads before it no longer count as held, and no recovery packet is built (only source "compact" builds one).
+    const now = Date.now()
+    markCompacted(now)
+    recordSessionCompaction(event, now)
+  }
   const output = withSavingsReceipt(await sessionStartOutput(event))
   recordSessionStartSettled(event, { finishedAtMs: Date.now(), deadlineEpoch: shimDeadlineEpoch() })
   return output
@@ -212,6 +236,8 @@ export function withSavingsReceipt(output: HookOutput, homeDir?: string): HookOu
   if (output.hookType !== 'pass' && output.hookType !== 'context') return output
   // Uncached, as relay.ts serializes with: a long-lived host that memoized another harness must not spend the one-time claim on an answer that will drop the notice.
   if (detectHarness() !== 'claudecode') return output
+  // A diagnostic run (the doctor probe, the install self-test) is not a session the user sees: it must not spend the one-time claim.
+  if (process.env[HOOK_PROBE_ENV] === '1') return output
   const saved = claimFirstSavingsReceipt(undefined, homeDir)
   return saved === null ? output : { ...output, notice: savingsReceiptText(saved) }
 }
@@ -226,8 +252,8 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
   const recovery = options.skipRecovery === true ? null : await postCompactRecovery(event)
   const cwd = getCwd(event)
   // Resolved outside the reminder gate for the same reason as the packet: notes are findings the session recorded on purpose, not routing advice a user opts out of. Loaded here rather than imported: the anchor resolver reads the index, and this module is on the eager path of every hook, not just this one.
-  const { anchorStatus } = await import('./note_anchor.js')
-  const notes = projectNotesFor(cwd, anchorStatus)
+  const { listingAnchorStatus } = await import('./note_anchor.js')
+  const notes = projectNotesFor(cwd, listingAnchorStatus())
   try {
     // The switch drops the reminder text only: the project-map request, the drift sweep, the capsule and the update notices still run.
     const reminderOn = loadConfig().hints.session_start_reminder
@@ -239,6 +265,9 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
     if (cwd !== undefined && indexed) requestProjectMapIfStale(dataDir(), path.resolve(cwd))
     const workerLane = isSessionStartWorkerLane(event)
     let context = reminderOn ? buildReminder(indexed) : ''
+    // Named on every host and with the reminder switched off too: a typo in config.toml turns off the very settings (excluded folders, offline mode) the user relies on, and nothing else says so.
+    const configFault = configFaultNotice()
+    if (configFault !== null) context += `${context === '' ? '' : '\n\n'}token-goat: ${displaySafeText(configFault)}`
     let drift: string | null = null
     if (cwd !== undefined) {
       // Runs before the capsule so a drifted file is already queued while the rest of the hook finishes: the worker picks it up on its next 2 s drain rather than on the next command. Worker lanes skip the git/index drift sweep because the parent session owns repository reconciliation.

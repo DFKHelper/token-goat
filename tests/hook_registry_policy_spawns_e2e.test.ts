@@ -64,7 +64,7 @@ function hook(event: string, input: string, harness: string): HookRun {
 }
 
 const claudecode = (tool: 'pre_tool_use' | 'post_tool_use', file: string): string =>
-  JSON.stringify({ tool_name: 'Read', tool_input: { file_path: file }, session_id: 'regspawn-1', ...(tool === 'post_tool_use' ? { tool_response: { file: { content: 'x' } } } : {}) })
+  JSON.stringify({ tool_name: 'Read', tool_input: { file_path: file }, session_id: 'regspawn-1', ...(tool === 'post_tool_use' ? { tool_response: { file: { content: fs.readFileSync(file, 'utf8') } } } : {}) })
 
 function payload(harness: string, name: string): { event: string; input: string } {
   const c = HARNESS_HOOK_PAYLOADS.find((p) => p.harness === harness && p.name === name)

@@ -1250,7 +1250,8 @@ async function main() {
   if (hasShim(codexHooksDir())) {
     await runStep('Refreshing Codex CLI hooks & shims', nodeCmd, [installEntry, 'install', '--codex', ...devFor(hostConfigFiles().codex)])
   }
-  await runStep('Running doctor repairs across configured harnesses', nodeCmd, [installEntry, 'doctor', '--repair', ...(decision.sameInstall ? ['--dev'] : doctorDevFlag())])
+  // --fast: the light index check, so a multi-GB index does not use the step's whole limit; it also skips the auto-reclaim of embeddings, which a typed `token-goat doctor --repair` still runs.
+  await runStep('Running doctor repairs across configured harnesses', nodeCmd, [installEntry, 'doctor', '--repair', '--fast', ...(decision.sameInstall ? ['--dev'] : doctorDevFlag())])
 
   // 6. Prune and index
   await runStep('Pruning stale index entries', nodeCmd, [bundlePath, 'project', 'prune'])

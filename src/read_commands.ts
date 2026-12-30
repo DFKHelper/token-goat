@@ -9,7 +9,7 @@ import { removeFileFromIndex } from './index_prune.js'
 import { querySymbols, queryRefCounts, getFileEntry } from './index_reader.js'
 import { indexedSourceText, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { sourceLines } from './source_lines.js'
-import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
+import { displaySafeText, normalizePath, displaySafeJson, realSpelling } from './paths.js'
 import { expandSpecPath, resolveSpecPath } from './spec_path.js'
 import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoundsDoc, treeSitterCoreAvailable, type DocCommentStyle } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
@@ -32,13 +32,12 @@ import { FIND_SCAN_LIMIT } from './query_limits.js'
 import { resolveProjectRoot } from './project.js'
 import { loadConfig } from './config.js'
 import { UNTRUSTED_GITHUB_TAG } from './injection_scan.js'
-import { redactSecrets } from './secret_redact.js'
 import { fenceIfScanMatched } from './untrusted_fence.js'
-import { guardThenFence, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
+import { guardThenFence, redactDiffHunks, redactReadJson, redactReadLines, redactReadText } from './fence_cap.js'
 import { trimToBudget, capJsonRows, type JsonRowCapResult, type TrimResume } from './overflow_guard.js'
 import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
-import { expandGlobs } from './cli_diagnostics.js'
+import { expandGlobs, skippedFolderNotice } from './cli_diagnostics.js'
 import { extractSignature } from './read_signature.js'
 import { clipLongMatchLine, clipPlainLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
 import {
@@ -60,6 +59,7 @@ import {
   PR_COMMENTS_PAGE_ROWS,
   PR_FILES_LIST_ROWS,
   formatDescriptionSlice,
+  parsePrUrl,
 } from './pr_slice.js'
 import { extractPdfMeta, extractPdfOutline, extractPdfText, locatePdfPages, readPdfFileWithinBounds, type PdfExtractResult, type PdfLocateResult, type PdfMeta, type PdfOutlineEntry } from './pdf_extract.js'
 import { canShrinkFormat, decoderRefusal, isImagePath, probeImageMeta, shrinkImage, ImageDecodeError, visionTokens } from './image_shrink.js'
@@ -472,21 +472,33 @@ export function healStaleIndex(resolvedPath: string): void {
 export const STALE_CHECK_FILE_CAP = 25
 
 /** Heals the index rows behind a result set whose files the caller never named, and reports whether anything was reindexed so the caller can re-run its query and answer from the fresh rows. This is the self-healing half of what {@link healStaleIndex} gives a command that resolves one named file up front: heal, then query. A command that finds its files only by querying has to do it the other way round, so it has to ask again. A file that is gone from disk is skipped rather than healed. Its rows are what the index last saw, every surface here tags them DELETED per row, and reindexing would delete them -- turning a labelled answer into no answer at all. */
-export function healStaleResultFiles(filePaths: readonly string[], cap = STALE_CHECK_FILE_CAP): { healed: boolean; stillStale: ReadonlySet<string> } {
+export function healStaleResultFiles(
+  filePaths: readonly string[],
+  cap = STALE_CHECK_FILE_CAP,
+  opts: { indexNeverIndexed?: boolean } = {},
+): { healed: boolean; stillStale: ReadonlySet<string>; unchecked: ReadonlySet<string> } {
   const checked = new Set<string>()
   const stillStale = new Set<string>()
+  const unchecked = new Set<string>()
   let healed = false
   for (const raw of filePaths) {
-    if (checked.size >= cap) break
-    if (checked.has(raw) || fileIsGone(raw)) continue
+    if (checked.has(raw) || unchecked.has(raw) || fileIsGone(raw)) continue
+    if (checked.size >= cap) {
+      unchecked.add(raw)
+      continue
+    }
     checked.add(raw)
-    if (staleWarning(raw) === '') continue
+    if (staleWarning(raw) === '') {
+      // A file the index has no rows for reads as fresh here, so a caller that must not judge it by nothing asks for it to be indexed first.
+      if (opts.indexNeverIndexed === true && (getFileEntry(raw)?.sha ?? '') === '') healStaleIndex(raw)
+      continue
+    }
     healStaleIndex(raw)
     // healStaleIndex is best-effort: a parse error, an unreadable file or a DB error leaves the stale rows in place and says nothing. A single-file command notices because its trailing staleWarning() call runs after the heal; this is that same second look. Without it a failed heal is indistinguishable from a successful one and the caller gets the old body, silently, which is the exact shape of the defect this whole function exists to close.
     if (staleWarning(raw) === '') healed = true
     else stillStale.add(raw)
   }
-  return { healed, stillStale }
+  return { healed, stillStale, unchecked }
 }
 
 /** Self-heal AND warn for a multi-file command's own result set, the sibling of the `healStaleIndex`+`staleWarning` pair every single-file surgical-read command already runs, for the shape `refs`/`ask`/`semantic`/`trace --bodies`/`locate` have instead: several distinct result files from one query, none of which the caller named directly, so there is no one file to check before the query the way `runSymbol` checks the file in its spec. This answers stale rows exactly as loudly as those commands do -- console.warn rather than folded into the JSON body, so JSON consumers get an unambiguous stdout payload while still seeing the warning on stderr -- rather than the silent behavior these commands had before: a wrong answer with no warning is worse than a slow one, and warning-then-still-answering is what every single-file command here already does. MUST be called with the files a query's results actually came from, AFTER that query already ran (mirrors `healStaleIndex`'s own contract: it does not re-fetch anything, so healing here only benefits the *next* call to this command, same as the single-file commands above). `servedBy` names the command, which books the answer through {@link recordStaleServed}. */
@@ -609,8 +621,9 @@ function readCreditSessionId(): string | null {
   return null
 }
 
+// The real spelling, because one command holds the path as typed and another the resolved one: a short Windows name, macOS `/var` or a linked folder would else be credited twice.
 function readCreditKey(filePath: string): string {
-  const resolved = path.resolve(filePath)
+  const resolved = realSpelling(path.resolve(filePath))
   return createHash('sha256').update(process.platform === 'win32' ? resolved.toLowerCase() : resolved).digest('hex').slice(0, 16)
 }
 
@@ -991,6 +1004,25 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
     return 1
   }
 
+  if (/^https?:\/\//i.test(opts.pr.trim())) {
+    const url = parsePrUrl(opts.pr)
+    if (!url.ok) {
+      emitErr(
+        formatCommandError(
+          url.reason === 'host'
+            ? `${echoedValue(opts.pr)} is on host ${echoedValue(url.host)}, not github.com -- pr-slice reads GitHub pull requests only`
+            : `${echoedValue(opts.pr)} is not a pull request URL -- expected https://github.com/owner/name/pull/123`,
+        ),
+      )
+      return 1
+    }
+    if (opts.repo !== undefined && opts.repo.toLowerCase() !== url.repo.toLowerCase()) {
+      emitErr(formatCommandError(`the pull request URL names ${echoedValue(url.repo)} but --repo is ${echoedValue(opts.repo)} -- drop one or make them agree`))
+      return 1
+    }
+    opts = { ...opts, pr: url.pr, repo: url.repo }
+  }
+
   if (!isGhAvailable()) {
     emitErr(formatCommandError('gh (GitHub CLI) not found on PATH -- install it from https://cli.github.com and run `gh auth login`'))
     return 1
@@ -1062,7 +1094,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
           return 1
         }
         // A committed-then-reverted secret is a well known way one leaks: it survives in the diff even though the file on disk was cleaned up. Redact before fencing/formatting, mirroring hooks_websearch.ts's "redact once, reuse everywhere" discipline.
-        const fileDiff = redactSecrets(rawFileDiff).text
+        const fileDiff = redactDiffHunks(rawFileDiff)
         // "Full source" is the whole multi-file PR diff fetched before slicing down to one file's hunk -- see the `files` case above for the same recordStat rationale.
         const fullSourceBytes = deliveredOutputBytes(Buffer.byteLength(diffText, 'utf8'))
         if (opts.json === true) {
@@ -1082,8 +1114,8 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // Review comments are authored by anyone with review access; redact body/diffHunk before formatting or fencing, same reasoning as the diff case above.
         const comments = rawComments.map((c) => ({
           ...c,
-          body: redactSecrets(c.body).text,
-          ...(c.diffHunk !== undefined ? { diffHunk: redactSecrets(c.diffHunk).text } : {}),
+          body: redactReadText(c.body),
+          ...(c.diffHunk !== undefined ? { diffHunk: redactDiffHunks(c.diffHunk) } : {}),
         }))
         const commentsCut = listMayBeCut(comments.length, PR_COMMENTS_PAGE_ROWS)
         if (opts.json === true) {
@@ -1112,8 +1144,8 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         // Title/body are PR-author-controlled; redact before formatting or fencing, same reasoning as the diff and comments cases above.
         const desc = {
           ...rawDesc,
-          title: redactSecrets(rawDesc.title).text,
-          body: rawDesc.body !== null ? redactSecrets(rawDesc.body).text : null,
+          title: redactReadText(rawDesc.title),
+          body: rawDesc.body !== null ? redactReadText(rawDesc.body) : null,
         }
         if (opts.json === true) {
           const fencedDesc = {
@@ -1295,7 +1327,8 @@ export async function runScreenshot(
   if (opts.height !== undefined) screenshotOpts.height = requirePositiveStrictInt('--height', opts.height)
   if (opts.fullPage !== undefined) screenshotOpts.fullPage = opts.fullPage
   const result = await takeScreenshot(url, destPath, screenshotOpts)
-  return `Saved screenshot to ${result.path} (${result.originalBytes} -> ${result.finalBytes} bytes)`
+  const saved = `Saved screenshot to ${result.path} (${result.originalBytes} -> ${result.finalBytes} bytes)`
+  return result.status === undefined ? saved : `${saved}; the page answered HTTP ${result.status}, so the picture may show an error page`
 }
 
 export { sliceImage, diffImages, type ImageSliceOptions, type ImageSliceResult, type ImageDiffResult } from './image_slice.js'
@@ -1353,14 +1386,21 @@ export function runGrep(opts: GrepOptions): number {
         : [opts.path]
   const rootDir = opts.projectRoot ?? process.cwd()
   const searchPaths: string[] = []
+  let skippedGlobs = 0
   for (const raw of rawPaths) {
     if (opts.pathsAreLiteral !== true && (raw.includes('*') || raw.includes('?') || raw.includes('{'))) {
       // Under MCP confinement, globs are not allowed to expand to paths outside the root
-      const globbed = expandGlobs(rootDir, [raw])
+      const dropped: string[] = []
+      const globbed = expandGlobs(rootDir, [raw], undefined, dropped)
       if (globbed.length > 0) {
         for (const g of globbed) {
           searchPaths.push(anchorSearchPath(g))
         }
+        continue
+      }
+      if (dropped.length > 0) {
+        emitErr(formatCommandError(`${echoedValue(raw)}: ${skippedFolderNotice(dropped)}`))
+        skippedGlobs++
         continue
       }
     }
@@ -1383,12 +1423,17 @@ export function runGrep(opts: GrepOptions): number {
   const hits: GrepHit[] = []
   let totalHits = 0
   let deniedSkipped = 0
+  let unreadableSkipped = 0
 
   function searchFile(filePath: string): void {
     try {
       // Pin-aware: consults `activePins` when this exact path was validated and pinned by the MCP confinement gate (see readFileText), so an explicitly-requested `path` argument gets the same swap-between-validate-and-read protection every other surgical-read command gets. Files discovered by searchDir's own recursion below were never individually pinned by the gate -- their protection is the realpath boundary check in searchDir, not this identity check, which only fires for paths the gate itself validated.
       const text = readFileText(filePath)
-      if (text === null) return
+      if (text === null) {
+        // A file nobody could read is counted, never taken for one without a match.
+        unreadableSkipped++
+        return
+      }
       // A lone CR ends a line for the index and the readers, so it is made a line feed before the scan and before the redacted view is cut, keeping both line numberings the index's.
       const scanText = /\r(?!\n)/.test(text) ? text.replace(/\r(?!\n)/g, '\n') : text
       const scanned = scanGrepText(scanText, matcher, maxLines - hits.length, contextLines, beforeContextLines, afterContextLines)
@@ -1483,7 +1528,8 @@ export function runGrep(opts: GrepOptions): number {
   }
 
   // A path that is missing or not a regular file is reported and the others are still searched, so one bad name does not discard the matches of the rest; the exit code is 1 at the end.
-  let badPaths = 0
+  let badPaths = skippedGlobs
+  let namedUnreadable = 0
   for (const searchPath of searchPaths) {
     if (!pathExists(searchPath)) {
       emitErr(formatCommandError(`Path not found: ${echoedValue(searchPath)}`))
@@ -1515,7 +1561,15 @@ export function runGrep(opts: GrepOptions): number {
       visitedRealDirs = new Set<string>()
       searchDir(searchPath, boundaryReal)
     } else if (stat.isFile()) {
+      const unreadableBefore = unreadableSkipped
       searchFile(searchPath)
+      if (unreadableSkipped > unreadableBefore) {
+        // The named file is reported the way the sibling commands report one, and not counted among the files a folder search skipped.
+        unreadableSkipped = unreadableBefore
+        namedUnreadable++
+        emitErr(formatCommandError(couldNotReadError(searchPath)))
+        badPaths++
+      }
     } else {
       emitErr(formatCommandError(`Not a regular file: ${echoedValue(searchPath)}`))
       badPaths++
@@ -1525,6 +1579,12 @@ export function runGrep(opts: GrepOptions): number {
   if (deniedSkipped > 0) {
     emitErr(`[tg] ${countNoun(deniedSkipped, 'file')} skipped: denied by the host's Read rules`)
   }
+  if (unreadableSkipped > 0) {
+    emitErr(`[tg] ${countNoun(unreadableSkipped, 'file')} skipped: could not be read`)
+  }
+
+  // The named file's own error is already out: a second line saying nothing matched would read as a clean search of it.
+  if (totalHits === 0 && namedUnreadable > 0 && searchPaths.length === 1) return 1
 
   if (totalHits === 0) {
     const singleTargetFile = searchPaths.length === 1 && fileExists(searchPaths[0] as string) ? (searchPaths[0] as string) : undefined
@@ -1577,7 +1637,7 @@ export function runGrep(opts: GrepOptions): number {
 
   if (opts.json === true) {
     // Same {items, truncated, totalCount} envelope guardJsonRows uses for symbol/refs/skeleton/ outline's --json mode -- a bare truncated array here would silently hand a JSON consumer fewer hits than actually matched with no way to tell "capped by --max-lines" apart from "there just weren't more".
-    const payload: JsonRowCapResult<GrepHit> = { items: renderedHits, truncated: totalHits > maxLines, totalCount: totalHits }
+    const payload: JsonRowCapResult<GrepHit> & { unreadableSkipped?: number } = { items: renderedHits, truncated: totalHits > maxLines, totalCount: totalHits, ...(unreadableSkipped > 0 ? { unreadableSkipped } : {}) }
     emit(redactReadJson(payload))
     return badPaths > 0 ? 1 : 0
   }

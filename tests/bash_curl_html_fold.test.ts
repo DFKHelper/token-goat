@@ -113,6 +113,39 @@ describe('postBashHandler: curl HTML body cleaned via extractCleanText', () => {
     expect(idMatch).not.toBeNull()
   })
 
+  // HAND-DERIVED: the second page differs from LARGE_HTML_PAGE by one byte in the title, as a page with a nonce or a timestamp does, so the output cache holds an earlier copy under the same command.
+  const CHANGED_PAGE = LARGE_HTML_PAGE.replace('Test Article', 'Test Article!')
+
+  it('cleans a page again when the same curl runs again in one session and one byte of the page changed', async () => {
+    const command = 'curl -s https://example.com/again'
+    const first = await postBashHandler(postEvent(command, LARGE_HTML_PAGE, 0, 'again'))
+    expect(first.hookType).toBe('rewriteOutput')
+    const second = await postBashHandler(postEvent(command, CHANGED_PAGE, 0, 'again'))
+    expect(second.hookType).toBe('rewriteOutput')
+    if (second.hookType !== 'rewriteOutput') throw new Error('unreachable')
+    expect(second.updatedOutput).toContain(ARTICLE_MARKER)
+    expect(second.updatedOutput).not.toContain('<style>')
+    expect(second.updatedOutput).toMatch(/token-goat bash-output [0-9a-f]+ --full/)
+  })
+
+  it('cleans a page whose earlier copy in the home came from another session', async () => {
+    const command = 'curl -s https://example.com/other-session'
+    await postBashHandler(postEvent(command, LARGE_HTML_PAGE, 0, 'first-session'))
+    const second = await postBashHandler(postEvent(command, CHANGED_PAGE, 0, 'second-session'))
+    expect(second.hookType).toBe('rewriteOutput')
+    if (second.hookType !== 'rewriteOutput') throw new Error('unreachable')
+    expect(second.updatedOutput).toContain(ARTICLE_MARKER)
+    expect(second.updatedOutput).not.toContain('<style>')
+  })
+
+  it('still gives the changed-output hint for a repeated curl of a page that is not HTML', async () => {
+    const command = 'curl -s https://api.example.com/changing'
+    await postBashHandler(postEvent(command, LARGE_JSON_BODY, 0, 'json-again'))
+    const second = await postBashHandler(postEvent(command, LARGE_JSON_BODY.replace('item-1"', 'item-one"'), 0, 'json-again'))
+    expect(second.hookType).toBe('context')
+    if (second.hookType === 'context') expect(second.context).toMatch(/changed|differ|lines/i)
+  })
+
   it('leaves a curl GET returning JSON untouched', async () => {
     const res = await postBashHandler(postEvent('curl -s https://api.example.com/items', LARGE_JSON_BODY))
     expect(res.hookType).not.toBe('rewriteOutput')

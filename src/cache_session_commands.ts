@@ -1,15 +1,17 @@
 /** Cache and history commands: bash-history, web-history, clean-cache, prune-cache, cache-audit. D2 appends session / cost commands to this file. */
 
 import { pruneCacheRecallRows } from './recall_index.js'
-import { blobFileProblem, collectNewestBlobs, listBlobs, pruneBlobs, sweepLimitsFor, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { blobFileProblem, collectNewestBlobs, listBlobs, pruneBlobs, sweepLimitsFor, tokenGoatHome, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { pruneShrinkCacheDir, shrinkCacheDirIn } from './shrink_temp_copies.js'
 import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR, sessionFileStem } from './session_store.js'
 import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
 import { isInstalled } from './install.js'
+import { commandForEntry } from './install_entry.js'
 import { cleanupStaleDownloads } from './webfetch.js'
 import { buildResumePacket } from './resume.js'
-import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
+import { getContextPressure, estimateTokens, eventCount, findLatestSessionId, resolveSavedSession, loadSessionCache, getEffectiveAutoTriggerWindow, measurePromptTokens } from './compact.js'
 import { buildManifest } from './manifest.js'
 import { loadSessionState } from './session_store.js'
 import { resolveSessionTranscript } from './session_read.js'
@@ -215,6 +217,9 @@ export function cmdCleanCache(opts: { json?: boolean }): void {
     removed[sub] = n
     total += n
   }
+  const shrunk = pruneShrinkCacheDir(shrinkCacheDirIn(tokenGoatHome()))
+  removed['image_shrink_cache'] = shrunk
+  total += shrunk
   // web_cache (webfetch's own download cache, distinct from the WEB_OUTPUT_SUBDIR entries pruned above) can accumulate orphaned .tmp files left behind by a process killed mid-download -- cleanupStaleDownloads existed, fully tested, with zero production callers until this wiring.
   const staleDownloads = cleanupStaleDownloads()
   removed['web_cache_tmp'] = staleDownloads
@@ -256,6 +261,9 @@ export function cmdPruneCache(opts: { maxCount?: string; maxAgeHours?: string; j
     removed[sub] = n
     total += n
   }
+  const shrunk = pruneShrinkCacheDir(shrinkCacheDirIn(tokenGoatHome()), Date.now(), maxAgeMs)
+  removed['image_shrink_cache'] = shrunk
+  total += shrunk
   // The recall index keeps text past its file; an age limit given here applies to that text too, so `--max-age-hours 0` leaves none.
   pruneCacheRecallRows(maxAgeMs)
   // clean-cache (cmdCleanCache above) sweeps orphaned .tmp download files left behind by a process killed mid-download (see cleanupStaleDownloads in webfetch.ts); prune-cache is documented as "clean-cache but with caller-specified eviction bounds", so it must sweep the same web_cache_tmp files -- cleanupStaleDownloads takes no bounds of its own (it always removes every .tmp file, unconditionally), so there's nothing maxCount/maxAgeHours could even apply to here. Regression: this call was added to cmdCleanCache (30e16aee) but never mirrored onto this sibling command, so `token-goat prune-cache` silently left those files behind while `token-goat clean-cache` swept them.
@@ -286,7 +294,7 @@ export function cmdCacheAudit(opts: { json?: boolean }): void {
     ok: userOk,
     detail: userOk
       ? 'token-goat hooks installed at user scope (~/.claude/settings.json)'
-      : 'hooks not installed at user scope — run: token-goat install',
+      : 'hooks not installed at user scope — run: ' + commandForEntry('token-goat install'),
   })
   const projOk = isInstalled('project')
   findings.push({
@@ -337,7 +345,11 @@ export async function cmdResume(opts: { sessionId: string; json?: boolean }): Pr
     if (problem !== null) {
       throw new Error(`the session file for ${echoedValue(opts.sessionId)} exists but ${problem === 'unreadable' ? 'cannot be read' : 'cannot be parsed'}, so no resume packet can be built — check the file's permissions and content in the sessions folder of the data directory`)
     }
-    throw new Error(`no session blob found for ${echoedValue(opts.sessionId)} — list sessions with: token-goat session-summary --json`)
+    const recent = listParentSessionBlobs().slice(0, 5)
+    const known = recent.length === 0
+      ? 'no sessions are saved'
+      : `recent sessions, newest first: ${recent.map((b) => `${echoedValue(b.id)} (${new Date(b.mtime).toISOString()})`).join(', ')}`
+    throw new Error(`no session blob found for ${echoedValue(opts.sessionId)} — ${known}`)
   }
   if (opts.json === true) {
     process.stdout.write(displaySafeJson({ sessionId: opts.sessionId, packet }) + '\n')
@@ -420,7 +432,7 @@ export function cmdSessionSummary(opts: { json?: boolean }): void {
 /** Tokens-saved / cost breakdown. Thin framing over runStats from cli_stats.ts. */
 export function cmdCost(opts: { session?: boolean; json?: boolean }): void {
   if (opts.session === true) {
-    const session = getNewestSessionFiles()
+    const session = resolveSavedSession(process.env['CLAUDE_CODE_SESSION_ID'])
     if (session === null) {
       if (opts.json === true) {
         process.stdout.write(displaySafeJson({ session: true, message: 'no session blobs found' }) + '\n')
@@ -429,15 +441,15 @@ export function cmdCost(opts: { session?: boolean; json?: boolean }): void {
       process.stdout.write('No session data found.\n')
       return
     }
-    const { id, filesArr } = session
+    const { id, files: filesArr } = session
     const totalFiles = filesArr.length
-    const totalReads = filesArr.reduce((sum, f) => sum + (typeof f['readCount'] === 'number' ? f['readCount'] : 0), 0)
-    const totalBytes = filesArr.reduce((sum, f) => sum + (typeof f['sizeBytes'] === 'number' ? f['sizeBytes'] : 0), 0)
+    const totalReads = filesArr.reduce((sum, f) => sum + f.readCount, 0)
+    const totalBytes = filesArr.reduce((sum, f) => sum + f.sizeBytes, 0)
     if (opts.json === true) {
       process.stdout.write(displaySafeJson({ session: true, sessionId: id, totalFiles, totalReads, totalBytes }) + '\n')
       return
     }
-    process.stdout.write(`Session: ${id}\n`)
+    process.stdout.write(session.scope === 'most-recent-session' ? `Session: ${displaySafeText(id)} (most recent session, not necessarily this one)\n` : `Session: ${displaySafeText(id)}\n`)
     process.stdout.write(`Files touched: ${totalFiles}, total reads: ${totalReads}, bytes scanned: ${totalBytes}\n`)
     return
   }

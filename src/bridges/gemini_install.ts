@@ -21,7 +21,7 @@ import { echoedValue } from '../hint_suggestion_guard.js'
 const GEMINI_LEGACY_COMMAND_MARKER = 'token-goat hook'
 
 /** Gemini CLI's own hook event keys that token-goat wires (README "Gemini CLI users"). */
-const GEMINI_HOOK_EVENTS = ['BeforeTool', 'AfterTool', 'PreCompress'] as const
+const GEMINI_HOOK_EVENTS = ['BeforeTool', 'AfterTool', 'PreCompress', 'SessionStart'] as const
 type GeminiHookEvent = (typeof GEMINI_HOOK_EVENTS)[number]
 
 /** Gemini event key -> the internal event arg passed to `token-goat hook`. */
@@ -29,6 +29,7 @@ const GEMINI_EVENT_ARG: Record<GeminiHookEvent, string> = {
   BeforeTool: 'pre_tool_use',
   AfterTool: 'post_tool_use',
   PreCompress: 'pre_compact',
+  SessionStart: 'session_start',
 }
 
 /** Internal tool names (`Bash`, `Read`, ...) with at least one plain `toolName`-filtered handler registered for `eventName`, read live from {@link toolMatcherFor}'s anchored `^Name$` alternation rather than a hand-maintained list -- see this file's header docblock for the two prior staleness incidents (Glob, WebSearch) that motivated dropping the hand-maintained sets entirely, and a third (Write missing from pre_tool_use, Grep missing from post_tool_use) found the same way once this function replaced them: both sets' own comments claimed "Write/Edit have no pre-hook" and "Grep has no post-hook registered", which were true when written and false by the time hooks_write.ts and hooks_grep.ts's registerHook calls landed. `toolMatcherFor` also emits non-name fragments for pattern-based handlers (e.g. `^mcp__` for the MCP dedup/browser-image/screenshot handlers), which the `^[A-Za-z]+$`-anchored extraction below correctly excludes: Gemini's own tool-name map has no MCP-shaped entries to gate in the first place. */
@@ -112,11 +113,11 @@ function readGeminiSettings(p: string, opts: { strict?: boolean; command?: 'inst
 const GEMINI_LEGACY_MARKER_PATTERN = anchoredMarkerPattern(GEMINI_LEGACY_COMMAND_MARKER)
 
 /** Shape of the current exec-path-hardened invocation {@link geminiHookCommand} writes: a quoted absolute Node binary, a quoted absolute token-goat entry path (captured), and a trailing `hook <event>` call for one of the events this bridge wires. Matching this shape alone is NOT sufficient to identify the command as token-goat's own -- see {@link GEMINI_ENTRY_PATH_MARKER_PATTERN}. */
-const GEMINI_COMMAND_PATTERN = /^"([^"]+)"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact)(?:\s+--harness\s+gemini)?$/
+const GEMINI_COMMAND_PATTERN = /^"([^"]+)"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact|session_start)(?:\s+--harness\s+gemini)?$/
 
 /** The Windows form {@link geminiHookCommand} writes: a PowerShell call (`& '<node>' '<entry>' hook <event>`) plus the exit suffix, captured as node and entry. */
 const GEMINI_POWERSHELL_COMMAND_PATTERN = new RegExp(
-  `^& '((?:[^']|'')+)' '((?:[^']|'')+)' hook\\s+(?:pre_tool_use|post_tool_use|pre_compact)(?:\\s+--harness\\s+gemini)?${escapeRegExp(POWERSHELL_EXIT_SUFFIX)}$`,
+  `^& '((?:[^']|'')+)' '((?:[^']|'')+)' hook\\s+(?:pre_tool_use|post_tool_use|pre_compact|session_start)(?:\\s+--harness\\s+gemini)?${escapeRegExp(POWERSHELL_EXIT_SUFFIX)}$`,
 )
 
 /** The node binary and entry script a Gemini hook command runs, in either form, or undefined for the legacy bare command. */
@@ -170,7 +171,7 @@ function geminiNamesByInternalTool(): Map<string, string[]> {
 
 /** Desired matcher list for one Gemini hook event. `PreCompress` is a lifecycle event: a single no-matcher group (`undefined`) that fires on every occurrence, per Gemini's own docs. `BeforeTool`/`AfterTool` get one regex-alternation matcher per internal tool that actually has a registered handler for that (event, tool) pair (see {@link registeredInternalTools}), e.g. `^(read_file|read_many_files|list_directory)$` for Read. */
 function desiredMatchersFor(event: GeminiHookEvent): Array<string | undefined> {
-  if (event === 'PreCompress') return [undefined]
+  if (event === 'PreCompress' || event === 'SessionStart') return [undefined]
   const toolSet = registeredInternalTools(GEMINI_EVENT_ARG[event] as HookEventName)
   const matchers: string[] = []
   for (const [internalTool, names] of geminiNamesByInternalTool()) {

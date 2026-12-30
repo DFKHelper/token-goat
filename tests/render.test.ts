@@ -153,6 +153,26 @@ describe('ANSI formatting', () => {
     expect(fmtBytes(1024 * 1024 * 1024)).toContain('GB')
   })
 
+  // HAND-DERIVED: powers of 1024 and values on both sides of the one-decimal carry.
+  it('fmtBytes carries rounded values into the next binary unit', () => {
+    expect(fmtBytes(1023)).toBe('1023B')
+    expect(fmtBytes(1024)).toBe('1.0KB')
+    expect(fmtBytes(1536)).toBe('1.5KB')
+    expect(fmtBytes(1048524)).toBe('1023.9KB')
+    expect(fmtBytes(1048525)).toBe('1.0MB')
+    expect(fmtBytes(1048570)).toBe('1.0MB')
+    expect(fmtBytes(1048575)).toBe('1.0MB')
+    expect(fmtBytes(1048576)).toBe('1.0MB')
+    expect(fmtBytes(1073689395)).toBe('1023.9MB')
+    expect(fmtBytes(1073689396)).toBe('1.0GB')
+    expect(fmtBytes(1073741000)).toBe('1.0GB')
+    expect(fmtBytes(1073741823)).toBe('1.0GB')
+    expect(fmtBytes(1099511627775)).toBe('1.0TB')
+    expect(fmtBytes(1125899906842623)).toBe('1.0PB')
+    expect(fmtBytes(-1048575)).toBe('-1.0MB')
+    expect(fmtBytes(-2048)).toBe('-2.0KB')
+  })
+
   it('fmtBytes handles zero', () => {
     const result = fmtBytes(0)
     expect(result).toContain('0')
@@ -392,11 +412,12 @@ describe('Stats rendering', () => {
       ...minimalStats,
       by_command: [],
       by_source: [{ source: 'hint', bytes: 9200000, tokens: 2423072, events: 723 }],
+      hints_ignored: 41,
     }
     const result = renderStats(stats)
     expect(result).toContain('0 direct commands')
-    expect(result).toContain('723')
-    expect(result).toContain('hints fired but not acted on')
+    expect(result).toContain('41')
+    expect(result).toContain('hints ignored')
   })
 
   it('renderStats stays silent about hints when direct commands were used', () => {

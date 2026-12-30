@@ -106,7 +106,7 @@ describe('the paging note through the relay, for a file under a directory holdin
       const wire = await relayInProcess('pre_tool_use', { ...base, hook_event_name: 'PreToolUse', tool_input })
       const parsed = JSON.parse(wire || '{}') as { reason?: string; hookSpecificOutput?: { permissionDecisionReason?: string; additionalContext?: string } }
       contexts.push(parsed.reason ?? parsed.hookSpecificOutput?.permissionDecisionReason ?? parsed.hookSpecificOutput?.additionalContext ?? '')
-      await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: 'x', numLines: 100, startLine: offset, totalLines: 400 } } })
+      await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: Array.from({ length: 100 }, (_, i) => 'export const v' + (offset - 1 + i) + ' = ' + (offset - 1 + i)).join('\n'), numLines: 100, startLine: offset, totalLines: 400 } } })
     }
     const [thirdRead, fourthRead] = contexts.slice(2)
     expect(thirdRead).toContain('Sequential line-range paging detected')
@@ -374,7 +374,7 @@ function unquotedValues(text: string, commands: ReadonlySet<string>): Array<{ ma
 /** Interpolated values a suggestion may leave bare, each keyed `file::expression` and reviewed: an id token-goat minted, a number, a flag or command name from a fixed set, or a command line that is executed rather than suggested and quotes itself. Anything not here is quoted with quotedArg. */
 const SAFE_BARE: ReadonlyArray<{ key: string; reason: string }> = [
   ...['bash_extractors.ts::outputId', 'bash_runner.ts::id', 'cli_recall.ts::hit.id', 'content_store.ts::id', 'hooks_agent_spawn.ts::id', 'hooks_bash.ts::monOutputId', 'hooks_bash.ts::curlOutputId', 'hooks_bash.ts::ghOutputId', 'hooks_bash.ts::gitScopedOutputId', 'hooks_bash_post.ts::containerId', 'hooks_bash_post.ts::CLIP_ID_TOKEN','hooks_bash_post.ts::id', 'hooks_bash_post.ts::testFailId', 'hooks_bashoutput.ts::id', 'hooks_fetch.ts::cacheId', 'hooks_fetch.ts::id', 'hooks_mcp.ts::id', 'hooks_read.ts::latestId', 'hooks_read.ts::alreadyServed.id', 'hooks_websearch.ts::id', 'served_lines.ts::id'].map((key) => ({ key, reason: 'a cache id token-goat minted from a hash, hex digits only' })),
-  ...['bash_runner.ts::recallId', 'tool_filters/helpers.ts::id'].map((key) => ({ key, reason: 'a bash-output id storeBashOutput minted from a hash, hex digits only' })),
+  ...['bash_runner.ts::recallId', 'tool_filters/helpers.ts::id', 'resume.ts::id'].map((key) => ({ key, reason: 'a bash-output id storeBashOutput minted from a hash, hex digits only' })),
   ...['tool_filters/helpers.ts::cut.from', 'tool_filters/helpers.ts::cut.to'].map((key) => ({ key, reason: 'a line number elidedLineRange computes from array lengths' })),
   ...['hooks_read.ts::unseen.start', 'hooks_read.ts::unseen.end'].map((key) => ({ key, reason: 'a line number truncatedUnseenRange computes from the merged line ranges and a finite line estimate, both numbers' })),
   { key: 'read_structured_data.ts::tool', reason: 'unexpandedNote picks json-query or yaml-query by the file extension, one of two string literals, never user text' },
@@ -632,6 +632,8 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
   ].map((key) => ({ key, reason: R.sqlConst })),
   ...[
     'bridges/shim_common.ts::try { process.stdout.write(\'${noOp}\') } catch {}`',
+    'hook_guard.ts::const SH_MKTEMP_TMP = `"${shMktemp(\' /tmp/tg-guard.XXXXXX\')}"`',
+    'hook_guard.ts::`set -- "${shMktemp(\'\')}" ""; [ -f "$1" ] && (umask 077; set -C; true 2>/dev/null >"$1.o") && set -- "$1" "$1.o"; ` +',
   ].map((key) => ({ key, reason: R.generated })),
   { key: 'hook_selftest.ts::args = [\'/d\', \'/s\', \'/c\', `"${command}"`]', reason: R.guardedCmd },
   { key: 'process_util.ts::return { file: existsSync(comspec) ? comspec : \'cmd.exe\', args: [\'/d\', \'/s\', \'/c\', `"${line}"`], windowsVerbatimArguments: true }', reason: R.cmdLine },

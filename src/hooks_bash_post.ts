@@ -1,8 +1,9 @@
 /** post_tool_use hook for the Bash tool: caches a finished command's output for recall, records the files it read and the paths it rewrote, and replaces a result with a smaller rendering of the same bytes where one pays (served-line elision, identical-read collapse, structural and body folds, compound-command compression, curl HTML cleanup, ANSI stripping), plus the `gh api`, failing-test and large-output advisories. The pre_tool_use half is hooks_bash.ts. Neither module imports the other: each registers its handlers at module scope. */
 
 import type { HookEvent } from './hook_registry.js'
-import { registerHook } from './hook_registry.js'
-import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
+import { registerHook, sessionStateKey } from './hook_registry.js'
+import { noteBackgroundRun } from './hooks_bashoutput.js'
+import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd, isBackgroundCall } from './hooks_common.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
 import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
@@ -19,11 +20,12 @@ import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './
 import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
+import { holdsMcpResult, markMcpSessionEdit } from './mcp_cache.js'
 import { deliveredOutputBytes, clipToDeliveryCap, bashOutputCapBytes } from './delivery_cap.js'
 import { foldDelivery, foldingEnabled, type FoldRow } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton } from './fold_structure.js'
 import { fileSubject, quotedArg } from './hint_suggestion_guard.js'
-import { fullRecallSizeNote } from './overflow_guard.js'
+import { fullRecallSizeNote, opensWithCodexCutHeader } from './overflow_guard.js'
 import { foldDetail, type BodyFold } from './code_fold.js'
 import { redactSecrets } from './secret_redact.js'
 import { findProject } from './project.js'
@@ -31,7 +33,7 @@ import { indexServedBody, planServedElisions, servedRunNotice, type NumberedRow,
 import { compressOutput, detectFromCommand, elidedLinesPointer, filterByName, isRewriteWorthwhile, resolveMinNetSavingsBytes, splitOwnTrailingNotices } from './tool_filters/index.js'
 import { stripAnsiEscapes } from './render/ansi.js'
 import { looksLikeHtml, extractCleanText } from './web_extract.js'
-import { statSync, existsSync, readFileSync } from 'node:fs'
+import { statSync, readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import { IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun } from './util.js'
 import { enqueueDirtyPathSafe, requestReconcileSafe } from './hooks_index.js'
@@ -77,6 +79,7 @@ import {
   extractGetContentTail,
   extractGetContentSelectFirst,
   extractGetContentHead,
+  countedReadIsAlone,
   extractCurlUrl,
   extractTgSurgicalRead,
   extractTgImageProbe,
@@ -297,7 +300,7 @@ async function maybeCollapseIdenticalRead(
         }
       }
       // Either fold withholds lines the model has never been shown, from a delivery whose whole window is already on record as served when it is a `sed`/`awk` range, which preBashHandler records before the command runs, or a `head`, which recordBashFileReadsForSessionCache records as lines 1..n before this rewrite is chosen. The Read a comment-fold notice names would then be refused as lines already read, so take the record back, file-wide for the reason forgetPersistedLineRangeReads gives. A `cat` is on record as a whole-file read instead, and a `tail` as no range at all.
-      if (rewrite !== null && (extractLineRangeRead(cmd) !== null || extractHeadFile(cmd) !== null)) resetFileLineRanges(fileKey)
+      if (rewrite !== null && (extractLineRangeRead(cmd) !== null || extractHeadFile(cmd) !== null || bookedCountedRead(cmd) !== null)) resetFileLineRanges(fileKey)
     }
 
     // Exactly what the model was shown, never what the command printed. A later read of this file is matched against this copy, so storing a rewrite the net-benefit gate went on to decline would record lines as withheld that the reader actually received.
@@ -596,11 +599,29 @@ export function extractExitCode(raw: Record<string, unknown>): number | null {
   return null
 }
 
+const RUNNER_FULL_OUTPUT_LINE_RE = /^\[token-goat\] full output: token-goat bash-output ([0-9a-f]{16}) --full\b/gm
+
+/** The recall id the runner (bash_runner.ts) printed for a run it shortened: its own `[token-goat] full output:` line, the last such line in the tail of the text, whose id names a stored entry filed under this very command. A same-shaped line the command printed sits earlier than the runner's own, names no stored entry, or names another command's, and none of those is believed. Null keeps the caller's own store-and-name path. */
+export function runnerRecallId(output: string, cmd: string, rawCmd: string): string | null {
+  const tail = output.slice(-4096)
+  let id: string | null = null
+  for (const m of tail.matchAll(RUNNER_FULL_OUTPUT_LINE_RE)) id = m[1] ?? id
+  if (id === null) return null
+  const stored = getBashOutput(id)
+  if (stored === null || (stored.command !== cmd && stored.command !== rawCmd)) return null
+  return id
+}
+
 /** True when Claude Code moved a foreground command that ran past its limit to the background: the answer holds `backgroundTaskId` and the command has not finished. Copilot CLI sends no such field, so nothing changes there. */
 export function movedToBackground(raw: Record<string, unknown>): boolean {
+  return backgroundTaskIdOf(raw) !== undefined
+}
+
+/** The id Claude Code gave a background command, which a later BashOutput or TaskOutput poll names; undefined when the answer holds none. */
+function backgroundTaskIdOf(raw: Record<string, unknown>): string | undefined {
   const resp = raw['tool_response']
   const id = resp !== null && typeof resp === 'object' ? (resp as Record<string, unknown>)['backgroundTaskId'] : undefined
-  return typeof id === 'string' && id !== ''
+  return typeof id === 'string' && id !== '' ? id : undefined
 }
 
 // `gh api` endpoints that require an elevated token scope the default lacks.
@@ -680,12 +701,13 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null, 
   }
   const gcSelect = extractGetContentSelectFirst(cmd)
   if (gcSelect !== null) {
-    record(gcSelect.filePath, (file) => recordFileLineRange(file, 1, gcSelect.n))
+    // A stage after the count (`| Select-Object -Skip 200`, `| Where-Object`) shows other lines than 1..n, so only a counted read that is alone, or ends in Out-String, is booked.
+    if (countedReadIsAlone(cmd, 'select')) record(gcSelect.filePath, (file) => recordFileLineRange(file, 1, gcSelect.n))
     return
   }
   const gcHead = extractGetContentHead(cmd)
   if (gcHead !== null) {
-    record(gcHead.filePath, (file) => recordFileLineRange(file, 1, gcHead.n))
+    if (countedReadIsAlone(cmd, 'head')) record(gcHead.filePath, (file) => recordFileLineRange(file, 1, gcHead.n))
     return
   }
   const head = extractHeadFile(cmd)
@@ -711,7 +733,15 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null, 
   // An inline interpreter read (`python -c`, `node -e`, PowerShell `[IO.File]::ReadAllText`) is deliberately absent: what reaches the conversation is whatever the script printed, and of 217 such commands measured in real transcripts about 203 printed a key, a count or a slice. Recorded as a full read, one printed key armed the Read hook's unchanged-file denies against a file the model had never seen.
 }
 
-const OUTPUT_SHAPING_STAGE_RE = /^(?:cut|head|tail|fold|nl|expand|cat)(?:\s|$)/
+/** The counted PowerShell read recordBashFileReadsForSessionCache books as lines 1..n, or null when the command is not one or a later stage means nothing was booked. */
+function bookedCountedRead(cmd: string): { filePath: string } | null {
+  const select = extractGetContentSelectFirst(cmd)
+  if (select !== null) return countedReadIsAlone(cmd, 'select') ? select : null
+  const head = extractGetContentHead(cmd)
+  return head !== null && countedReadIsAlone(cmd, 'head') ? head : null
+}
+
+const OUTPUT_SHAPING_STAGE_RE =/^(?:cut|head|tail|fold|nl|expand|cat)(?:\s|$)/
 
 /** True for a line-range read whose later pipeline stages only trim or reshape its lines (`sed -n 1,120p f | cut -c1-200`, `| head -50`); any other stage, such as `grep` or `wc`, is not. The range extractors stay strict about such stages because they drop or rewrite lines, which a served-lines record must not assume. */
 function isRangeReadThroughOutputStages(cmd: string): boolean {
@@ -772,6 +802,20 @@ async function maybeEmitLargeUncompressedHint(
   return contextOutput(msg)
 }
 
+/** A shell command that is not known to be read-only may have changed a file an MCP server showed, so the session's stored MCP results stop being served (see markMcpSessionEdit). Runs whatever the exit code: a failed command may have written before it failed. The classifier loads on use, and only for a session that holds a stored result. */
+async function noteShellForStoredMcpResults(sessionId: string | undefined, cmd: string, shell: 'posix' | 'powershell'): Promise<void> {
+  if (!sessionId || !holdsMcpResult(sessionId)) return
+  const writes = await import('./shell_writes.js')
+  // The whole command is judged, redirects to a named file included: a segment is read-only only when its program is known to read and nothing redirects.
+  if (splitShellSegments(cmd, shell).some((segment) => writes.segmentMayWriteFiles(segment) || writes.scanShellSyntax(segment).redirects.length > 0)) markMcpSessionEdit(sessionId)
+}
+
+/** When the call started: now, the hook's receive time, minus the `duration_ms` the host reports. Claude Code carries it on its Bash post events; the captured Copilot CLI and Codex Bash events carry none, so those hosts get undefined and keep the git state read after the run. */
+function runStartedAt(raw: Record<string, unknown>): number | undefined {
+  const duration = raw['duration_ms']
+  return typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? Date.now() - duration : undefined
+}
+
 /** post_tool_use handler for the Bash tool. Caches the output of monitoring and build commands so that `preBashHandler` can emit a recall hint the next time the same command is run, avoiding a redundant re-execution and the token cost of re-reading the output. */
 export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
   return withRequestGitState(async () => {
@@ -793,16 +837,17 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const heldStartCwd = typeof toolUseId === 'string' && toolUseId !== '' ? takeBashStartCwd(toolUseId) : null
     const startCwd = heldStartCwd ?? cwd
     // The command the pre hook saw, recovered from a `token-goat compress` wrapper it rewrote the call into, and the directory the command ran in: every cached output below is keyed, stored and fingerprinted against them, so the pre hook, which derives the same directory from the same command and its own cwd, recalls a run only where it happened.
-    const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd)
+    const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd, postCallShell(event) === 'ps')
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
-      const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
-      verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, cwd ?? undefined)
+      const background = isBackgroundCall(event.toolInput) || movedToBackground(event.raw)
+      verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, runDir ?? cwd ?? undefined)
     }
+    await noteShellForStoredMcpResults(event.sessionId, cmd, shellOfEvent(event))
     // Matches MIN_CACHE_BYTES's old hardcoded value as the config default, so an untouched install sees identical behavior; a configured cache_min_bytes now actually moves the floor instead of being silently ignored.
     const cacheMinBytes = loadConfig().bash_compress.cache_min_bytes
     const resp = event.raw['tool_response']
-    const persisted = (resp !== null && typeof resp === 'object' && typeof (resp as Record<string, unknown>)['persistedOutputPath'] === 'string' && (resp as Record<string, unknown>)['persistedOutputPath'] !== '') || (isCopilotHarness(event.raw) && isCopilotSpooledNotice(resp))
+    const persisted = opensWithCodexCutHeader(output) || (resp !== null && typeof resp === 'object' && typeof (resp as Record<string, unknown>)['persistedOutputPath'] === 'string' && (resp as Record<string, unknown>)['persistedOutputPath'] !== '') || (isCopilotHarness(event.raw) && isCopilotSpooledNotice(resp))
     // Decided once, from `rawCmd`: `cmd` has lost its leading assignments, a `TOKEN_GOAT_BASH_COMPRESS=0` prefix among them. Every pass below that compresses takes this rather than a command to decide it from, and the two lossless-looking ones need it too, since config folds the environment's opt-out into `bash_compress.enabled` but a prefix on the command itself never reaches config.
     const optedOut = compressionOptedOut(rawCmd)
 
@@ -825,17 +870,17 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
           if (origHead.exitCode === 0 && origHead.stdout.trim() !== '') diffBase = 'ORIG_HEAD'
         }
       }
-      const mutationDiff = await hookGitRead(gitDir, ['diff', '--name-only', diffBase, 'HEAD'])
+      const mutationDiff = await hookGitRead(gitDir, ['diff', '--name-only', '--no-renames', '-z', diffBase, 'HEAD'])
       if (mutationDiff.exitCode === 0) {
         // `git diff --name-only` always reports paths relative to the repo top-level, regardless of which directory git was invoked from -- resolving them against the raw event cwd (a monorepo subpackage, or a `cd sub && git checkout ...`) would compute the wrong absolute path and silently enqueue nothing useful. Resolve the real top-level first, and treat a root git would not name as a failed read rather than guessing the working directory.
         const repoRoot = await gitRepoRootOrNull(gitDir)
         if (repoRoot === null) {
           unanswered ??= 'git rev-parse --show-toplevel named no root'
         } else {
-          for (const rel of mutationDiff.stdout.split('\n')) {
-            const trimmed = rel.trim()
-            if (trimmed.length === 0) continue
-            enqueueDirtyPathSafe(resolveIndexPath(trimmed, repoRoot), { alreadyResolved: true })
+          // `--no-renames` lists a rename as its old path and its new one, so the old name leaves the index; `-z` gives each name as it is on disk (no quoting, no trim of a name that starts or ends with a space).
+          for (const rel of mutationDiff.stdout.split('\0')) {
+            if (rel.length === 0) continue
+            enqueueDirtyPathSafe(resolveIndexPath(rel, repoRoot), { alreadyResolved: true })
           }
         }
       } else {
@@ -853,6 +898,12 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), exitCode, shell)
     // A command moved to the background has not finished: nothing below books an outcome it does not have yet, and the lines the pre hook booked for it never reached the model.
     if (movedToBackground(event.raw)) {
+      // The sweep above ran before the command wrote anything, so the poll that shows it ended asks again (hooks_bashoutput.ts::reconcileEndedRun), when the command may write files.
+      const backgroundId = backgroundTaskIdOf(event.raw)
+      if (backgroundId !== undefined && event.sessionId) {
+        const writes = await import('./shell_writes.js')
+        if (splitShellSegments(cmd, shell).some((segment) => writes.segmentMayChangeFiles(segment))) noteBackgroundRun(sessionStateKey(event), backgroundId, runDir ?? cwd ?? process.cwd())
+      }
       forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
       return passOutput()
     }
@@ -863,8 +914,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === 0 || (exitCode === null && harness !== 'codex'))) {
       // Recorded at its host path, which is the key except for a drive-letter key on WSL, so the recall names a file the shell there can open.
       const outputOnDisk = hostPathOfTypedPath(curlDl.outputPath, runDir ?? process.cwd())
-      if (existsSync(outputOnDisk)) {
-        recordCurlDownload(curlDl.key ?? curlDl.url, outputOnDisk)
+      // Stamped with the file's size and modified time, so a later write to it (another address, an editor) makes the record stale.
+      let saved: { size: number; mtimeMs: number } | null = null
+      try { saved = statSync(outputOnDisk) } catch { /* not on disk: no record */ }
+      if (saved !== null) {
+        recordCurlDownload(curlDl.key ?? curlDl.url, outputOnDisk, { size: saved.size, mtimeMs: saved.mtimeMs })
       }
     }
 
@@ -904,7 +958,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const { isCappedOutput } = await import('./overflow_guard.js')
       // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
       const deliveredWhole = !persisted && !isCappedOutput(output)
-      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd) + cliReadFileStamp(tgRead.filePath))
+      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd, tgRead.filePath, runDir) + cliReadFileStamp(tgRead.filePath))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
       if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)
@@ -1017,9 +1071,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       Buffer.byteLength(output, 'utf-8') >= cacheMinBytes
     ) {
       const testFailHash = bashRecallKey(cmd, runDir, env)
-      const testFailId = await storeBashOutput(cmd, output, exitCode, runDir)
+      // A wrapped run's runner already stored the whole output and printed its id: name that copy, store no second one, and size the record by it.
+      const runnerId = runnerRecallId(output, cmd, unwrapCompressCommand(rawCmdRaw) ?? rawCmd)
+      const testFailId = runnerId ?? (await storeBashOutput(cmd, output, exitCode, runDir))
       if (testFailId !== null) {
-        recordBashOutput(testFailHash, testFailId, Buffer.byteLength(output, 'utf-8'))
+        recordBashOutput(testFailHash, testFailId, runnerId === null ? Buffer.byteLength(output, 'utf-8') : (getBashOutput(runnerId)?.sizeBytes ?? Buffer.byteLength(output, 'utf-8')))
         recordStat('session_hint', 0, 0)
         return contextOutput(`[token-goat] Tests failed. Run \`token-goat bash-output ${testFailId} --full | token-goat failures\` to see just the failing blocks instead of the full output.`)
       }
@@ -1046,7 +1102,8 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
         if (compound !== null) {
           // The rewrite withholds lines the pre-hook booked as shown, so a Read of them must not be refused as already read.
           forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
-          for (const hf of [extractHeadFile(cmd)]) if (hf !== null) resetFileLineRanges(resolveIndexPath(hf.filePath, runDir ?? process.cwd()))
+          const headed = extractHeadFile(cmd) ?? bookedCountedRead(cmd)
+          if (headed !== null) resetFileLineRanges(resolveIndexPath(headed.filePath, runDir ?? process.cwd()))
           return compound
         }
       }
@@ -1075,21 +1132,21 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // The store is shared by every session, so a prior entry is only a run THIS session saw when it recorded that id itself; token-goat's own commands never get a rerun note.
     const seenHere = priorEntry !== null && getSessionBashOutputs().some(([, seen]) => seen === priorEntry.id)
     recordBashOutput(simpleHash, id, Buffer.byteLength(output, 'utf-8'))
+    // A curl of an HTML page is folded before the delta hint: a rerun whose page differs by one byte would otherwise get the hint and the raw markup, which the harness cuts long before any article text.
+    const curlHtmlFold = optedOut ? null : await maybeFoldCurlHtml(cmd, output, id)
     if (priorEntry !== null && seenHere && !isTokenGoatOwnCommand(cmd)) {
       // Item G: a store call just overwrote an already-present cached entry under this exact key -- record it so hooks_compact.ts's SAFE_TO_DISCARD manifest section can name the now-superseded prior run as provably safe to drop from context.
       recordBashRerun(simpleHash)
       const delta = summarizeOutputDelta(priorEntry.output, redactSecrets(output).text)
-      if (delta !== null) {
+      if (delta !== null && curlHtmlFold === null) {
         recordStat('session_hint', 0, 0)
         let deltaPointer = delta + ' — full output: token-goat bash-output ' + id + ' --full'
         deltaPointer += fullRecallSizeNote(output)
         return contextOutput(deltaPointer)
       }
     }
-    // A curl of an HTML page is folded before the ansi-only pass, since the ansi pass alone cannot help a page that carries no escape codes at all.
-    const curlHtmlFold = optedOut ? null : await maybeFoldCurlHtml(cmd, output, id)
     if (curlHtmlFold !== null) return curlHtmlFold
-    // Deliberately after the delta hint, which keeps its existing priority: a hook returns one channel, and the delta is only reachable on a rerun whose output actually changed. Every other cached command -- including the colourised build runs `isBuildCommand` routes here -- reaches this line, so this is where most escape bytes are removed.
+    // Deliberately after the delta hint, which keeps its existing priority for every output the curl fold left alone: a hook returns one channel, and the delta is only reachable on a rerun whose output actually changed. Every other cached command -- including the colourised build runs `isBuildCommand` routes here -- reaches this line, so this is where most escape bytes are removed.
     const ansiOnly = optedOut ? null : maybeStripAnsiOnly(output)
     const largeHint = await maybeEmitLargeUncompressedHint(cmd, rawCmd, optedOut, output, exitCode, runDir, isUnwrapped, event, ansiOnly)
     if (largeHint !== null) return largeHint
@@ -1098,7 +1155,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null)
+  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null, runStartedAt(event.raw))
 }
 
 /** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */

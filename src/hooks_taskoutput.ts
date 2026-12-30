@@ -3,7 +3,7 @@
 import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, extractToolResultText } from './hooks_common.js'
-import { rewritePoll, type PollTool } from './hooks_bashoutput.js'
+import { rewritePoll, reconcileEndedRun, type PollTool } from './hooks_bashoutput.js'
 import { dedupeConsecutiveText } from './tool_filters/helpers.js'
 
 /** Collapse runs of identical consecutive lines via the shared streaming text helper (tool_filters/helpers.ts). */
@@ -38,6 +38,7 @@ export function postTaskOutputHandler(event: HookEvent): HookOutput {
     if (getToolName(event) !== 'TaskOutput' || !event.sessionId) return passOutput()
     const taskId = getTaskId(getToolInput(event))
     if (taskId === undefined) return passOutput()
+    reconcileEndedRun(sessionStateKey(event), taskId, event.raw)
     return rewritePoll(TASK_OUTPUT_POLL, sessionStateKey(event), taskId, extractTaskOutputText(event.raw))
   } catch {
     return passOutput()

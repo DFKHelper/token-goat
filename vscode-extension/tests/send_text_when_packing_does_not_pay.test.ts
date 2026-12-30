@@ -117,6 +117,21 @@ describe('with the decoder, when packing would not pay', () => {
     expect(out).toContain('payload withheld')
   })
 
+  it('falls back to the id form when the stored reply is only blanks', async () => {
+    retrieveReply = '  \n\t \n'
+    const out = await compressText('the short excerpt', '.txt')
+    expect(calls('retrieve')).toEqual([['retrieve', 'abc123']])
+    expect(out).toContain('recovery: token-goat retrieve abc123')
+    expect(out).toContain('payload withheld')
+  })
+
+  it('sends stored text with leading blanks unchanged', async () => {
+    retrieveReply = '    indented first line\nsecond line'
+    const out = await compressText('    indented first line\nsecond line', '.txt')
+    expect(out).toContain('    indented first line\nsecond line')
+    expect(out).not.toContain('payload withheld')
+  })
+
   it('starts no second process once the command is cancelled', async () => {
     const controller = new AbortController()
     runTokenGoat.mockImplementation(async (args: string[]) => {

@@ -6,7 +6,8 @@ import * as path from 'node:path'
 
 import { IMAGE_EXTENSIONS, isImagePath } from './asset_extensions.js'
 import { loadConfig, type VisionTier } from './config.js'
-import { DEFAULT_MAX_AGE_MS, tokenGoatHome } from './disk_cache.js'
+import { tokenGoatHome } from './disk_cache.js'
+import { pruneShrinkCacheDir, shrinkCacheDirIn } from './shrink_temp_copies.js'
 import type * as ImageCodecs from './image_codecs.js'
 import { createLazyModuleLoader } from './lazy_module.js'
 import {
@@ -377,13 +378,13 @@ export function readImageBounded(absPath: string): Buffer | null {
 
 /** Directory the shrunk-image re-encode cache lives under: `<home>/image_shrink_cache`. Its own dedicated subdir of token-goat home (not the OS temp dir, and not disk_cache.ts's JSON blob store -- see the module docblock above `findCachedShrink`), so pruning can be scoped to a directory nothing else writes into. */
 function imageShrinkCacheDir(): string {
-  return path.join(tokenGoatHome(), 'image_shrink_cache')
+  return shrinkCacheDirIn(tokenGoatHome())
 }
 
 /** Cache key for a shrunk re-encode: sha256 of `path:size:mtimeMs:ctimeMs:quality`, truncated to 16 hex chars (64 bits). mtime and ctime are part of the key -- not just path + size -- so a content change that happens to preserve the exact byte length (e.g. regenerating a same-dimension screenshot) still busts the cache instead of silently serving a stale shrink; ctime moves on every write even when cp -p or touch -r puts the mtime back. The encode quality is part of it for the same reason from the other direction: it is the one input that changes the bytes without changing the source file at all, so a key without it made `image_shrink.jpeg_quality` dead config for every image already in the cache -- measured at a 23x spread (64 KB at quality 10 against 1.5 MB at quality 95 for the same screenshot) that a warm cache flattened to a single stale encode. Entries written under the old key are simply never found again and age out on the existing prune. 64 bits of hash keeps collisions negligible for this cache's realistic working set: entries are pruned after DEFAULT_MAX_AGE_MS, so the live set at any moment is bounded by how many distinct images get read in that window, not by the process's lifetime total -- nowhere close to the ~2^32 items a 64-bit hash would need before collisions become likely by the birthday bound. The key already domain-separates by full source path, so a collision would additionally require two different paths to also match on size+mtime. */
-// Revision 4: clear pixels composite over white before JPEG, so they stop coming out black.
+// Revision 4: clear pixels composite over white before JPEG, so they stop coming out black. Revision 5: a three-component JPEG marked Adobe transform 0 is read as RGB, not YCbCr.
 /** Bump whenever the engine starts producing different pixels for an unchanged input file. Nothing else in the key moves when the code does, so without this an entry garbled by a shipped defect keeps being served from disk until DEFAULT_MAX_AGE_MS retires it -- the fix reaches new files only. Revision 2: EXIF orientation is now baked into the pixels. Revision 3: animated GIFs re-encode as delta frames against one global palette. */
-export const SHRINK_ENGINE_REVISION = 4
+export const SHRINK_ENGINE_REVISION = 5
 
 /** Exported so a test can hold every other input fixed and vary only the revision, which is the one property the salt has to have. */
 export function shrinkCacheKeyForRevision(revision: number, originalPath: string, size: number, mtimeMs: number, ctimeMs: number, quality: number): string {
@@ -467,17 +468,7 @@ function pruneShrinkCache(): void {
   try {
     const dir = imageShrinkCacheDir()
     if (!fs.existsSync(dir)) return
-    const cutoff = now - DEFAULT_MAX_AGE_MS
-    for (const file of fs.readdirSync(dir)) {
-      if (!file.startsWith('token-goat-shrink-')) continue
-      const full = path.join(dir, file)
-      try {
-        const st = fs.statSync(full)
-        if (st.mtimeMs < cutoff) fs.unlinkSync(full)
-      } catch {
-        // Best-effort per-file cleanup; one bad stat/unlink must not abort the sweep.
-      }
-    }
+    pruneShrinkCacheDir(dir, now)
   } catch {
     // Best-effort; a readdir failure (e.g. permissions) must never break the caller's shrink.
   }
@@ -558,6 +549,8 @@ export async function preReadImageHandler(event: HookEvent): Promise<HookOutput>
   if ((harness === 'claudecode' || harness === 'copilot_cli') && !vscodePathAllowed(filePath, getCwd(event))) return passOutput()
   // Before any shrink work, so a harness whose Read the copy cannot replace is not handed a megabyte of base64 text beside the original either.
   if (!shrinkCanReplaceRead(harness)) return passOutput()
+  // Claude Code's auto mode always skips a rewrite (decideRewrite in rewrite_permission.ts), whatever the copy holds, so the shrink would run and be thrown away.
+  if (harness === 'claudecode' && event.raw['permission_mode'] === 'auto') return passOutput()
 
   pruneShrinkCache()
 

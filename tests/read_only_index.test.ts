@@ -135,6 +135,33 @@ describe('read commands on an index this process cannot write', () => {
     }
   })
 
+  // The note listings used to open the index read-write and wait out the WAL deadline once per anchored note; they read the index the way `symbol` does, while a writing note command keeps its own failure.
+  it('list and get notes read-only, and leave the writing note commands failing', ({ skip }) => {
+    const gitDir = path.join(project, '.git')
+    fs.mkdirSync(gitDir, { recursive: true })
+    try {
+      const added = runBundle(['note-add', 'widget.ts', '--symbol', 'widgetLabel', '--content-b64', Buffer.from('label note').toString('base64')], { cwd: project, env, timeout: 60_000 })
+      expect(added.status, added.stderr).toBe(0)
+      const setProject = runBundle(['note', 'set', 'finding', 'widget.ts::widgetLabel keeps its label'], { cwd: project, env, timeout: 60_000 })
+      expect(setProject.status, setProject.stderr).toBe(0)
+      whileUnwritable(skip, () => {
+        for (const args of [['note-list'], ['note-get', 'widget.ts', '--symbol', 'widgetLabel'], ['note', 'list'], ['note', 'get', 'finding']]) {
+          const res = runBundle(args, { cwd: project, env, timeout: 60_000 })
+          expect(res.status, `${args.join(' ')}: ${res.stderr}`).toBe(0)
+          expect(res.stdout, args.join(' ')).toContain(args[0] === 'note' && args[1] === 'get' ? 'keeps its label' : 'widget')
+        }
+        expect(runBundle(['note-list'], { cwd: project, env, timeout: 60_000 }).stderr.split(NOTICE)).toHaveLength(2)
+        for (const args of [['note-add', 'widget.ts', '--symbol', 'widgetLabel', '--content-b64', Buffer.from('again').toString('base64')], ['note', 'set', 'other', 'text', '--anchor', 'widget.ts::widgetLabel']]) {
+          const res = runBundle(args, { cwd: project, env, timeout: 90_000 })
+          expect(res.status, `${args.join(' ')} should still fail`).not.toBe(0)
+          expect(res.stderr, args.join(' ')).not.toContain(NOTICE)
+        }
+      })
+    } finally {
+      fs.rmSync(gitDir, { recursive: true, force: true })
+    }
+  }, 240_000)
+
   it('leave the indexer failing loudly on the same index', ({ skip }) => {
     whileUnwritable(skip, () => {
       fs.appendFileSync(path.join(project, 'widget.ts'), '// changed\n')

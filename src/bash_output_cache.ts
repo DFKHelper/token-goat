@@ -3,7 +3,8 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from 'fs'
 import * as os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { join, resolve } from 'path'
+import { isAbsolute, join, relative, resolve } from 'path'
+import { readBranchWithoutSpawn, repositoryDir } from './git_hint.js'
 import { normalizePath } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
@@ -151,19 +152,105 @@ function statusPathStats(root: string, porcelainZ: string): string {
   return out.join('\x00')
 }
 
+/** Words that end one command and start the next in a tokenized line; a word that merely ends in `;` is split at it. */
+const COMMAND_SEPARATORS = new Set(['&&', '||', ';', '|', '&'])
+
+/** The folder a refs directory's loose refs are shared from: a linked worktree's `commondir` file names it, relative to its own git directory. */
+function commonGitDir(gitDir: string): string {
+  try {
+    return resolve(gitDir, readFileSync(resolve(gitDir, 'commondir'), 'utf8').split(/\r?\n/, 1)[0]?.trim() || '.')
+  } catch {
+    return gitDir
+  }
+}
+
+/** Whether `name` could be a branch, tag or remote ref of the repository at `gitDir`, read from the ref files and packed-refs with no process. A packed-refs over 8 MB, or one that cannot be read for a reason other than being absent, counts as naming it: the caller then treats the word as a ref. Compared without case, as a case-insensitive disk would. */
+function mightNameARef(gitDir: string, name: string): boolean {
+  const common = commonGitDir(gitDir)
+  const rivals = [`refs/${name}`, `refs/heads/${name}`, `refs/tags/${name}`, `refs/remotes/${name}`]
+  for (const base of new Set([gitDir, common])) {
+    if (rivals.some((r) => statSync(resolve(base, r), { throwIfNoEntry: false }) !== undefined)) return true
+  }
+  try {
+    const packed = resolve(common, 'packed-refs')
+    if (statSync(packed).size > 8e6) return true
+    const held = `${readFileSync(packed, 'utf8').toLowerCase()}\n`
+    return rivals.some((r) => held.includes(` ${r.toLowerCase()}\n`))
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
+/** Whether `word`, an operand of `git diff` run in `dir`, is only a path: it exists on disk below `dir`, is no range, revision expression, object id or pseudo-ref, and names no branch or tag. Read from the disk and ref files with no process; false (unknown) whenever it cannot be told. */
+function isPlainPathOperand(word: string, dir: string): boolean {
+  if (/[~^:@?*[{]|\.\./.test(word) || /^[0-9a-f]{4,64}$/i.test(word) || /^[A-Z][A-Z_]*$/.test(word) || [...word].some((c) => c.charCodeAt(0) < 32)) return false
+  const abs = resolve(dir, word)
+  const rel = relative(dir, abs)
+  if (rel.startsWith('..') || isAbsolute(rel) || statSync(abs, { throwIfNoEntry: false }) === undefined) return false
+  const gitDir = repositoryDir(dir)
+  return gitDir !== null && !mightNameARef(gitDir, word)
+}
+
+/** True for a `git diff` that reads state the fingerprint below cannot see: the index (`--cached`, `--staged`) or a ref other than HEAD (a commit range, a branch, `--no-index` operands). The fingerprint holds HEAD's sha, the status listing and the stat of listed paths, so one more staged hunk of a file already in both states leaves it as it was; such a result is stored under the unknown mark and never called unchanged. Every command of a compound line counts, with `cd <dir>` and `git -C <dir>` moving the folder an operand is read in. An operand that is a path (see {@link isPlainPathOperand}) is not a ref, so `git diff src/a.ts` keeps its fingerprint; with no `cwd` it cannot be told from a ref and reads as one. A plain `git diff`, `git diff HEAD` and `git status` keep their fingerprint. */
+function readsStateOutsideFingerprint(command: string, cwd: string | null): boolean {
+  const tokens = safeShlexSplit(command)
+  if (tokens === null) return false
+  const commands: string[][] = [[]]
+  for (const raw of tokens) {
+    const ends = raw.length > 1 && raw.endsWith(';')
+    const word = ends ? raw.slice(0, -1) : raw
+    if (COMMAND_SEPARATORS.has(word)) commands.push([])
+    else commands[commands.length - 1]!.push(word)
+    if (ends && !COMMAND_SEPARATORS.has(word)) commands.push([])
+  }
+  let dir: string | null = cwd
+  for (const words of commands) {
+    const head = skipEnvAssignments(words)
+    const first = words[head] ?? ''
+    if (/^(?:cd|pushd)$/i.test(first)) {
+      const target = words[head + 1]
+      dir = dir !== null && target !== undefined && !target.startsWith('-') ? resolve(dir, target) : null
+      continue
+    }
+    if (!/^git$/i.test(first)) continue
+    const { index, dir: gitDir } = skipGitLeadingOptions(words, head + 1, dir ?? '')
+    if (words[index]?.toLowerCase() !== 'diff') continue
+    for (const word of words.slice(index + 1)) {
+      if (word === '--') break
+      if (word === '--cached' || word === '--staged') return true
+      if (word.startsWith('-') || word === 'HEAD') continue
+      if (dir === null || !isPlainPathOperand(word, gitDir)) return true
+    }
+  }
+  return false
+}
+
+const SLOW_GIT_DIRS_MAX = 64
+// Folder -> performance.now() until which its git is not asked again, five minutes (this process only).
+const slowGit = new Map<string, number>()
+
+function holdSlowGit(cwd: string): string {
+  slowGit.set(cwd, performance.now() + 300_000)
+  if (slowGit.size > SLOW_GIT_DIRS_MAX) slowGit.delete(slowGit.keys().next().value as string)
+  return GIT_STATE_UNKNOWN
+}
+
 /** Fingerprint HEAD plus uncommitted working-tree state: HEAD sha, `git status --porcelain` with every untracked file listed by name, and the mtime and size of each listed path (see {@link statusPathStats}). HEAD sha alone only changes on a commit, so a plain edit to a tracked file -- never staged -- would otherwise leave the fingerprint unchanged and a cached git-diff/-status (or test/lint) result would keep being served as fresh after the tree it was computed against had already changed. Deliberately does NOT fold in `.git/index`'s mtime: `git status` can itself refresh the index's on-disk stat cache as a side effect (with no porcelain-visible change), so reading the index mtime around a `status` call is racy and would self-invalidate on the very next check even though nothing real changed. `git status --porcelain`'s output is the stable, logical signal and already a superset of what the index mtime covered. */
 function readGitStateFingerprintSync(cwd: string): string | null {
+  if ((slowGit.get(cwd) ?? 0) > performance.now()) return GIT_STATE_UNKNOWN
   try {
     const headResult = runGit(['rev-parse', '--show-toplevel', 'HEAD'], { cwd, timeoutMs: GIT_STATE_TIMEOUT_MS })
-    if (headResult.unfinished) return GIT_STATE_UNKNOWN
+    if (headResult.unfinished) return holdSlowGit(cwd)
     if (headResult.exitCode !== 0) return null
     const [root = '', headSha = ''] = headResult.stdout.trim().split(/\r?\n/)
 
     const statusResult = runGit(['status', '--porcelain', '-z', '--untracked-files=all'], { cwd, timeoutMs: GIT_STATE_TIMEOUT_MS })
-    if (statusResult.unfinished || statusResult.exitCode !== 0) return GIT_STATE_UNKNOWN
+    if (statusResult.unfinished) return holdSlowGit(cwd)
+    if (statusResult.exitCode !== 0) return GIT_STATE_UNKNOWN
     const statusHash = shortFingerprint(`${statusResult.stdout}\x00${statusPathStats(root, statusResult.stdout)}`)
 
-    const key = `${headSha}\x00${statusHash}`
+    // The first line of `git status` names the branch, and a new branch at the same commit leaves HEAD's sha and the listing as they were.
+    const key = `${headSha}\x00${statusHash}\x00${readBranchWithoutSpawn(cwd) ?? ''}`
     return shortFingerprint(key)
   } catch {
     return null
@@ -177,12 +264,36 @@ const requestGitState = new AsyncLocalStorage<Map<string, string | null>>()
 const requestShell = new AsyncLocalStorage<CommandShell | undefined>()
 
 /** Runs one Bash post request so its git-state reads share one answer per directory. */
-export function withRequestGitState<T>(request: () => T, shell?: CommandShell, exitStatusUnknown = false): T {
-  return requestExitUnknown.run(exitStatusUnknown, () => requestShell.run(shell, () => requestGitState.run(new Map(), request)))
+export function withRequestGitState<T>(request: () => T, shell?: CommandShell, exitStatusUnknown = false, runStartedMs?: number): T {
+  return requestRunStartedMs.run(runStartedMs, () => requestExitUnknown.run(exitStatusUnknown, () => requestShell.run(shell, () => requestGitState.run(new Map(), request))))
 }
 
 // Set when the host gave the Bash post request being served no exit status, so what it stored may be the tail of a longer run.
 const requestExitUnknown = new AsyncLocalStorage<boolean>()
+
+// When the call being served started (hook receive time minus the host's reported duration); unset where the host reports none.
+const requestRunStartedMs = new AsyncLocalStorage<number | undefined>()
+
+/** Whether HEAD or its reflog in the git folder of `dir` changed after `startedMs`: a branch switch, commit or reset happened during the run, so the git state read now is not the one the run saw. Two stats and no git process; an unreadable folder answers false, which is today's behaviour. */
+function gitMovedSince(dir: string, startedMs: number): boolean {
+  const gitDir = repositoryDir(dir)
+  if (gitDir === null) return false
+  for (const name of ['HEAD', join('logs', 'HEAD')]) {
+    try {
+      if (statSync(join(gitDir, name)).mtimeMs > startedMs) return true
+    } catch {
+      // A missing reflog is a repository that never moved HEAD, not a change.
+    }
+  }
+  return false
+}
+
+/** The git state of `dir` for a result being stored: the unknown mark when git moved during the run being served, else {@link gitStateFingerprintSync}. */
+function runGitState(dir: string): string | null {
+  const startedMs = requestRunStartedMs.getStore()
+  if (startedMs !== undefined && gitMovedSince(dir, startedMs)) return GIT_STATE_UNKNOWN
+  return gitStateFingerprintSync(dir)
+}
 
 function gitStateFingerprintSync(cwd: string): string | null {
   const memo = requestGitState.getStore()
@@ -320,7 +431,7 @@ export function commandHashSync(command: string, cwd: string | null = null, gitS
   let key = cwd ? `${normalizePath(cwd)}\x00${normalized}` : normalized
 
   if (cwd && isGitMutableCommand(command)) {
-    const fp = gitState()
+    const fp = readsStateOutsideFingerprint(command, cwd) ? GIT_STATE_UNKNOWN : gitState()
     if (fp) key = `${key}\x00git:${fp}`
   }
 
@@ -360,7 +471,7 @@ function outputIdFromCommandHash(commandKey: string, output: string): string {
 
 /** Whether `command`'s output depends on the working-tree state the git fingerprint records: git-mutable and push commands, test runners, linters, builds, dev servers, `npm run <script>`, prettier and `node scripts/<file>` of the project. */
 function dependsOnSourceState(command: string): boolean {
-  return isGitMutableCommand(command) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command) || isCommandOfType(command, 'sourceStateTool')
+  return isGitMutableCommand(command) || readsStateOutsideFingerprint(command, null) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command) || isCommandOfType(command, 'sourceStateTool')
 }
 
 /** Compute current git/dir/lockfile/file state fingerprints for `command` run in `cwd`. Stored on a {@link BashOutputEntry} at write time (`storeBashOutput`) and recomputed at cache-recall time ({@link isBashEntryStale}) so a cached entry whose underlying source state has since changed is not served as if it were still fresh. - `git`: git-mutable commands (`git diff`/`git status`), `git push`, and any command whose output depends on the whole working tree -- test runners (the {@link isTestRunnerCommand} the failing-test advisory in hooks_bash_post.ts stores a run under, bare `npm test`/`yarn test`/`pnpm test` included), linters (eslint/ruff), the dev servers and bundlers the monitoring list recalls ({@link isDevServerCommand}), and `npm run <script>` -- since {@link gitStateFingerprintSync} already captures staged/unstaged/untracked changes anywhere in the tree. - `dir`: directory-listing commands, scoped to the listed directory's entry-name listing. - `lockfile`: dependency-list/install/audit/outdated commands, scoped to the resolved lockfile's content. - `file`: `cat <file>`, scoped to that one file's mtime + size. */
@@ -368,7 +479,7 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
   const fingerprints: { git?: string; dir?: string; lockfile?: string; file?: string } = {}
 
   if (cwd && dependsOnSourceState(command)) {
-    const fp = gitState()
+    const fp = readsStateOutsideFingerprint(command, cwd) ? GIT_STATE_UNKNOWN : gitState()
     if (fp) fingerprints.git = fp
   }
 
@@ -394,11 +505,12 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
 export function isBashEntryStale(entry: BashOutputEntry, command: string, cwd: string | null): boolean {
   const stored = entry.fingerprints
   if (!stored) return dependsOnSourceState(command)
+  if (stored.git === GIT_STATE_UNKNOWN || stored.dir === OPERAND_STATE_UNKNOWN || stored.file === OPERAND_STATE_UNKNOWN) return true
   const current = computeBashFingerprints(command, cwd)
-  if (stored.git !== undefined && (stored.git === GIT_STATE_UNKNOWN || stored.git !== current?.git)) return true
-  if (stored.dir !== undefined && (stored.dir === OPERAND_STATE_UNKNOWN || stored.dir !== current?.dir)) return true
+  if (stored.git !== undefined && stored.git !== current?.git) return true
+  if (stored.dir !== undefined && stored.dir !== current?.dir) return true
   if (stored.lockfile !== undefined && stored.lockfile !== current?.lockfile) return true
-  if (stored.file !== undefined && (stored.file === OPERAND_STATE_UNKNOWN || stored.file !== current?.file)) return true
+  if (stored.file !== undefined && stored.file !== current?.file) return true
   return false
 }
 
@@ -524,7 +636,7 @@ export function storeBashOutputSync(command: string, output: string, exitCode: n
 export function storeBashOutputResultSync(command: string, output: string, exitCode: number, cwd: string | null = null): { id: string; persisted: boolean } {
   // The git state costs two git spawns and is the same for the command hash and the fingerprints below, so it is read once, and only if one of them asks for it.
   let gitState: { value: string | null } | null = null
-  const gitStateOnce = (): string | null => (gitState ??= { value: cwd ? gitStateFingerprintSync(gitRunDirOf(command, cwd)) : null }).value
+  const gitStateOnce = (): string | null => (gitState ??= { value: cwd ? runGitState(gitRunDirOf(command, cwd)) : null }).value
   const commandKey = commandHashSync(command, cwd, gitStateOnce)
   const id = outputIdFromCommandHash(commandKey, output)
   const fingerprints = computeBashFingerprints(command, cwd, gitStateOnce)
@@ -636,3 +748,4 @@ registerReset(() => {
   _byId = new Map()
 
 }, { perRequest: true })
+registerReset(() => slowGit.clear())

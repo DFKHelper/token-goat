@@ -16,7 +16,7 @@ import {
 import { SKELETON_SYMBOL_CAP, globalDbPath } from './constants.js'
 import { INI_ENTRY_CAP, extractEnvUncapped, extractIniUncapped } from './languages/ini_idx.js'
 import { quotedArg } from './hint_suggestion_guard.js'
-import { compileGrepMatcher, countContentLines, countNoun } from './util.js'
+import { compileGrepMatcher, countContentLines, countNoun, decodeSource } from './util.js'
 import { filtersFilteredToEmptyNotice } from './filter_notice.js'
 import { resolveProjectRoot, getDisplayRoot } from './project.js'
 import { isVirtualIndexedPath, NOTEBOOK_CELL_LINES_SUFFIX } from './indexed_source.js'
@@ -109,7 +109,7 @@ function firstSentenceEnd(line: string): number | null {
 /** The line count the skeleton header names: the lines of the document the stored ranges address (a final newline ends the last line rather than starting another), never less than the last line any symbol reaches. The file's own tail after the last symbol (a closing comment, a trailing block of top-level statements) counts, which the last symbol's end does not. An unreadable file falls back to the symbol extent. */
 function fileLineCount(resolved: string, symbolExtent: number): number {
   try {
-    const text = indexedSourceText(resolved, fs.readFileSync(resolved, 'utf8'))
+    const text = indexedSourceText(resolved, decodeSource(fs.readFileSync(resolved)))
     if (text === '') return symbolExtent
     return Math.max(symbolExtent, countContentLines(text))
   } catch {
@@ -328,6 +328,7 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
     return { text: prep.text, code: 1 }
   }
   const { resolved, displayRoot, filtered, preFilterCount, refCounts, fullSourceBytes, symbolsTruncated, trueSymbolCount, totalLines } = prep
+  const leftOut = entriesPastIndexLimit(resolved, opts.file, preFilterCount, filtered[0]?.kind)
 
   if (opts.json === true) {
     const rows = filtered.map((s) => ({
@@ -344,8 +345,9 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
     const freshness = indexFreshness(resolved)
     const payload = {
       items: capped.items,
-      truncated: capped.truncated || symbolsTruncated,
-      totalCount: symbolsTruncated ? Math.max(trueSymbolCount ?? 0, capped.totalCount) : capped.totalCount,
+      truncated: capped.truncated || symbolsTruncated || leftOut !== null,
+      totalCount: symbolsTruncated ? Math.max(trueSymbolCount ?? 0, capped.totalCount) : leftOut !== null ? Math.max(leftOut.total, capped.totalCount) : capped.totalCount,
+      ...(leftOut !== null ? { leftOut: { count: leftOut.count, command: leftOut.command } } : {}),
       ...(fileIsGone(resolved) ? { deleted: true } : {}),
       ...(freshness === 'stale' ? { stale: true } : {}),
     }
@@ -364,7 +366,8 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
     lines.push(`  ${lineStr}  ${sym.kind.padEnd(10)}  ${displaySafeText(sym.name)}  ${displaySafeText(firstBodyLine(sym.body === '' ? resolveBody(sym) : sym.body))}${statsStr}`)
   }
   if (skeletonRows.notice !== null) lines.push(skeletonRows.notice)
-  const text = guardText(staleWarning(resolved, 'skeleton') + lines.join('\n'), 'symbol')
+  const guarded = guardText(staleWarning(resolved, 'skeleton') + lines.join('\n'), 'symbol')
+  const text = leftOut === null ? guarded : `${guarded}\nNot listed: ${countNoun(leftOut.count, leftOut.kind)}, because the index keeps the first ${INI_ENTRY_CAP} of ${leftOut.total}. Show them with: ${leftOut.command}`
   recordReadStat('stub_view', fullSourceBytes, text, opts.file)
   return { text, code: 0 }
 }
@@ -399,7 +402,7 @@ function entriesPastIndexLimit(resolved: string, file: string, scanned: number, 
   if (scanned < INI_ENTRY_CAP || (kind !== 'ini_section' && kind !== 'env_key')) return null
   let text: string
   try {
-    text = indexedSourceText(resolved, fs.readFileSync(resolved, 'utf8'))
+    text = indexedSourceText(resolved, decodeSource(fs.readFileSync(resolved)))
   } catch {
     return null
   }

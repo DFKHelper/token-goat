@@ -2157,7 +2157,7 @@ export const cases: Record<string, () => void | Promise<void>> = {
       expect(preMatcher, `PreToolUse matcher missing ^${name}$: ${preMatcher}`).toContain(`^${name}$`)
     }
     const postMatcher = settings.hooks['PostToolUse']?.[0]?.matcher ?? ''
-    for (const name of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'WebFetch', 'WebSearch', 'Skill', 'BashOutput', 'TaskOutput', 'ExitPlanMode', 'Agent']) {
+    for (const name of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'WebFetch', 'WebSearch', 'Skill', 'BashOutput', 'TaskOutput','Agent']) {
       expect(postMatcher, `PostToolUse matcher missing ^${name}$: ${postMatcher}`).toContain(`^${name}$`)
     }
   },

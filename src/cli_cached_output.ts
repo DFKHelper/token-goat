@@ -7,6 +7,7 @@ import { CliError, err, formatCommandError, out } from './cli.js'
 import { requireNonNegativeInt } from './cli_dispatch.js'
 import { MAX_CAPTURE_BYTES } from './constants.js'
 import { redactIfDotenv } from './dotenv_redact.js'
+import { detectSourceEncoding } from './encoding.js'
 import { UNTRUSTED_TOOL_TAG, UNTRUSTED_WEB_TAG } from './injection_scan.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { noMatchMessage, queryJson } from './json_query.js'
@@ -14,7 +15,8 @@ import { displaySafeJson } from './paths.js'
 import { guardJsonRows, matchedLineText } from './read_commands.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
 import { extractTranscriptText } from './read_inspect.js'
-import { limitQueriedArray } from './read_structured_data.js'
+import { limitQueriedArray, queriedKey } from './read_structured_data.js'
+import { redactReadTree } from './fence_cap.js'
 import { parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { stripAnsiEscapes } from './render/ansi.js'
@@ -219,8 +221,50 @@ export function _applyFiltersAndPrint(
   return emit(render(result))
 }
 
+/** Bytes read from one end of a file over the capture limit; a line longer than this cannot be shown whole, so the read refuses it. */
+const RECALL_END_WINDOW_BYTES = 4 * 1024 * 1024
+
+/** The last or first lines of a file over the capture limit, from a bounded window at that end only: the line the window cuts is dropped, never shown as whole. */
+function readFileEnd(file: string, size: number, end: { side: 'tail' | 'head'; count: string }): string {
+  const want = Number.parseInt(end.count, 10)
+  const len = Math.min(size, RECALL_END_WINDOW_BYTES)
+  const buf = Buffer.alloc(len)
+  const mark = Buffer.alloc(4)
+  const fd = fs.openSync(file, 'r')
+  let got: number
+  try {
+    fs.readSync(fd, mark, 0, 4, 0)
+    got = fs.readSync(fd, buf, 0, len, end.side === 'tail' ? size - len : 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  // A window cut from a wide-text file has no byte-order mark and its bytes split at 0x0a are not lines, so it would print NUL-filled text that no mask matches: such a file keeps the refusal.
+  const encoding = detectSourceEncoding(mark)
+  if (encoding !== 'utf8' && encoding !== 'utf8-bom') {
+    throw new CliError(`--file ${echoedValue(file)} is ${size} bytes, over the ${MAX_CAPTURE_BYTES}-byte capture limit (${MAX_CAPTURE_BYTES / (1024 * 1024)} MiB), and its ${encoding} text cannot be cut at one end`)
+  }
+  const window = buf.subarray(0, got)
+  const cut = end.side === 'tail' ? window.indexOf(0x0a) + 1 : window.lastIndexOf(0x0a)
+  if ((end.side === 'tail' && cut === 0) || (end.side === 'head' && cut < 0)) {
+    throw new CliError(`--file ${echoedValue(file)} is over the capture limit and has no line break within ${RECALL_END_WINDOW_BYTES} bytes of its ${end.side === 'tail' ? 'end' : 'start'}, so no whole line can be shown`)
+  }
+  const kept = end.side === 'tail' ? window.subarray(cut) : window.subarray(0, cut + 1)
+  const text = decodeSource(kept)
+  const have = text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+  if (Number.isFinite(want) && have < want) process.stderr.write(`[tg: ${have} whole lines fit in the ${RECALL_END_WINDOW_BYTES}-byte window at the ${end.side === 'tail' ? 'end' : 'start'} of the file; --${end.side} ${want} shows those]\n`)
+  return text
+}
+
+/** Which end of a file over the capture limit a recall may read: only a lone --tail or --head works, every other option needs the whole file. */
+function recallEndOnly(opts: RecallFilterOpts): { side: 'tail' | 'head'; count: string } | undefined {
+  if (opts.grep !== undefined || opts.section !== undefined || opts.lines !== undefined || opts.context !== undefined || opts.lineNumbers === true) return undefined
+  if (opts.tail !== undefined && opts.head === undefined) return { side: 'tail', count: opts.tail }
+  if (opts.head !== undefined && opts.tail === undefined) return { side: 'head', count: opts.head }
+  return undefined
+}
+
 /** The text of the file a `bash-output`/`mcp-output --file` recall names: a regular file only, decoded, and with a dotenv file's values redacted, since either command will print a .env it is pointed at and every other path that serves a file's text redacts them (see dotenv_redact.ts). `mtimeMs` is what `--verify-last-write` measures a write's age against. */
-function readRecallFile(file: string): { text: string; mtimeMs: number } {
+function readRecallFile(file: string, end?: { side: 'tail' | 'head'; count: string }): { text: string; mtimeMs: number } {
   if (file.includes('\0')) {
     throw new CliError('--file path contains a null byte')
   }
@@ -234,6 +278,7 @@ function readRecallFile(file: string): { text: string; mtimeMs: number } {
     if (st.isFIFO() || st.isSocket()) {
       throw new CliError(`--file ${echoedValue(file)} is a special file (FIFO or socket) — only regular files are supported`)
     }
+    if (st.size > MAX_CAPTURE_BYTES && end !== undefined) return { text: redactIfDotenv(file, readFileEnd(file, st.size, end)), mtimeMs: st.mtimeMs }
     if (st.size > MAX_CAPTURE_BYTES) {
       throw new CliError(`--file ${echoedValue(file)} is ${st.size} bytes, over the ${MAX_CAPTURE_BYTES}-byte capture limit (${MAX_CAPTURE_BYTES / (1024 * 1024)} MiB)`)
     }
@@ -272,7 +317,7 @@ export function cmdBashOutput(
   const verifyThresholdSec = parseVerifyThreshold(opts.verifyLastWrite)
 
   if (opts.file !== undefined) {
-    const { text, mtimeMs } = readRecallFile(opts.file)
+    const { text, mtimeMs } = readRecallFile(opts.file, recallEndOnly(opts))
     if (verifyThresholdSec !== undefined) {
       const ageSec = Math.round((Date.now() - mtimeMs) / 1000)
       if (ageSec > verifyThresholdSec) {
@@ -401,6 +446,9 @@ export function cmdMcpOutput(
     }
     const tail = opts.tail !== undefined ? requireNonNegativeInt('--tail', opts.tail) : undefined
     const queryResult = queryJson(data, opts.jsonQuery)
+    // The queried value prints without the key that names it, so each one is redacted as the file spells that key, as `json-query` does.
+    const queriedAs = queriedKey(opts.jsonQuery)
+    const hide = (item: unknown): unknown => redactReadTree(item, queriedAs)
 
     const { head: _omittedHead, ...restOpts } = opts
     const printOpts = { ...restOpts, full: true }
@@ -411,18 +459,18 @@ export function cmdMcpOutput(
       const cut = limitQueriedArray(val, head, tail)
       if (cut !== undefined) {
         if (opts.json === true) {
-          const capped = guardJsonRows(cut.items.map((v) => fenceJsonStrings(v, fenceToolFieldIfMatched)))
+          const capped = guardJsonRows(cut.items.map((v) => fenceJsonStrings(hide(v), fenceToolFieldIfMatched)))
           out(displaySafeJson({ items: capped.items, truncated: true, totalCount: cut.total }, 0))
         } else {
-          _applyFiltersAndPrint([...cut.items.map((item) => displaySafeJson(item, 0)), cut.notice].join('\n'), printOpts, true, UNTRUSTED_TOOL_TAG)
+          _applyFiltersAndPrint([...cut.items.map((item) => displaySafeJson(hide(item), 0)), cut.notice].join('\n'), printOpts, true, UNTRUSTED_TOOL_TAG)
         }
         return
       }
       if (opts.json === true) {
-        out(displaySafeJson(fenceJsonStrings(val, fenceToolFieldIfMatched), 0))
+        out(displaySafeJson(fenceJsonStrings(hide(val), fenceToolFieldIfMatched), 0))
         return
       }
-      _applyFiltersAndPrint(displaySafeJson(val), printOpts, true, UNTRUSTED_TOOL_TAG)
+      _applyFiltersAndPrint(displaySafeJson(hide(val)), printOpts, true, UNTRUSTED_TOOL_TAG)
       return
     }
 
@@ -439,10 +487,10 @@ export function cmdMcpOutput(
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
-      const capped = guardJsonRows(limited.map((v) => fenceJsonStrings(v, fenceToolFieldIfMatched)))
+      const capped = guardJsonRows(limited.map((v) => fenceJsonStrings(hide(v), fenceToolFieldIfMatched)))
       out(displaySafeJson({ items: capped.items, truncated: capped.truncated || headTruncated || queryResult.truncated, totalCount }, 0))
     } else {
-      const lines = limited.map((item) => displaySafeJson(item, 0))
+      const lines = limited.map((item) => displaySafeJson(hide(item), 0))
       if (headTruncated) {
         lines.push(headElidedNotice(totalCount - limited.length, 'item'))
       }

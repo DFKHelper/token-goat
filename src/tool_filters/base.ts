@@ -188,6 +188,11 @@ export abstract class ToolFilter {
     return LONG_LINE_MAX_CHARS
   }
 
+  /** True when step 8 must not cut this invocation's lines, because its output is a machine-readable stream and an omission marker inside it would corrupt it. Default false; the byte cap and redaction still apply. */
+  protected keepsAllLines(_argv: string[]): boolean {
+    return false
+  }
+
   /** True when this invocation's stdout is a JSON document the filter parses whole. Default false; only a filter whose tool can print that document on one line over the clip width (compact JSON on a non-TTY pipe) opts in, because the clip stays on for every other filter. */
   protected consumesWholeJson(_argv: string[]): boolean {
     return false
@@ -308,7 +313,7 @@ export abstract class ToolFilter {
     body = capLongLines(body.split('\n'), this.longLineCap(argv)).join('\n')
     // Step 8: line cap (error-preserving).
     const lines = body.split('\n')
-    if (lines.length > maxLines) body = truncateMiddleSmart(lines, maxLines).join('\n')
+    if (lines.length > maxLines && !this.keepsAllLines(argv)) body = truncateMiddleSmart(lines, maxLines).join('\n')
     // Step 9: byte cap (backstop for pathological lines).
     body = capBytes(body, maxBytes)
     // Step 9.5: defense-in-depth secret redaction, re-run on the final body. The primary pass now runs at Step 1.5, before any truncator in this pipeline can cut a credential below a pattern's recognition floor (see the comment there); EnvFilter's ENV_KEEP_PREFIXES intentionally keeps AWS_/GITHUB_/GITLAB_/AZURE_/GOOGLE_/TF_/PULUMI_-prefixed vars for debugging context, which also keeps any real AWS_ACCESS_KEY_ID/GITHUB_TOKEN/etc. value verbatim until redacted. This second pass is normally a no-op (redactSecrets is idempotent) but stays in place as a choke point for any redaction-shaped text a per-tool filter's own `compress()` might introduce after Step 1.5 already ran.

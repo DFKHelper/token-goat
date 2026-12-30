@@ -21,7 +21,7 @@ const _testDbPath = tempConfigPath('tg-hooks-session-start-db.sqlite')
 const _testDataDir = tempConfigPath('tg-hooks-session-start-data')
 
 import type { HookEvent } from '../src/hook_registry.js'
-import { sessionStartHandler } from '../src/hooks_session_start.js'
+import { sessionStartCacheKey, sessionStartHandler } from '../src/hooks_session_start.js'
 // symbol_body_probe.ts hosts the check the hook calls, kept out of cli_doctor.ts so that module's dependency graph stays off the hook path.
 import * as symbolBodyProbe from '../src/symbol_body_probe.js'
 import { clearModuleCaches } from '../src/reset.js'
@@ -446,6 +446,31 @@ describe('the update reminder at session start', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+})
+
+// HAND-DERIVED: the stamp shape is <commit>-<UTC time>, as scripts/build-stamp.mjs writes it; the folders are arbitrary absolute names.
+describe('the session-start cache key names the build and where it runs', () => {
+  const dirA = path.join(os.tmpdir(), 'tg-bundle-a')
+  const dirB = path.join(os.tmpdir(), 'tg-bundle-b')
+
+  it('does not share an entry between two stamps of one version', () => {
+    const a = sessionStartCacheKey('/work/repo', true, { stamp: 'aaa1111-20261024T100000Z', dir: dirA })
+    const b = sessionStartCacheKey('/work/repo', true, { stamp: 'bbb2222-20261025T100000Z', dir: dirA })
+    expect(a).not.toBe(b)
+  })
+
+  it('does not share an entry between two bundle folders of one stamp', () => {
+    const a = sessionStartCacheKey('/work/repo', true, { stamp: 'aaa1111-20261024T100000Z', dir: dirA })
+    const b = sessionStartCacheKey('/work/repo', true, { stamp: 'aaa1111-20261024T100000Z', dir: dirB })
+    expect(a).not.toBe(b)
+  })
+
+  it('still shares an entry for the same stamp and folder, and by default names this build', () => {
+    const build = { stamp: 'aaa1111-20261024T100000Z', dir: dirA }
+    expect(sessionStartCacheKey('/work/repo', true, build)).toBe(sessionStartCacheKey('/work/repo', true, { ...build }))
+    expect(sessionStartCacheKey('/work/repo', true)).toBe(sessionStartCacheKey('/work/repo', true))
+    expect(sessionStartCacheKey('/work/repo', true)).not.toBe(sessionStartCacheKey('/work/repo', true, build))
   })
 })
 

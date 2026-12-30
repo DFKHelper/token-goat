@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import { withSettingsRead } from './config.js'
 
-import { parse as parseToml } from 'smol-toml'
+import { parse as parseToml, TomlError } from 'smol-toml'
 
 import {
   ArchiveDependencyMissingError,
@@ -26,10 +26,10 @@ import { getNote, isNoteStale, listNotes, WHOLE_FILE_NOTE_SYMBOL } from './notes
 import type { SymbolEntry } from './parser_types.js'
 import { displaySafeJson, displaySafeText, toDisplayPath } from './paths.js'
 import { resolveSpecPath } from './spec_path.js'
-import { parseJsonOrJsonc } from './jsonc_text.js'
+import { largeIntegerFor, parseJsonOrJsonc } from './jsonc_text.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
-import { parseYamlDocument, parseYamlDocumentAsWritten } from './read_structured_data.js'
-import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, resolveBody, sinkGoneRows, sumFileSizes, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
+import { parseYamlDocument, parseYamlDocumentAsWritten, parseYamlDocumentKeepingIntegers } from './read_structured_data.js'
+import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, resolveBody, sinkGoneRows, sumFileSizes, healStaleResultFiles, STALE_CHECK_FILE_CAP, warnIfFilesStale } from './read_commands.js'
 import { capListField, fenceResultCell, guardAndFenceFileText, maskRowsTheCapCanKeep, redactKeyedValue, redactReadJson, redactReadText, WITHHELD_PLACEHOLDER } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { emit, emitErr } from './emit.js'
@@ -192,7 +192,7 @@ export function runSqliteSchema(opts: SqliteSchemaCliOptions): number {
     const schema = getSqliteSchema(opts.file)
     const fullSourceBytes = sumFileSizes([opts.file])
     if (opts.json === true) {
-      const jsonText = capListField(schema, 'tables', (o) => displaySafeJson(fenceJsonStrings(o, fenceFileFieldIfMatched), 0))
+      const jsonText = capListField(schema, 'tables', (o, field) => displaySafeJson(fenceJsonStrings(o, field), 0))
       emit(jsonText)
       recordReadStat('sqlite_schema', fullSourceBytes, jsonText, opts.file)
     } else {
@@ -218,7 +218,7 @@ export function runSqliteTables(opts: SqliteTablesCliOptions): number {
     const fullSourceBytes = sumFileSizes([opts.file])
     if (opts.json === true) {
       // A bare array has no room to say it was cut, so a cut listing becomes the {items, truncated, totalCount} envelope every other capped --json listing uses; an uncut one stays the array it always was. The cap is measured on the text as printed, envelope included.
-      const jsonText = capListField({ items: tables }, 'items', (o) => displaySafeJson(fenceJsonStrings(o.truncated === true ? o : o.items, fenceFileFieldIfMatched), 0))
+      const jsonText = capListField({ items: tables }, 'items', (o, field) => displaySafeJson(fenceJsonStrings(o.truncated === true ? o : o.items, field), 0))
       if (jsonText.startsWith('{')) {
         const cut = JSON.parse(jsonText) as { items: unknown[]; totalCount: number }
         emitErr(`token-goat: sqlite-tables --json shows ${cut.items.length} of ${cut.totalCount} tables, the most that fit overflow_guard.max_tokens; list fewer with sqlite-query.`)
@@ -413,7 +413,16 @@ function lookupYaml(text: string, key: string): string | null | undefined {
   const found = resolveConfigKey(typed, parts)
   if (found === undefined) return null
   if (found === null) return 'null'
-  if (typeof found === 'object' && !(found instanceof Date)) return displaySafeJson(found, 0)
+  if (typeof found === 'object' && !(found instanceof Date)) {
+    // A table or list prints the digits of a long integer as the file wrote them, as yaml-query does.
+    let kept: unknown
+    try {
+      kept = resolveConfigKey(parseYamlDocumentKeepingIntegers(text), parts)
+    } catch {
+      kept = undefined
+    }
+    return displaySafeJson(kept ?? found, 0)
+  }
   const asWritten = resolveConfigKey(written, parts)
   return typeof asWritten === 'string' ? asWritten : String(found)
 }
@@ -473,7 +482,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
     try {
       // A key holding a dot is one part, as in TOML and YAML, and an array element is still reached by its index.
       const parts = opts.key.split('.').map((name) => ({ name, joinable: true }))
-      const obj = resolveConfigKey(parseJsonOrJsonc(text), parts, true)
+      const obj = resolveConfigKey(parseJsonOrJsonc(text, { keepLargeIntegers: true }), parts, true)
       if (obj === undefined) {
         emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
         return 1
@@ -510,9 +519,11 @@ export function runConfigGet(opts: ConfigGetOptions): number {
     return 0
   }
 
+  let tomlInvalid: TomlInvalid | null = null
   if (ext === '.toml') {
     const toml = lookupToml(text, opts.key)
-    if (toml !== undefined) {
+    if (typeof toml === 'object' && toml !== null) tomlInvalid = toml
+    else {
       if (toml === null) {
         emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
         return 1
@@ -529,7 +540,7 @@ export function runConfigGet(opts: ConfigGetOptions): number {
   const attempts = [{ section: '', leaf: opts.key }]
   if (keyParts.length > 1) attempts.push({ section: keyParts.slice(0, -1).join('.'), leaf: keyParts.at(-1) ?? opts.key })
   for (const attempt of attempts) {
-    const value = lookupFlatKey(lines, attempt.section, attempt.leaf, flavour)
+    const value = lookupFlatKey(lines, attempt.section, attempt.leaf, flavour, ext === '.toml')
     if (value !== null) {
       // A TOML file that failed to parse reaches this line scan; a value it can only see the first line of must not print as if whole.
       if (ext === '.toml' && isTomlFragment(value)) {
@@ -541,7 +552,12 @@ export function runConfigGet(opts: ConfigGetOptions): number {
     }
   }
 
-  emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
+  const where = tomlInvalid?.line == null ? '' : ` (the parser stopped at line ${tomlInvalid.line})`
+  const missing =
+    tomlInvalid === null
+      ? `Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`
+      : `${echoedValue(opts.file)} is not valid TOML${where}, so key ${echoedValue(opts.key)} could not be read from it`
+  emitErr(formatCommandError(missing))
   return 1
 }
 
@@ -600,20 +616,43 @@ function resolveConfigKey(node: unknown, parts: readonly TomlKeyPart[], indexArr
   return undefined
 }
 
-/** The printable value of `key` in TOML `text`: a string, null when the file parses but lacks the key, undefined when the file is not valid TOML (the caller falls back to the line scan). */
-function lookupToml(text: string, key: string): string | null | undefined {
+/** The form TOML writes a date, time or date-time in: the parser keeps the instant, so its milliseconds are trimmed back to the digits that matter (`07:32:00.000` is `07:32:00`, `.500` is `.5`). */
+function tomlDateText(date: Date): string {
+  const parts = /^([^.]*)\.(\d+)(Z|[+-]\d{2}:\d{2})?$/.exec(date.toISOString())
+  if (parts === null) return date.toISOString()
+  let fraction = parts[2] ?? ''
+  while (fraction.endsWith('0')) fraction = fraction.slice(0, -1)
+  return `${parts[1] ?? ''}${fraction === '' ? '' : `.${fraction}`}${parts[3] ?? ''}`
+}
+
+/** A parsed TOML value ready to print: a date as it is written, an integer too big for a JavaScript number as its digits. */
+function printableToml(node: unknown): unknown {
+  if (typeof node === 'bigint') return largeIntegerFor(node.toString()) ?? Number(node)
+  if (node instanceof Date) return tomlDateText(node)
+  if (Array.isArray(node)) return node.map(printableToml)
+  if (typeof node === 'object' && node !== null) return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, printableToml(v)]))
+  return node
+}
+
+/** Why a TOML file did not parse: the line the parser stopped at, or null when it names none. The parser's own message quotes file text, so only the number is kept. */
+interface TomlInvalid {
+  line: number | null
+}
+
+/** The printable value of `key` in TOML `text`: a string, null when the file parses but lacks the key, or the line a parse failure stopped at (the caller falls back to the line scan). */
+function lookupToml(text: string, key: string): string | null | TomlInvalid {
   let doc: unknown
   try {
-    doc = parseToml(text)
-  } catch {
-    return undefined
+    doc = parseToml(text, { integersAsBigInt: 'asNeeded' })
+  } catch (e) {
+    return { line: e instanceof TomlError && Number.isInteger(e.line) ? e.line : null }
   }
   const found = resolveConfigKey(doc, splitTomlKeyPath(key))
   if (found === undefined) return null
   if (typeof found === 'string') return found
-  if (typeof found === 'object' && found !== null && !(found instanceof Date)) {
-    return displaySafeJson(JSON.parse(JSON.stringify(found, (_k, x: unknown) => typeof x === 'bigint' ? x.toString() : x)), 0)
-  }
+  if (found instanceof Date) return tomlDateText(found)
+  if (typeof found === 'bigint') return found.toString()
+  if (typeof found === 'object' && found !== null) return displaySafeJson(printableToml(found), 0)
   return String(found)
 }
 
@@ -630,7 +669,7 @@ function flatKeyFlavour(file: string): FlatKeyFlavour {
 }
 
 /** The value of `leaf` inside INI section `section` ('' for the top of the file), or null. A .properties key ends at its first `=`, `:` or whitespace and has no inline comments (java.util.Properties#load); a .env line may lead with `export `; an INI/TOML key takes `=` only. */
-function lookupFlatKey(lines: readonly string[], section: string, leaf: string, flavour: FlatKeyFlavour): string | null {
+function lookupFlatKey(lines: readonly string[], section: string, leaf: string, flavour: FlatKeyFlavour, arrayTables = false): string | null {
   const prefix = flavour === 'env' ? '(?:export[ \\t]+)?' : ''
   const separator = flavour === 'properties' ? '(?:[ \\t]*[=:][ \\t]*|[ \\t]+)' : '\\s*=\\s*'
   const lineRe = new RegExp(`^${prefix}${escapeRegExp(leaf)}${separator}(.*)$`)
@@ -641,6 +680,11 @@ function lookupFlatKey(lines: readonly string[], section: string, leaf: string, 
     const headerMatch = flavour === 'properties' ? null : /^\[([^\]\r\n]+)\]\s*(?:[;#].*)?$/.exec(trimmed)
     if (headerMatch) {
       currentSection = (headerMatch[1] ?? '').trim()
+      continue
+    }
+    // A TOML `[[name]]` opens an array table; its keys belong to no table the scan can name, so the section becomes one no key path matches.
+    if (arrayTables && /^\[\[[^\]\r\n]+\]\]\s*(?:#.*)?$/.test(trimmed)) {
+      currentSection = trimmed
       continue
     }
     if (currentSection !== section) continue
@@ -967,7 +1011,9 @@ export interface NoteListOptions {
 export function runNoteList(opts: NoteListOptions = {}): { text: string; code: number } {
   const notes = listNotes()
   // Staleness is judged from the index rows, so a note's file edited since is refreshed first, as `note get` does for the one it opens.
-  healStaleResultFiles(notes.map((n) => n.filePath))
+  const { unchecked } = healStaleResultFiles(notes.map((n) => n.filePath), STALE_CHECK_FILE_CAP, { indexNeverIndexed: true })
+  const notChecked = notes.filter((n) => unchecked.has(n.filePath)).length
+  const notCheckedLine = notChecked === 0 ? '' : notCheckedNotice(notChecked, unchecked)
   const withStale = notes.map((note) => ({ note, stale: isNoteStale(note) }))
   const filtered = opts.staleOnly === true ? withStale.filter((n) => n.stale) : withStale
 
@@ -979,6 +1025,7 @@ export function runNoteList(opts: NoteListOptions = {}): { text: string; code: n
       updatedAt: note.updatedAt,
     }))
     recordStat('note_list')
+    if (notCheckedLine !== '') emitErr(notCheckedLine)
     return { text: displaySafeJson(items), code: 0 }
   }
 
@@ -986,7 +1033,8 @@ export function runNoteList(opts: NoteListOptions = {}): { text: string; code: n
   if (filtered.length === 0) {
     if (opts.staleOnly === true && withStale.length > 0) {
       const noun = withStale.length === 1 ? 'note' : 'notes'
-      return { text: `No stale notes (${withStale.length} ${noun} recorded, none stale).`, code: 0 }
+      const recorded = notChecked === 0 ? `${withStale.length} ${noun} recorded, none stale` : `${withStale.length} ${noun} recorded`
+      return { text: [`No stale notes (${recorded}).`, notCheckedLine].filter((l) => l !== '').join('\n'), code: 0 }
     }
     return { text: opts.staleOnly === true ? 'No stale notes.' : 'No notes recorded.', code: 0 }
   }
@@ -996,7 +1044,14 @@ export function runNoteList(opts: NoteListOptions = {}): { text: string; code: n
     const target = note.symbol === WHOLE_FILE_NOTE_SYMBOL ? displayFile : `${displayFile}::${note.symbol}`
     return `${stale ? '[STALE] ' : ''}${target}`
   })
-  return { text: lines.join('\n'), code: 0 }
+  return { text: [...lines, ...(notCheckedLine === '' ? [] : [notCheckedLine])].join('\n'), code: 0 }
+}
+
+/** The line that says how many notes `note-list` left unjudged because their files lay past the check cap, with the one command that brings those files' rows up to date, as typed. */
+function notCheckedNotice(notes: number, files: ReadonlySet<string>): string {
+  const root = getDisplayRoot() ?? path.dirname([...files][0] as string)
+  const noun = notes === 1 ? 'note was' : 'notes were'
+  return `${notes} ${noun} not checked: the files lie past the ${STALE_CHECK_FILE_CAP}-file check limit. Check them with: token-goat index ${quotedArg(root)}`
 }
 
 /** The scan `find` and `locate` share: rows of a denied file are never offered, so never counted. */

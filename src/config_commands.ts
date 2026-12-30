@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
-import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, readConfigText, configKeyForm, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection } from './config.js'
+import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalidateConfigCache, defaultConfig, CONFIG_KEY_ENV_OVERRIDES, validateNumericField, validateEnumField, getLastConfigParseError, getProjectConfigInfo, readConfigToml, readConfigText, configKeyForm, resolveConfigKeyLayer, buildPersistedConfig, globalValueRejection, LINE_SPLIT_LIST_KEYS, HOME_ROOT_RE, FOLDER_LIST_KEYS, nonAbsoluteFolderEntries } from './config.js'
+import { envStrList } from './env.js'
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtractiveCompact, writeCompact } from './doc_compact.js'
@@ -83,7 +84,7 @@ function backupUnparsedConfig(): string | null {
 }
 
 /** The one load, lock, backup, warning and save path for a `config.toml` writer. `mutate` edits the persisted config and says whether it changed; nothing is written unless it did. An unparsed file is copied aside first. With `refuseUnparsed`, or when no copy could be made, the command stops there and the file stays as it is; otherwise the save goes ahead from defaults after a warning, as `config set` always has. */
-function mutatePersistedConfig<T>(
+export function mutatePersistedConfig<T>(
   opts: { label: string; explicitKeys?: readonly string[]; refuseUnparsed: boolean },
   mutate: (cfg: PersistedConfig) => { changed: boolean; result: T },
 ): T {
@@ -219,7 +220,7 @@ function walkParent(obj: Record<string, unknown>, parts: string[]): { parent: Re
 }
 
 /** Coerce `raw` string to the same JS type as `existing`. */
-function coerce(raw: string, existing: unknown, defaultValue?: unknown): unknown {
+function coerce(raw: string, existing: unknown, defaultValue?: unknown, key = ''): unknown {
   if (typeof existing === 'boolean') {
     if (raw === 'true' || raw === '1') return true
     if (raw === 'false' || raw === '0') return false
@@ -252,7 +253,8 @@ function coerce(raw: string, existing: unknown, defaultValue?: unknown): unknown
       }
       return parsed
     }
-    const parts = raw.split(',').map((s) => s.trim()).filter(Boolean)
+    // A list whose entries may hold a comma splits on line breaks only, the way its environment variable does.
+    const parts = envStrList(key, [], LINE_SPLIT_LIST_KEYS.has(key) ? '\n' : ',', raw)
     if (isNumberList) {
       return parts.map((p) => {
         const n = Number(p)
@@ -422,7 +424,7 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
         throw new Error(`config set: ${echoedValue(key)} is a section, not a settable field — set an individual key within it instead (e.g. ${key}.<field>)`)
       }
       const defaultAtKey = walkGet(defaultConfig() as unknown as Record<string, unknown>, parts)
-      const coercedValue = coerce(value, existing, defaultAtKey.found ? defaultAtKey.value : undefined)
+      const coercedValue = coerce(value, existing, defaultAtKey.found ? defaultAtKey.value : undefined, key)
       ref.parent[ref.leaf] = coercedValue
       if (typeof coercedValue === 'number') {
         // Validate using targeted field validator rather than rebuilding entire config tree. This checks the field's documented bounds and any cross-field constraints (e.g., per-output max must not exceed total max).
@@ -436,6 +438,14 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
         const allowed = validateEnumField(key, coercedValue)
         if (allowed !== undefined) {
           throw new Error(`config set: ${key} = ${echoedValue(coercedValue)} is not valid; must be one of: ${allowed.join(', ')}`)
+        }
+      }
+      // Folder lists are matched against absolute paths: a relative entry would be resolved against whatever directory each process happens to run in, so it is refused; a leading ~ is kept as typed, and the persisted view the check below loads keeps it as typed too.
+      if (FOLDER_LIST_KEYS.includes(key) && Array.isArray(coercedValue)) {
+        const entries = coercedValue as string[]
+        const relative = entries.filter((e) => !HOME_ROOT_RE.test(e) && !path.isAbsolute(e))
+        if (relative.length > 0) {
+          throw new Error(`config set: ${key} entries must be absolute paths or start with ~ (${displaySafeJson(relative, 0)} ${relative.length === 1 ? 'is' : 'are'} not absolute); rejected`)
         }
       }
       // The loader decides what a key holds: a value it would not keep as set (a fraction for a whole-number key, a value its table-array parser drops) is refused here, not saved and changed at load.
@@ -475,6 +485,10 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
       return
     }
     emit(`${key} = ${displaySafeJson(coerced, 0)}`)
+    if (LINE_SPLIT_LIST_KEYS.has(key) && Array.isArray(coerced) && coerced.length > 1) {
+      emit(`${coerced.length} patterns:`)
+      for (const entry of coerced) emit(`  ${displaySafeText(String(entry))}`)
+    }
     return
   }
 
@@ -510,6 +524,9 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
       findings.push({ kind: 'parse_error', key: cfgFile, suggestion: parseErr })
     } else {
       findings.push(...unknownConfigKeyFindings(raw, defCfg, ''))
+      for (const bad of nonAbsoluteFolderEntries(raw)) {
+        findings.push({ kind: 'value_ignored', key: bad.key, suggestion: `${displaySafeJson(bad.entries, 0)} ${bad.entries.length === 1 ? 'is' : 'are'} neither an absolute path nor a ~ path, so ${bad.entries.length === 1 ? 'it is' : 'they are'} resolved against each process's own directory; write the full path` })
+      }
       // The loader clamps or drops a bad config.toml value without a word, so `overflow_guard.max_tokens = 500` ran as 1000 while validate said "no issues". Judged against the file alone, so an env var or project file overriding the key neither hides nor excuses it.
       const persistedCfg = buildPersistedConfig(raw) as unknown as Record<string, unknown>
       const loadedCfg = loadConfig() as unknown as Record<string, unknown>

@@ -71,7 +71,10 @@ function bigDatabase(): string {
   const db = new Database(file)
   db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)')
   const insert = db.prepare('INSERT INTO t (id, name) VALUES (?, ?)')
-  for (let i = 0; i < 4000; i++) insert.run(i, `made up name ${i} `.repeat(12))
+  // One transaction: a row written on its own is a disk flush, and 4000 of those outlast the test limit on a slow disk.
+  db.transaction(() => {
+    for (let i = 0; i < 4000; i++) insert.run(i, `made up name ${i} `.repeat(12))
+  })()
   db.close()
   return file
 }

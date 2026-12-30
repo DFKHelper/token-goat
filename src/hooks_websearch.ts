@@ -53,6 +53,20 @@ export function preWebSearchDedupHandler(event: HookEvent): HookOutput {
   }
 }
 
+const WEB_SEARCH_ERROR_PREFIX = 'Web search error:'
+
+/** True when Claude Code's WebSearch reported a failure as an ordinary result, which carries no `isError`: its `results` hold no object (a hit list) and one string that starts with `Web search error:` (Claude Code 2.1.45 bundle), or the response carries a non-empty `error`. Such a result must not be stored, or the repeat of the failed search is refused. */
+function isWebSearchFailure(raw: Record<string, unknown>): boolean {
+  const tr = raw['tool_response']
+  if (!tr || typeof tr !== 'object') return false
+  const response = tr as Record<string, unknown>
+  const error = response['error']
+  if ((typeof error === 'string' && error.trim() !== '') || (error !== null && typeof error === 'object' && Object.keys(error).length > 0)) return true
+  const results = response['results']
+  if (!Array.isArray(results) || results.some((entry) => entry !== null && typeof entry === 'object')) return false
+  return results.some((entry) => typeof entry === 'string' && entry.startsWith(WEB_SEARCH_ERROR_PREFIX))
+}
+
 export function postWebSearchHandler(event: HookEvent): HookOutput {
   try {
     if (getToolName(event) !== 'WebSearch') return passOutput()
@@ -70,7 +84,7 @@ export function postWebSearchHandler(event: HookEvent): HookOutput {
     const signature = webSearchSignatureInput(getToolInput(event))
     if (signature === null) return passOrFence()
     // An in-band error is a valid response, not a cacheable one. This cache is the one the pre-hook above denies against, so caching a failed search meant the next identical search was blocked and the model was pointed at the error message instead of being allowed to retry -- for the whole dedup window. Exactly the reasoning already written down in hooks_mcp.ts's isMcpErrorResponse, which WebSearch writes past into the same store.
-    if (isMcpErrorResponse(event.raw)) return passOrFence()
+    if (isMcpErrorResponse(event.raw) || isWebSearchFailure(event.raw)) return passOrFence()
     storeMcpOutput(sessionStateKey(event), 'WebSearch', signature, resultText)
     return passOrFence()
   } catch {

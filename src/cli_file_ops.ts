@@ -13,6 +13,7 @@ import {
   WHOLE_FILE_NOTE_SYMBOL,
 } from './notes.js'
 import { dataDir } from './constants.js'
+import { getFileEntry } from './index_reader.js'
 import { isInsideRoot } from './path_containment.js'
 import { displaySafeText, resolveIndexPath } from './paths.js'
 import type { SymbolEntry } from './parser_types.js'
@@ -25,6 +26,7 @@ import { sourceLines } from './source_lines.js'
 import { normalizeSourceText } from './source_text.js'
 import { recordStat } from './stats.js'
 import { redactReadText } from './fence_cap.js'
+import { redactIfDotenv } from './dotenv_redact.js'
 import {
   atomicWriteBytes,
   countNoun,
@@ -264,6 +266,8 @@ export function resolveNoteAnchor(spec: string, root: string, base: string = pro
   // The root is canonical and the cwd-resolved path may not be (a macOS temp dir is /var through a link to /private/var); isInsideRoot already followed the links, so the real paths agree.
   if (rel.startsWith('..') || path.isAbsolute(rel)) rel = path.relative(fs.realpathSync(root), fs.realpathSync(resolvedPath))
   const anchor: NoteAnchor = { file: rel.split(path.sep).join('/'), symbol, sha: fingerprintContent(match.body) }
+  const stamp = getFileEntry(resolvedPath)?.parserSha ?? ''
+  if (stamp !== '') anchor.stamp = stamp
   if (anchorLine(anchor) === null) throw new CliError(`Cannot anchor to ${echoedValue(spec)}: the symbol name holds a character the notes file cannot store (':', '@' or whitespace)`)
   return anchor
 }
@@ -672,8 +676,11 @@ function replaceReceiptLine(verb: string, emit: ReplaceEmit, receipt: ReplaceRec
 
 const MAX_CLOSEST_MATCH_COMPARISONS = 2_000_000
 
-function findClosestLineWindow(targetText: string, oldText: string): { lineStart: number; region: string } | undefined {
+function findClosestLineWindow(targetText: string, oldText: string, shownText: string = targetText): { lineStart: number; region: string } | undefined {
   const targetLines = sourceLines(targetText)
+  // The window is found on the real text and shown from `shownText`, the same lines with their values hidden; a line count that moved shows nothing.
+  const shownLines = sourceLines(shownText)
+  if (shownLines.length !== targetLines.length) return undefined
   const oldLines = sourceLines(oldText)
   const windowSize = oldLines.length
   if (windowSize === 0 || windowSize > targetLines.length) return undefined
@@ -692,7 +699,7 @@ function findClosestLineWindow(targetText: string, oldText: string): { lineStart
     }
   }
   if (bestIdx === -1) return undefined
-  return { lineStart: bestIdx + 1, region: targetLines.slice(bestIdx, bestIdx + windowSize).join('\n') }
+  return { lineStart: bestIdx + 1, region: shownLines.slice(bestIdx, bestIdx + windowSize).join('\n') }
 }
 
 export function cmdReplace(file: string, opts: { oldFrom?: string; newFrom?: string; oldB64?: string; newB64?: string; all?: boolean; normalizeNewlines?: boolean; dryRun?: boolean }): void {
@@ -777,7 +784,9 @@ export function cmdReplace(file: string, opts: { oldFrom?: string; newFrom?: str
     if (nearMiss !== undefined) {
       throw new CliError(`old string not found in ${file} — ${nearMiss}`)
     }
-    const closest = findClosestLineWindow(targetBuf.toString('utf8'), normalizedOldBytes.toString('utf8'))
+    const targetText = targetBuf.toString('utf8')
+    // An env file is masked whole first: a value continued from an earlier line is not seen from a window alone.
+    const closest = findClosestLineWindow(targetText, normalizedOldBytes.toString('utf8'), redactIfDotenv(file, targetText))
     if (closest !== undefined) {
       // The region is the file's own text: masked as a read masks it, then fenced as untrusted file text.
       const diff = fenceFileText(buildLineDiff(redactOrWithhold(closest.region, true), normalizedOldBytes.toString('utf8'), file))

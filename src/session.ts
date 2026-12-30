@@ -97,6 +97,10 @@ export interface FileEntry {
   readonly lastFullReadAt?: number
   /** Unix-ms when {@link forgetFileReads} dropped this file's read marks. A merge ignores whole-read marks, read counts and bookings at or before it, so a saved copy older than the forget cannot bring them back. */
   readonly readsForgottenAt?: number
+  /** Count of failed Edits that said the file changed since the model read it, or was never read. The next Read passes while this is above {@link staleEditSettled}. Counters, not a flag, so a merge of two saved copies takes the larger of each and a settled mark cannot come back. */
+  readonly staleEditMarks?: number
+  /** Value of {@link staleEditMarks} when a Read of the file was last confirmed delivered. */
+  readonly staleEditSettled?: number
   /** Number of whole-file (unranged) reads this session, as opposed to `readCount`, which also counts offset/limit/view-range slices. The count-based "you've re-read this whole file N times" denies must gate on this, not `readCount`: a file touched only via a handful of narrow slices has never actually been re-read in full and must not trip a deny meant for repeated whole-file reads. */
   readonly fullReadCount?: number
   /** Repeats of a cut-short whole Read served since its first delivery, for this version and epoch. */
@@ -161,6 +165,10 @@ let _scheduledPromptCounts = new Map<string, number>()
 // url -> cacheId index for web-fetch dedup.
 let _webFetches = new Map<string, string>()
 
+// Fetches made before the latest compaction, kept only so the resume packet and the manifest can still name the page and its recall id. Dedup never reads it: a repeat is refused from {@link _webFetches}, which holds this epoch's fetches only. limit: the newest MAX_EARLIER_WEB_FETCHES rows revisit-when: a session fetches more pages than that between two summaries.
+let _earlierWebFetches = new Map<string, string>()
+export const MAX_EARLIER_WEB_FETCHES = 50
+
 // commandHash -> outputId index for bash-output dedup.
 let _bashOutputs = new Map<string, string>()
 
@@ -212,6 +220,8 @@ let _fileServedOutputsAtLoad = new Map<string, string[]>()
 let _fileLineRangesReset = new Set<string>()
 // Folded path -> the file's identity (size + mtimeMs) when a range of it was last recorded, kept beside `_fileLineRanges` whether or not the file has a session entry. `FileEntry.rangeFileIdentity` is stamped only on an existing entry, and a file read only through `sed -n`/`head` has none, so nothing could tell that its ranges had outlived a change made on disk outside the session.
 let _fileLineRangeIdentities = new Map<string, FileRangeIdentity>()
+// The identities as hydrated, so session_store.ts's merge can tell a carried identity from one this process stamped.
+let _fileLineRangeIdentitiesAtLoad = new Map<string, FileRangeIdentity>()
 
 // Unix-ms of the most recent context compaction (0 = never compacted this session). After Claude Code compacts, the model's context no longer holds any file content it read earlier, so every read whose `lastReadAt` predates this stamp must be treated as NOT read -- see `wasFileReadThisSession`. Stored as a monotonically increasing scalar rather than resetting each entry's `readCount` to 0 because session_store.ts's `mergeFileEntry` reconciles `readCount` as "freshest disk count + this process's own increments since load", so an in-memory reset to 0 contributes a 0 delta and the disk value is handed straight back -- the reset would be silently resurrected across concurrent hook processes. A max-merged scalar has no such resurrection path.
 let _compactedAt = 0
@@ -259,6 +269,32 @@ function resolveFilesKey(normalized: string): string {
 /** The epoch snapshot for an entry created now: a file first seen after the last compaction had nothing in context before it, so its base is zero, and {@link epochReadCounts} can tell it apart from an entry a process that missed the compaction left with no base at all. */
 function newEntryEpochBase(): { epochBase?: EpochBase } {
   return _compactedAt > 0 ? { epochBase: { at: _compactedAt, readCount: 0, fullReadCount: 0 } } : {}
+}
+
+/** Mark `filePath` as one the model must be allowed to Read again: an Edit of it failed because the file changed since the model read it, or it was never read. Creates the entry when the file has none. */
+export function markStaleEditRepair(filePath: string): void {
+  const normalized = normalizePath(filePath)
+  const key = resolveFilesKey(normalized)
+  const current = _files.get(key)
+  if (current === undefined) {
+    _files.set(key, { path: key, readCount: 0, lastReadAt: 0, wasEdited: false, sizeBytes: fileSize(normalized), staleEditMarks: 1, staleEditSettled: 0, ...newEntryEpochBase() })
+    return
+  }
+  _files.set(key, { ...current, staleEditMarks: Math.max(current.staleEditMarks ?? 0, current.staleEditSettled ?? 0) + 1 })
+}
+
+/** True while a failed Edit's mark on `filePath` has not been settled by a confirmed Read. */
+export function isStaleEditMarked(filePath: string): boolean {
+  const current = _files.get(resolveFilesKey(normalizePath(filePath)))
+  return current !== undefined && (current.staleEditMarks ?? 0) > (current.staleEditSettled ?? 0)
+}
+
+/** Clear the mark once the host confirms it delivered a Read of `filePath`. The pre hook never calls this: a Read that fails to deliver leaves the model without the lines. */
+export function settleStaleEditMark(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  if (current === undefined || (current.staleEditMarks ?? 0) <= (current.staleEditSettled ?? 0)) return
+  _files.set(key, { ...current, staleEditSettled: current.staleEditMarks ?? 0 })
 }
 
 /** Record that `filePath` was read. First read creates an entry; subsequent reads increment `readCount` and refresh `lastReadAt` / `sizeBytes` while preserving the `wasEdited` flag. `isFullRead` (default true) marks whether this particular read carried no offset/limit/view-range slice -- callers passing an explicit slice window must pass `false` so `lastFullReadAt` (and therefore `wasFileFullyReadThisSession`) stays untouched: a ranged read still bumps `readCount`/`lastReadAt` for the count-based and range-level dedup that legitimately treats it as a read, but must never arm a whole-file "unchanged since last read" deny that assumes the model has seen content it was never sent. */
@@ -409,6 +445,7 @@ function settleEarlierBooking(key: string, current: FileEntry | undefined, toolU
 
 /** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
 export function confirmFileReadDelivered(filePath: string, toolUseId?: string): void {
+  settleStaleEditMark(filePath)
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
   if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) {
@@ -646,7 +683,8 @@ export function markCompacted(now: number = Date.now()): void {
   _fileServedOutputs = new Map()
   // The same, for the exact-repeat CLI-read ledger: a `token-goat read` the model ran before the compaction is no longer in its context, so a repeat is not a re-run of something it still holds.
   _cliReads = new Set()
-  // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat.
+  // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat. The page text is out of context, but the recovery text still names the page and its recall id, so the rows move to the display-only record instead of being lost.
+  _earlierWebFetches = new Map([..._earlierWebFetches, ..._webFetches].slice(-MAX_EARLIER_WEB_FETCHES))
   _webFetches = new Map()
   // The same for screenshot records: a block shown before compaction is out of context.
   _seenImageHashes = []
@@ -748,6 +786,11 @@ export function takeBashStartCwd(toolUseId: string): string | null {
   return cwd
 }
 
+/** The directory Bash call `toolUseId` started in, left held for the handler that consumes it: the failed-call hooks read it twice. */
+export function peekBashStartCwd(toolUseId: string): string | null {
+  return _bashStartCwds.get(toolUseId) ?? null
+}
+
 /** Start directories exactly as they were at hydration time, which session_store.ts's merge compares against the way it uses {@link curlDownloadsAtLoad}. */
 export function bashStartCwdsAtLoad(): ReadonlyMap<string, string> {
   return _bashStartCwdsAtLoad
@@ -792,6 +835,11 @@ export function migrateWebFetchKey(key: string): string {
   const parts = key.split(WEB_FETCH_KEY_SEP)
   if (parts.length !== 2) return key
   return webFetchKey(parts[0] ?? '', parts[1] ?? '')
+}
+
+/** The fetches made before the latest compaction, oldest first: for display in the recovery text only, never for dedup. */
+export function getEarlierWebFetches(): ReadonlyMap<string, string> {
+  return _earlierWebFetches
 }
 
 /** Return every web-fetch this session as a `url -> cacheId` map (insertion order). */
@@ -853,20 +901,24 @@ export interface VerificationRun {
   readonly at: number
   /** The commit HEAD named when the run was recorded; absent when unreadable or an older build wrote it. */
   readonly head?: string
+  /** The project root of the folder the command ran in; absent when an older build wrote it, which then counts for every folder. */
+  readonly root?: string
 }
 
 /** Upper bound on distinct verification commands remembered per session. */
 export const MAX_VERIFICATION_RUNS = 8
 
-/** Remember a verification run, replacing an earlier run of the same command so only its latest verdict counts, and evicting the oldest past {@link MAX_VERIFICATION_RUNS}. */
+/** Remember a verification run, replacing an earlier run of the same command in the same project root so only its latest verdict counts, and evicting the oldest past {@link MAX_VERIFICATION_RUNS}. */
 export function recordVerificationRun(
   command: string,
   exitCode: number | null,
   at: number = Date.now(),
   head?: string,
+  root?: string,
 ): void {
-  _verificationRuns = _verificationRuns.filter((r) => r.command !== command)
-  _verificationRuns.push({ command, exitCode, at, ...(head !== undefined ? { head } : {}) })
+  // A run with a root also replaces an unrooted record of the command (an older build's, which counted for every folder).
+  _verificationRuns = _verificationRuns.filter((r) => r.command !== command || (r.root !== root && !(root !== undefined && r.root === undefined)))
+  _verificationRuns.push({ command, exitCode, at, ...(head !== undefined ? { head } : {}), ...(root !== undefined ? { root } : {}) })
   if (_verificationRuns.length > MAX_VERIFICATION_RUNS) _verificationRuns = _verificationRuns.slice(-MAX_VERIFICATION_RUNS)
 }
 
@@ -941,13 +993,40 @@ function curlDownloadKey(url: string): string {
   return shortFingerprint(url)
 }
 
-export function recordCurlDownload(url: string, savedPath: string): void {
-  _curlDownloads.set(curlDownloadKey(url), savedPath)
+/** Separator between the saved path and its size and modified time in a stored curl-download value: no file path holds a NUL, and a value written before the stamp existed holds none, which reads as "no stamp". */
+const CURL_STAMP_SEP = '\u0000'
+
+/** The file's size and modified time as the download left it. */
+export interface CurlDownloadStamp {
+  size: number
+  mtimeMs: number
+}
+
+/** Record that `url` was saved to `savedPath`, with the file's size and modified time when known. A record of another address for the same path is dropped: the file now holds this download, so the old record would name data that is gone. */
+export function recordCurlDownload(url: string, savedPath: string, stamp?: CurlDownloadStamp): void {
+  const key = curlDownloadKey(url)
+  for (const [otherKey, value] of _curlDownloads) {
+    if (otherKey !== key && value.split(CURL_STAMP_SEP, 1)[0] === savedPath) {
+      _curlDownloads.delete(otherKey)
+      _curlDownloadsCleared.add(otherKey)
+    }
+  }
+  _curlDownloads.set(key, stamp === undefined ? savedPath : savedPath + CURL_STAMP_SEP + stamp.size + ':' + stamp.mtimeMs)
 }
 
 /** Return the file path where `url` was saved this session via curl -o, or null. */
 export function getCurlDownloadPath(url: string): string | null {
-  return _curlDownloads.get(curlDownloadKey(url)) ?? null
+  const value = _curlDownloads.get(curlDownloadKey(url))
+  return value === undefined ? null : value.split(CURL_STAMP_SEP, 1)[0] ?? null
+}
+
+/** The size and modified time the saved file had when `url` was recorded, or null for a record that holds none (written before the stamp existed). */
+export function getCurlDownloadStamp(url: string): CurlDownloadStamp | null {
+  const value = _curlDownloads.get(curlDownloadKey(url))
+  const at = value === undefined ? -1 : value.indexOf(CURL_STAMP_SEP)
+  if (value === undefined || at < 0) return null
+  const m = /^(\d+):(\d+(?:\.\d+)?)$/.exec(value.slice(at + 1))
+  return m === null ? null : { size: Number(m[1]), mtimeMs: Number(m[2]) }
 }
 
 /** Forget a recorded curl -o download for `url` (e.g. its saved file is gone). */
@@ -981,6 +1060,12 @@ export function consumedFileLineRangeKeys(): string[] {
   }
   return [...consumed]
 }
+
+/** The per-file ranges as hydrated, by value. session_store.ts's merge drops a range this process only carried from load when another process dropped it, the way it treats {@link pendingLargeFileHintsAtLoad}. */
+export { _fileLineRangesAtLoad as fileLineRangesAtLoad }
+
+/** The range identities as hydrated: a mem identity equal to its entry here was only carried, so a different one on disk is newer. Exported as live bindings, not accessor functions, to keep the pre-dispatch call population the guards pin where it was. */
+export { _fileLineRangeIdentitiesAtLoad as fileLineRangeIdentitiesAtLoad }
 
 /** Same as {@link consumedFileLineRangeKeys}, for the served-output index {@link markCompacted} clears wholesale. Unlike the line ranges, {@link recordFileEdit} does not clear this one -- it is matched on the served bytes, so a stale id simply fails to match. */
 export function consumedFileServedOutputKeys(): string[] {
@@ -1294,6 +1379,8 @@ export interface SerializedSession {
   hintsShown: string[]
   scheduledPromptCounts?: Array<[string, number]>
   webFetches: Array<[string, string]>
+  /** Fetches made before the latest compaction, shown in the recovery text and never used to refuse a repeat. Absent in a file an older version wrote. */
+  earlierWebFetches?: Array<[string, string]>
   bashOutputs: Array<[string, string]>
   bashReruns?: string[]
   curlDownloads: Array<[string, string]>
@@ -1329,6 +1416,7 @@ export function exportSessionState(): SerializedSession {
     hintsShown: Array.from(_hintsShown),
     ...(_scheduledPromptCounts.size > 0 ? { scheduledPromptCounts: Array.from(_scheduledPromptCounts.entries()) } : {}),
     webFetches: Array.from(_webFetches.entries()),
+    ...(_earlierWebFetches.size > 0 ? { earlierWebFetches: Array.from(_earlierWebFetches.entries()) } : {}),
     bashOutputs: Array.from(_bashOutputs.entries()),
     bashReruns: Array.from(_bashReruns),
     curlDownloads: Array.from(_curlDownloads.entries()),
@@ -1362,15 +1450,17 @@ export function importSessionState(s: SerializedSession): void {
   hintScopesTouched.clear()
   _scheduledPromptCounts = new Map(s.scheduledPromptCounts ?? [])
   _webFetches = new Map(s.webFetches)
+  _earlierWebFetches = new Map(s.earlierWebFetches ?? [])
   _bashOutputs = new Map(s.bashOutputs)
   _bashReruns = new Set(s.bashReruns ?? [])
   _curlDownloads = new Map(s.curlDownloads)
   _curlDownloadsAtLoad = new Map(_curlDownloads)
   _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map(s.fileLineRanges ?? [])
-  _fileLineRangesAtLoad = new Map(_fileLineRanges)
+  _fileLineRangesAtLoad = new Map(Array.from(_fileLineRanges, ([key, ranges]): [string, Array<[number, number]>] => [key, ranges.map(([start, end]) => [start, end])]))
   _fileLineRangesReset = new Set()
   _fileLineRangeIdentities = new Map(s.fileLineRangeIdentities ?? [])
+  _fileLineRangeIdentitiesAtLoad = new Map(_fileLineRangeIdentities)
   _fileServedOutputs = new Map(s.fileServedOutputs ?? [])
   _fileServedOutputsAtLoad = new Map(_fileServedOutputs)
   _cliReads = new Set(s.cliReads ?? [])
@@ -1399,6 +1489,7 @@ registerReset(() => {
   hintScopesTouched.clear()
   _scheduledPromptCounts = new Map()
   _webFetches = new Map()
+  _earlierWebFetches = new Map()
   _bashOutputs = new Map()
   _bashReruns = new Set()
   _curlDownloads = new Map()
@@ -1408,6 +1499,7 @@ registerReset(() => {
   _fileLineRangesAtLoad = new Map()
   _fileLineRangesReset = new Set()
   _fileLineRangeIdentities = new Map()
+  _fileLineRangeIdentitiesAtLoad = new Map()
   _fileServedOutputs = new Map()
   _fileServedOutputsAtLoad = new Map()
   _cliReads = new Set()

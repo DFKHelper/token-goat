@@ -11,7 +11,7 @@ import { ensureDirSync, atomicWriteText, extractErrorMessage, foldPath, sanitize
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, fileLineRangeIdentitiesAtLoad, fileLineRangesAtLoad, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, MAX_EARLIER_WEB_FETCHES, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { MAX_EARLIER_BOOKINGS, MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag, sameStatIdentity } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
@@ -236,6 +236,8 @@ function asFileEntry(raw: unknown): FileEntry | null {
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
   if (typeof o['readsForgottenAt'] === 'number') entry = { ...entry, readsForgottenAt: o['readsForgottenAt'] }
+  if (typeof o['staleEditMarks'] === 'number') entry = { ...entry, staleEditMarks: o['staleEditMarks'] }
+  if (typeof o['staleEditSettled'] === 'number') entry = { ...entry, staleEditSettled: o['staleEditSettled'] }
   const repeats = parseTruncatedRepeats(o['truncatedRepeats'])
   if (repeats !== undefined) entry = { ...entry, truncatedRepeats: repeats }
   const booking = parseOpenBooking(o['openBooking'])
@@ -450,6 +452,7 @@ function coerce(raw: unknown): SerializedSession {
     hintsShown,
     ...(scheduledPromptCounts.length > 0 ? { scheduledPromptCounts } : {}),
     webFetches: migrateKeys(asStringPairs(o['webFetches']), migrateWebFetchKey),
+    ...(Array.isArray(o['earlierWebFetches']) ? { earlierWebFetches: migrateKeys(asStringPairs(o['earlierWebFetches']), migrateWebFetchKey) } : {}),
     bashOutputs: asStringPairs(o['bashOutputs']),
     curlDownloads: migrateKeys(asStringPairs(o['curlDownloads']), migrateCurlDownloadKey),
     fileLineRanges: asLineRanges(o['fileLineRanges']),
@@ -550,6 +553,9 @@ function mergeFileEntry(rawA: FileEntry, rawB: FileEntry): FileEntry {
     sizeBytes: newest.sizeBytes,
   }
   if (forgottenAt > 0) merged = { ...merged, readsForgottenAt: forgottenAt }
+  const staleMarks = Math.max(a.staleEditMarks ?? 0, b.staleEditMarks ?? 0)
+  const staleSettled = Math.max(a.staleEditSettled ?? 0, b.staleEditSettled ?? 0)
+  if (staleMarks > 0 || staleSettled > 0) merged = { ...merged, staleEditMarks: staleMarks, staleEditSettled: staleSettled }
   if (newest.rangeFileIdentity) merged = { ...merged, rangeFileIdentity: newest.rangeFileIdentity }
   const markdownHint = [a.markdownHeadingHint, b.markdownHeadingHint]
     .filter((hint) => hint !== undefined)
@@ -619,19 +625,21 @@ function mergeMaxNumberPairs(disk: Array<[string, number]>, mem: Array<[string, 
 }
 
 /** Merge two views of the per-file served line ranges: union per file, dedup identical ranges, cap per file. The cap never evicts a range already on disk (another process's confirmed, persisted work) — once a file is at the cap, a fresh range from this process's own in-memory view is simply not added rather than displacing a disk-persisted entry. */
-function mergeLineRanges(disk: Array<[string, Array<[number, number]>]>, mem: Array<[string, Array<[number, number]>]>): Array<[string, Array<[number, number]>]> {
+function mergeLineRanges(disk: Array<[string, Array<[number, number]>]>, mem: Array<[string, Array<[number, number]>]>, atLoad: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>> = new Map(), resetFiles: ReadonlySet<string> = new Set()): Array<[string, Array<[number, number]>]> {
   const byPath = new Map<string, Array<[number, number]>>()
   for (const [filePath, ranges] of disk) byPath.set(filePath, [...ranges])
   for (const [filePath, ranges] of mem) {
     const prev = byPath.get(filePath) ?? []
     const seen = new Set(prev.map(([s, e]) => s + ':' + e))
+    // A range this process only carried from load, in a file it did not reset, was left off disk by another process on purpose: putting it back would hand a dropped range to the repeated-range deny.
+    const carried = resetFiles.has(filePath) ? new Set<string>() : new Set((atLoad.get(filePath) ?? []).map(([s, e]) => s + ':' + e))
     for (const [s, e] of ranges) {
       const key = s + ':' + e
-      if (seen.has(key) || prev.length >= MAX_RANGES_PER_FILE) continue
+      if (seen.has(key) || carried.has(key) || prev.length >= MAX_RANGES_PER_FILE) continue
       prev.push([s, e])
       seen.add(key)
     }
-    byPath.set(filePath, prev)
+    if (prev.length > 0 || byPath.has(filePath)) byPath.set(filePath, prev)
   }
   return Array.from(byPath.entries())
 }
@@ -738,16 +746,23 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   // A WebFetch recorded before the winning compaction is out of context: filter it by epoch as cliReads is.
   const rawDiskWebFetches = (disk.compactedAt ?? 0) === compactedAt ? disk.webFetches : []
   const memWebFetches = (mem.compactedAt ?? 0) === compactedAt ? mem.webFetches : []
+  // The rows that filter drops are not lost: they move to the display-only earlier record, so the recovery text still names those pages.
+  const droppedWebFetches = [...((disk.compactedAt ?? 0) === compactedAt ? [] : disk.webFetches), ...((mem.compactedAt ?? 0) === compactedAt ? [] : mem.webFetches)]
+  const earlierWebFetches = new Map([...(disk.earlierWebFetches ?? []), ...(mem.earlierWebFetches ?? []), ...droppedWebFetches].slice(-MAX_EARLIER_WEB_FETCHES))
   // Screenshot records from before the winning compaction are out of context.
   const diskSeenImages = (disk.compactedAt ?? 0) === compactedAt ? (disk.seenImageHashes ?? []) : []
   const memSeenImages = (mem.compactedAt ?? 0) === compactedAt ? (mem.seenImageHashes ?? []) : []
-  // One verification run per command, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
+  // One verification run per command and project root, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
   const latestRuns = new Map<string, VerificationRun>()
   for (const run of [...(disk.verificationRuns ?? []), ...(mem.verificationRuns ?? [])]) {
-    const seen = latestRuns.get(run.command)
-    if (seen === undefined || run.at >= seen.at) latestRuns.set(run.command, run)
+    const runKey = `${run.root ?? ''}\n${run.command}`
+    const seen = latestRuns.get(runKey)
+    if (seen === undefined || run.at >= seen.at) latestRuns.set(runKey, run)
   }
-  const verificationRuns = Array.from(latestRuns.values()).sort((a, b) => a.at - b.at).slice(-MAX_VERIFICATION_RUNS)
+  // A later run with a root stands in for an unrooted record of the same command, as recordVerificationRun does.
+  const rootedAt = new Map<string, number>()
+  for (const run of latestRuns.values()) if (run.root !== undefined) rootedAt.set(run.command, Math.max(rootedAt.get(run.command) ?? -1, run.at))
+  const verificationRuns = Array.from(latestRuns.values()).filter((run) => run.root !== undefined || (rootedAt.get(run.command) ?? -1) < run.at).sort((a, b) => a.at - b.at).slice(-MAX_VERIFICATION_RUNS)
   // recordFileEdit clears a single file's line-range history in-memory (an edit moves the numbers those ranges are matched on; the served-output ids are matched on bytes instead and survive), but that per-file deletion carries no epoch of its own, so the compaction filter above cannot see it -- an unrelated disk read from before the edit would otherwise resurrect the exact entry this process just cleared. Drop those files from the disk side before the union so the clearing actually sticks.
   const clearedRangeFiles = new Set(consumedFileLineRangeKeys())
   const clearedServedFiles = new Set(consumedFileServedOutputKeys())
@@ -758,7 +773,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const forgottenOnDisk = new Set(disk.files.filter((e) => (e.readsForgottenAt ?? 0) > (memEntryForgotten.get(foldPath(e.path)) ?? 0)).map((e) => foldPath(e.path)))
   const memRangesKept = memRanges.filter(([path]) => !forgottenOnDisk.has(path))
   const memServedKept = memServed.filter(([path]) => !forgottenOnDisk.has(path))
-  const fileLineRanges = mergeLineRanges(diskRanges, memRangesKept)
+  const fileLineRanges = mergeLineRanges(diskRanges, memRangesKept, fileLineRangesAtLoad, clearedRangeFiles)
   const diskRangeEvasion = (disk.compactedAt ?? 0) === compactedAt ? (disk.readRangeEvasion ?? []) : []
   const memRangeEvasion = (mem.compactedAt ?? 0) === compactedAt ? (mem.readRangeEvasion ?? []) : []
   // A file's range identity goes and comes with its ranges: the same epoch filter and cleared-file tombstones, this process's stamp over disk's, and none kept for a file left without ranges. Tasks merge by id: a row only on disk survives (another hook process added it), and a shared id keeps the copy with the larger `updated` stamp, ties going to mem. A removal travels as a `deleted` tombstone row, so only a snapshot or an explicit delete can take a row away.
@@ -778,12 +793,13 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     const scope = k.replace(HINT_ONCE_ENTRY, '$1')
     if (!hintsByScope.has(scope) || hintScopesTouched.has(scope)) hintsByScope.set(scope, k)
   }
-  const fileLineRangeIdentities = mergePairs(rawDiskIdentities.filter(([path]) => !clearedRangeFiles.has(path)), memIdentities).filter(([path]) => rangedFiles.has(path))
+  const fileLineRangeIdentities = mergePairs(rawDiskIdentities.filter(([path]) => !clearedRangeFiles.has(path)), memIdentities, new Map([...fileLineRangeIdentitiesAtLoad].filter(([path]) => !clearedRangeFiles.has(path)))).filter(([path]) => rangedFiles.has(path))
   return {
     files: Array.from(byPath.values()),
     hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
     webFetches: mergePairs(rawDiskWebFetches, memWebFetches, _pairsAtLoad.webFetches),
+    ...(earlierWebFetches.size > 0 ? { earlierWebFetches: [...earlierWebFetches] } : {}),
     bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs, _pairsAtLoad.bashOutputs),
     curlDownloads: mergeCurlDownloads(disk.curlDownloads, mem.curlDownloads),
     fileLineRanges,

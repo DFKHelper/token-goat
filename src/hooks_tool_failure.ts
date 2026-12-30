@@ -18,7 +18,7 @@ import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, isWithinQuietHours } from './util.js'
 import { sessionSidecarPath } from './session_store.js'
-import { forgetFileReads, takeBashStartCwd, toolUseIdOf, unrecordFailedRead } from './session.js'
+import { forgetFileReads, markStaleEditRepair, takeBashStartCwd, toolUseIdOf, unrecordFailedRead } from './session.js'
 import { diagnoseSqlFailure } from './session_store_schema.js'
 import { recordStat } from './stats.js'
 import { classifyToolError } from './tool_error_class.js'
@@ -33,6 +33,12 @@ export const MAX_TRACKED_FAILURES = 64
 /** Truncation point for the error text inside a signature. */
 const SIGNATURE_ERROR_CHARS = 200
 
+/** How much of each end of a very large error text the signature reads. */
+const SIGNATURE_WINDOW_CHARS = 131_072
+
+/** Times and durations that differ between two runs of the same failing command: an ISO date with a time, a clock time, `0m1.5s`, and a number with a time unit. Each alternative starts at a number not preceded by a digit or a dot, so a long run of digits is scanned once. */
+const RUN_TIME_RE = /(?<![\d.])(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?|\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?|\d+m\d+(?:\.\d+)?s|\d+(?:\.\d+)?\s?(?:ms|us|ns|s|sec|secs|seconds|min|mins|minutes)\b)/g
+
 /** Bumped when the stored shape changes meaning. A file without this number, or with another, is an older writer's and is dropped unread: the first version stored the failure text itself, not its digest, so reading one back would keep text that may hold a secret. */
 const LEDGER_VERSION = 2
 
@@ -46,7 +52,13 @@ interface FailureLedger {
 /** Collapse a failed call to a signature that is stable across a retry but distinct across a genuinely different failure. Whitespace is squeezed and the text truncated because the same underlying error frequently arrives with a different wrapping, and a signature that changes on every occurrence would never match itself. */
 export function failureSignature(toolName: string | undefined, errorText: string, target?: string): string {
   const tool = toolName === undefined || toolName === '' ? 'unknown' : toolName
-  const normalized = errorText.replace(/\s+/g, ' ').trim().slice(0, SIGNATURE_ERROR_CHARS)
+  // limit: only the first and last SIGNATURE_WINDOW_CHARS of a text are read, so work stays bounded; revisit-when: a retry needs telling apart by a difference in the middle of a text over 128 KiB.
+  const windowed = errorText.length > 2 * SIGNATURE_WINDOW_CHARS ? `${errorText.slice(0, SIGNATURE_WINDOW_CHARS)} ${errorText.slice(-SIGNATURE_WINDOW_CHARS)}` : errorText
+  const squeezed = windowed.replace(/\s+/g, ' ').trim()
+  const head = squeezed.slice(0, SIGNATURE_ERROR_CHARS)
+  // What follows the first 200 characters is hashed, with times and durations masked so a retry whose run time differs still matches; a text that ends inside the first 200 characters keeps the signature it always had.
+  const rest = squeezed.slice(SIGNATURE_ERROR_CHARS)
+  const normalized = rest === '' ? head : `${head} #${createHash('sha256').update(rest.replace(RUN_TIME_RE, '#')).digest('hex').slice(0, 16)}`
   // A missing-file error does not name the file, so two different missing files would share one signature; the path joins it.
   return target === undefined || target === '' ? `${tool} :: ${normalized}` : `${tool} :: ${normalized} :: ${target}`
 }
@@ -410,10 +422,22 @@ function unbookFailedBashRange(event: HookEvent): void {
 }
 
 /** The host refused an edit because its own Read tool never showed the file, so lines other surfaces booked do not count: forget them, or the Read the advice names is refused as already read. */
-function forgetBookedReads(event: HookEvent): void {
+function failedEditPath(event: HookEvent): string | undefined {
   const fallbackPath = ['path', 'TargetFile'].map((key) => event.toolInput[key]).find((value): value is string => typeof value === 'string' && value !== '')
-  const filePath = getFilePath(event) ?? (fallbackPath === undefined ? undefined : resolveEventPath(event, fallbackPath))
+  return getFilePath(event) ?? (fallbackPath === undefined ? undefined : resolveEventPath(event, fallbackPath))
+}
+
+function forgetBookedReads(event: HookEvent): void {
+  const filePath = failedEditPath(event)
   if (filePath) forgetFileReads(filePath)
+}
+
+/** What tells one failed edit from another when there is edit advice to give: the error text can name no file (Copilot CLI's multiple-match error does not), so a second failed edit elsewhere shared the first one's signature and was answered with silence. A digest of the path and the old strings, joined to the signature; empty when there is no advice, so every other failure keeps its signature. */
+function editSignatureSuffix(event: HookEvent, editDiagnostic: string | null): string {
+  if (editDiagnostic === null) return ''
+  const fallbackPath = ['path', 'TargetFile'].map((key) => event.toolInput[key]).find((value): value is string => typeof value === 'string' && value !== '')
+  const filePath = getFilePath(event) ?? fallbackPath ?? ''
+  return ` :: edit ${createHash('sha256').update(JSON.stringify([filePath, editOldStrings(event)])).digest('hex').slice(0, 16)}`
 }
 
 function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookOutput {
@@ -430,6 +454,11 @@ function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookO
     const verdict = classifyToolError(toolName, errorText, { isInterrupt: event.raw['is_interrupt'] === true, ...(typeof command === 'string' ? { command } : {}) })
     recordStat('tool_failure', 0, 0, undefined, `tool=${(toolName ?? 'unknown').replace(/\s+/g, '_')} class=${verdict.kind} reason=${verdict.reason}`)
     if (verdict.reason === 'file_not_read_yet') forgetBookedReads(event)
+    // The Read the model needs next must pass every refusal that rests on earlier reads: the file on disk is not what it holds.
+    if (verdict.reason === 'file_not_read_yet' || verdict.reason === 'file_modified_since_read') {
+      const stalePath = failedEditPath(event)
+      if (stalePath) markStaleEditRepair(stalePath)
+    }
     // Only a `search_no_match` can produce a line here, and that reason is exempt below, so the brake never competes with the repeat notice.
     const streakLine = callStreakAfterFailure(event, verdict.reason, now)
     if (toolName === 'Bash' && typeof command === 'string' && event.raw['is_interrupt'] !== true && !REPEAT_NOTICE_EXEMPT.has(verdict.reason) && !RECOVERY_SKIPPED.has(verdict.reason)) {
@@ -447,11 +476,11 @@ function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookO
     const missingPath = verdict.reason === 'path_not_found' ? getFilePath(event) : undefined
 
     // Redact before the signature is derived, not after: this signature is the object the ledger persists to disk (writeLedger below), and a tool failure's error text is externally sourced (shell stderr, an MCP tool's own error, a fetch failure) and can carry a credential the failing call happened to echo back. Then kept only as a digest: redaction knows credential shapes, not an argument the shell printed back, so the text itself never reaches the ledger.
-    const signature = createHash('sha256').update(failureSignature(toolName, redactSecrets(errorText).text, missingPath)).digest('hex')
+    const editDiagnostic = diagnoseEditFailure(event, errorText)
+    const signature = createHash('sha256').update(failureSignature(toolName, redactSecrets(errorText).text, missingPath) + editSignatureSuffix(event, editDiagnostic)).digest('hex')
     const ledger = readLedger(target)
     const priorState = ledger.seen[signature]
 
-    const editDiagnostic = diagnoseEditFailure(event, errorText)
     const sqlDiagnostic = diagnoseSqlFailure(event, errorText)
 
     if (priorState === undefined) {

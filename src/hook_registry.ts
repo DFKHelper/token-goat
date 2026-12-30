@@ -254,7 +254,8 @@ export function serializeOutput(
       if (EVENTS_WITH_RAW_STDOUT_CONTEXT.has(eventName) && harness === 'claudecode') {
         return output.context
       }
-      if (EVENTS_WITHOUT_ADDITIONAL_CONTEXT.has(eventName)) {
+      // Qwen Code reads hookSpecificOutput.additionalContext at PreCompact and nothing from a top-level systemMessage there (QwenLM/qwen-code docs/users/features/hooks.md, not captured on a running Qwen here), so it takes the shape below.
+      if (EVENTS_WITHOUT_ADDITIONAL_CONTEXT.has(eventName) && !(harness === 'qwen' && eventName === 'pre_compact')) {
         return JSON.stringify({ systemMessage: output.context })
       }
       // Claude Code caps additionalContext at 10,000 characters and moves anything longer to a file behind a 2,000-character preview (https://code.claude.com/docs/en/hooks), so a shrunk image sent here reached the model as base64 text while the Read loaded the original. preReadImageHandler rewrites the Read's path instead; this keeps any other route from shipping the payload.
@@ -274,7 +275,8 @@ export function serializeOutput(
           hookEventName: 'PreToolUse',
           // Claude Code matches its permission rules against updatedInput and skips the prompt on "allow", so it gets one only for a call rewrite_permission.ts proved auto-allowed. Codex applies updatedInput only beside "allow" ("Return updatedInput only with permissionDecision: allow", https://developers.openai.com/codex/hooks) and documents approval prompts as a separate PermissionRequest event, so there the field is the rewrite's required carrier. Every other harness gets none.
           ...((output.approve && harness === 'claudecode') || harness === 'codex' ? { permissionDecision: 'allow' } : {}),
-          updatedInput: output.updatedInput,
+          // Gemini CLI reads only `tool_input` here and merges it into the call's parameters (packages/core/src/hooks/types.ts getModifiedToolInput, coreToolHookTriggers.ts), so `updatedInput` was ignored there.
+          ...(harness === 'gemini' ? { tool_input: output.updatedInput } : { updatedInput: output.updatedInput }),
         },
       })
     case 'rewriteOutput': {

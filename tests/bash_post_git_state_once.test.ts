@@ -99,7 +99,7 @@ describe('the git state a Bash post request reads', () => {
     gitIn(dir, ['reset', '--hard', 'HEAD~1'])
     seam.asyncReads = []
     await postBashHandler(postBashEvent('git reset --hard HEAD~1', dir, 'HEAD is now at 0000000 first\n'))
-    expect(seam.asyncReads, 'the diff base read of a head-moving request').toContain('diff --name-only HEAD@{1} HEAD')
+    expect(seam.asyncReads, 'the diff base read of a head-moving request').toContain('diff --name-only --no-renames -z HEAD@{1} HEAD')
     for (const read of new Set(seam.asyncReads)) {
       expect(seam.asyncReads.filter((r) => r === read), `reads of "${read}" for one request`).toHaveLength(1)
     }

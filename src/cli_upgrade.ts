@@ -122,7 +122,7 @@ export function currentUpgradeDecision(status: VersionCheckResult): UpgradeDecis
   return upgradeDecision(status, loadConfig().network.offline, isDevCheckout(runningPackageRoot()))
 }
 
-export const DEV_CHECKOUT_ADVICE = 'git pull && npm run build && token-goat install'
+export const DEV_CHECKOUT_ADVICE = 'git pull && npm run build && token-goat install --dev'
 
 /** What to tell the user to do about an update, or null when there is nothing to do. Every surface that announces an update (doctor, stats, the session-start reminder) words it through here, so none tells a development checkout to run `upgrade`, which refuses there, and none announces an update while offline, when `upgrade` would make no check. */
 export function updateAdvice(decision: UpgradeDecision): string | null {
@@ -254,6 +254,25 @@ export function isNewerRelease(latest: string, current: string): boolean {
   return order > 0 || (order === 0 && current.includes('-') && !latest.includes('-'))
 }
 
+/** True when `latest` is a later version than `current` by semver precedence: isNewerRelease plus an order among prereleases of the same numbers (identifiers split on dots, numeric ones as numbers, a longer set after its prefix), which the update check keeps leaving equal. */
+export function isLaterVersion(latest: string, current: string): boolean {
+  if (isNewerRelease(latest, current)) return true
+  if (compareSemver(latest, current) !== 0 || !latest.includes('-') || !current.includes('-')) return false
+  const a = latest.slice(latest.indexOf('-') + 1).split('.')
+  const b = current.slice(current.indexOf('-') + 1).split('.')
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn && yn) return Number(x) > Number(y)
+    if (xn !== yn) return yn
+    return x > y
+  }
+  return a.length > b.length
+}
+
 export async function checkUpdateStatus(
   timeoutMs = 3500,
   forceFresh = false,
@@ -301,8 +320,8 @@ export async function checkUpdateStatus(
   return result
 }
 
-/** An upgrade that installed the package and died before the hook sync leaves the pointer naming the old version; the up-to-date branch finishes it. No pointer, an unreadable one or an equal version starts nothing. */
-export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>): Promise<void> {
+/** An upgrade that installed the package and died before the hook sync leaves the pointer naming the old version; the up-to-date branch finishes it. No pointer, an unreadable one, an equal version or a newer one (another build owns the hooks) starts nothing, and a development checkout names `token-goat install --dev` instead of calling the installer, which refuses it. */
+export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>, devCheckout: boolean = isDevCheckout(runningPackageRoot()), running: string = VERSION): Promise<void> {
   if (!onSyncHooks) return
   let pointed: unknown
   try {
@@ -310,7 +329,12 @@ export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>)
   } catch {
     return
   }
-  if (typeof pointed !== 'string' || pointed === VERSION) return
+  if (typeof pointed !== 'string' || pointed === running) return
+  if (isLaterVersion(pointed, running)) return
+  if (devCheckout) {
+    console.log(`The hooks were last synced by v${pointed}; this token-goat runs from a development checkout, so they were left as they are. To sync them for v${VERSION}, run: token-goat install --dev`)
+    return
+  }
   console.log(`The hooks were last synced by v${pointed}; syncing them for v${VERSION}...`)
   try {
     await onSyncHooks()
@@ -386,13 +410,68 @@ export function upgradeClosingLine(outcome: { ok: true; repairUnfinished?: true 
   return '[✓] token-goat successfully updated.'
 }
 
-export type UpgradeOutcome = { ok: true; repairUnfinished?: true } | { ok: false; message: string; noNpm?: true }
+export type UpgradeOutcome = { ok: true; repairUnfinished?: true } | { ok: false; message: string; noNpm?: true; refused?: true }
 
 const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 
+/** Whether two package folders are the same place by name: separators and, on Windows, letter case do not tell folders apart. Callers pass real paths, so links are already resolved. */
+export function samePackageFolder(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const norm = (p: string): string => {
+    const flat = platform === 'win32' ? p.replace(/\\/g, '/') : p
+    const trimmed = flat.length > 1 ? flat.replace(/\/+$/, '') : flat
+    return platform === 'win32' ? trimmed.toLowerCase() : trimmed
+  }
+  return norm(a) === norm(b)
+}
+
+/** The command that upgrades a copy installed by pnpm or bun, read off its folder; null when the path names neither. */
+export function owningToolInstall(running: string): string | null {
+  const parts = running.split(/[\\/]/).map((part) => part.toLowerCase())
+  if (parts.includes('.pnpm') || parts.includes('pnpm')) return 'pnpm add -g token-goat@latest'
+  if (parts.includes('.bun')) return 'bun add -g token-goat@latest'
+  return null
+}
+
+/** The command to reinstall token-goat from this copy's own tool: pnpm's or bun's when its folder shows one, else npm's. Doctor advice names this, so it never recommends the npm install that performUpgrade refuses for a copy npm does not hold. */
+export function reinstallCommand(running: string | null = runningPackageRoot()): string {
+  return (running === null ? null : owningToolInstall(running)) ?? 'npm install -g token-goat'
+}
+
+export type UpgradeTarget = { kind: 'match' } | { kind: 'unknown'; note: string } | { kind: 'mismatch'; message: string }
+
+/** Whether npm's global folder holds the copy that is running, which is the only copy `npm install -g` replaces. Compared by real path, so a linked copy is the same one. When `npm root -g` cannot answer, the answer is unknown and the upgrade goes ahead as it always did. */
+export function checkUpgradeTarget(npm: NpmInvocation, running: string | null = runningPackageRoot()): UpgradeTarget {
+  if (running === null) return { kind: 'unknown', note: 'token-goat could not tell which folder it is running from, so it could not check that npm installs into it; upgrading anyway.' }
+  const res = spawnSync(npm.file, [...npm.prefix, 'root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const root = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+  if (!root) return { kind: 'unknown', note: '`npm root -g` did not answer, so token-goat could not check that npm installs into the folder it runs from; upgrading anyway.' }
+  let npmCopy: string | null
+  try {
+    npmCopy = fs.realpathSync(path.join(root, 'token-goat'))
+  } catch {
+    npmCopy = null
+  }
+  let runningReal = running
+  try {
+    runningReal = fs.realpathSync(running)
+  } catch {
+    // a folder that is gone is compared by the name it was given
+  }
+  if (npmCopy !== null && samePackageFolder(npmCopy, runningReal)) return { kind: 'match' }
+  const command = owningToolInstall(runningReal)
+  const held = npmCopy === null ? `npm's global folder (${root}) holds no copy` : `npm's global folder holds a different copy (${npmCopy})`
+  return {
+    kind: 'mismatch',
+    message: `this token-goat runs from ${runningReal}, and ${held}, so an npm global install would update a copy that is not this one and leave this one on the old version. Nothing was stopped or installed. ${command === null ? 'Upgrade it with the tool that installed it.' : `Run ${fencedCommand(command)} instead.`}`,
+  }
+}
+
 /** Installs token-goat@latest after stopping residents (Windows locks their modules: EPERM); never exits. */
-export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm()): Promise<UpgradeOutcome> {
+export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm(), running: string | null = runningPackageRoot()): Promise<UpgradeOutcome> {
   if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself, then run \`token-goat install\` to sync the hooks.`, noNpm: true }
+  const target = checkUpgradeTarget(npm, running)
+  if (target.kind === 'mismatch') return { ok: false, message: target.message, refused: true }
+  if (target.kind === 'unknown') console.log(target.note)
   let stoppedPid: number[] = []
   try {
     const { stopWorkerDetailed, workerLeftRunningNote, readPidFile, workerIdentityUnsettled } = await import('./worker_lifecycle.js')
@@ -429,12 +508,21 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     // The process list is best effort: the install below reports any lock a stray still holds.
   }
   const install = spawnSync(npm.file, [...npm.prefix, 'install', '-g', 'token-goat@latest'], { stdio: 'inherit', windowsHide: true })
+  // Only now: a hook that saw no marker during the swap could start the old package's worker. A fresh marker would hold the next edit's worker start off for minutes.
+  try {
+    const { clearWorkerHealthCheckMarker } = await import('./worker_lifecycle.js')
+    clearWorkerHealthCheckMarker(dataDir())
+  } catch {
+    // Best effort: an unreadable folder leaves the throttle, which the next worker start overwrites.
+  }
   if (install.status !== 0) {
     const why = install.error ? install.error.message : `exit code ${install.status ?? 'unknown'}`
     return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}, then run \`token-goat install\` to sync the hooks.` }
   }
+  const globalRoot = npmGlobalRoot(npm)
+  await clearOldPackageFolders(globalRoot)
   console.log(`Syncing token-goat hooks and integration manifests...`)
-  const launcher = installedLauncher(npm)
+  const launcher = installedLauncher(npm, { globalRoot })
   if (launcher) {
     const sync = spawnSync(process.execPath, [launcher, 'install', '--sync-installed'], { stdio: 'inherit', windowsHide: true })
     // A failed sync does not skip the repair: it still fixes stale shims and strays, and the failure is reported after it.
@@ -462,8 +550,21 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   return { ok: true }
 }
 
-/** The bundle npm just installed, found from `npm root -g`. Null when npm cannot say or the file is not there. Unbounded in time unless a caller passes `timeoutMs`: the install path waits on npm's install above, and a deadline there made a slow PC fall back to the old in-process sync without saying so. */
-export function installedLauncher(npm: NpmInvocation, opts: { timeoutMs?: number } = {}): string | null {
+/** Removes the `.token-goat-<hash>` folder npm leaves beside the package when an open session locks a file in the old one (it warns and exits 0), and says on stderr what it could not clear; never throws. */
+async function clearOldPackageFolders(root: string): Promise<void> {
+  try {
+    if (!root) return
+    const { removePackageLeftovers, stuckLeftoverLine, partialLeftoverLine } = await import('./package_leftovers.js')
+    const report = removePackageLeftovers(root)
+    for (const dir of report.stuck) console.error(stuckLeftoverLine(dir))
+    for (const dir of report.partial) console.error(partialLeftoverLine(dir))
+  } catch {
+    // Best effort: the leftover is only disk space, and `doctor` reports it.
+  }
+}
+
+/** The folder `npm install -g` puts packages in, from `npm root -g`; empty when npm cannot say. */
+function npmGlobalRoot(npm: NpmInvocation, opts: { timeoutMs?: number } = {}): string {
   // No bound asked for means no `timeout` key at all, not an undefined one.
   const bound = opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs, killSignal: 'SIGKILL' as const }
   const res = spawnSync(npm.file, [...npm.prefix, 'root', '-g'], {
@@ -472,7 +573,13 @@ export function installedLauncher(npm: NpmInvocation, opts: { timeoutMs?: number
     windowsHide: true,
     ...bound,
   })
-  const root = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+  return res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : ''
+}
+
+/** The bundle npm just installed, found from `npm root -g`. Null when npm cannot say or the file is not there. Unbounded in time unless a caller passes `timeoutMs`: the install path waits on npm's install above, and a deadline there made a slow PC fall back to the old in-process sync without saying so. */
+export function installedLauncher(npm: NpmInvocation, opts: { timeoutMs?: number; globalRoot?: string } = {}): string | null {
+  // A caller that already asked npm passes the answer, empty when npm could not say, so npm is asked once.
+  const root = opts.globalRoot ?? npmGlobalRoot(npm, opts)
   if (!root) return null
   const launcher = path.join(root, 'token-goat', 'dist', 'token-goat.mjs')
   return fs.existsSync(launcher) ? launcher : null

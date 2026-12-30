@@ -186,6 +186,7 @@ export function uninstallAntigravity(): boolean {
   const hooksFile = readJsonObject(hooksPath, 'plugin hooks file', { strict: true, command: 'uninstall' })
 
   let removed = false
+  let hooksKeptWithOurEntry = false
   if (hooksFile !== undefined && Object.prototype.hasOwnProperty.call(hooksFile, HOOK_NAME)) {
     const rest = { ...hooksFile }
     delete rest[HOOK_NAME]
@@ -195,6 +196,7 @@ export function uninstallAntigravity(): boolean {
       // A refused delete is named and recorded by removeFileInScope; the created record stays until the file is gone, so a retry still deletes it.
       removeFileInScope(hooksPath)
       if (!fs.existsSync(hooksPath)) takeCreatedConfig(hooksPath)
+      else hooksKeptWithOurEntry = true
     } else {
       writeJsonSettings(hooksPath, rest)
     }
@@ -202,7 +204,10 @@ export function uninstallAntigravity(): boolean {
   removeCreatedBackups(hooksPath)
 
   const shim = readShim()
-  if (shim?.includes(SHIM_MARKER) === true && removeHookTargetFile(shimPath(), { skipConfigs: [hooksPath] })) {
+  // hooks.json names the shim by its bare file name, which the reference scan cannot match, so a hooks.json a refused delete left behind is tracked here: while it still holds our entry the shim stays and stderr says so.
+  if (shim?.includes(SHIM_MARKER) === true && hooksKeptWithOurEntry) {
+    process.stderr.write(`token-goat: kept ${shimPath()}: ${hooksPath} could not be deleted and still names it\n`)
+  } else if (shim?.includes(SHIM_MARKER) === true && removeHookTargetFile(shimPath(), { skipConfigs: [hooksPath] })) {
     takeCreatedConfig(shimPath())
     removed = true
   }

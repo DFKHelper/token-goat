@@ -26,6 +26,7 @@ import { getHarnessName } from './bridges/registry.js'
 import { isInsideRoot } from './project.js'
 import { agentTypeOf, permissionNeutralRewrite } from './rewrite_permission.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { PRE_TOOL_CONTEXT_DROPPED } from './harness_channels.js'
 import type * as AgentReceiptModule from './agent_receipt.js'
 
 // Loaded on first use: the hook entry parses every eager byte on each tool call, and a receipt is only looked for when a subagent stops or its result arrives.
@@ -254,9 +255,11 @@ export function preAgentHandler(event: HookEvent): HookOutput {
 
     // An encrypted brief is never rewritten: the text goes out as added context instead.
     if (event.toolName === 'collaborationspawn_agent') return contextOutput((briefing + advisory).trim())
-    // Append briefing and/or duplicate-spawn advisory to the brief
-    const updatedPrompt = prompt + briefing + advisory
-    const updatedInput = brief.withSuffix(briefing + advisory)
+    // The notice is for the parent that is about to spawn, so it goes out as added context and never into the child's prompt. A rewrite answer cannot carry context, so on a host with a pre-tool context channel the notice answers the call and this near-duplicate spawn goes out without the briefing (its twin already got one); a host that drops pre-tool context gets the briefing rewrite and no notice.
+    if (advisory && !PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())) return contextOutput(advisory.trim())
+    if (!briefing) return passOutput()
+    const updatedPrompt = prompt + briefing
+    const updatedInput = brief.withSuffix(briefing)
 
     // The prompt is all that changes and Agent rules match the subagent type, so the rewrite carries no permission decision; rewrite_permission.ts declines it only when a rule could look further.
     return permissionNeutralRewrite(updatedInput, { kind: 'agent', harness: getHarnessName(), mode: event.raw['permission_mode'], cwd: getCwd(event) ?? process.cwd(), original: prompt, rewritten: updatedPrompt, agentType: agentTypeOf(event.raw) }) ?? passOutput()

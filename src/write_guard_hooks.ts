@@ -18,6 +18,7 @@ import { isWithinQuietHours } from './util.js'
 import { MAX_LINES_FOR_DIFF, inspectFile, readKnownText } from './write_target.js'
 import { BLIND_DROP_MIN_LINES, blindDropMessage, countRunLines, findNewElisionLine, findSyntaxError, findWriteSafetyViolation, patchAddedLines, placeholderMessage, placeholdersMessage, unseenRemovedRuns } from './write_guards.js'
 import type { SafetyViolation, SyntaxIssue } from './write_guards.js'
+import { guardKey, mentionRetryPasses } from './shell_guards.js'
 import type { HookOutput } from './types.js'
 
 /** The verdict for a flagged call, shared by both checks: `hints.write_blind_drop` picks deny, note or silence, quiet hours silence only the note (a refusal stays in force, as every other deny here does), and a call already flagged once under `key` passes, so repeating the identical call is the way through. Books the stat only when the verdict is actually delivered. */
@@ -29,18 +30,6 @@ function guardVerdict(key: string, message: string, detail: string): HookOutput 
   markHintShown(key)
   recordStat('write_blind_drop', 0, 0, undefined, detail)
   return policy === 'deny' ? denyOutput(message) : contextOutput(message)
-}
-
-function guardKey(kind: string, file: string, text: string): string {
-  return 'write_blind_drop:' + kind + ':' + fingerprintContent(file + '\0' + text)
-}
-
-/** True when this identical text was refused once already: the retry of a prose model-name refusal passes. */
-export function mentionRetryPasses(kind: string, target: string, text: string): boolean {
-  const key = guardKey(kind, target, text)
-  if (wasHintShown(key)) return true
-  markHintShown(key)
-  return false
 }
 
 /** Refuses a subagent's full rewrite of a mostly-unchanged file once per session; an identical retry passes. */

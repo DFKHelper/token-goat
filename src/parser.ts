@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import * as path from 'node:path'
 
 import { isNonTextAsset, NON_TEXT_ASSET_SET_ID } from './asset_extensions.js'
-import { globalDbPath, MAX_SYMBOLS_PER_FILE, SYMBOL_BODY_CHAR_CAP } from './constants.js'
+import { globalDbPath, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { getDb } from './db.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { loadConfig } from './config.js'
@@ -28,7 +28,6 @@ import { detectLanguage, refineLanguageByContent, TREE_SITTER_LANGUAGES } from '
 import type { Language, RefEntry, SymbolEntry } from './parser_types.js'
 import type { RegexLanguage } from './language_specs.js'
 import type * as RegexAdapters from './languages/registry.js'
-import type * as SalesforceFrontend from './languages/salesforce_frontend.js'
 import { ipynbToVirtualSource } from './languages/ipynb_idx.js'
 import { decodeSource, foldPath, isCaseInsensitiveFs } from './util.js'
 import { normalizePath } from './paths.js'
@@ -48,20 +47,8 @@ const COMPILER_ARTIFACT_REF_NAMES: ReadonlySet<string> = new Set(['__name'])
 // --- Tree-sitter grammar loading (optional, cached) -------------------------
 
 // Minimal structural typings for the node-tree-sitter API surface we touch. The packages ship no first-class .d.ts under this resolution, so we model only the members used here rather than pulling `any` through the module.
-import type { Grammar, TsNode, TsParser, TsParserCtor } from './parser_ts_types.js'
 export type { Grammar, TsNode, TsParser, TsParserCtor, TsPoint, TsTree } from './parser_ts_types.js'
 
-import {
-  type BlankedCpp,
-  blankCppMacros,
-  extractCppSymbols,
-  extractGoSymbols,
-  extractJavaSymbols,
-  extractPythonSymbols,
-  extractRubySymbols,
-  extractRustSymbols,
-  extractTsJsSymbols,
-} from './parser_treesitter.js'
 export {
   extractCppSymbols,
   extractGoSymbols,
@@ -73,21 +60,7 @@ export {
   stripPythonStringQuotes,
 } from './parser_treesitter.js'
 
-import { extractRefs } from './parser_refs.js'
 export { extractRefs } from './parser_refs.js'
-
-export const REF_LANGUAGES: ReadonlySet<Language> = new Set<Language>([
-  'typescript',
-  'javascript',
-  'python',
-  'go',
-  'rust',
-  'java',
-  'c',
-  'cpp',
-  'ruby',
-  'csharp',
-])
 
 import {
   extractCssSymbols,
@@ -112,157 +85,9 @@ export {
   yamlLineClosesQuote,
   yamlOpenQuoteAfter,
 } from './parser_structured.js'
-// Cache the Parser constructor and each resolved grammar across calls so the native binding is loaded at most once per process. `null` means "tried and unavailable"; `undefined` means "not yet attempted". Keyed by string, not just `Language`, because TypeScript has two grammar variants (plain `.ts` vs JSX-aware `.tsx`) sharing one `Language` value.
-let _parserCtor: TsParserCtor | null | undefined
-// Last error from loading the core `tree-sitter` binding, kept for `token-goat doctor` diagnostics.
-let _parserCtorError: Error | null = null
-// Test-only override for the core binding: `undefined` means "use the real lazy-loaded module", `null` or a constructor forces that value instead.
-let _parserCtorOverride: TsParserCtor | null | undefined = undefined
-// Test-only load error reported alongside a forced binding, so doctor's classification runs on a real captured error.
-let _parserCtorErrorOverride: Error | null | undefined = undefined
-const _grammarCache = new Map<string, Grammar | null>()
-// Tree-sitter parsing is synchronous, so one native parser per resolved grammar can be reused safely on the current thread.
-const _parserByGrammar = new Map<Grammar, TsParser>()
-
-function loadParserCtor(): TsParserCtor | null {
-  if (_parserCtorOverride !== undefined) return _parserCtorOverride
-  if (_parserCtor !== undefined) return _parserCtor
-  try {
-    _parserCtor = _require('tree-sitter') as TsParserCtor
-  } catch (e) {
-    _parserCtor = null
-    _parserCtorError = e instanceof Error ? e : new Error(String(e))
-  }
-  return _parserCtor
-}
-
-/** True when the core `tree-sitter` native binding is installed and requires cleanly. Without a `language` it is independent of any single grammar (see `isTreeSitterAvailable`), since a missing core binding disables every language at once. With a tree-sitter `language` it also needs that language's grammar, which is what the regex-fallback freshness gate asks: a row parsed while only the grammar was missing becomes stale the moment the grammar installs. */
-export function treeSitterCoreAvailable(language?: string): boolean {
-  if (language === undefined) return loadParserCtor() !== null
-  return isTreeSitterAvailable(language as Language)
-}
-
-/** Last error from loading the core `tree-sitter` binding, for diagnostics (`token-goat doctor` style callers). `null` when never attempted, attempted successfully, or overridden for testing. */
-export function treeSitterCoreLoadError(): Error | null {
-  return _parserCtorErrorOverride !== undefined ? _parserCtorErrorOverride : _parserCtorError
-}
-
-/** Test-only: force `loadParserCtor()` (and therefore `treeSitterCoreAvailable()`/`isTreeSitterAvailable()`) to use `mod` instead of the real lazy-loaded binding. Pass `undefined` to restore the real resolution. */
-export function setTreeSitterCoreForTesting(mod: TsParserCtor | null | undefined, loadError: Error | null = null): void {
-  _parserCtorOverride = mod
-  _parserCtorErrorOverride = mod === undefined ? undefined : loadError
-  _parserByGrammar.clear()
-}
-
-// `.h` is inherently ambiguous between C and C++ (unlike `.hpp`, which is unambiguous cpp) -- the same extension is used for both languages. None of `class`, `namespace`, `template<`, `::`, or an access-specifier label (`public:`/`private:`/`protected:`) are valid C syntax, so any match is a strong, low-false-positive signal that a `.h` file is genuinely a C++ header. Used to route such files to the cpp grammar instead of the c grammar -- parsing C++-only syntax with tree-sitter-c still "succeeds" (error recovery doesn't throw) but produces ERROR nodes around it, silently dropping or mis-scoping symbols/refs, exactly the same failure mode `useTsx` below guards against.
-const CPP_HEADER_SNIFF_RE = /\bclass\s+\w|\bnamespace\s+\w|\btemplate\s*<|::\s*\w|\b(?:public|private|protected)\s*:/
-
-// `text` with every comment and string literal replaced by one space, in one linear pass; a block comment that never closes blanks the rest, and a string ends at its closing quote or its line end. A word such as "class" in a comment ("type/class unification") must not send a C header to the cpp grammar, which cannot read `API(type) name(args);` and then loses every function in the file.
-function blankCommentsAndStrings(text: string): string {
-  const n = text.length
-  const out: string[] = []
-  let keep = 0
-  let i = 0
-  while (i < n) {
-    const c = text.charCodeAt(i)
-    let end = i
-    if (c === 47) {
-      const d = text.charCodeAt(i + 1)
-      if (d === 47) {
-        const eol = text.indexOf('\n', i)
-        end = eol < 0 ? n : eol
-      } else if (d === 42) {
-        const close = text.indexOf('*/', i + 2)
-        end = close < 0 ? n : close + 2
-      }
-    } else if (c === 34 || c === 39) {
-      let j = i + 1
-      while (j < n) {
-        const e = text.charCodeAt(j)
-        if (e === 92) j += 2
-        else if (e === c) { j++; break }
-        else if (e === 10) break
-        else j++
-      }
-      end = Math.min(j, n)
-    }
-    if (end > i) {
-      out.push(text.slice(keep, i), ' ')
-      keep = end
-      i = end
-    } else {
-      i++
-    }
-  }
-  out.push(text.slice(keep))
-  return out.join('')
-}
-
-/** True for a `.h` file whose code (comments and strings aside) uses C++-only syntax. */
-function isCppHeader(lang: Language, filePath: string | undefined, content: string | undefined): boolean {
-  return (
-    lang === 'c' &&
-    filePath !== undefined &&
-    path.extname(filePath).toLowerCase() === '.h' &&
-    content !== undefined &&
-    CPP_HEADER_SNIFF_RE.test(blankCommentsAndStrings(content))
-  )
-}
-
-// Error sites in a tree, found iteratively so a deep tree cannot overflow the stack: an ERROR node, or a node with an error inside it and no named child that holds it (a MISSING token sits there). A tree whose only fault is a MISSING token still counts one.
-function errorSites(root: TsNode): TsNode[] {
-  const sites: TsNode[] = []
-  const stack: TsNode[] = [root]
-  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    if (!(node.hasError ?? node.type === 'ERROR')) continue
-    let inner = false
-    for (const child of node.namedChildren) {
-      if (child.hasError ?? child.type === 'ERROR') {
-        inner = true
-        stack.push(child)
-      }
-    }
-    if (node.type === 'ERROR' || !inner) sites.push(node)
-  }
-  return sites
-}
-
-function countErrorNodes(root: TsNode): number {
-  return errorSites(root).length
-}
-
-// Symbols the C/C++ tree lost inside a blanked else branch: those the first tree read without error, kept when the kept tree has no symbol of the same name and line.
-function elseBranchSymbols(firstRoot: TsNode, kept: SymbolEntry[], blanked: BlankedCpp, filePath: string, content: string): SymbolEntry[] {
-  if (blanked.elseLines.length === 0) return []
-  const bad = errorSites(firstRoot).map((n) => [n.startPosition.row + 1, n.endPosition.row + 1] as const)
-  const have = new Set(kept.map((x) => x.name + '@' + x.lineStart))
-  const out: SymbolEntry[] = []
-  for (const sym of extractCppSymbols(firstRoot, filePath, content.split(/\r?\n/), content)) {
-    if (have.has(sym.name + '@' + sym.lineStart)) continue
-    if (!blanked.elseLines.some(([lo, hi]) => sym.lineStart >= lo && sym.lineStart <= hi)) continue
-    if (bad.some(([lo, hi]) => sym.lineStart <= hi && sym.lineEnd >= lo)) continue
-    out.push(sym)
-  }
-  return out
-}
-
-// References the C/C++ tree lost inside a blanked else branch: those the first tree read outside every error site, kept once each when the kept tree has none of the same name, line and context.
-function elseBranchRefs(firstRoot: TsNode, kept: RefEntry[], blanked: BlankedCpp, filePath: string, language: Language): RefEntry[] {
-  if (blanked.elseLines.length === 0) return []
-  const bad = errorSites(firstRoot).map((n) => [n.startPosition.row + 1, n.endPosition.row + 1] as const)
-  const have = new Set(kept.map((x) => `${x.name}\0${x.line}\0${x.context}`))
-  const out: RefEntry[] = []
-  for (const ref of extractRefs(firstRoot, filePath, language)) {
-    const key = `${ref.name}\0${ref.line}\0${ref.context}`
-    if (have.has(key)) continue
-    if (!blanked.elseLines.some(([lo, hi]) => ref.line >= lo && ref.line <= hi)) continue
-    if (bad.some(([lo, hi]) => ref.line >= lo && ref.line <= hi)) continue
-    have.add(key)
-    out.push(ref)
-  }
-  return out
-}
-
+import { boundSymbols, isLwcFile, mergeParseResults, parseWithTreeSitter, SALESFORCE_FRONTEND_SLOT, salesforceFrontend, salesforceSlot, isTreeSitterAvailable } from './parser_treesitter_parse.js'
+import type { ParseContentResult } from './parser_treesitter_parse.js'
+export { treeSitterCoreAvailable, treeSitterCoreLoadError, setTreeSitterCoreForTesting, isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly, REF_LANGUAGES } from './parser_treesitter_parse.js'
 /** Hard ceiling on the source text stored in `symbols.body`, in characters. `symbols.body` is written once per symbol and mirrored again into the `symbols_fts` full-text index, so an extractor that emits an oversized body costs roughly double on disk and is tokenized by FTS on every reindex. Any extractor bug that makes body size scale with *file* size rather than with *symbol* size therefore inflates the index quadratically, which is what {@link extractJsonSymbols} used to do for minified JSON (see the comment there). A DB bloated that way makes a reindex of the affected file long enough to hold SQLite's single writer lock past db.ts's 15s `busy_timeout`, which surfaces to a concurrent writer (worker daemon vs. CLI/hook) as "database is locked", and stalls `token-goat index` while FTS re-tokenizes gigabytes of duplicated text. This cap is enforced at the single write path ({@link writeParseResult}) rather than in each extractor, so it bounds every current and future language extractor, not just the one that regressed. 128 KB is far above any realistic single function/class body (~32k tokens) while still bounding the pathological case. */
 export const MAX_SYMBOL_BODY_CHARS = SYMBOL_BODY_CHAR_CAP
 
@@ -354,48 +179,6 @@ export function boundRefContext(context: string, col: number): string {
 // precedingDocComment / DocCommentStyle live in doc_comment.ts (shared with languages/common.ts, which parser.ts itself imports from -- defining them here would create an import cycle). See that module's doc comment. Re-exported here so existing importers of `parser.js` keep working.
 export { precedingDocComment, type DocCommentStyle } from './doc_comment.js'
 
-function loadGrammar(lang: Language, filePath?: string, useCppHeader = false): Grammar | null {
-  const useTsx = lang === 'typescript' && filePath !== undefined && path.extname(filePath).toLowerCase() === '.tsx'
-  const cacheKey = useTsx ? 'typescript:tsx' : useCppHeader ? 'c:cpp-header' : lang
-  const cached = _grammarCache.get(cacheKey)
-  if (cached !== undefined) return cached
-
-  let grammar: Grammar | null = null
-  try {
-    if (lang === 'typescript') {
-      const mod = _require('tree-sitter-typescript') as { typescript: Grammar; tsx: Grammar }
-      grammar = useTsx ? mod.tsx : mod.typescript
-    } else if (lang === 'javascript') {
-      grammar = _require('tree-sitter-javascript') as Grammar
-    } else if (lang === 'python') {
-      grammar = _require('tree-sitter-python') as Grammar
-    } else if (lang === 'go') {
-      grammar = _require('tree-sitter-go') as Grammar
-    } else if (lang === 'rust') {
-      grammar = _require('tree-sitter-rust') as Grammar
-    } else if (lang === 'ruby') {
-      grammar = _require('tree-sitter-ruby') as Grammar
-    } else if (lang === 'java') {
-      grammar = _require('tree-sitter-java') as Grammar
-    } else if (lang === 'c') {
-      grammar = useCppHeader ? (_require('tree-sitter-cpp') as Grammar) : (_require('tree-sitter-c') as Grammar)
-    } else if (lang === 'cpp') {
-      grammar = _require('tree-sitter-cpp') as Grammar
-    }
-  } catch {
-    grammar = null
-  }
-
-  _grammarCache.set(cacheKey, grammar)
-  return grammar
-}
-
-/** Is tree-sitter (binding + grammar) available for `lang`? Returns `false` rather than throwing when the native binding or a grammar package is missing, so callers can branch to the regex fallback. Languages without a bundled grammar (markdown, json, yaml, toml, css, dockerfile, bash, unknown) are always `false`. */
-export function isTreeSitterAvailable(lang: Language): boolean {
-  if (!TREE_SITTER_LANGUAGES.includes(lang)) return false
-  return loadParserCtor() !== null && loadGrammar(lang) !== null
-}
-
 /** The grammar packages `loadGrammar` requires. */
 const TREE_SITTER_GRAMMAR_PACKAGES: readonly string[] = [
   'tree-sitter-typescript',
@@ -442,44 +225,6 @@ export async function parseFile(filePath: string): Promise<ParseResult> {
   return { symbols, refs, language, duration: Date.now() - start }
 }
 
-/** Symbols + refs extracted from one file's content. */
-interface ParseContentResult {
-  readonly symbols: SymbolEntry[]
-  readonly refs: RefEntry[]
-}
-
-function isLwcFile(filePath: string, extension: '.js' | '.html'): boolean {
-  const normalized = filePath.replace(/\\/g, '/')
-  return /\/lwc\/[^/]+\/[^/]+$/i.test(normalized) && normalized.toLowerCase().endsWith(extension)
-}
-
-function mergeParseResults(...results: readonly ParseContentResult[]): ParseContentResult {
-  const symbols: SymbolEntry[] = []
-  const refs: RefEntry[] = []
-  const seenSymbols = new Set<string>()
-  const seenRefs = new Set<string>()
-  for (const result of results) {
-    for (const entry of result.symbols) {
-      const key = `${entry.filePath}\0${entry.name}\0${entry.kind}\0${entry.lineStart}`
-      if (seenSymbols.has(key)) continue
-      seenSymbols.add(key)
-      symbols.push(entry)
-    }
-    for (const entry of result.refs) {
-      const key = `${entry.filePath}\0${entry.name}\0${entry.line}\0${entry.col}`
-      if (seenRefs.has(key)) continue
-      seenRefs.add(key)
-      refs.push(entry)
-    }
-  }
-  return { symbols, refs }
-}
-
-/** The one place a file's symbol rows are bounded, so every extractor (tree-sitter, structured and regex) stops at {@link MAX_SYMBOLS_PER_FILE}; the first rows in file order stay, and refs are passed on untouched. */
-function boundSymbols(symbols: SymbolEntry[]): SymbolEntry[] {
-  return symbols.length > MAX_SYMBOLS_PER_FILE ? symbols.slice(0, MAX_SYMBOLS_PER_FILE) : symbols
-}
-
 function parseContent(content: string, filePath: string, language: Language): ParseContentResult {
   const parsed = parseContentUnbounded(content, filePath, language)
   const symbols = boundSymbols(parsed.symbols)
@@ -505,97 +250,6 @@ function parseContentUnbounded(content: string, filePath: string, language: Lang
   return extractNoTreeSitter(content, filePath, language)
 }
 
-/** The tree-sitter half of {@link parseContent}, split out so a caller that must never be handed the regex fallback can ask for tree-sitter alone. `null` means tree-sitter did not produce this file's symbols: no grammar or no parser constructor for the language, or the parse threw. It never means "this file has no symbols", which is the empty array. {@link parseSourceSymbolsTreeSitterOnly} is the caller that needs that distinction, while {@link parseContent} itself reads null as "fall through to the regex pass", exactly as it did when this block was inline. */
-function parseWithTreeSitter(content: string, filePath: string, language: Language): ParseContentResult | null {
-  if (!TREE_SITTER_LANGUAGES.includes(language)) return null
-  let grammar: Grammar | null = null
-  let parser: TsParser | undefined
-  try {
-    const Ctor = loadParserCtor()
-    if (Ctor === null) return null
-    const cppHeader = isCppHeader(language, filePath, content)
-    grammar = loadGrammar(language, filePath, cppHeader)
-    if (grammar === null) return null
-    const parserFor = (g: Grammar): TsParser => {
-      let p = _parserByGrammar.get(g)
-      if (p === undefined) {
-        p = new Ctor()
-        p.setLanguage(g)
-        _parserByGrammar.set(g, p)
-      }
-      return p
-    }
-    parser = parserFor(grammar)
-    let root = parser.parse(content).rootNode
-    let usedGrammar: Grammar = grammar
-    // A header that passed the C++ test may still be C that the cpp grammar cannot read: parse it with the C grammar as well, only after an error so a clean file is parsed once, and keep the tree with fewer errors (C++ on a tie).
-    if (cppHeader) {
-      const cppErrors = countErrorNodes(root)
-      if (cppErrors > 0) {
-        const cGrammar = loadGrammar('c', filePath)
-        if (cGrammar !== null) {
-          const cRoot = parserFor(cGrammar).parse(content).rootNode
-          if (countErrorNodes(cRoot) < cppErrors) {
-            root = cRoot
-            usedGrammar = cGrammar
-          }
-        }
-      }
-    }
-    // C and C++ text with an error left is parsed once more with macros and conditional lines blanked (same length, same line breaks); the tree with fewer errors wins, the first on a tie. Names, lines and bodies still come from the original text. A header is parsed at most three times in all, any other C or C++ file at most twice.
-    let blanked: BlankedCpp | null = null
-    const firstRoot = root
-    if ((language === 'c' || language === 'cpp') && (root.hasError ?? countErrorNodes(root) > 0)) {
-      blanked = blankCppMacros(content)
-      if (blanked !== null) {
-        const second = parserFor(usedGrammar).parse(blanked.text).rootNode
-        if (countErrorNodes(second) < countErrorNodes(root)) root = second
-        else blanked = null
-      }
-    }
-    let symbols: SymbolEntry[]
-    if (language === 'python') {
-      symbols = extractPythonSymbols(root, filePath)
-    } else if (language === 'go') {
-      symbols = extractGoSymbols(root, filePath, content.split(/\r?\n/))
-    } else if (language === 'rust') {
-      symbols = extractRustSymbols(root, filePath, content.split(/\r?\n/))
-    } else if (language === 'ruby') {
-      symbols = extractRubySymbols(root, filePath, content.split(/\r?\n/))
-    } else if (language === 'java') {
-      symbols = extractJavaSymbols(root, filePath, content.split(/\r?\n/))
-    } else if (language === 'cpp' || language === 'c') {
-      symbols = extractCppSymbols(root, filePath, content.split(/\r?\n/), content)
-      if (blanked !== null && root !== firstRoot) {
-        const extra = elseBranchSymbols(firstRoot, symbols, blanked, filePath, content)
-        if (extra.length > 0) symbols = [...symbols, ...extra].sort((x, y) => x.lineStart - y.lineStart)
-      }
-    } else {
-      symbols = extractTsJsSymbols(root, filePath, content.split(/\r?\n/))
-    }
-    let refs = REF_LANGUAGES.has(language) ? extractRefs(root, filePath, language) : []
-    if (blanked !== null && root !== firstRoot && REF_LANGUAGES.has(language)) {
-      const extraRefs = elseBranchRefs(firstRoot, refs, blanked, filePath, language)
-      if (extraRefs.length > 0) refs = [...refs, ...extraRefs].sort((x, y) => x.line - y.line || x.col - y.col)
-    }
-    const parsed = { symbols, refs }
-    return language === 'javascript' && isLwcFile(filePath, '.js')
-      ? mergeParseResults(parsed, salesforceFrontend().extractLwcJavaScript(content, filePath))
-      : parsed
-  } catch {
-    // Parser threw on this input: the caller decides whether a regex pass is an acceptable substitute for what it could not produce.
-    if (grammar !== null && parser !== undefined) _parserByGrammar.delete(grammar)
-    return null
-  }
-}
-
-/** Symbols for one file's content from tree-sitter and nothing else, or `null` when tree-sitter could not supply them. This exists for the post-read source-skeleton fold in hooks_read.ts, which composes what the model reads out of the symbols returned here. A regex fallback would be wrong there in a way it is not wrong for the index: `extractWithRegex` finds 40-57% of what tree-sitter finds on the same files (measured: 9 against 21, 33 against 82, 48 against 85), and a skeleton built from a partial symbol list omits declarations with nothing in the output to signal the omission. An incomplete map is worse than no map, so that caller delivers the file whole on `null`. Takes content rather than a path on purpose: the fold runs on the FIRST read of a file the indexer may never have touched, and the bytes it has to describe are the ones the harness just delivered, not whatever is on disk now. */
-export function parseSourceSymbolsTreeSitterOnly(content: string, filePath: string, language: Language): SymbolEntry[] | null {
-  // The same normalization parseContent does, for the same reason: a BOM would shift every tree-sitter offset by one, and a lone CR would put every symbol on line 1.
-  const parsed = parseWithTreeSitter(normalizeSourceText(content), filePath, language)
-  return parsed === null ? null : boundSymbols(parsed.symbols)
-}
-
 /** Symbols for one file's content from the indexer's own readers, for a caller reading a revision's text. */
 export function parseSymbolsAsIndexed(content: string, filePath: string, language: Language): SymbolEntry[] {
   return parseContent(content, filePath, language).symbols
@@ -606,20 +260,11 @@ type SymbolExtractor = (content: string, filePath: string) => SymbolEntry[]
 // In the global symbol registry so a module reset (vi.resetModules) or a second copy of this module in one process still finds the adapters loaded.
 const REGEX_ADAPTERS_SLOT = Symbol.for('token-goat.regex-adapters')
 const adapterSlot = globalThis as unknown as Record<symbol, typeof RegexAdapters | undefined>
-const SALESFORCE_FRONTEND_SLOT = Symbol.for('token-goat.salesforce-frontend')
-const salesforceSlot = globalThis as unknown as Record<symbol, typeof SalesforceFrontend | undefined>
 
 /** Load the regex language adapters (src/languages/registry.ts), once per process. They sit behind a dynamic import because parser.ts is on the hook path, where none of them is ever called: imported statically, every adapter was compiled on every hook invocation. Each entry point that parses awaits this first (the CLI's run(), runWorkerLoop, parseFile); a sync parse without it throws rather than quietly indexing a file to nothing. */
 export async function loadRegexExtractors(): Promise<void> {
   adapterSlot[REGEX_ADAPTERS_SLOT] ??= await import('./languages/registry.js')
   salesforceSlot[SALESFORCE_FRONTEND_SLOT] ??= await import('./languages/salesforce_frontend.js')
-}
-
-// The Salesforce LWC/Aura extractors load with the regex adapters, so the hook path never compiles them.
-function salesforceFrontend(): typeof SalesforceFrontend {
-  const loaded = salesforceSlot[SALESFORCE_FRONTEND_SLOT]
-  if (loaded === undefined) throw new Error('token-goat: the Salesforce frontend adapters are not loaded; await loadRegexExtractors() before parsing')
-  return loaded
 }
 
 function regexAdapters(): typeof RegexAdapters {
@@ -1009,13 +654,12 @@ export function canonicalizeIndexPath(rawPath: string): string {
   const realBase = path.basename(realNorm)
   if (base === realBase) return absPath
   if (foldPath(base) !== foldPath(realBase)) return absPath
-  // The resolved file must live in the directory the caller named. `fs.realpathSync.native` also follows symlinks and Windows junctions, so `alias.ts` can resolve to `../elsewhere/Alias.ts` -- fold-equal basenames, entirely different file. Adopting that spelling would name a directory entry that does not exist where the row says it does.
-  const callerDir = cut < 0 ? normalizePath(path.resolve('.')) : normalizePath(absPath.slice(0, cut))
-  if (foldPath(callerDir) !== foldPath(path.dirname(realNorm))) return absPath
+  // A linked file names its target, so `alias.ts` can resolve to `../elsewhere/Alias.ts` -- fold-equal basenames, entirely different entry. Only a file that is not itself a link has a last segment that is its own directory entry, and that holds whatever links lie above it.
+  if (pathIsLink(absPath)) return absPath
   return absPath.slice(0, cut + 1) + realBase
 }
 
-/** True when the index's stored spelling of `absPath` no longer matches the file's real spelling on disk. Only ever true on a case-insensitive filesystem, which is where the problem lives. {@link getFileEntry} finds a row by folded path, so after `mv b.ts B.ts` the lookup still hits and the content is byte-identical -- the sha gate skips the file, and the row goes on saying `b.ts` forever. Nothing else corrects it: the file still exists, so the deletion sweep leaves it alone, and only a later change to the file's *content* rewrites the row. Until then every `symbol`, `read`, `refs` and `map` answer names the path with a spelling it no longer has, which is the one thing this tool exists to get right. The real spelling is read from the filesystem rather than taken from the caller, because no caller's spelling is authoritative: the walk reports the dirent's, git reports the one in its own index (still the old one until the rename is staged), and the edit hook reports whatever the editor passed. Trusting the caller would let two of them rewrite the row back and forth on alternate runs. Deliberately narrowed to a pure case difference, by the fold comparison against the resolved spelling on the last line. `realpathSync` also resolves symlinks and Windows junctions, so a project reached through a link resolves to a structurally different path -- without that comparison every file in such a project would read as stale on every run and the whole tree would reindex forever. The identical fold check earlier is a cheap filter for a caller naming a structurally different path, not a second correctness guard. This costs one realpath per file per index run, which is noise beside the full-file read and hash `fingerprintFile` already performs for the same file on the same pass. A file whose spelling has actually drifted pays for two more, one in each writer (see canonicalizeIndexPath) -- three in total, on the one run that corrects it and never again. */
+/** True when the index's stored spelling of `absPath` no longer matches the file's real spelling on disk. Only ever true on a case-insensitive filesystem, which is where the problem lives. {@link getFileEntry} finds a row by folded path, so after `mv b.ts B.ts` the lookup still hits and the content is byte-identical -- the sha gate skips the file, and the row goes on saying `b.ts` forever. Nothing else corrects it: the file still exists, so the deletion sweep leaves it alone, and only a later change to the file's *content* rewrites the row. Until then every `symbol`, `read`, `refs` and `map` answer names the path with a spelling it no longer has, which is the one thing this tool exists to get right. The real spelling is read from the filesystem rather than taken from the caller, because no caller's spelling is authoritative: the walk reports the dirent's, git reports the one in its own index (still the old one until the rename is staged), and the edit hook reports whatever the editor passed. Trusting the caller would let two of them rewrite the row back and forth on alternate runs. Deliberately narrowed to a pure case difference, by the fold comparison against the resolved spelling on the last line. `realpathSync` also resolves symlinks and Windows junctions, so a project reached through a link resolves to a path with a different prefix -- the comparison therefore walks from the last name backwards and stops at the first name that differs by more than letter case, and an entry that is itself a link is never a rename (one lstat, paid only when the answer is true). Without that, every file in such a project would read as stale on every run and the whole tree would reindex forever. The identical fold check earlier is a cheap filter for a caller naming a structurally different path, not a second correctness guard. This costs one realpath per file per index run, which is noise beside the full-file read and hash `fingerprintFile` already performs for the same file on the same pass. A file whose spelling has actually drifted pays for two more, one in each writer (see canonicalizeIndexPath) -- three in total, on the one run that corrects it and never again. */
 export function indexedPathSpellingIsStale(storedPath: string, absPath: string): boolean {
   if (!isCaseInsensitiveFs()) return false
   // Both sides go through normalizePath, and the stored side is not exempt: the incremental worker writes the dirty queue's own spelling straight through, so a row indexed by the daemon can carry an upper-case drive letter (`C:/...`) where the bulk `index` command's rows carry the lower-case one normalizePath produces. Comparing a raw stored value against a normalized candidate makes that difference look like a stale spelling, and the file then reindexes on every single drain, forever.
@@ -1031,26 +675,30 @@ export function indexedPathSpellingIsStale(storedPath: string, absPath: string):
     return false
   }
   if (real === stored) return false
-  if (foldPath(real) !== foldPath(stored)) return false
-
-  // Both real and stored have the same folded path, but real was canonicalized from the filesystem root by fs.realpathSync.native (expanding canonical case for all parent directories, e.g. C:/Windows/Temp vs C:/WINDOWS/TEMP), whereas stored/candidate may share an ambient directory prefix. Compare segments: if the filename (last segment) differs, the file was renamed.
+  // Compare from the end: the names below a link are the project's own, while the part above it is wherever the link points, so the walk stops at the first name that differs by more than letter case. A name that differs only in case is a rename unless that entry is itself a link, which keeps the name it was given.
   const storedSegments = stored.split('/')
   const realSegments = real.split('/')
-  if (storedSegments.length !== realSegments.length) return real !== stored
-
-  const storedBase = storedSegments[storedSegments.length - 1]
-  const realBase = realSegments[realSegments.length - 1]
-  if (storedBase !== realBase) return true
-
-  for (let i = storedSegments.length - 2; i >= 0; i--) {
-    if (storedSegments[i] !== realSegments[i]) {
-      if (storedSegments.slice(0, i + 1).join('/') === candidate.split('/').slice(0, i + 1).join('/')) {
-        continue
-      }
-      return true
-    }
+  const candidateSegments = candidate.split('/')
+  for (let back = 1; back <= Math.min(storedSegments.length, realSegments.length); back++) {
+    const depth = storedSegments.length - back
+    const storedName = storedSegments[depth]!
+    const realName = realSegments[realSegments.length - back]!
+    if (foldPath(storedName) !== foldPath(realName)) return false
+    if (storedName === realName) continue
+    // A folder's spelling only counts when the caller names it differently from the row: a caller repeating the row's own ambient prefix says nothing about it.
+    if (back > 1 && storedSegments.slice(0, depth + 1).join('/') === candidateSegments.slice(0, depth + 1).join('/')) continue
+    return !pathIsLink(candidateSegments.slice(0, depth + 1).join('/'))
   }
   return false
+}
+
+/** True when `target` is itself a symlink or junction. A path that cannot be read counts as a link, so a caller deciding to rewrite a name leaves it alone. */
+function pathIsLink(target: string): boolean {
+  try {
+    return fs.lstatSync(target).isSymbolicLink()
+  } catch {
+    return true
+  }
 }
 
 /** The shared read side of the embed-freshness gate used by both worker.ts::makeIndexer and cli.ts's bulk index loop. Returns true when the file's stored `embed_sha` already represents the correct terminal embedding state for the CURRENT environment, so re-running indexFileEmbeddings would do no useful work and can be skipped: - embeddings config-disabled: fresh only when stored is the `disabled:` marker for this sha. - enabled + a bare sha match: fresh (the file was really embedded, or was empty / policy-skipped with nothing to embed -- both are terminal regardless of deps). - enabled but deps currently unavailable: an `unavailable:` marker for this sha is also fresh, so an unchanged file is not re-entered on every worker drain while deps stay missing. - enabled + deps available: an `unavailable:` (or `disabled:`) marker is NOT fresh, forcing the real first embed now that it can finally succeed. - enabled + an `oversize:` marker: fresh only while `symbolOnlyKb` still matches the threshold the marker was stamped under, so raising `indexing.large_file_symbol_only_kb` re-examines the file instead of leaving it permanently skipped. See {@link OVERSIZE_EMBED_SHA_PREFIX}. - a `secret:` marker, whatever the embeddings and deps state: fresh only when it equals {@link secretEmbedSha} for this sha. The marker bears the embed fingerprint, so a changed secret-name rule is a mismatch and the file is judged again. See {@link SECRET_EMBED_SHA_PREFIX}. `symbolOnlyKb` is the caller's current `indexing.large_file_symbol_only_kb`. Pass 0 when no config is in hand: config validation floors that key at 1, so 0 matches no stamped marker and the file is re-examined rather than assumed current, which is the safe direction. */
@@ -1079,7 +727,7 @@ export function isEmbedFresh(
 }
 
 /** Secret-named files are never embedded; a dotenv file stays redacted, but a document never does. */
-function isEmbedExcludedSecretFile(filePath: string): boolean {
+export function isEmbedExcludedSecretFile(filePath: string): boolean {
   return isSecretFileName(filePath) && (isEmbeddableDocument(filePath) || !isDotenvPath(filePath))
 }
 

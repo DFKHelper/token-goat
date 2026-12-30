@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConstantsModule from '../src/constants.js'
 import type { HookEvent } from '../src/hook_registry.js'
+import type { HookOutput } from '../src/types.js'
 
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-write-'))
 const TEST_CONFIG_PATH = path.join(DATA_DIR, 'config.toml')
@@ -381,6 +382,23 @@ describe('write_blind_drop guard', () => {
       const wire = { tool_name: 'edit', tool_input: { path: target, old_str: 'b', new_str: '// ... existing code ...' } }
       const normalized = normalizePayload(wire, 'copilot_cli') as { tool_name: string; tool_input: Record<string, unknown> }
       expect((await preWriteRewriteHandler(editEvent(normalized.tool_name, normalized.tool_input))).hookType).toBe('deny')
+    })
+
+    // PROVENANCE: FORMAT-DERIVED: Claude Code Edit is {file_path, old_string, new_string} (code.claude.com/docs/en/hooks); Copilot CLI edit is {path, old_str, new_str} as in the row above. The target lies in a temp folder that is no git repository, so git gives no answer.
+    it.each(['claude', 'copilot'])('lets an edit of a file holding a mock declaration pass from %s, and refuses an added one', async (host) => {
+      const held = 'const mockServer = createServer()'
+      const target = path.join(FILES_DIR, `mock-held-${host}.ts`)
+      fs.writeFileSync(target, `${held}\nconst port = 1\n`)
+      const send = async (oldText: string, newText: string): Promise<HookOutput> => {
+        if (host === 'claude') return preWriteRewriteHandler(editEvent('Edit', { file_path: target, old_string: oldText, new_string: newText }))
+        const normalized = normalizePayload({ tool_name: 'edit', tool_input: { path: target, old_str: oldText, new_str: newText } }, 'copilot_cli') as { tool_name: string; tool_input: Record<string, unknown> }
+        return preWriteRewriteHandler(editEvent(normalized.tool_name, normalized.tool_input))
+      }
+      expect((await send('const port = 1', 'const port = 2')).hookType).toBe('pass')
+      const added = await send('const port = 1', `const port = 1\n${held}`)
+      expect(added.hookType).toBe('deny')
+      if (added.hookType === 'deny') expect(added.message).toContain('mock-data-leak')
+      expect((await send('const port = 1', 'const mockClient = createClient()')).hookType).toBe('deny')
     })
 
     it('reads the added lines of a Codex apply_patch, and passes a patch that adds none', async () => {

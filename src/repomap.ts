@@ -30,17 +30,21 @@ function trackedFilesInvocation(cwd: string, includeUntracked = false): { dir: s
   return { dir, args: onlyFile === '' ? ['ls-files', '-z'] : ['ls-files', '-z', '--error-unmatch', '--', onlyFile] }
 }
 
+/** True when the spawn itself was refused with ENOENT: no git program, or no such directory (Node names neither), and not a git that ran and was killed. */
+function gitNeverStarted(result: GitResult): boolean {
+  return result.unfinished === true && result.timedOut !== true && result.signal === undefined && result.stderr.includes('ENOENT')
+}
+
 /** What `git ls-files` answered, as a {@link TrackedFilesResult}: a killed git is unknown (`timedOut`), a failed or empty one is nothing tracked. */
 function trackedFilesFrom(dir: string, result: GitResult): TrackedFilesResult {
   // A spawn refused with ENOENT because the directory is gone leaves git nothing to list, which is the answer for a directory that does not exist; a missing git looks the same (Node names neither), so the directory decides, and a killed or timed-out git is unknown whatever the directory.
-  if (result.unfinished) return { files: [], timedOut: !(result.timedOut !== true && result.signal === undefined && result.stderr.includes('ENOENT') && !fs.existsSync(dir)) }
+  if (result.unfinished) return { files: [], timedOut: !(gitNeverStarted(result) && !fs.existsSync(dir)) }
   if (result.exitCode !== 0 || !result.stdout) {
     return { files: [], timedOut: false }
   }
-  const files = result.stdout
-    .split('\0')
-    .filter((line) => line.trim().length > 0)
-    .map((rel) => path.join(dir, rel))
+  // git ls-files lists a conflicted file once per merge stage, so drop repeats here.
+  const names = new Set(result.stdout.split('\0').filter((line) => line.trim().length > 0))
+  const files = [...names].map((rel) => path.join(dir, rel))
   return { files, timedOut: false }
 }
 
@@ -65,8 +69,27 @@ export async function listTrackedFilesAsync(cwd: string = process.cwd(), opts: {
 }
 
 /** The tracked files under `cwd` for a command that cannot go on without a real answer. A listing git did not finish throws a {@link CliError}, so it is never read as "no tracked files" (which sends `index --walk` to a directory walk and tells `arch` the project is empty); a git that ran and found nothing still returns an empty list. */
-export function requireTrackedFiles(cwd: string = process.cwd(), opts: { includeUntracked?: boolean } = {}): string[] {
-  const tracked = listTrackedFiles(cwd, undefined, opts)
+export function requireTrackedFiles(cwd: string = process.cwd(), opts: { includeUntracked?: boolean; walk?: boolean } = {}): string[] {
+  let dir: string
+  let answer: GitResult
+  try {
+    const invocation = trackedFilesInvocation(cwd, opts.includeUntracked === true)
+    dir = invocation.dir
+    answer = runGit(invocation.args, { cwd: dir })
+  } catch {
+    return []
+  }
+  // A missing git program (the folder exists) is not a slow git: `--walk` indexes without git, and without it the message names that flag.
+  if (gitNeverStarted(answer) && fs.existsSync(dir)) {
+    if (opts.walk === true) return []
+    throw new CliError(`git could not be started (is it installed and on the PATH?), so the tracked files under ${cwd} cannot be listed. Pass --walk or --force-walk to index a folder without git.`)
+  }
+  const tracked = trackedFilesFrom(dir, answer)
   if (tracked.timedOut) throw new CliError(`git did not answer in time while listing the tracked files under ${cwd}. Try again once git responds.`)
+  // A git that ran and failed for any reason but "this is no repository" gave no list; reading that as "no tracked files" would tell the user the folder is not a repo. A single file asked with --error-unmatch exits 1 for an untracked one, which is an answer.
+  if (opts.walk !== true && answer.exitCode !== 0 && !answer.unfinished && !/not a git repository/i.test(answer.stderr) && !answer.stderr.trim().startsWith('error: pathspec')) {
+    const said = answer.stderr.trim().split('\n')[0] ?? ''
+    throw new CliError(`git could not list the tracked files under ${cwd} (exit ${answer.exitCode}${said === '' ? '' : `: ${said}`}). Try again once git responds, or pass --walk or --force-walk to index a folder without git.`)
+  }
   return tracked.files
 }

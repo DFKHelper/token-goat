@@ -18,6 +18,8 @@ export interface TotalStats {
   sparklines?: Sparklines | null
   /** Hook calls in the window; null when a source could not be read. */
   hook_calls?: number | null
+  /** Set only when the window is longer than the days hook calls are kept: the days that `hook_calls` actually counts. */
+  hook_calls_days?: number
 }
 
 /** Statistics for one event kind (e.g., 'Read', 'image_shrink', 'Grep'). If bytes_mode_only is true, tokens are not reported (render as "—") because they are model-specific and not reliably measurable (used for vision-token kinds like image_shrink). */
@@ -84,4 +86,8 @@ export interface StatsData {
   by_harness?: HarnessStat[]
   version?: string
   window_label?: string
+  /** Hints shown and not followed in the window; leave unset when unknown, and the hint advice lines are not printed. */
+  hints_ignored?: number
+  /** True only when the instruction-gate check found no gate; `doctor --fix` is named in the advice only then. */
+  gate_missing?: boolean
 }

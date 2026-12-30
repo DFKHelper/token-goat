@@ -1545,7 +1545,6 @@
   "tests/hooks_compact_adaptive_budget.test.ts": 7.5,
   "tests/hooks_compact_epoch.test.ts": 6.7,
   "tests/hooks_edit.test.ts": 2.5,
-  "tests/hooks_exitplanmode.test.ts": 4,
   "tests/hooks_fetch.test.ts": 9,
   "tests/hooks_fetch_persistence.test.ts": 1.2,
   "tests/hooks_glob_fold.test.ts": 4.8,

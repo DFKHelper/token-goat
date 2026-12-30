@@ -37,7 +37,7 @@ function transient(e: unknown): boolean {
   return e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')
 }
 
-/** A request that got no usable answer from the host: the connection failed, the status was not ok, or the body broke off partway. These are what is retried and recorded against the host. Bytes that arrived whole but were the wrong length or digest came from a host that answered, and a file that could not be written is this machine's trouble, so neither is one of these. */
+/** A request that got no usable answer from the host: the connection failed, the status was not ok, or the body broke off partway. These are what is retried and recorded against the host. Bytes that arrived whole but were the wrong length or digest came from a host that answered, so they are none of these. A file that could not be written or renamed is this machine's trouble: it is recorded with the same pause, so the next caller does not fetch the bytes again, but it is never retried as a fetch. */
 class HostFailure extends Error {
   readonly retry: boolean
   constructor(message: string, retry: boolean, cause?: unknown) {
@@ -154,6 +154,25 @@ export async function downloadPinned(url: string, file: PinnedFile, target: stri
   }
 }
 
+/** A failure of the file system itself (a full disk, a refused rename), which Node marks with a syscall name; a wrong length or digest and a broken body carry none. */
+function isFsError(e: unknown): e is NodeJS.ErrnoException {
+  return e instanceof Error && typeof (e as NodeJS.ErrnoException).syscall === 'string' && typeof (e as NodeJS.ErrnoException).code === 'string' && !(e instanceof HostFailure)
+}
+
+/** Move the finished download into place, trying again when Windows answers EPERM or EBUSY for a moment because a scanner or indexer holds the file. */
+export async function renameWithRetry(from: string, to: string, rename: (from: string, to: string) => void = fs.renameSync): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rename(from, to)
+      return
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (attempt >= ATTEMPTS + 1 || (code !== 'EPERM' && code !== 'EBUSY')) throw e
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt))
+    }
+  }
+}
+
 async function fetchAndPlace(url: string, file: PinnedFile, target: string): Promise<void> {
   const response = await fetchOk(url)
   const body = response.body
@@ -162,6 +181,7 @@ async function fetchAndPlace(url: string, file: PinnedFile, target: string): Pro
   const temp = `${target}.${process.pid}.partial`
   const hash = createHash('sha256')
   let written = 0
+  let localFailure: NodeJS.ErrnoException | null = null
   const out = fs.createWriteStream(temp)
   try {
     // `pipeline` rather than a hand-rolled write loop, because it owns the three things that loop kept getting wrong: it propagates an error from either end instead of leaving one on a stream with no listener (which Node re-raises as an uncaught exception, killing the CLI); it settles rather than waiting forever for a `drain` that a failed sink will never emit; and it destroys and closes both ends before returning, so the cleanup below is not unlinking a file somebody still has open.
@@ -182,8 +202,9 @@ async function fetchAndPlace(url: string, file: PinnedFile, target: string): Pro
     if (digest !== file.sha256) {
       throw new Error(`${file.name} has sha256 ${digest}, expected the pinned ${file.sha256}`)
     }
-    fs.renameSync(temp, target)
+    await renameWithRetry(temp, target)
   } catch (e) {
+    if (isFsError(e)) localFailure = e
     // `pipeline` destroys the sink but rejects without waiting for it to close, and the first chunk can be rejected before the file is even open. Removing it at that moment deletes nothing and the open lands afterwards, leaving the scratch file behind for good -- 34 MB of it, on every failed attempt. So wait for the handle to actually close first.
     await new Promise<void>((resolve) => {
       if (out.closed) resolve()
@@ -195,6 +216,7 @@ async function fetchAndPlace(url: string, file: PinnedFile, target: string): Pro
     } catch {
       // The download already failed and that is the news. A cleanup that fails on top of it must not replace the reason with its own, less useful one.
     }
+    if (localFailure) throw new HostFailure(`${file.name} could not be placed on this machine: ${describeCause(localFailure)}`, false, localFailure)
     throw e
   }
 }

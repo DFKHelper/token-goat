@@ -261,18 +261,54 @@ function purgeRootsInto(scan: ReferenceScan, result: PurgeResult, kept: Array<{ 
 /** Human-readable size, matching the units the rest of the CLI prints. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes < 1024 * 1024 && Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024 && Number((bytes / (1024 * 1024)).toFixed(1)) < 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 /** Where each host keeps the config its hooks are registered in, in a module whose imports are leaves (no installer), so that both the installers and the hook-target guard (hook_targets.ts) can use it without an import cycle. */
 
-/** Codex CLI's config directory: `$CODEX_HOME` when set and non-empty, else `~/.codex`. Codex itself resolves it the same way (`find_codex_home` in codex-rs/utils/home-dir/src/lib.rs, https://github.com/openai/codex), so an install that ignored the variable would write a valid config to a directory Codex never reads and every hook would silently never fire. Only an empty value counts as unset, as in Codex. */
+/** Codex CLI's config directory: `$CODEX_HOME` when set and non-empty, else `~/.codex`, in the spelling the user or the environment gave (made absolute, links and case left alone), so every file path token-goat prints or writes is the one it was given. Codex itself resolves it the same way (`find_codex_home` in codex-rs/utils/home-dir/src/lib.rs, https://github.com/openai/codex), so an install that ignored the variable would write a valid config to a directory Codex never reads and every hook would silently never fire. Only an empty value counts as unset, as in Codex. The trust keys use {@link codexTrustHomeDir} instead. */
 export function codexHomeDir(): string {
   const override = process.env['CODEX_HOME']
   if (override !== undefined && override !== '') return path.resolve(override)
   return path.join(os.homedir(), '.codex')
+}
+
+/** The real path of `resolved`: its deepest existing ancestor resolved through links, short names and case, with the not yet existing rest appended, so the answer is the same before and after the folder is made. Falls back to `resolved` when nothing can be resolved. */
+function realPathOfNearest(resolved: string): string {
+  const rest: string[] = []
+  let here = resolved
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(here), ...rest)
+    } catch {
+      const parent = path.dirname(here)
+      if (parent === here) return resolved
+      rest.unshift(path.basename(here))
+      here = parent
+    }
+  }
+}
+
+/** The Codex home spelling Codex looks its trust keys up under: the real path of `$CODEX_HOME` when it is set (Codex canonicalizes it; find_codex_home in codex-rs/utils/home-dir/src/lib.rs, https://github.com/openai/codex), else `~/.codex` as given, which Codex does not canonicalize. Only trust keys use it; a file path stays {@link codexHomeDir}. */
+export function codexTrustHomeDir(): string {
+  const override = process.env['CODEX_HOME']
+  if (override !== undefined && override !== '') return realPathOfNearest(path.resolve(override))
+  return codexHomeDir()
+}
+
+/** The `config.toml` path a Codex trust key starts with: {@link codexTrustHomeDir} plus `config.toml`. */
+export function codexTrustConfigPath(): string {
+  return path.join(codexTrustHomeDir(), 'config.toml')
+}
+
+/** The `$CODEX_HOME` spelling an older install keyed its trust entries under (the variable made absolute, links and case left alone), or null when it is unset or already the real path. */
+export function codexUnresolvedHomeDir(): string | null {
+  const override = process.env['CODEX_HOME']
+  if (override === undefined || override === '') return null
+  const unresolved = path.resolve(override)
+  return unresolved === realPathOfNearest(unresolved) ? null : unresolved
 }
 
 /** Absolute path to `config.toml` in the Codex home. */

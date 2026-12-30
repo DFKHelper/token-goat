@@ -399,11 +399,13 @@ describe('performUpgrade', () => {
 
   const calls = (): unknown[][] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as unknown[]) : []
   const npm = (): { file: string; prefix: string[] } => ({ file: process.execPath, prefix: [fakeNpm] })
+  // The copy that is running is the one npm holds: a normal global install, which the target check lets through.
+  const installedHere = (): string => path.join(globalRoot, 'token-goat')
 
   it('installs, then runs install and doctor --repair from the NEW copy with recursion guard', async () => {
     const onSync = vi.fn(async () => undefined)
-    expect(await performUpgrade(onSync, npm())).toEqual({ ok: true })
-    expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
+    expect(await performUpgrade(onSync, npm(), installedHere())).toEqual({ ok: true })
+    expect(calls()).toEqual([['root', '-g'], ['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
     const repairCall = spawnSyncCalls.list.find((a) => Array.isArray(a[1]) && (a[1] as string[]).includes('doctor'))
     expect(repairCall, 'doctor --repair was not spawned').toBeDefined()
     const repairOpts = (repairCall![2] ?? {}) as { env?: Record<string, string | undefined> }
@@ -416,7 +418,7 @@ describe('performUpgrade', () => {
     const stderrLines: string[] = []
     const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { stderrLines.push(args.map(String).join(' ')) })
     try {
-      const outcome = await performUpgrade(undefined, npm())
+      const outcome = await performUpgrade(undefined, npm(), installedHere())
       expect(outcome.ok).toBe(false)
       if (!outcome.ok) {
         expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
@@ -443,9 +445,9 @@ describe('performUpgrade', () => {
       stderrLines.push(args.map(String).join(' '))
     })
     try {
-      const outcome = await performUpgrade(undefined, npm())
+      const outcome = await performUpgrade(undefined, npm(), installedHere())
       expect(outcome).toEqual({ ok: true, repairUnfinished: true })
-      expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
+      expect(calls()).toEqual([['root', '-g'], ['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
       expect(stderrLines.join('\n')).toContain('doctor --repair')
       expect(stderrLines.join('\n')).toContain('exited 2')
       if (!outcome.ok) throw new Error('expected ok')
@@ -459,7 +461,7 @@ describe('performUpgrade', () => {
   })
 
   it('keeps the plain success line when the sync and the repair both worked', async () => {
-    const outcome = await performUpgrade(undefined, npm())
+    const outcome = await performUpgrade(undefined, npm(), installedHere())
     expect(outcome).toEqual({ ok: true })
     if (!outcome.ok) throw new Error('expected ok')
     expect(upgradeClosingLine(outcome)).toBe('[✓] token-goat successfully updated.')
@@ -468,27 +470,27 @@ describe('performUpgrade', () => {
   // HAND-DERIVED: with no launcher and no callback nothing synced the hooks, so the answer is a failure that names the command to run.
   it('answers not ok, naming the install command, when no launcher was found and no sync callback was given', async () => {
     vi.stubEnv('FAKE_NPM_ROOT', '')
-    const outcome = await performUpgrade(undefined, npm())
+    const outcome = await performUpgrade(undefined, npm(), installedHere())
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('`token-goat install`')
   })
 
   it('reports a failed install and syncs nothing', async () => {
     vi.stubEnv('FAKE_NPM_INSTALL_EXIT', '1')
-    const outcome = await performUpgrade(undefined, npm())
+    const outcome = await performUpgrade(undefined, npm(), installedHere())
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('npm install failed')
-    expect(calls()).toEqual([['install', '-g', 'token-goat@latest']])
+    expect(calls()).toEqual([['root', '-g'], ['install', '-g', 'token-goat@latest']])
   })
 
   // HAND-DERIVED: a loaded PC can take longer than any fixed deadline to start npm for `root -g`, and a deadline there drops silently into the in-process fallback below. Read from the options the spawn is given, so the check holds on any machine speed and waits on nothing.
   it('asks npm where the new copy lives with no deadline, and uses the answer', async () => {
     vi.stubEnv('FAKE_LAUNCHER_EXIT', '3')
     const onSync = vi.fn(async () => undefined)
-    const outcome = await performUpgrade(onSync, npm())
+    const outcome = await performUpgrade(onSync, npm(), installedHere())
     const rootCalls = spawnSyncCalls.list.filter((a) => Array.isArray(a[1]) && (a[1] as string[]).includes('root'))
-    expect(rootCalls, 'the `npm root -g` lookup was not spawned exactly once').toHaveLength(1)
-    expect(Object.keys((rootCalls[0]![2] ?? {}) as object), 'a deadline on `npm root -g` makes a slow npm fall back silently to the old in-process sync').not.toContain('timeout')
+    expect(rootCalls, 'the `npm root -g` lookups were not spawned once before the install and once after').toHaveLength(2)
+    for (const call of rootCalls) expect(Object.keys((call[2] ?? {}) as object), 'a deadline on `npm root -g` makes a slow npm fall back silently to the old in-process sync').not.toContain('timeout')
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
     expect(onSync).not.toHaveBeenCalled()
@@ -498,20 +500,20 @@ describe('performUpgrade', () => {
   it('falls back to the in-process sync when npm cannot name the new copy', async () => {
     vi.stubEnv('FAKE_NPM_ROOT', '')
     const onSync = vi.fn(async () => undefined)
-    expect(await performUpgrade(onSync, npm())).toEqual({ ok: true })
+    expect(await performUpgrade(onSync, npm(), installedHere())).toEqual({ ok: true })
     expect(onSync).toHaveBeenCalledOnce()
   })
 
   it('reports a failed install sync from the new copy', async () => {
     vi.stubEnv('FAKE_LAUNCHER_EXIT', '3')
-    const outcome = await performUpgrade(undefined, npm())
+    const outcome = await performUpgrade(undefined, npm(), installedHere())
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
   })
 
   it('still runs doctor --repair after a failed install sync, then reports the failure', async () => {
     vi.stubEnv('FAKE_LAUNCHER_EXIT', '3')
-    const outcome = await performUpgrade(undefined, npm())
+    const outcome = await performUpgrade(undefined, npm(), installedHere())
     expect(calls(), 'doctor --repair was skipped after the sync failed').toContainEqual(['launcher', 'doctor', '--repair'])
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
@@ -581,19 +583,23 @@ describe('against a registry', () => {
     return url
   }
 
-  it('an up-to-date run finishes a half-done upgrade: a stale hook pointer starts the installed-hosts sync, a current one starts nothing', async () => {
+  it('an up-to-date run from this checkout leaves a stale hook pointer alone, names the dev install and exits 0; a current one starts nothing', async () => {
     online('same')
-    captureConsole()
+    const { logs } = captureConsole()
     const pointer = path.join(dataDir(), 'hook-entry.json')
     fs.mkdirSync(dataDir(), { recursive: true })
     const sync = vi.fn(async () => undefined)
+    const before = process.exitCode
     try {
       fs.writeFileSync(pointer, JSON.stringify({ schema: 1, version: '0.0.1' }))
       await cmdUpgrade({}, undefined, sync)
-      expect(sync).toHaveBeenCalledTimes(1)
+      expect(sync).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(before)
+      expect(logs.join('\n')).toContain('token-goat install --dev')
+      expect(JSON.parse(fs.readFileSync(pointer, 'utf8')).version).toBe('0.0.1')
       fs.writeFileSync(pointer, JSON.stringify({ schema: 1, version: VERSION }))
       await cmdUpgrade({}, undefined, sync)
-      expect(sync).toHaveBeenCalledTimes(1)
+      expect(sync).not.toHaveBeenCalled()
     } finally {
       fs.rmSync(pointer, { force: true })
     }

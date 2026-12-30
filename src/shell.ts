@@ -24,7 +24,30 @@ export function resolveGitBashUserland(bash: string, isExe: (p: string) => boole
   return isExe(direct) ? direct : bash
 }
 
-// True when any path segment of *dir* is a known WSL-launcher directory. Splits on both separators via regex (not path.basename, which only splits the host platform's separator) so the check behaves identically when unit-tested on a POSIX runner with Windows-style paths.
+// True when any path segment of *dir* is a known WSL-launcher directory. Splits on both separators via regex (not path.basename, which only splits the host platform's separator) so the check behaves identically when unit-tested on a POSIX runner with Windows-style paths. The two names an app-execution alias may carry for PowerShell: a zero-size alias for any other program (the `python.exe` one, which opens the Store) is never taken for it.
+const POWERSHELL_ALIAS_NAMES = new Set(['pwsh.exe', 'powershell.exe'])
+
+type StatFs = Pick<typeof fs, 'statSync' | 'lstatSync'>
+
+// A Store app-execution alias (`pwsh.exe` under a WindowsApps folder) is a reparse point that `statSync` cannot open (EACCES or UNKNOWN) while `lstatSync` finds it, so isExecutable calls it no file. It is taken for PowerShell only when the entry is not a directory, is named pwsh.exe or powershell.exe, and sits in a WindowsApps folder or in a package folder directly under one.
+export function isPowerShellExecutable(p: string, fsApi: StatFs = fs): boolean {
+  try {
+    return fsApi.statSync(p).isFile()
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== 'EACCES' && code !== 'UNKNOWN') return false
+  }
+  if (!POWERSHELL_ALIAS_NAMES.has(path.basename(p).toLowerCase())) return false
+  const dir = path.dirname(p)
+  const inWindowsApps = path.basename(dir).toLowerCase() === 'windowsapps' || path.basename(path.dirname(dir)).toLowerCase() === 'windowsapps'
+  if (!inWindowsApps) return false
+  try {
+    return !fsApi.lstatSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 function isWslLauncherDir(dir: string): boolean {
   return dir
     .toLowerCase()
@@ -92,7 +115,8 @@ export function canRunWrappedShell(): boolean {
 // Resolve the PowerShell executable to run wrapped PowerShell commands under. Windows: checks TOKEN_GOAT_POWERSHELL/PWSH override, then PATH for pwsh.exe, then System32 WindowsPowerShell, falling back to powershell.exe. POSIX: checks TOKEN_GOAT_POWERSHELL/PWSH override, then PATH for pwsh, then standard install locations.
 export function resolvePowerShell(
   env: NodeJS.ProcessEnv = process.env,
-  isExe: (p: string) => boolean = isExecutable,
+  isExe: (p: string) => boolean = (p) => isPowerShellExecutable(p, fsApi),
+  fsApi: StatFs = fs,
 ): string {
   const override = env['TOKEN_GOAT_POWERSHELL'] || env['TOKEN_GOAT_PWSH']
   if (override && isExe(override)) return override

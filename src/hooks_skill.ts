@@ -17,6 +17,9 @@ import {
   sessionOutputBodyBytes,
   skillRecallPrintsLoaded,
   extractCompactFromMarker,
+  recordRefusedSkill,
+  getSkillFilePath,
+  sameSkillPath,
 } from './skill_cache.js';
 import { recordSkillVersionSnapshot } from './skill_version_drift.js';
 import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js';
@@ -64,6 +67,18 @@ function skillResultIsConfirmationOnly(): boolean {
 function harnessSkillPath(event: HookEvent, skillName: string): Promise<string | null> {
   if (skillResultIsConfirmationOnly()) return copilotSkillPath(skillName, getCwd(event) ?? null);
   return installedSkillPath(skillName);
+}
+
+/** True when `skill-body <name>` would resolve to a file other than `sourcePath` whose bytes differ from `body` (or cannot be read). Two paths to equal bytes print the same text, so that case is false. */
+async function recallPrintsOtherSkill(stateKey: string, skillName: string, cwd: string | undefined, sourcePath: string, body: string): Promise<boolean> {
+  const resolved = await getSkillFilePath(skillName, { cwd: cwd ?? null, sessionId: stateKey });
+  if (resolved === null || sameSkillPath(resolved, sourcePath)) return false;
+  if (readDenial(resolved, cwd === undefined ? {} : { cwd }) !== null) return true;
+  try {
+    return (await readFile(resolved, 'utf-8')) !== body;
+  } catch {
+    return true;
+  }
 }
 
 /** Shared prologue for {@link preSkillHandler}/{@link postSkillHandler}: only a Skill call with an extractable skill name and a session id is in scope; everything else passes through. */
@@ -152,14 +167,17 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
         const body = await readFile(sourcePath, 'utf-8');
         const bodyBytes = Buffer.byteLength(body, 'utf-8');
         if (bodyBytes > OVERSIZED_FIRST_LOAD_THRESHOLD_BYTES) {
+          // Every refusal below names `skill-body <name>`, which prints the file getSkillFilePath resolves; when that is a different file with other bytes, the command would print another skill, so the load passes.
+          if (skillResultIsConfirmationOnly() && await recallPrintsOtherSkill(stateKey, skillName, cwdOfEvent, sourcePath, body)) return passOutput();
           const compact = extractCompactFromMarker(body);
           if (compact !== null) {
           // The compact slice is already in hand here, so denying with a pointer to `skill-body --compact` costs an extra agent turn (reasoning + Bash call + that command's echo) to re-fetch content this handler just computed. Inline it instead whenever it is genuinely smaller than the body and under COMPACT_INLINE_MAX_BYTES. This used to reuse the oversize gate as the inline bound, which put every slice between 6 KB and the body's size on the deny path -- the agent paid the round trip and received exactly the same bytes anyway, which is why that branch's stat shows real traffic and zero savings. With no marker, a slice no smaller than the body, or a read failure, the original pointer deny stands verbatim.
             const compactBytes = Buffer.byteLength(compact, 'utf-8');
-            // At least half the body has to disappear for inlining to beat pointing. "Any saving at all" is too weak a test: a marker placed at the very end makes the slice the whole body minus the marker line, which passes a bare `compactBytes < bodyBytes` while handing over every byte and booking it as a saving. Past that ratio the pointer is the better trade, because the agent may not need the body at all.
-            if (compactBytes * 2 <= bodyBytes && compactBytes <= COMPACT_INLINE_MAX_BYTES) {
+            // At least a quarter of the body has to disappear for inlining to beat pointing. "Any saving at all" is too weak a test: a marker placed at the very end makes the slice the whole body minus the marker line, which passes a bare `compactBytes < bodyBytes` while handing over every byte and booking it as a saving. Past that ratio the pointer is the better trade, because the agent may not need the body at all.
+            if (compactBytes * 4 <= bodyBytes * 3 && compactBytes <= COMPACT_INLINE_MAX_BYTES) {
               const savedBytes = bodyBytes - compactBytes;
               recordStat('skill_compact_inlined', savedBytes, savedTokensFromBytes(savedBytes));
+              await recordRefusedSkill(stateKey, skillName, sourcePath);
               return denyOutput(
                 skillSubject + ' is large (' + bodyBytes + ' bytes); its compact slice (' + compactBytes +
                   ' bytes) is inlined below instead of the full body. For a specific section, run `token-goat skill-section ' + nameArg +
@@ -175,6 +193,7 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
             const savedBytes = Math.max(0, replaced - tree.treeBytes);
             // `marker=` carries the authoring signal the merge would otherwise bury: an unusable slice is a fixable marker placement, a missing one is a skill that never opted in, and both now land under the same kind.
             recordStat('skill_heading_tree_inlined', savedBytes, savedTokensFromBytes(savedBytes), undefined, 'skill=' + skillName + ' marker=' + (compact !== null ? 'unusable' : 'none'));
+            await recordRefusedSkill(stateKey, skillName, sourcePath);
             return denyOutput(
               skillSubject + ' is large (' + bodyBytes + ' bytes)' +
                 (compact !== null ? ', and its compact slice is too large to inline; ' : ' with no compact slice; ') + tree.phrase +
@@ -187,6 +206,7 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
           if (compact !== null) {
             // Too little structure to map and a slice too large to inline: the pointer is all that is left, and it is still better than the whole body. Without a marker this falls through to the normal load instead, exactly as before -- there is nothing to point at.
             recordStat('skill_oversized_first_load');
+            await recordRefusedSkill(stateKey, skillName, sourcePath);
             return denyOutput(
               skillSubject + ' is large (' + bodyBytes +
                 ' bytes) and has a compact slice available. Use `token-goat skill-section ' + nameArg +

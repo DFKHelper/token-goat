@@ -57,6 +57,10 @@ export class DockerFilter extends ToolFilter {
   // Every rule below is about image transfer and build noise -- layer digests, pull/push progress, cached step lines, step bodies -- so the filter is declared for exactly the subcommands that emit them, including buildah's `bud` spelling of build, `create` and `plugin install`/`plugin upgrade`, which pull layers and emit the same per-layer status lines as `pull`. The base matcher scans the first three positionals, so the management-command spellings (`docker image pull`, `docker container create`) are covered by the same entries. With no subcommand set it claimed every `docker …` invocation and removed a single blank line from the ones it has no rules for, which matters because dispatch stops at the first match: `docker logs` on a service repeating a heartbeat went 8702 bytes in, 8701 out, where the generic compressor it was displacing returns 6987. On output with nothing repeated (`docker images` here: 15912 bytes) neither saves anything, so the gain is confined to the repetitive case -- but a filter that claims a command it cannot compress blocks whatever could.
   override readonly subcommands = new Set(['build', 'bud', 'buildx', 'pull', 'push', 'run', 'load', 'create', 'install', 'upgrade'])
 
+  override matches(argv: string[]): boolean {
+    return !_isComposeInnerOutput(argv) && super.matches(argv)
+  }
+
   // Docker writes progress/errors to stderr; only stdout carries build bodies. Merge with stderr first so errors appear before raw build output.
   override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
     // Note: reversed arg order (stderr, stdout) — docker progress goes to stderr
@@ -179,6 +183,30 @@ function _composeTailArg(argv: string[]): number | null {
   return null
 }
 
+// Compose options that take a SEPARATE next-token value and may sit before the subcommand, so the value is not mistaken for it.
+const _COMPOSE_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set(['-f', '--file', '-p', '--project-name', '--profile', '--env-file', '--project-directory', '--ansi', '--parallel', '--progress', '-c', '--context', '-H', '--host'])
+
+// The compose subcommands whose output is the inner program's own, not service logs: `exec` and `run` pass that program's stdout through, so regrouping its `name|value` rows by their first cell would reorder and cut query output.
+const _COMPOSE_INNER_OUTPUT = new Set(['exec', 'run'])
+
+/** The compose subcommand of `docker compose ...` or `docker-compose ...` (options that take a value skipped), or null when argv is neither. */
+function _composeSubcommand(argv: string[]): string | null {
+  if (argv.length === 0) return null
+  const stem = pathStem(argv[0]!).toLowerCase()
+  const name = pathName(argv[0]!).toLowerCase()
+  if (stem === 'docker-compose' || name === 'docker-compose') return positionalArgs(argv.slice(1), _COMPOSE_GLOBAL_VALUE_FLAGS)[0] ?? ''
+  if (stem === 'docker' || name === 'docker') {
+    const pos = positionalArgs(argv.slice(1), _COMPOSE_GLOBAL_VALUE_FLAGS)
+    return pos[0] === 'compose' ? (pos[1] ?? '') : null
+  }
+  return null
+}
+
+/** True for `compose exec` and `compose run`, whose output is the inner program's. No docker filter claims these: the docker one would otherwise take `run` for `docker run`. */
+function _isComposeInnerOutput(argv: string[]): boolean {
+  return _COMPOSE_INNER_OUTPUT.has(_composeSubcommand(argv) ?? '')
+}
+
 export class DockerComposeFilter extends ToolFilter {
   readonly name = 'docker-compose'
   // binaries declared for documentation; matches() below is the real gate
@@ -186,15 +214,8 @@ export class DockerComposeFilter extends ToolFilter {
   override readonly errorPassthrough = true
 
   override matches(argv: string[]): boolean {
-    if (argv.length === 0) return false
-    const stem = pathStem(argv[0]!).toLowerCase()
-    const name = pathName(argv[0]!).toLowerCase()
-    if (stem === 'docker-compose' || name === 'docker-compose') return true
-    if (stem === 'docker' || name === 'docker') {
-      const pos = positionalArgs(argv.slice(1))
-      return pos.length > 0 && pos[0] === 'compose'
-    }
-    return false
+    const sub = _composeSubcommand(argv)
+    return sub !== null && !_COMPOSE_INNER_OUTPUT.has(sub)
   }
 
   protected override compressBody(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
@@ -724,7 +745,10 @@ export class KubectlLogsFilter extends ToolFilter {
     const lines = stdout.split('\n')
     let nonEmpty = lines.filter((l) => l.trim())
 
-    if (nonEmpty.length <= 50) return stdout
+    if (nonEmpty.length <= 50) {
+      // Short logs go out as they came, with the stderr text beside them as the longer path does.
+      return stderr.trim() ? (stdout.trim() ? `${stdout.replace(/\s+$/, '')}\n---\n${stderr.replace(/\s+$/, '')}` : stderr) : stdout
+    }
 
     // Step 1: JSON blob collapsing, before dedup: dedup would drop repeated closing braces and leave the object open
     nonEmpty = _collapseJsonBlobs(nonEmpty, 5)
@@ -756,6 +780,9 @@ const _HELM_RELEASE_DESC_RE =
   /^(NAME|LAST DEPLOYED|NAMESPACE|CHART|APP VERSION|REVISION|TEST SUITE|NOTES\.|RESOURCES:|==>|USER-SUPPLIED VALUES:|COMPUTED VALUES:|HOOKS:|MANIFEST:)\b/
 
 const _HELM_STATUS_RE = /^STATUS:\s*\S+/
+
+// helm's output formats are table, json and yaml; the last two are documents.
+const _HELM_STRUCTURED_OUTPUT = /^(json|yaml)$/
 
 function _compressHelmInstall(text: string): string {
   const lines = text.split('\n')
@@ -817,10 +844,12 @@ export class HelmFilter extends ToolFilter {
     const subcommand = pos[0] ?? ''
     let text = stdout
 
+    // `-o yaml` and `-o json` print a document, not a table or a report; cutting it by rows would split a release from its status.
+    const isDocument = _HELM_STRUCTURED_OUTPUT.test(kubectlOutputFormat(argv))
     if (subcommand === 'install' || subcommand === 'upgrade') {
-      text = _compressHelmInstall(text)
+      if (!isDocument) text = _compressHelmInstall(text)
     } else if (subcommand === 'list') {
-      text = _compressHelmList(text)
+      if (!isDocument) text = _compressHelmList(text)
     } else if (subcommand === 'template') {
       const lines = text.split('\n')
       if (lines.length > 200) text = _compressHelmTemplate(lines)

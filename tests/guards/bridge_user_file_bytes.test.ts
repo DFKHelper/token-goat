@@ -94,7 +94,7 @@ const GENERATED_SITES: ReadonlyMap<string, string> = new Map([
   ['created_configs.ts:42', 'the created-configs ledger, token-goat state in its data directory'],
   ['created_configs.ts:53', 'the same ledger, read strictly to report a damaged file'],
   ['created_configs.ts:98', 'the same ledger, read to add an entry, left as it is when the read fails'],
-  ['openclaw_install.ts:131', 'the OpenClaw plugin script token-goat writes, compared exactly against OPENCLAW_PLUGIN_SCRIPT'],
+  ['openclaw_install.ts:152', 'the OpenClaw plugin script token-goat writes, compared exactly against OPENCLAW_PLUGIN_SCRIPT'],
 ])
 
 /** The `file:line` key of a finding string, the form GENERATED_SITES is keyed by. */

@@ -98,10 +98,10 @@ export class PytestFilter extends ToolFilter {
 
       // Drop the dots/percent progress line entirely, in both its bare and its path-led form. Inside FAILURES/ERRORS a dots-only line is captured stdout or stderr the failing test printed, so it stays.
       if (!inFailures && !inErrors && (DOTS_RE.test(line) || FILE_DOTS_RE.test(line))) continue
-      // Drop constant banner lines (platform/cachedir/rootdir/…), zero signal.
-      if (BANNER_RE.test(line)) continue
+      // Drop constant banner lines (platform/cachedir/rootdir/…), zero signal. Inside FAILURES/ERRORS a banner-shaped or `collecting` line is captured output the failing test printed, so both rules stay off there, as the progress rule above does.
+      if (!inFailures && !inErrors && BANNER_RE.test(line)) continue
       // Drop `collecting …` preamble lines before the session starts.
-      if (PREAMBLE_RE.test(line)) continue
+      if (!inFailures && !inErrors && PREAMBLE_RE.test(line)) continue
 
       // Section transitions: re-evaluate which block we're in.
       if (HEADER_RE.test(line)) {

@@ -102,7 +102,7 @@ describe('wire-format contract matrix: pre_tool_use `context` hint -> hookSpecif
       const first = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
       expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
       // The host ran the Read: its PostToolUse makes the read count, so the second Read is the re-read. FORMAT-DERIVED: post Read shape in tests/hook_registry_policy_spawns_e2e.test.ts.
-      expect(run(['hook', 'post_tool_use'], env, JSON.stringify({ ...payload, tool_response: { file: { content: 'hello' } } })).status).toBe(0)
+      expect(run(['hook', 'post_tool_use'], env, JSON.stringify({ ...payload, tool_response: { file: { content: fs.readFileSync(filePath, 'utf8') } } })).status).toBe(0)
 
       const second = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
       expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
@@ -127,7 +127,7 @@ describe('wire-format contract matrix: pre_tool_use `context` hint -> hookSpecif
     const env = tgEnv('codex', cwd, cwd)
     const first = runShim(CODEX_HOOK_SCRIPT, cwd, 'pre_tool_use', payload, env)
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
-    expect(runShim(CODEX_HOOK_SCRIPT, cwd, 'post_tool_use', { ...payload, tool_response: { file: { content: 'hello' } } }, env).status).toBe(0)
+    expect(runShim(CODEX_HOOK_SCRIPT, cwd, 'post_tool_use', { ...payload, tool_response: { file: { content: fs.readFileSync(filePath, 'utf8') } } }, env).status).toBe(0)
     const second = runShim(CODEX_HOOK_SCRIPT, cwd, 'pre_tool_use', payload, env)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as {
@@ -251,7 +251,32 @@ describe('wire-format contract matrix: pre_compact `context` -> raw stdout on Cl
     expect(second.stdout).not.toContain('session context restored from ledger after compaction')
   })
 
-  for (const harness of RAW_PASSTHROUGH_HARNESSES.filter((h) => h !== 'claudecode' && h !== 'vscode')) {
+  // Gemini CLI and Qwen Code left this loop when the manifest got a channel each host reads. HAND-DERIVED from src/harness_channels.ts (Gemini reads no PreCompress answer, so the manifest is queued) and QwenLM/qwen-code docs/users/features/hooks.md (Qwen reads hookSpecificOutput.additionalContext at PreCompact); not captured on a running host. The queued-then-delivered path is also driven through the relay in tests/compaction_manifest_hosts.test.ts.
+  it('gemini: preCompact answers nothing the host would discard, and the next post_tool_use carries the manifest, once', () => {
+    const sessionId = 'wireformat-compact-gemini'
+    const env = tgEnv('gemini', dataBase, homeBase)
+    const compact = run(['hook', 'pre_compact'], env, JSON.stringify({ session_id: sessionId, trigger: 'auto' }))
+    expect(compact.status, `stderr: ${compact.stderr}`).toBe(0)
+    expect(compact.stdout).not.toContain('When summarizing this session')
+    const tool = JSON.stringify({ hook_event_name: 'AfterTool', session_id: sessionId, cwd: dataBase, tool_name: 'run_shell_command', tool_input: { command: 'ls' }, tool_response: { llmContent: 'ok' } })
+    const first = run(['hook', 'post_tool_use'], env, tool)
+    expect(first.status, `stderr: ${first.stderr}`).toBe(0)
+    expect(first.stdout).toContain('session context restored from ledger after compaction')
+    const second = run(['hook', 'post_tool_use'], env, tool)
+    expect(second.stdout).not.toContain('session context restored from ledger after compaction')
+  })
+
+  it('qwen: preCompact carries the manifest as hookSpecificOutput.additionalContext and no systemMessage', () => {
+    const env = tgEnv('qwen', dataBase, homeBase)
+    const r = run(['hook', 'pre_compact'], env, JSON.stringify({ session_id: 'wireformat-compact-qwen', trigger: 'auto' }))
+    expect(r.status, `stderr: ${r.stderr}`).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { systemMessage?: string; hookSpecificOutput?: { hookEventName?: string; additionalContext?: string } }
+    expect(parsed.systemMessage).toBeUndefined()
+    expect(parsed.hookSpecificOutput?.hookEventName).toBe('PreCompact')
+    expect(parsed.hookSpecificOutput?.additionalContext ?? '').toContain('When summarizing this session')
+  })
+
+  for (const harness of RAW_PASSTHROUGH_HARNESSES.filter((h) => h !== 'claudecode' && h !== 'vscode' && h !== 'gemini' && h !== 'qwen')) {
     it(`${harness}: preCompactHandler's manifest reaches stdout as a top-level systemMessage, with no hookSpecificOutput field at all`, () => {
       const sessionId = `wireformat-compact-${harness}`
       const env = tgEnv(harness, dataBase, homeBase)

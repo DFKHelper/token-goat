@@ -1,4 +1,6 @@
 /** Harness payload normalization: translate harness-specific tool payloads to token-goat's canonical internal shape before dispatch. Ports the payload-normalization slice of Python's hooks_cli.py. Response denormalization and hook dispatch now live in relay.ts / hook_registry.ts. */
+import * as path from 'node:path'
+
 import { hermesCanonicalPayload } from './bridges/hermes_hooks.js'
 import { canonicalizeCopilotMcpToolName } from './copilot_mcp_names.js'
 import { COPILOT_CLI_TOOL_NAME_MAP } from './copilot_tool_names.js'
@@ -31,7 +33,6 @@ export const CANONICAL_TG_TOOLS = [
   'Glob',
   'Skill',
   'NotebookEdit',
-  'ExitPlanMode',
 ] as const
 
 import { foldToolName } from './tool_name_fold.js'
@@ -177,6 +178,9 @@ const KIMI_TOOL_NAME_MAP: Record<string, string> = {
 }
 
 /** Kimi tool_input key -> internal key, per remapped tool. Kimi's v2 tools name their path argument `path`, not Claude Code's `file_path` (`ReadInputSchema` in `packages/agent-core-v2/src/agent/tools/os/read/readTool.ts` reads `args.path`; `packages/acp-server/src/events-map.ts` states "v2 tools use `path`"). getFilePath() in hooks_common.ts reads `file_path`, so Read/Write/ Edit/ReadMediaFile need that rename or every path-scoped handler silently sees no path at all. Grep and Glob already send `pattern`/`path`, the keys their handlers read, and Bash already sends `command`, so none is remapped. */
+// FORMAT-DERIVED: the host-changelog audit of MoonshotAI/kimi-code (report bug 2: its hook payload cuts the result at 2,000 characters); not re-read from source in this run.
+const KIMI_TOOL_OUTPUT_CUT_CHARS = 2000
+
 const KIMI_INPUT_KEY_MAP: Record<string, Record<string, string>> = {
   // line_offset/n_lines are Kimi's Read paging arguments (ReadInputSchema in MoonshotAI/kimi-code packages/agent-core-v2/src/agent/tools/os/read/read.ts: `path`, `line_offset` "the line number to start reading from", `n_lines` "the number of lines to read"). Unmapped, every ranged Kimi read looked unbounded to hooks_read.ts's estimateRequestedSlice and was gated on the whole file's size -- a small slice of a big file could draw the large-file deny meant for full reads. line_offset's 1-indexed positive form matches Read's own offset semantics exactly; its negative tail-read form has no token-goat equivalent and is clamped to 1 by estimateRequestedSlice's `offset >= 1` guard, degrading to a window of the right SIZE (which is all the gate consumes). ReadMediaFile shares this map via its Read rename and carries only `path`, so the extra entries never touch it.
   Read: { path: 'file_path', line_offset: 'offset', n_lines: 'limit' },
@@ -418,6 +422,18 @@ function remapToolName(
   return result
 }
 
+// The folder a shell call runs in, named by the host in `tool_input[field]`: an absolute one is the event folder, a relative one is resolved against the session folder, and an absent, empty or non-string one leaves the session folder.
+function withShellCallFolder(result: Record<string, unknown>, field: string): Record<string, unknown> {
+  if (result['tool_name'] !== 'Bash') return result
+  const input = result['tool_input']
+  const named = typeof input === 'object' && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>)[field] : undefined
+  if (typeof named !== 'string' || named.trim() === '') return result
+  const session = result['cwd']
+  const absolute = named.charAt(0) === '/' || /^[A-Za-z]:/.test(named)
+  result['cwd'] = absolute ? named : path.resolve(typeof session === 'string' && session !== '' ? session : process.cwd(), named)
+  return result
+}
+
 function grokToCanonicalWire(obj: Record<string, unknown>): Record<string, unknown> {
   const wire = { ...obj }
   if (typeof wire['toolName'] === 'string' && wire['tool_name'] === undefined) {
@@ -554,13 +570,16 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     const canonical = hermesCanonicalPayload(obj)
     // Hermes's patch tool in mode "patch" sends the patch text and no `path`.
     if (canonical['tool_name'] === 'Edit') canonical['tool_input'] = withPatchPaths(canonical['tool_input'], PATCH_TEXT_KEYS)
-    return canonical
+    return withShellCallFolder(canonical, 'workdir')
   }
 
   if (harness === 'kimi') {
     const result = remapToolName(obj, toolName, KIMI_TOOL_NAME_MAP, KIMI_INPUT_KEY_MAP)
+    // Kimi's PostToolUse result arrives under `tool_output`, and Kimi cuts it at 2,000 characters: a shorter one is whole, so it is the tool_response; a longer one is a cut copy and stays out, so no cache holds it as the full output.
+    const shown = result['tool_output']
+    if (result['tool_response'] === undefined && typeof shown === 'string' && shown.length < KIMI_TOOL_OUTPUT_CUT_CHARS) result['tool_response'] = shown
     result['_tg_harness'] = harness
-    return result
+    return withShellCallFolder(result, 'cwd')
   }
 
   if (harness === 'qwen') {
@@ -568,7 +587,7 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     // Qwen's PostToolUse tool_response is `{llmContent, returnDisplay}` (coreToolScheduler.ts builds it, toolHookTriggers.ts serializes it verbatim), a shape it inherits from its Gemini CLI ancestor -- see aliasLlmContentToOutput above for the full citation and for why `output` is added alongside rather than renamed.
     aliasLlmContentToOutput(result)
     result['_tg_harness'] = harness
-    return result
+    return withShellCallFolder(result, 'directory')
   }
 
   if (harness === 'gemini') {
@@ -580,7 +599,7 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     // Gemini's own AfterTool payload puts the result under tool_response.llmContent, which is in neither shared key list -- the same gap loop 53 fixed on Qwen, and Qwen inherited it from here. See aliasLlmContentToOutput above for the docs citation.
     aliasLlmContentToOutput(result)
     result['_tg_harness'] = harness
-    return result
+    return withShellCallFolder(result, 'dir_path')
   }
 
   const result = { ...obj }

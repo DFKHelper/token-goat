@@ -51,13 +51,13 @@ afterEach(() => {
   rmInSandbox(path.join(os.homedir(), '.claude'))
 })
 
-function runSubagent(eventName: 'pre_tool_use' | 'post_tool_use', sid: string, cwd: string | undefined): ReturnType<typeof buildEvent> {
+function runSubagent(eventName: 'pre_tool_use' | 'post_tool_use', sid: string, cwd: string | undefined, prompt = 'Find where the parser starts'): ReturnType<typeof buildEvent> {
   const payload: Record<string, unknown> = {
     timestamp: '2026-09-28T00:00:00.000Z',
     hook_event_name: eventName === 'pre_tool_use' ? 'PreToolUse' : 'PostToolUse',
     session_id: sid,
     tool_name: 'runSubagent',
-    tool_input: { prompt: 'Find where the parser starts', description: 'find parser', agentName: 'Explore' },
+    tool_input: { prompt, description: 'find parser', agentName: 'Explore' },
     tool_use_id: 'tu-s',
   }
   if (cwd !== undefined) payload['cwd'] = cwd
@@ -93,7 +93,8 @@ describe('runSubagent on VS Code', () => {
 
   it('leaves the map out when no workspace folder is open, instead of walking the directory the hook started in', async () => {
     saveMaps()
-    const result = await runHook(runSubagent('pre_tool_use', `vscode-nofolder-${Math.random().toString(36).slice(2)}`, undefined))
+    // A distinct brief: a repeat of an earlier spawn's text is a near-duplicate, which 2bccf5c33 answers with the notice to the parent instead of the briefing.
+    const result = await runHook(runSubagent('pre_tool_use', `vscode-nofolder-${Math.random().toString(36).slice(2)}`, undefined, 'List the files that import the config loader'))
     expect(result.hookType).toBe('rewriteInput')
     const prompt = (result as { updatedInput: Record<string, unknown> }).updatedInput['prompt'] as string
     expect(prompt).not.toContain('# Project map:')
