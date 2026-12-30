@@ -85,6 +85,7 @@ import {
   closeNamesInFile,
   deniedFileFilter,
   resolveSymbolSpec,
+  type SymbolResolution,
   runLineRange,
   runLineRegion,
   soleDefinitionSpec,
@@ -691,6 +692,24 @@ export function findSpecSeparator(spec: string): number {
   return spec.lastIndexOf('::')
 }
 
+/** Where the file part of a spec ends. The last `::` wins when the file it leaves exists (the long-standing rule, kept for a POSIX file whose own name holds `::`); otherwise each `::` is tried from the first, so `api.md::Foo::bar()` reads heading `Foo::bar()` of `api.md` and `names.rb::Api::V1::UsersController` reads the class, instead of failing on a file called `api.md::Foo`. When no split names a file, the last one is returned and the caller reports it as before. A drive letter holds one colon, so it never reads as a separator. Returns -1 when the spec holds no `::`. Shared by `section`, `read`, `brief` and `refs`, so one spec opens the same file in each. */
+export function findFileSpecSeparator(spec: string, projectRoot: string | undefined): number {
+  const last = spec.lastIndexOf('::')
+  if (last <= 0) return last
+  const isFile = (idx: number): boolean => {
+    try {
+      return fs.statSync(resolveAgainstProjectRoot(spec.slice(0, idx), projectRoot)).isFile()
+    } catch {
+      return false
+    }
+  }
+  if (isFile(last)) return last
+  for (let idx = spec.indexOf('::'); idx !== -1 && idx < last; idx = spec.indexOf('::', idx + 1)) {
+    if (idx > 0 && isFile(idx)) return idx
+  }
+  return last
+}
+
 /** The "you are not seeing all of it" line for a text-mode result set, or an empty string when nothing was dropped. `--json` has always carried an honest `totalCount`; text mode rendered exactly `limit` rows and stopped, which is indistinguishable from "that is all there is" -- `symbol dup` printed 20 definitions of 40 with nothing on stdout or stderr to say so. Same no-silent-caps rule the `refs --top` summary and `json-outline`'s `--head` note already follow. `total` is a thunk because computing it costs another count query, and it is only worth paying when the page came back full: a result set shorter than the limit cannot have been truncated. Appended after `guardText`, so the overflow guard cannot trim off the very line that explains the trimming. */
 export function truncationFooter(shown: number, limit: number, total: () => TruncationTotal, plural: string, flag: string): string {
   const notice = truncationNotice(shown, limit, total, plural, flag)
@@ -789,12 +808,14 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
   const crossFilePairs = parseCrossFileMultiSpec(opts.spec)
   if (crossFilePairs !== null) return runReadMulti(crossFilePairs, opts)
 
-  const { file, symbol } = parseReadSpec(opts.spec)
+  const { file, symbol } = parseReadSpec(opts.spec, opts.projectRoot)
 
-  // Multi-symbol form: `file::a,b,c`. Guarded against the numeric line-range spec `file::N,M` (parseColonLineRange, consulted a few lines below on a resolution miss) so a comma there is never misread as two symbol names -- `parseColonLineRange(symbol) === null` fails fast for the numeric form and falls straight through to the existing single-symbol path, which still reaches the `::N,M` fallback later exactly as before.
+  // Multi-symbol form: `file::a,b,c`. Guarded against the numeric line-range spec `file::N,M` (parseColonLineRange, consulted a few lines below on a resolution miss) so a comma there is never misread as two symbol names -- `parseColonLineRange(symbol) === null` fails fast for the numeric form and falls straight through to the existing single-symbol path, which still reaches the `::N,M` fallback later exactly as before. The whole name is looked up first, so a heading or symbol that itself holds a comma opens; the list is split only when the whole name finds nothing.
+  let wholeName: SymbolResolution | undefined
   if (symbol !== undefined && symbol !== '' && symbol.includes(',') && parseColonLineRange(symbol) === null) {
+    wholeName = resolveSymbolSpec(opts.spec, opts.forceRefresh, opts.projectRoot)
     const multiSymbols = symbol.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
-    if (multiSymbols.length > 1) return runReadMulti(multiSymbols.map((s) => ({ file, symbol: s })), opts)
+    if (wholeName.kind === 'none' && multiSymbols.length > 1) return runReadMulti(multiSymbols.map((s) => ({ file, symbol: s })), opts)
   }
 
   if (symbol === undefined || symbol === '') {
@@ -814,7 +835,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
     return { text: guarded, code: 0 }
   }
 
-  const resolution = resolveSymbolSpec(opts.spec, opts.forceRefresh, opts.projectRoot)
+  const resolution = wholeName ?? resolveSymbolSpec(opts.spec, opts.forceRefresh, opts.projectRoot)
 
   if (resolution.kind === 'confined') return { text: resolution.message, code: 1 }
 

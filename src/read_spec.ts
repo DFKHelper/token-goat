@@ -12,7 +12,7 @@ import { displaySafeText, normalizePath, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { expandSpecPath, resolveSpecPath } from './spec_path.js'
 import { findProject, getDisplayRoot, isInsideRoot, resolveProjectRoot } from './project.js'
-import { fileExists, findSpecSeparator, guardText, healStaleIndex, indexFileSyncPinned, indexFreshness, readFileText, readRedactedFileText, recordStaleServed, resolveAgainstProjectRoot, staleWarning, type ReadOptions } from './read_commands.js'
+import { fileExists, findFileSpecSeparator, findSpecSeparator,guardText, healStaleIndex, indexFileSyncPinned, indexFreshness, readFileText, readRedactedFileText, recordStaleServed, resolveAgainstProjectRoot, staleWarning, type ReadOptions } from './read_commands.js'
 import { refuseDeniedUnindexed } from './read_commands.js'
 import { emitErr } from './emit.js'
 import { assertReadAllowed, readDenial, ReadDeniedError } from './read_deny.js'
@@ -38,8 +38,8 @@ export type SymbolResolution =
   | { kind: 'ambiguous'; symbol: string; file: string; candidates: SymbolEntry[] }
   | { kind: 'none' }
 
-export function parseReadSpec(spec: string): { file: string; symbol?: string } {
-  const colonIdx = findSpecSeparator(spec)
+export function parseReadSpec(spec: string, projectRoot?: string): { file: string; symbol?: string } {
+  const colonIdx = findFileSpecSeparator(spec, projectRoot)
   if (colonIdx === -1) return { file: spec }
   return { file: spec.slice(0, colonIdx), symbol: spec.slice(colonIdx + 2) }
 }
@@ -649,7 +649,7 @@ export function fallbackNoticeForSpec(spec: string, projectRoot: string | undefi
 }
 
 export function resolveSymbolSpec(spec: string, forceRefresh?: boolean, projectRoot?: string): SymbolResolution {
-  const { file, symbol: rawSymbol } = parseReadSpec(spec)
+  const { file, symbol: rawSymbol } = parseReadSpec(spec, projectRoot)
   if (rawSymbol === undefined || rawSymbol === '') return { kind: 'none' }
 
   const anchorMatch = /^(.+)@(\d+)$/.exec(rawSymbol)

@@ -83,8 +83,8 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     // A bare name (no `::` at all) is a spec-format mistake, not evidence the symbol is missing -- see formatBareNameSpecError. A proper `file::symbol` spec that genuinely resolves to nothing keeps the original wording below, untouched.
     const bare = findSpecSeparator(opts.spec) === -1
     // `sizeHint` or `Widget::sizeHint` with no file: the one C or C++ definition beside the header's declarations is the answer.
-    const named = bare ? parseReadSpec(opts.spec).file : parseReadSpec(opts.spec).symbol
-    const classFile = bare ? undefined : parseReadSpec(opts.spec).file
+    const named = bare ? parseReadSpec(opts.spec, opts.projectRoot).file : parseReadSpec(opts.spec, opts.projectRoot).symbol
+    const classFile = bare ? undefined : parseReadSpec(opts.spec, opts.projectRoot).file
     if (named !== undefined && !/[.@]/.test(named) && (bare || !existsSync(resolveSpecPath(classFile ?? '', opts.projectRoot ?? process.cwd())))) {
       const hit = soleDefinitionSpec(named, classFile?.split(/::|\./).pop(), resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() }))
       const served = hit === null ? null : runBriefCore({ ...opts, spec: hit.spec })
@@ -100,7 +100,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
       return { text: formatBareNameSpecError('brief', opts.spec, opts.projectRoot), code: 1 }
     }
     // A file part that does not exist is the miss to report: the file's near paths, and only an exact definition of the name elsewhere, never symbols that merely resemble it.
-    const spec = parseReadSpec(opts.spec)
+    const spec = parseReadSpec(opts.spec, opts.projectRoot)
     if (spec.symbol !== undefined && spec.symbol !== '' && !existsSync(resolveSpecPath(spec.file, opts.projectRoot ?? process.cwd())) && !isVirtualIndexedPath(spec.file)) {
       const absent = [`File not found: ${echoedValue(spec.file)}`, ...nearPathLines(spec.file), ...formatCrossFileLead('brief', spec.symbol.replace(/@\d+$/, ''), spec.file, opts.projectRoot, deniedFileFilter(), true)]
       if (opts.json !== true) {
@@ -116,14 +116,14 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
         return { text: `Symbol not found: ${echoedValue(opts.spec)}\n${emptyIndexMessage(rootDir)}`, code: 1 }
       }
     }
-    const { file, symbol } = parseReadSpec(opts.spec)
+    const { file, symbol } = parseReadSpec(opts.spec, opts.projectRoot)
     const lead = symbol === undefined || symbol === '' ? [] : formatCrossFileLead('brief', symbol.replace(/@\d+$/, ''), file, opts.projectRoot)
     // The names in this file the symbol may have meant, as `read` prints them.
     const near = symbol === undefined || symbol === '' ? [] : didYouMeanLines(closeNamesInFile(resolveSpecPath(file, opts.projectRoot ?? process.cwd()), symbol.replace(/@\d+$/, '')).closes)
     return { text: [`Symbol not found: ${echoedValue(opts.spec)}`, ...lead, ...near].join('\n'), code: 1 }
   }
   const match = resolution.entry
-  const notice = fallbackFileNotice(parseReadSpec(opts.spec).file, match, opts.projectRoot)
+  const notice = fallbackFileNotice(parseReadSpec(opts.spec, opts.projectRoot).file, match, opts.projectRoot)
   // stderr keeps the --json stdout one document; the header below already names the file in text mode.
   if (notice !== null) emitErr(notice)
 
@@ -299,10 +299,11 @@ export function runBrief(opts: BriefOptions): number {
     return code
   }
 
-  const { file, symbol } = parseReadSpec(opts.spec)
+  const { file, symbol } = parseReadSpec(opts.spec, opts.projectRoot)
   if (symbol !== undefined && symbol !== '' && symbol.includes(',')) {
     const multiSymbols = symbol.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
-    if (multiSymbols.length > 1) {
+    // A name that holds a comma is looked up whole first; it splits only when nothing carries that whole name.
+    if (multiSymbols.length > 1 && resolveSymbolSpec(opts.spec, undefined, opts.projectRoot).kind === 'none') {
       const { text, code } = runBriefMulti(file, multiSymbols, opts)
       if (code === 0) emit(text)
       else emitErr(formatFailedResultText(text))

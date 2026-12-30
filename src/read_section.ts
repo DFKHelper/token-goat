@@ -6,7 +6,7 @@ import { eachUnfencedLine } from './markdown_lines.js'
 import { detectLanguage } from './parser_types.js'
 import { fingerprintContent } from './fingerprint.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
-import { guardText, healStaleIndex, readFileText, readRedactedFileText, recordReadStat, resolveAgainstProjectRoot, sumFileSizes } from './read_commands.js'
+import { findFileSpecSeparator, guardText, healStaleIndex,readFileText, readRedactedFileText, recordReadStat, resolveAgainstProjectRoot, sumFileSizes } from './read_commands.js'
 import { stripHtmlIdSpelling, parseCrossFileMultiSpec } from './read_spec.js'
 import { didYouMean, filterSimilarHeadings } from './read_suggest.js'
 import { listSections, readSection, type SectionResult } from './section_reader.js'
@@ -98,29 +98,13 @@ export function literalHeadingExists(filePath: string, heading: string, readCach
   return listSections(filePath, readCache === undefined ? readRedactedFileText : (p) => readCache.text(p)).some((h) => h.trim().toLowerCase() === base)
 }
 
-/** Where the file part of a `section` spec ends. The last `::` wins when the file it leaves exists (the long-standing rule, kept for a POSIX file whose own name holds `::`); otherwise each `::` is tried from the first, so `api.md::Foo::bar()` reads heading `Foo::bar()` of `api.md` instead of failing on a file called `api.md::Foo`. When no split names a file, the last one is returned and the caller reports it as before. A drive letter holds one colon, so it never reads as a separator. Returns -1 when the spec holds no `::`. */
-export function findSectionSeparator(spec: string, projectRoot: string | undefined): number {
-  const last = spec.lastIndexOf('::')
-  if (last <= 0) return last
-  const isFile = (idx: number): boolean => {
-    try {
-      return fs.statSync(resolveAgainstProjectRoot(spec.slice(0, idx), projectRoot)).isFile()
-    } catch {
-      return false
-    }
-  }
-  if (isFile(last)) return last
-  for (let idx = spec.indexOf('::'); idx !== -1 && idx < last; idx = spec.indexOf('::', idx + 1)) {
-    if (idx > 0 && isFile(idx)) return idx
-  }
-  return last
-}
+export { findFileSpecSeparator as findSectionSeparator } from './read_commands.js'
 
 export function runSection(opts: SectionOptions): { text: string; code: number } {
   const crossFilePairs = parseCrossFileMultiSpec(opts.spec)
   if (crossFilePairs !== null) return runSectionCrossFile(crossFilePairs, opts)
 
-  const colonIdx = findSectionSeparator(opts.spec, opts.projectRoot)
+  const colonIdx = findFileSpecSeparator(opts.spec, opts.projectRoot)
   if (colonIdx === -1) {
     return { text: `Invalid section spec — expected "file::Heading", got: ${opts.spec}`, code: 1 }
   }

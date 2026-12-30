@@ -123,6 +123,20 @@ describe('mcp confinement: specFilePart must agree with the execution layer', ()
     expect(textOf(result)).not.toContain(SECRET)
   })
 
+  it('read: refuses an outside file whose symbol holds a comma or two colons', async () => {
+    makeDirs()
+    // HAND-DERIVED: read now opens a name holding `::` or `,` whole, so the file part is the first `::` that leaves a file; the outside file must still be refused for both shapes.
+    fs.writeFileSync(path.join(outside, 'names.rb'), `class Api::V1::Users\n  ${SECRET}\nend\n`)
+    const { client, close } = await connectedClient()
+    cleanup = close
+    for (const spec of [`${path.join(outside, 'names.rb')}::Api::V1::Users`, `${path.join(outside, 'names.rb')}::Founding principle: a, b`]) {
+      const result = await client.callTool({ name: 'read', arguments: { spec, projectRoot: root } })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('outside the project root')
+      expect(textOf(result)).not.toContain(SECRET)
+    }
+  })
+
   it('section: a heading holding `::` in an in-root file still reads through the gate', async () => {
     makeDirs()
     // HAND-DERIVED: the last `::` leaves `api.md::Foo`, which is not a file, so runSection falls back to the first `::`; every candidate file part sits inside the root, so the gate admits it.

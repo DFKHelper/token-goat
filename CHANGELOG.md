@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `read`, `brief` and `refs` open a heading that holds a comma, or a name that holds `::` such as `Api::V1::UsersController`, as one name when a file by that name's first `::` exists, and only split on commas when nothing carries the whole name; `read FILE "A::B"` now names the part in that file instead of printing the whole file. A file part that is not a file, and a name nothing defines, are still refused.
 - `pr-slice` also finds a file in a diff header where git quotes only one of the two names, a rename between a plain and a non-ASCII name, and ends the block before it; plain names with spaces read as before.
 - A link inside a project whose target climbs above the filesystem root, such as `/../name`, is no longer read relative to the working directory and so no longer counts as inside the project; a link to a file inside the project, absolute or relative, stays readable, and a link to a Windows drive root with `..` after it is read from that drive root.
 - `uninstall --purge` prints the path of a hook target it kept with control and format characters escaped.

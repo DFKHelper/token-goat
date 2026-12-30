@@ -15,7 +15,7 @@ import { redactReadJson } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
-import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, readFileText, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
+import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findFileSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, readFileText, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
 import { fallbackNoticeForSpec, confinedProjectRoot,confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
@@ -113,8 +113,8 @@ function applyTypedRefsTier(
 }
 
 /** Splits a refs spec into an optional `::`-prefixed file scope and the comma-separated symbol list after it. With no `::`, the whole spec is the comma-separated symbol list; with no comma, a single-element list (the original single-symbol form). */
-function parseMultiRefsSpec(spec: string): { file: string | undefined; symbols: string[] } {
-  const colonIdx = findSpecSeparator(spec)
+function parseMultiRefsSpec(spec: string, projectRoot?: string): { file: string | undefined; symbols: string[] } {
+  const colonIdx = findFileSpecSeparator(spec, projectRoot)
   const file = colonIdx === -1 ? undefined : spec.slice(0, colonIdx)
   const symPart = colonIdx === -1 ? spec : spec.slice(colonIdx + 2)
   const symbols = symPart.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
@@ -129,10 +129,10 @@ function refsRootDir(opts: { projectRoot?: string }, defFile?: string, symbol?: 
 }
 
 /** Every file named by a `refs` spec: the cross-file form's per-pair files, or the single file of a `file::symbol` spec. A bare symbol name contributes none, and is confined by {@link refsRootDir} instead. */
-function refsSpecFiles(spec: string): string[] {
+function refsSpecFiles(spec: string, projectRoot?: string): string[] {
   const crossFile = parseCrossFileMultiSpec(spec)
   if (crossFile !== null) return [...new Set(crossFile.map((p) => p.file))]
-  const { file } = parseMultiRefsSpec(spec)
+  const { file } = parseMultiRefsSpec(spec, projectRoot)
   return file === undefined ? [] : [file]
 }
 
@@ -393,7 +393,7 @@ export function runRefs(opts: RefsOptions): number {
     return 1
   }
   if (confinedRoot !== null) {
-    for (const file of refsSpecFiles(opts.spec)) {
+    for (const file of refsSpecFiles(opts.spec, opts.projectRoot)) {
       const denial = confinementRefusal('This file', resolveSpecPath(file, opts.projectRoot ?? process.cwd()), confinedRoot)
       if (denial !== null) {
         emitErr(formatCommandError(denial))
@@ -406,7 +406,7 @@ export function runRefs(opts: RefsOptions): number {
   const crossFilePairs = parseCrossFileMultiSpec(opts.spec)
   if (crossFilePairs !== null) return runRefsCrossFile(crossFilePairs, opts)
 
-  const { file, symbols } = parseMultiRefsSpec(opts.spec)
+  const { file, symbols } = parseMultiRefsSpec(opts.spec, opts.projectRoot)
   if (symbols.length <= 1) return runRefsSingle(opts)
 
   return renderRefsTargets(
@@ -544,7 +544,7 @@ function refuseNameFileLacks(file: string | undefined, symbol: string | undefine
 
 /** Handle ``token-goat refs file::symbol``. */
 function runRefsSingle(opts: RefsOptions): number {
-  const { file, symbol } = parseReadSpec(opts.spec)
+  const { file, symbol } = parseReadSpec(opts.spec, opts.projectRoot)
   if (symbol !== undefined) printFallbackNotice(opts.spec, opts, new Set<string>())
   const lacking = refuseNameFileLacks(file, symbol, opts)
   if (lacking !== undefined) return lacking

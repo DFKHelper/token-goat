@@ -137,7 +137,10 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
           const range = parseLineRange(rangeSpec)
           if (range !== null && range.file === spec) {
             positionalSpec = rangeSpec
-          } else if (!selector.includes('::')) {
+          } else if (selector.includes('::')) {
+            // A qualified name the miss printed (`Api::V1::UsersController`) belongs to this file unless its own `::` prefix names another file, which is the legacy cross-file form.
+            if (!fileExists(selector.slice(0, selector.lastIndexOf('::')))) positionalSpec = `${spec}::${selector}`
+          } else {
             const symbolSpec = `${spec}::${selector}`
             const parsed = parseReadSpec(symbolSpec)
             if (parsed.file === spec && parsed.symbol === selector) {
