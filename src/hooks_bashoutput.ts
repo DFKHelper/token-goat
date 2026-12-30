@@ -117,10 +117,13 @@ function runRecordId(sessionKey: string, id: string): string {
   return `bgrun_${shortFingerprint(`${sessionKey}\x00bgrun\x00${id}`)}`
 }
 
+/** Folder of the run records, apart from the bash outputs so a record never takes one of their places under the file limit. */
+export const BGRUN_RECORD_SUBDIR = 'bgrun_records'
+
 /** Remember the folder a background command that may write files runs in, under the id a later poll names, so the poll that shows it ended can ask for the reconcile the launch could not (the files were not written yet then). */
 export function noteBackgroundRun(sessionKey: string, id: string, runDir: string): void {
   const recordId = runRecordId(sessionKey, id)
-  storeBlob(BASH_OUTPUT_SUBDIR, recordId, { id: recordId, command: `bgrun:${runDir}`, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 } satisfies BashOutputEntry)
+  storeBlob(BGRUN_RECORD_SUBDIR, recordId, { id: recordId, command: `bgrun:${runDir}`, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 } satisfies BashOutputEntry)
 }
 
 /** True when a poll's answer says the command ended: Claude Code's BashOutput carries `status` and its TaskOutput carries `task.status`. An allowlist of the ended values, so a poll with no status (Copilot CLI's read_bash and read_powershell send none) or an unknown one counts as still running. */
@@ -137,10 +140,10 @@ export function reconcileEndedRun(sessionKey: string, id: string, raw: Record<st
   if (!pollShowsEnded(raw)) return
   const recordId = runRecordId(sessionKey, id)
   // Read from disk, not through getBashOutput's in-process map, which would keep answering with the record as it was before it was marked done.
-  const noted = loadBlob(BASH_OUTPUT_SUBDIR, recordId)
+  const noted = loadBlob(BGRUN_RECORD_SUBDIR, recordId)
   const command = noted !== null && typeof noted === 'object' ? (noted as Record<string, unknown>)['command'] : undefined
   if (typeof command !== 'string' || !command.startsWith('bgrun:')) return
-  storeBlob(BASH_OUTPUT_SUBDIR, recordId, { ...(noted as BashOutputEntry), command: 'bgrun-done' } satisfies BashOutputEntry)
+  storeBlob(BGRUN_RECORD_SUBDIR, recordId, { ...(noted as BashOutputEntry), command: 'bgrun-done' } satisfies BashOutputEntry)
   requestReconcileSafe(command.slice('bgrun:'.length))
 }
 
