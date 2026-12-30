@@ -11,6 +11,7 @@ import {
   matchAtxHeading,
   matchRuleBannerTitle,
   matchTableHeaderName,
+  isSetextUnderline,
   newSetextState,
   setextText,
 } from './line_matchers.js'
@@ -124,7 +125,7 @@ export function findMarkdownHeaders(lines: readonly string[]): SectionHeader[] {
     // Setext headings: a paragraph of adjacent unfenced text lines followed immediately by an underline line (= or -); the whole paragraph is the heading. A gap (blank line, fence) ends the paragraph.
     if (paraStart !== -1 && i !== unfenced[u - 1]![0] + 1) paraStart = -1
     const trimmed = line.trim()
-    if (paraStart !== -1 && /^(=+|-+)$/.test(trimmed)) {
+    if (paraStart !== -1 && isSetextUnderline(line, setext)) {
       const heading = unfenced
         .slice(paraStart, u)
         .map(([, text]) => text.trim())

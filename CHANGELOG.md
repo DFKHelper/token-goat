@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A markdown paragraph inside a list item followed by `---` or `===` at the left margin is no longer read as a setext heading, because the underline of a heading in a list item must be indented to the item's content column; a paragraph and its underline outside a list, and one underlined at the content column, stay headings. Upgrading reindexes markdown files.
 - Reading a brace-language file (Groovy, Objective-C, Solidity, Thrift and the shader languages) nested thousands of levels deep now finds each declaration's enclosing container and function from the open brace on top of the stack, in one pass, where it walked the whole stack for every line (16,000 levels: 598 ms before, 32 ms after); symbols are unchanged, and upgrading reindexes.
 - A diff of a file whose private key has a BEGIN line and no END line (a truncated key) now hides a changed body line too: the unbroken run of key-shaped lines below the BEGIN line counts as key text, while an ordinary changed line after the run, and a lone BEGIN marker in prose, still print.
 - A long-running process (the MCP server, the worker) now notices a git worktree moved with `git worktree move` and scopes queries to its new folder instead of the old one.

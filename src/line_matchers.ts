@@ -239,3 +239,10 @@ export function setextText(line: string, st: SetextState, open: boolean, i: numb
   }
   return !st.lazy
 }
+
+/** True when `line` underlines the paragraph open under `st` into a setext heading: only `=` or only `-`, and, below a list item, indented at least to the item's content column (CommonMark 0.31.2 4.3 and 5.2), so a rule at the left margin below a list paragraph stays a rule. Call it after {@link setextText} has seen the line. */
+export function isSetextUnderline(line: string, st: SetextState): boolean {
+  if (!/^(?:=+|-+)$/.test(line.trim())) return false
+  const indent = line.slice(0, line.length - line.trimStart().length).replace(/\t/g, '    ').length
+  return indent >= st.itemCol
+}
