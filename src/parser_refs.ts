@@ -768,18 +768,20 @@ function functionBoundNames(fn: TsNode): string[] {
   const names: string[] = []
   patternNames(fn.childForFieldName('parameters'), names)
   patternNames(fn.childForFieldName('parameter'), names)
+  const outer = new Set<string>()
   const todo: TsNode[] = [...fn.namedChildren]
   for (let node = todo.pop(); node !== undefined; node = todo.pop()) {
     if (FUNCTION_SCOPE_TYPES.has(node.type)) {
       if (NAMED_DECLARATION_TYPES.has(node.type)) names.push(node.childForFieldName('name')?.text ?? '')
       continue
     }
+    if (node.type === 'global_statement' || node.type === 'nonlocal_statement') for (const child of node.namedChildren) outer.add(child.text)
     if (node.type === 'class_declaration' || node.type === 'class_definition') names.push(node.childForFieldName('name')?.text ?? '')
     const field = BINDING_FIELD.get(node.type)
     if (field !== undefined) patternNames(node.childForFieldName(field), names)
     for (const child of node.namedChildren) todo.push(child)
   }
-  return names
+  return outer.size === 0 ? names : names.filter((name) => !outer.has(name))
 }
 
 /** Python scopes whose imports are local to them, so the file-level alias map never descends into a function or class body. */

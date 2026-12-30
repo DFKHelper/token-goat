@@ -74,6 +74,26 @@ describe('a value use that stays', () => {
   })
 })
 
+describe('a Python name the function declares global or nonlocal', () => {
+  // HAND-DERIVED: Python reference, simple statements: a name in a global or nonlocal statement is the module's or the enclosing function's, not a local.
+  it.each([
+    ['a global name assigned in the function', ['def run():', '    global handle_event', '    handle_event = make()', '    return apply(handle_event)']],
+    ['a global name among several', ['def run():', '    global other, handle_event', '    handle_event = make()', '    return apply(handle_event)']],
+  ])('is still a use of the module name: %s', async (_label, lines) => {
+    expect(await uses('g.py', 'handle_event', lines)).toBe(1)
+  })
+
+  it('leaves a nonlocal name to the enclosing function that binds it', async () => {
+    const lines = ['def run():', '    handle_event = 1', '    def inner():', '        nonlocal handle_event', '        handle_event = make()', '        return apply(handle_event)', '    return inner']
+    expect(await uses('n.py', 'handle_event', lines)).toBe(0)
+  })
+
+  it('still treats an undeclared assignment of the same name as local', async () => {
+    const lines = ['def run():', '    global other', '    handle_event = make()', '    return apply(handle_event)']
+    expect(await uses('h.py', 'handle_event', lines)).toBe(0)
+  })
+})
+
 describe('a hostile nesting of functions that bind names', () => {
   it('finishes on thousands of nested arrow functions each binding a parameter', async () => {
     const depth = 3000
