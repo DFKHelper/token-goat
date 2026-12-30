@@ -7,6 +7,8 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+
 import { toBaseline } from '../evals/retrieval/gate.js'
 import { splitOf } from '../evals/retrieval/metrics.js'
 import { assertRan, baselineRanks, findOnPath, fixtureHits, pairWithBaseline, parseConfiguredNumber, resolveBin, shimBundlePath } from '../scripts/eval-retrieval.js'
@@ -273,18 +275,37 @@ describe('runOwned', () => {
     const parent = `import { spawn } from 'node:child_process'\nconst c = spawn(process.execPath, [${JSON.stringify(gc)}], { detached: process.platform === 'win32', windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'], env: process.env })\nc.unref()\nc.stdin.unref()\n`
     const ctl = new AbortController()
     const run = start(parent, ctl)
-    let result: Awaited<typeof run> | undefined
-    void run.then((r) => {
-      result = r
-    })
     const survivor = await connected
-    // The round trip also lets the run observe the root's exit, which was queued before the survivor even connected.
     expect(await alive(survivor), 'the survivor must be running before the stop').toBe(true)
     ctl.abort()
-    // One event-loop turn: the stop ends the survivors and resolves synchronously, so a run that is still pending after it is waiting on the pipe.
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(result?.error?.code, 'a stop after the root exited must resolve the run with the abort').toBe('ABORT_ERR')
+    // Whether the run has seen the root's exit yet is up to the system, so the run is awaited; one that waits for the pipe never ends.
+    expect((await run).error?.code, 'a stop after the root exited must resolve the run with the abort').toBe('ABORT_ERR')
     expect(await alive(survivor), 'the survivor holding the pipe must be gone').toBe(false)
+  }, 60_000)
+
+  it('ends a survivor when the stop lands after the root exited but before that exit was seen', async () => {
+    // This test never yields between the start and the stop, so the root's exit is real but its event is still undelivered; the survivor names its pid once its stdin, held by the root, reaches end of file.
+    const gc = path.join(root, 'survivor.mjs')
+    const named = path.join(root, 'survivor.pid')
+    fs.writeFileSync(gc, `import fs from 'node:fs'\nprocess.stdin.on('data', () => {})\nprocess.stdin.on('end', () => fs.writeFileSync(${JSON.stringify(named)}, process.pid + '\\n'))\nsetTimeout(() => process.exit(0), 120_000)\n`)
+    const parent = `import { spawn } from 'node:child_process'\nconst c = spawn(process.execPath, [${JSON.stringify(gc)}], { detached: process.platform === 'win32', windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'], env: process.env })\nc.unref()\nc.stdin.unref()\n`
+    const ctl = new AbortController()
+    const run = start(parent, ctl)
+    const nap = new Int32Array(new SharedArrayBuffer(4))
+    let pid = 0
+    for (let i = 0; i < 2000 && pid === 0; i++) {
+      Atomics.wait(nap, 0, 0, 20)
+      const text = fs.existsSync(named) ? fs.readFileSync(named, 'utf8') : ''
+      if (text.endsWith('\n')) pid = Number(text)
+    }
+    ctl.abort()
+    try {
+      expect((await run).error?.code).toBe('ABORT_ERR')
+      expect(pid, 'the survivor must have started').toBeGreaterThan(0)
+      await vi.waitFor(() => expect(() => process.kill(pid, 0), 'the survivor must be gone').toThrow(), { timeout: 20_000, interval: 50 })
+    } finally {
+      if (pid > 0) killIfCommandLine(pid, (line) => line.includes('survivor.mjs'))
+    }
   }, 60_000)
 
   it('stops a run whose output passes the limit with ENOBUFS and keeps no more than the limit', async () => {

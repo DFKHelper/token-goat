@@ -117,7 +117,10 @@ export function runOwned(command: string, args: string[], options: OwnedOptions)
     let exitedAt: number | undefined
     child.once('exit', (code, signal) => {
       exitedAt = Date.now()
-      if (cause !== undefined) finish(code, signal)
+      if (cause === undefined) return
+      // A stop can land after the root exited but before that exit was seen here; its kill then reached nothing, so what the root left behind is ended now.
+      endSurvivors(child.pid, spawnedAt, exitedAt)
+      finish(code, signal)
     })
     let stdout = ''
     let stderr = ''
