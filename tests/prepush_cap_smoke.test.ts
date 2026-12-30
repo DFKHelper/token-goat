@@ -662,6 +662,18 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.out.split('\n')).toContain('wsl-test: WSL distro Ubuntu not available, skipping')
   })
 
+  hookRow('a passing WSL leg that left the native tests out prints the warning and the notice, and nothing else it logged', () => {
+    // FORMAT-DERIVED: the two lines wsl-test.sh echoes when provision_rust fails, plus one of its other lines that must stay out of the output.
+    const logged = ['wsl-test: running npm test in /tmp/x', 'wsl-test: WARNING: rust toolchain unavailable in WSL: no network', 'wsl-test: the native hook client tests are NOT run on this push'].join('\n')
+    const r = runHook({ TG_PREPUSH_WSL: '1', STUB_WSL_SKIP: logged })
+    expect(r.timedOut).toBe(false)
+    expect(r.status).toBe(0)
+    const lines = r.out.split('\n')
+    expect(lines).toContain('wsl-test: WARNING: rust toolchain unavailable in WSL: no network')
+    expect(lines).toContain('wsl-test: the native hook client tests are NOT run on this push')
+    expect(lines).not.toContain('wsl-test: running npm test in /tmp/x')
+  })
+
   // The EXIT trap fires from the start-up failure before the budget variables are read, so it must not trip set -u after the notice.
   hookRow('a cleanup process that exits before it is up fails the push with its notice last and no unbound variable', () => {
     writeFileSync(path.join(dir, '.lefthook-scripts', 'prepush-reaper.sh'), '#!/usr/bin/env bash\nexit 3\n')
