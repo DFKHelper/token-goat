@@ -1359,6 +1359,22 @@ export interface WorkerRetirePolicy {
   dirtyQueueIo?: DirtyQueueReadIo
   // Writes the pid file the retire re-claim creates; a test injects one that fails after the create.
   pidFileWriter?: PidFileWriter
+  // The timers behind the hard memory guard; a test injects fakes to count reads and see the pace.
+  guardTimers?: GuardTimers
+}
+
+export interface GuardTimers {
+  setInterval: (fn: () => void, ms: number) => unknown
+  clearInterval: (handle: unknown) => void
+}
+
+const defaultGuardTimers: GuardTimers = {
+  setInterval: (fn, ms) => {
+    const handle = setInterval(fn, ms)
+    handle.unref()
+    return handle
+  },
+  clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout),
 }
 
 const RSS_HANDOFF_COOLDOWN_MS = 30_000
@@ -1640,12 +1656,24 @@ export async function runWorkerLoop(
     return memoryRetirementLatched
   }
   // Native allocations can exceed V8 old space; hand off durable work before the bounded exit.
-  const hardRssGuard = setInterval(() => {
+  const guardTimers = retire?.guardTimers ?? defaultGuardTimers
+  const readHardRss = (backlogDrainsFirst = false): void => {
     if (maxRssBytes <= 0 || hardRssRetirementStarted) return
     const currentRssBytes = rssBytes()
-    if (currentRssBytes > maxRssBytes) beginHardRssRetirement(currentRssBytes)
-  }, RETIRE_PROBE_INTERVAL_MS)
-  hardRssGuard.unref()
+    // Queued work drains before a passed ceiling retires the worker, so a read just ahead of a batch leaves the stop to the read after it.
+    if (currentRssBytes > maxRssBytes && !(backlogDrainsFirst && hasRemainingWorkerWork())) beginHardRssRetirement(currentRssBytes)
+  }
+  // Memory only grows while a batch runs, so the fast pace lives only there; idle, it reads at the queue-poll pace. One timer at a time.
+  const slowGuardMs = Math.max(pollIntervalMs, RETIRE_PROBE_INTERVAL_MS)
+  let hardRssGuard: unknown
+  let guardPaceMs = 0
+  const setGuardPace = (paceMs: number): void => {
+    if (hardRssGuard !== undefined && paceMs === guardPaceMs) return
+    if (hardRssGuard !== undefined) guardTimers.clearInterval(hardRssGuard)
+    guardPaceMs = paceMs
+    hardRssGuard = guardTimers.setInterval(readHardRss, paceMs)
+  }
+  setGuardPace(slowGuardMs)
   // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
   const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
   // Last unreadable-queue message logged: an unchanged failure repeats on every idle poll, so it is logged once.
@@ -1686,6 +1714,9 @@ export async function runWorkerLoop(
     }
     try {
       cpuSampledDuringDrain = undefined
+      // One read now, then the fast pace, before the batch starts: memory already over the limit stops it at once.
+      readHardRss(true)
+      setGuardPace(RETIRE_PROBE_INTERVAL_MS)
       processed = drainOnce(dir, undefined, undefined, cpuSaturationGuard, (sample) => {
         cpuSampledDuringDrain = sample
       })
@@ -1694,6 +1725,8 @@ export async function runWorkerLoop(
       if (err instanceof NewerSchemaError) newerSchemaSeen = true
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
+    } finally {
+      setGuardPace(slowGuardMs)
     }
     drainThrottle.sample()
     let activeDrainSleepMs = processed > 0 ? drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS) : 0
@@ -1907,7 +1940,7 @@ export async function runWorkerLoop(
   }
   retireCheckForDrain = null
   memoryRetireCheckForDrain = null
-  clearInterval(hardRssGuard)
+  guardTimers.clearInterval(hardRssGuard)
   activeLockStorm = null
   waker.close()
   // One line naming every deliberate ending that writes none of its own. A hard-ceiling handoff already logged its line (with the pid) when it started, so only a soft memory handoff logs here.
