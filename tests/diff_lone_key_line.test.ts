@@ -45,9 +45,9 @@ function capture(fn: () => number): { code: number; out: string } {
   }
 }
 
-/** A throwaway PKCS#8 key as PEM lines whose last body line is short (4 to 39 characters). */
 let shortTailKey: string[] | null = null
 
+/** A throwaway PKCS#8 key as PEM lines whose last body line is short (4 to 39 characters). */
 function shortTailKeyLines(): string[] {
   // One key per file: each call used to search for a fresh RSA key, so a busy PC paid that CPU cost in every row; a row only reads the lines and builds its own repository.
   if (shortTailKey !== null) return [...shortTailKey]
