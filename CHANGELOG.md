@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `refs <name>` over an index of several projects lists the references in the project you run it from first, with a note saying so, and a page cut by `--limit` keeps those rows rather than the first ones in path order; the total and the `--json` rows are unchanged apart from that order, and a project named with `file::symbol` stays confined to it.
 - A build or test command run again without `2>/dev/null` or another stderr redirect to a file is no longer answered from the earlier run that had its stderr hidden, because that record holds no error text, so the plain run goes through and shows the errors; the same command run twice, a plain run followed by a quiet one, and a run with `2>&1` are answered as before.
 - A markdown paragraph inside a list item followed by `---` or `===` at the left margin is no longer read as a setext heading, because the underline of a heading in a list item must be indented to the item's content column; a paragraph and its underline outside a list, and one underlined at the content column, stay headings. Upgrading reindexes markdown files.
 - Reading a brace-language file (Groovy, Objective-C, Solidity, Thrift and the shader languages) nested thousands of levels deep now finds each declaration's enclosing container and function from the open brace on top of the stack, in one pass, where it walked the whole stack for every line (16,000 levels: 598 ms before, 32 ms after); symbols are unchanged, and upgrading reindexes.

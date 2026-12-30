@@ -8,6 +8,7 @@ import { deliveredOutputBytes } from './delivery_cap.js'
 import { emit, emitErr } from './emit.js'
 import { refBlindKindVerdict } from './graph_commands.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
+import { isInsideRoot } from './path_containment.js'
 import { querySymbols, queryRefs, countRefs, getFileEntry, DEFAULT_QUERY_LIMIT } from './index_reader.js'
 import { detectLanguageOfFile, type RefEntry, type SymbolEntry } from './parser_types.js'
 import { displaySafeJson, displaySafeText, toDisplayPath } from './paths.js'
@@ -155,6 +156,8 @@ interface CollectedRefs {
   clientFiltered: boolean
   filteredTotal: number | undefined
   setAsideRows: number
+  /** Said when no project was asked for and this page holds rows of this project and of others, the former listed first. */
+  mineFirstNote?: string
   /** The file count of a name too widespread for the type check, whose rows are therefore name matches only; absent when the check ran. */
   nameOnlyFiles?: number
 }
@@ -187,10 +190,25 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const defaultImportRows = (): RefEntry[] => (defFileHint === undefined ? [] : defaultImportRefsFor(symName, defFileHint, readFileText, queryOpts.rootDir !== undefined ? { rootDir: queryOpts.rootDir } : {}))
   const followsDefaultImport = defaultImportRows().length > 0
   if (followsDefaultImport) queryOpts.limit = UNBOUNDED_QUERY_LIMIT
+  // With no project asked for, the rows of the project the command runs in come first: path order alone buries them under another project's, and a page cut would drop them.
+  const preferRoot = opts.projectRoot === undefined && queryOpts.rootDir === undefined ? resolveProjectRoot({ project: process.cwd() }) : undefined
+  const isMine = (r: RefEntry): boolean => preferRoot !== undefined && isInsideRoot(r.filePath, preferRoot)
+  const queryMineFirst = (): RefEntry[] => {
+    const page = (over: Partial<Parameters<typeof queryRefs>[0]>): RefEntry[] => queryRefs({ ...queryOpts, ...over })
+    if (preferRoot === undefined) return page({})
+    const limit = queryOpts.limit ?? DEFAULT_QUERY_LIMIT
+    const mine = page({ rootDir: preferRoot })
+    if (mine.length === 0) return page({})
+    const rowKey = (r: RefEntry): string => [r.filePath, r.line, r.col, r.name].join('|')
+    const mineKeys = new Set(mine.map(rowKey))
+    const rest = page({ limit: limit < 0 ? limit : limit + mine.length }).filter((r) => !mineKeys.has(rowKey(r)))
+    const merged = [...mine, ...rest]
+    return limit < 0 ? merged : merged.slice(0, limit)
+  }
   const fetchRows = (): RefEntry[] => {
-    const rows = queryRefs(queryOpts)
+    const rows = queryMineFirst()
     if (!followsDefaultImport) return rows
-    return mergeDefaultImportRefs(rows, defaultImportRows()).sort((a, b) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : a.line - b.line))
+    return mergeDefaultImportRefs(rows, defaultImportRows()).sort((a, b) => Number(isMine(b)) - Number(isMine(a)) || (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : a.line - b.line))
   }
   let scanned = fetchRows()
   // The other files are found only by querying, so heal what the query hit and ask once more: answering from the rows already fetched would print pre-edit line numbers (or a call that is gone) under a note saying a repeat would be current. A file whose reparse failed stays stale and warnIfFilesStale still warns about it.
@@ -241,7 +259,9 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   // Ahead of the page slice, so a page cut short keeps the live call sites and lets the dead ones fall off the end: see sinkGoneRows.
   results = sinkGoneRows(results, (r) => r.filePath)
   if (clientFiltered && opts.top === undefined) results = results.slice(0, opts.limit ?? 100)
-  return { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows: setAside.rows, ...(setAside.nameOnly !== undefined && setAside.nameOnly > 0 ? { nameOnlyFiles: setAside.nameOnly } : {}) }
+  const mineShown = results.filter(isMine).length
+  const mineFirstNote = mineShown > 0 && mineShown < results.length ? `token-goat: ${countNoun(mineShown, 'reference')} in this project listed first` : undefined
+  return { ...(mineFirstNote !== undefined ? { mineFirstNote } : {}), queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows: setAside.rows, ...(setAside.nameOnly !== undefined && setAside.nameOnly > 0 ? { nameOnlyFiles: setAside.nameOnly } : {}) }
 }
 
 /** The honest reference total for a page of `refs` output. `countRefs` reruns the SQL filters with no LIMIT, which is exact. The client-side filters (`--exclude-tests`, `--grep`, and the typed-refs tier) have no SQL equivalent, so their total is the post-filter count of the window the rows came from: exact only while that window had room to spare, a floor once it filled. `scanLimit` is the window the rows were actually fetched under, which is NOT one fixed number. `--exclude-tests`/`--grep`/`--top` scan unbounded (`UNBOUNDED_QUERY_LIMIT`, negative), an explicit `--limit` sets it, and a query with none of those gets queryRefs' own DEFAULT_QUERY_LIMIT. A negative window never fills, so the client-side filters on those routes saw every matching row and their post-filter count is the exact total rather than a floor -- which is why the sign is tested rather than the count compared against a constant that no longer exists. No CLI path reaches that wrong branch today, and the fix is deliberately not sold as one: {@link truncationNotice} prints nothing unless `shown >= limit` and `count > shown`, and on every route that leaves this window narrow the window IS the display limit, so the post-filter count cannot exceed what was shown. That is a coincidence held together three call frames apart, and it is the whole reason to compare against the window actually used instead: widening a default here, or slicing to something other than the query limit there, silently turns a floor into a claimed total with no test able to see it happen. */
@@ -283,7 +303,8 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   }
   for (const { file, symbol, key } of targets) {
     if (file !== undefined) printFallbackNotice(`${file}::${symbol}`, opts, noticed)
-    const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles } = settledRefs(() => collectRefs(symbol, file, opts), opts)
+    const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles, mineFirstNote } = settledRefs(() => collectRefs(symbol, file, opts), opts)
+    if (mineFirstNote !== undefined) emitErr(mineFirstNote)
     if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symbol)))
     const nameOnlyDetail: TypedSetAside = { rows: 0, ...(nameOnlyFiles !== undefined ? { nameOnly: nameOnlyFiles } : {}) }
     const nameOnlyLine = nameOnlyNotice(nameOnlyDetail, echoedValue(symbol))
@@ -558,7 +579,7 @@ function runRefsSingle(opts: RefsOptions): number {
   const qualifiedDef = qualified?.kind === 'ok' ? qualified.entry : undefined
   const symName = qualifiedDef?.name ?? symbol ?? file
   // A bare-name spec parses as a file with no symbol, and names no defining file at all.
-  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
+  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows, nameOnlyFiles, mineFirstNote } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
   if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symName)))
   const nameOnlyDetail: TypedSetAside = { rows: 0, ...(nameOnlyFiles !== undefined ? { nameOnly: nameOnlyFiles } : {}) }
   const nameOnlyLine = nameOnlyNotice(nameOnlyDetail, echoedValue(symName))
@@ -630,7 +651,7 @@ function runRefsSingle(opts: RefsOptions): number {
   const refsFooter = opts.top !== undefined ? '' : truncationFooter(results.length, opts.limit ?? 100, () => refsTotal(clientFiltered, filteredTotal, results.length, () => countRefs(queryOpts), preScanCount, scanLimit), 'references', '--limit')
   const text = lines.join('\n')
   // Guarded first, footer after: the overflow guard must not be able to trim off the very line that says how much was left out.
-  emit(guardText(text, 'symbol') + refsFooter)
+  emit(guardText(text, 'symbol') + refsFooter + (mineFirstNote !== undefined ? `\n${mineFirstNote}` : ''))
   recordReadStat('symbol_read', fullSourceBytes, text + refsFooter, symName)
   return 0
 }
