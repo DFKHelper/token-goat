@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The npm audit filter now keeps every critical and high advisory, also after the tenth block, and still collapses the low and moderate ones past the tenth with a true count.
+- The Julia filter no longer reduces a `Pkg.status()` listing to a count: the `Status` line and the rows without a change marker are kept, and only rows marked `+`, `-`, `↑`, `↓` or `~` are counted, while the resolving, precompiling and installed banners still collapse.
 - The pyright filter now drops a repeated error together with its wrapped lines and keys it by the rule on its last line, and the psalm filter drops a repeated diagnostic together with its code line, so no orphan lines are left behind; the first three of each kind are still shown whole, and an error of another rule is never folded into them.
 - The mypy filter now compares a whole message, so six undefined names or twelve different revealed types are all shown instead of being called duplicates, and it drops or keeps a message together with its wrapped text, source line, caret line and the notes at the same place. The same message on many lines is still folded after three, now with a line giving the count and every folded place; a message whose extra lines it cannot place is printed in full.
 - The eslint filter now keeps a line that starts like a file path together with the lines under it when no lint issue follows (type errors, a crash message, a stack trace), where it dropped them, and it reads an `eslint -f json` report that comes after a script runner banner such as the `npm run` lines, keeping the banner and any lines after the report. Output that is neither stays as printed.

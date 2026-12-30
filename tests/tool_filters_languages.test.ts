@@ -598,6 +598,34 @@ describe('juliaFilter compress', () => {
     expect(out).toContain('Testing MyPkg')
     expect(out).toContain('package operation')
   })
+
+  // FORMAT-DERIVED: Pkg.jl src/Operations.jl print_diff (markers + - ↑ ↓ ~) and print_status_entries, github.com/JuliaLang/Pkg.jl; a plain Pkg.status() row carries no change marker.
+  it('keeps the Status line and every unmarked status row, and counts only rows with a change marker', () => {
+    const status = [
+      'Status `~/.julia/environments/v1.10/Project.toml`',
+      '  [7876af07] Example v0.5.3',
+      '  [682c06a0] JSON v0.21.4',
+      '  [44cfe95a] Pkg v1.10.0',
+    ].join('\n')
+    const out = compress(juliaFilter, status, ['julia', '-e', 'using Pkg; Pkg.status()'])
+    for (const row of status.split('\n')) expect(out).toContain(row)
+    expect(out).not.toContain('package operation')
+    const diff = [
+      '    Updating `~/.julia/environments/v1.10/Project.toml`',
+      '  [7876af07] + Example v0.5.3',
+      '  [682c06a0] ↑ JSON v0.21.3 ⇒ v0.21.4',
+      '  [44cfe95a] ~ Pkg v1.9.0 ⇒ v1.10.0',
+      '  [aaaaaaaa] - Old v1.0.0',
+    ].join('\n')
+    expect(compress(juliaFilter, diff, ['julia', '-e', 'using Pkg; Pkg.update()'])).toContain('4 Julia package operations')
+  })
+
+  it('still collapses precompile and update banners', () => {
+    const lines = ['   Resolving package versions...', '   Precompiling project...', '  3 dependencies successfully precompiled in 12 seconds', 'Testing MyPkg'].join('\n')
+    const out = compress(juliaFilter, lines, ['julia', '-e', 'using Pkg; Pkg.precompile()'])
+    expect(out).toContain('Pkg progress banner')
+    expect(out).not.toContain('Resolving package versions')
+  })
 })
 
 describe('powerShellFilter dispatch', () => {

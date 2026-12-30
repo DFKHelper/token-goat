@@ -1028,7 +1028,7 @@ const _NPM_AUDIT_SEVERITY_LINE_RE = /^Severity:\s*(critical|high|moderate|low)/i
 const _NPM_AUDIT_LEGACY_HDR_RE = /^(critical|high|moderate|low)\s+\S/i
 
 function compressNpmAuditHuman(text: string): string {
-  // Keep the first 10 advisory blocks; collapse the rest with a count per severity. Advisory blocks are blank-line-delimited paragraphs (npm audit separates each package's advisory, including its "Depends on ..." dependents, from the next with a single blank line); non-advisory paragraphs (the "# npm audit report" header, the trailing vulnerability-count summary, and the "To address issues ..." hint blocks) are always kept verbatim.
+  // Keep the first 10 advisory blocks and every critical or high one; collapse the rest with a count per severity. Advisory blocks are blank-line-delimited paragraphs (npm audit separates each package's advisory, including its "Depends on ..." dependents, from the next with a single blank line); non-advisory paragraphs (the "# npm audit report" header, the trailing vulnerability-count summary, and the "To address issues ..." hint blocks) are always kept verbatim.
   const paragraphs: string[][] = [[]]
   for (const line of text.split('\n')) {
     if (line.trim() === '') paragraphs.push([])
@@ -1050,7 +1050,7 @@ function compressNpmAuditHuman(text: string): string {
   for (const para of paragraphs) {
     if (!para.length) continue
     const severity = blockSeverity(para)
-    if (severity === null || blockCount < 10) {
+    if (severity === null || blockCount < 10 || severity === 'critical' || severity === 'high') {
       if (kept.length) kept.push('')
       kept.push(...para)
       if (severity !== null) blockCount += 1

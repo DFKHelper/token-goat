@@ -1228,14 +1228,12 @@ const JULIA_PKG_RESOLVING_RE =
   /^\s*(?:\x1b\[[0-9;]*m\s*)?(?:Resolving|Updating|Fetching|Precompiling|Downgrading|Upgrading|Cloning|Archiving)\s+/i
 const JULIA_PKG_DEP_LINE_RE =
   // eslint-disable-next-line no-control-regex
-  /^\s*(?:\x1b\[[0-9;]*m\s*)?\[[0-9a-f]{8}\]\s+(?:[+\-↑↓~→⇒✓]|\w)/
+  /^\s*(?:\x1b\[[0-9;]*m\s*)?\[[0-9a-f]{8}\]\s+(?:\x1b\[[0-9;]*m\s*)?[+\-↑↓~]\s/
 // eslint-disable-next-line no-control-regex
 const JULIA_PKG_INSTALLED_RE = /^\s*(?:\x1b\[[0-9;]*m\s*)?Installed\s+\S+\s+/i
 const JULIA_PKG_BUILDING_RE =
   // eslint-disable-next-line no-control-regex
   /^\s*(?:\x1b\[[0-9;]*m\s*)?Building\s+\S+\s*(?:→|->|─+)?\s*/i
-// eslint-disable-next-line no-control-regex
-const JULIA_PKG_STATUS_RE = /^\s*(?:\x1b\[[0-9;]*m\s*)?Status\s+`/i
 const JULIA_TEST_SUMMARY_RE =
   /^\s*(?:Test\s+Summary:|Tests\s+run:|\d+\s+test[s]?\s+(?:passed|failed)|ALL_TESTS_PASS|Testing\s+\S+\s+done|No\s+tests\s+failed)/i
 const JULIA_TEST_PASS_RE = /^\s*(?:✓|PASS:|Test\s+Passed)\s+/i
@@ -1255,7 +1253,7 @@ export const juliaFilter = makeLanguageFilter({
   ),
   countedRules: [
     {
-      res: [JULIA_PKG_DEP_LINE_RE, JULIA_PKG_STATUS_RE],
+      re: JULIA_PKG_DEP_LINE_RE,
       position: 'prepend',
       note: (n) =>
         `[token-goat: ${countNoun(n, 'Julia package operation')}; disable via TOKEN_GOAT_BASH_COMPRESS for full list]`,
