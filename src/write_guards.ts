@@ -1019,12 +1019,18 @@ function recursiveForceOptions(options: string): boolean {
 /** Commands that only print their arguments. */
 const PRINTING_COMMANDS = new Set(['echo', 'printf'])
 
-/** A line that pipes or substitutes nothing: what a printing command prints is not run by anything on it. */
-const LINE_IS_INERT = /^[^|`]*$/
+/** An output redirect that writes nowhere a later command could run it from: to /dev/null or to another descriptor. */
+const HARMLESS_REDIRECT = /\d*>>?\s*(?:&\d+|\/dev\/null(?![\w./-]))/g
 
-/** True when the word at `at` is an argument of echo or printf on a line that pipes and substitutes nothing. */
+/** A line that pipes, substitutes or redirects into a file nothing: what a printing command prints is not run by anything on it. */
+function lineIsInert(text: string): boolean {
+  if (/[|`]/.test(text) || text.includes('$(') || text.includes('<(') || text.includes('>(')) return false
+  return !text.replace(HARMLESS_REDIRECT, '').includes('>')
+}
+
+/** True when the word at `at` is an argument of echo or printf on a line that pipes, substitutes and redirects into a file nothing. */
 function isPrintedOnly(text: string, at: number): boolean {
-  if (text.includes('$(') || text.includes('<(') || text.includes('>(') || !LINE_IS_INERT.test(text)) return false
+  if (!lineIsInert(text)) return false
   let from = 0
   for (let i = at - 1; i >= 0; i--) {
     const c = text[i]!
@@ -1116,7 +1122,7 @@ function rootDeleteIn(words: readonly DeleteWord[], lineIsInert: boolean): numbe
 /** Reads the line once into commands and words the way the shell splits them (quotes group and are dropped; `;`, `&`, `|`, parentheses, backticks and newlines end a command; blanks, commas and braces end a word, except inside `${...}`), and returns the offset of the first delete that names a root or the home folder among any of its operands. */
 function rootDeleteOperandIndex(text: string): number | null {
   let words: DeleteWord[] = []
-  const lineIsInert = LINE_IS_INERT.test(text) && !text.includes('$(') && !text.includes('<(') && !text.includes('>(')
+  const inert = lineIsInert(text)
   let word = ''
   let start = -1
   let quoted = false
@@ -1164,7 +1170,7 @@ function rootDeleteOperandIndex(text: string): number | null {
       while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i++
     } else if (c === ';' || c === '|' || c === '(' || c === ')' || c === '`' || c === '\n' || c === '\r' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<' && text[i + 1] !== '>')) {
       endWord()
-      const hit = rootDeleteIn(words, lineIsInert)
+      const hit = rootDeleteIn(words, inert)
       if (hit !== null) return hit
       words = []
     } else if (c === ' ' || c === '\t' || c === ',' || c === '{' || c === '}') {

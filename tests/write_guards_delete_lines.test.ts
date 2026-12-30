@@ -29,6 +29,11 @@ const REFUSED = [
   'echo rm -rf ~ ' + TICK + 'date' + TICK,
   'echo rm -rf ~ $(date)',
   'echo done && rm -rf build ~',
+  'echo rm -rf ~ > run.sh && sh run.sh',
+  'echo rm -rf ~ >> run.sh; sh run.sh',
+  'printf rm -rf ~ >run.sh && sh run.sh',
+  'echo rm -rf ~ &> run.sh && sh run.sh',
+  'echo rm -rf ~ 2> run.sh && sh run.sh',
 ]
 
 const ALLOWED = [
@@ -44,6 +49,9 @@ const ALLOWED = [
   'echo rm -rf build /',
   'printf rm -rf build $HOME',
   'echo -n rm -rf build ~',
+  'echo rm -rf ~ > /dev/null',
+  'echo rm -rf ~ 2>&1',
+  'echo rm -rf ~ >&2',
 ]
 
 async function copilotRule(command: string): Promise<boolean> {
@@ -72,5 +80,17 @@ describe('a delete is read across lines and comments', () => {
   it('the Copilot CLI preToolUse payload denies a continued delete naming the home folder and allows a comment', async () => {
     expect(await copilotRule('rm -rf build ' + B + '\n  ~')).toBe(true)
     expect(await copilotRule('rm -rf build # not /')).toBe(false)
+  })
+
+  it('the Claude Code pre-tool Bash hook denies a root delete echoed into a script and allows a plain echo', () => {
+    const denied = preBashHandler(makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Bash', toolInput: { command: 'echo rm -rf ~ > run.sh && sh run.sh' } }))
+    expect(denied.hookType).toBe('deny')
+    const allowed = preBashHandler(makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Bash', toolInput: { command: 'echo rm -rf ~' } }))
+    expect(allowed.hookType).not.toBe('deny')
+  })
+
+  it('the Copilot CLI preToolUse payload denies a root delete echoed into a script and allows a plain echo', async () => {
+    expect(await copilotRule('echo rm -rf ~ >> run.sh; sh run.sh')).toBe(true)
+    expect(await copilotRule('echo rm -rf ~')).toBe(false)
   })
 })
