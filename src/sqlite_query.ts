@@ -39,6 +39,20 @@ export function isSqliteFile(filePath: string): boolean {
   return magic !== null && magic.equals(SQLITE_MAGIC)
 }
 
+/** True when no `-wal` and no `-journal` file sits beside the database, under its own name and under its resolved one. Only then is the main file the whole database, so it can be opened immutable: a plain read-only open of a closed WAL database creates a `-shm` and a `-wal` beside it, and fails on a read-only folder. With either file present (committed rows still in the WAL, or a hot rollback journal an immutable open would read as half-written) the open stays as it was. An immutable open takes no locks, so a writer that starts after this check can still change what the open reads; a one-shot read accepts that. */
+function hasNoSidecarFiles(filePath: string): boolean {
+  const bases = new Set([filePath])
+  try {
+    bases.add(fs.realpathSync(filePath))
+  } catch {
+    return false
+  }
+  for (const base of bases) {
+    if (fs.existsSync(`${base}-wal`) || fs.existsSync(`${base}-journal`)) return false
+  }
+  return true
+}
+
 /** Opens `filePath` as a read-only SQLite connection. Never creates a file (fileMustExist) and never accepts a path that doesn't exist or doesn't look like a SQLite database -- both fail fast with a plain Error instead of reaching the native addon with a bogus path. */
 export function openReadonlySqlite(filePath: string): SqliteDatabase {
   assertReadAllowed(filePath)
@@ -49,7 +63,7 @@ export function openReadonlySqlite(filePath: string): SqliteDatabase {
     throw new Error(`not a valid SQLite database (bad file header): ${displaySafeText(filePath)}`)
   }
   try {
-    return new Database(filePath, { readonly: true, fileMustExist: true })
+    return new Database(filePath, { readonly: true, fileMustExist: true, immutable: hasNoSidecarFiles(filePath) })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     throw new Error(`failed to open SQLite database: ${msg}`, { cause: e })
