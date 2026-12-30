@@ -4,13 +4,13 @@ import * as net from 'node:net'
 import * as os from 'node:os'
 
 import { serveOne, swapEnv } from './batch_serve.js'
+import { bundleStamp } from './bundle_stamp.js'
 import { hookServerEnabled } from './config.js'
 import { configPath, ensureDataDirPrivate } from './constants.js'
 import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
 import { limitDbWaitsForHook } from './db.js'
 import { isAdapterHarness, noopFor, noopOutputs, runAdapter, type AdapterHarness } from './hook_adapters.js'
 import {
-  bundleEntryFiles,
   challengeMacV2,
   configStamp,
   doneFrameMac,
@@ -87,22 +87,6 @@ const HANDSHAKE_IDLE_MS = 10_000
 type RunCli = (argv: string[]) => Promise<void>
 /** A request that does work, one at a time; status and stop are answered as they arrive. */
 type WorkRequest = Extract<ServerRequest, { kind: 'hook' | 'cli' }>
-
-// A missing file is a verdict on the build; any other read error is none, so the server neither retires nor starts.
-function bundleStamp(): string | undefined {
-  const parts: string[] = []
-  for (const f of bundleEntryFiles()) {
-    try {
-      const st = fs.statSync(f)
-      parts.push(`${st.size}:${st.mtimeMs}`)
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined
-      parts.push('-')
-    }
-  }
-  return parts.join('|')
-}
 
 // Taken at module load, so it names the build running now: a replacement after this retires the server.
 const stampAtLoad = bundleStamp()

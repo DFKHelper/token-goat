@@ -332,6 +332,7 @@
     ["src/direct_hook.ts","Specialized Subsystems"],
     ["src/direct_hook_argv.ts","Specialized Subsystems"],
     ["src/hook_ipc.ts","Specialized Subsystems"],
+    ["src/bundle_stamp.ts","Specialized Subsystems"],
     ["src/hook_latency.ts","Specialized Subsystems"],
     ["src/hook_lib.ts","Specialized Subsystems"],
     ["src/hook_watchdog.ts","Specialized Subsystems"],

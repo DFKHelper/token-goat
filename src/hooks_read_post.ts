@@ -86,10 +86,37 @@ function comparableLines(text: string): string[] {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
 }
 
+/** The plain-text sibling of {@link deliveredDiffersFromDisk} for hosts that send the text as one string (Claude Code's `content`, Copilot CLI's view text): true when the lines it delivered are not the file's lines at those numbers. Only the delivered lines are compared, since the text says nothing of where the file ends, so a file that merely grew passes; a delivery whose text cannot be read back (empty, a cut-short notice, a harness whose rows do not parse) is judged as before, which is false. */
+function deliveredTextDiffersFromDisk(event: HookEvent, target: string): boolean {
+  // limit: only Claude Code and Copilot CLI read back; Grok CLI, Gemini CLI and Qwen Code keep the disk copy. revisit-when: a captured payload of one of them is compared to its file.
+  const harness = event.raw['_tg_harness']
+  if (harness !== undefined && harness !== 'claudecode' && harness !== 'copilot_cli') return false
+  const respText = extractReadOutput(event.raw)
+  if (respText === '' || isTruncatedReadDelivery(event, respText)) return false
+  const rows = parseReadDelivery(event, respText)?.rows
+  const first = rows?.[0]?.no
+  if (rows === undefined || first === undefined || first === null) return false
+  // Claude Code numbers its lines; a string without numbers is a note of some kind, not the file's text. Copilot CLI's text never has them.
+  if (harness !== 'copilot_cli' && rows[0]?.raw === rows[0]?.text) return false
+  const onDisk = hostPathOfIndexKey(normalizePath(target))
+  const size = statSize(onDisk)
+  if (size === null || size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
+  let diskLines: string[]
+  try {
+    diskLines = comparableLines(decodeSource(diskBytesOnce(event, onDisk)))
+  } catch {
+    return false
+  }
+  const got = comparableLines(rows.map((r) => r.text).join('\n'))
+  const numbered = withoutLineNumbers(got, first)
+  const matches = (lines: string[]): boolean => lines.every((line, i) => line === diskLines[first - 1 + i])
+  return !matches(got) && !matches(numbered)
+}
+
 /** True when the Read result carries the delivered text and the file on disk no longer holds those lines (it grew, or changed inside them, between the host's read and this hook). A delivery that reaches the end of the file must also leave nothing after it. False when there is no text to compare, the file is unreadable or past the scan cap (nothing is stored for it), or the lines agree. */
 function deliveredDiffersFromDisk(event: HookEvent, target: string): boolean {
   const delivered = deliveredFile(event)
-  if (delivered === undefined) return false
+  if (delivered === undefined) return deliveredTextDiffersFromDisk(event, target)
   const onDisk = hostPathOfIndexKey(normalizePath(target))
   const size = statSize(onDisk)
   if (size === null || size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false

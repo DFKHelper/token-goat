@@ -16,7 +16,7 @@ export class HookCommandRewriteError extends Error {
 }
 
 /** Version token every guarded command starts with: a no-op, so a later build recognises both forms. */
-export const GUARD_VERSION = 6
+export const GUARD_VERSION = 7
 /** Last word of an argv-form hook command: the Node shim ignores it; guardVersionOf reads it. */
 export const ARGV_GUARD_MARKER = ['tg-guard-v', String(GUARD_VERSION)].join('')
 const SH_PREFIX = /^:\s+tg-guard-v(\d+)\s*;/
@@ -86,17 +86,18 @@ function quoteWord(shell: GuardShell, raw: string): string {
   return shell === 'sh' ? `'${word.replace(/'/g, "'\\''")}'` : `'${text.replace(PS_QUOTES, (q) => q + q)}'`
 }
 
-// A route's outcome is a hook answer only as exit 0, or exit 2 that speaks: a stderr message or a stdout decision. Node's own failures exit 1, 9, 13 or by signal, and a silent exit 2 is a crash, so any other outcome falls through to the next route. Both streams are held in files ($1 stderr, $2 stdout) until the outcome is accepted, so a failed route never reaches the host. No $NAME word: Grok CLI substitutes those itself in a hook command, so the temp files are parameters 1 and 2. mktemp is tried in TMPDIR then /tmp; with no hold files ($1, $2 empty) no route runs: the safe answer prints. limit: no writable temp directory gives the safe answer and no hook work; revisit-when: a machine reports it
-const SH_RM_ERR = '[ ! -f "$1" ] || rm -f "$1"; [ ! -f "$2" ] || rm -f "$2"'
-const SH_REPLAY = `cat "$1" >&3; [ -z "$2" ] || cat "$2" >&4; ${SH_RM_ERR}`
+// A route's outcome is a hook answer only as exit 0, or exit 2 that speaks: a stderr message or a stdout decision. Node's own failures exit 1, 9, 13 or by signal, and a silent exit 2 is a crash, so any other outcome falls through to the next route. Both streams are held in files ($1 stderr, $2 stdout) until the outcome is accepted, so a failed route never reaches the host. No $NAME word: Grok CLI substitutes those itself in a hook command, so the temp files are parameters 1 and 2. mktemp is tried in TMPDIR then /tmp; with no hold files ($1, $2 empty) no route runs: the safe answer prints. limit: no writable temp directory gives the safe answer and no hook work; revisit-when: a machine reports it Fewer program starts (about 19 ms each on Windows): one rm for both holds, cat and tr only for a hold with bytes.
+const SH_RM_ERR = '[ -f "$1" ] && [ -f "$2" ] && rm -f "$1" "$2" || { [ ! -f "$1" ] || rm -f "$1"; [ ! -f "$2" ] || rm -f "$2"; }'
+const SH_REPLAY = `[ ! -s "$1" ] || cat "$1" >&3; [ ! -s "$2" ] || cat "$2" >&4; ${SH_RM_ERR}`
 // Stdout with its whitespace removed is an answer when empty, or opening with `{` and ending with `}`.
 const SH_OUT_SQUEEZED = `case "$(tr -d '[:space:]' <"$2" 2>/dev/null)" in`
-const SH_OUT_OBJECT = `${SH_OUT_SQUEEZED} ''|'{'*'}') true;; *) false;; esac`
+const SH_OUT_OBJECT = `{ [ ! -s "$2" ] || ${SH_OUT_SQUEEZED} ''|'{'*'}') true;; *) false;; esac; }`
 /** What an exit-0 stdout must be: `object` (blank, or `{...}`), or `any` (a host that reads plain text). */
 type AnswerRule = 'object' | 'any'
 const shOutOk = (rule: AnswerRule): string => (rule === 'any' ? 'true' : SH_OUT_OBJECT)
-const SH_WORDS = `[ -n "$(tr -d '[:space:]' <"$1" 2>/dev/null)" ] || ` +
-  `{ [ -n "$2" ] && ${SH_OUT_SQUEEZED} '{'*'}') true;; *) false;; esac; }`
+// limit: tr stays for a hold with bytes, as read needs a $NAME word Grok CLI rewrites; revisit-when: it stops
+const SH_WORDS = `{ [ -s "$1" ] && [ -n "$(tr -d '[:space:]' <"$1" 2>/dev/null)" ]; } || ` +
+  `{ [ -s "$2" ] && ${SH_OUT_SQUEEZED} '{'*'}') true;; *) false;; esac; }`
 // Exit 2 speaks as non-blank stderr or stdout shaped as an object (a decision); `tr` runs on exits 0 and 2 only.
 const SH_SPOKE = `{ ${SH_WORDS}; }`
 // Holds are emptied with >| (here and in SH_LEAD): a host's noclobber (set -C) refuses a plain > on an existing file.
