@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { isInsideRoot } from './path_containment.js'
+import { foldPath, isInsideRoot } from './path_containment.js'
 import { findProject } from './project.js'
 import { MSYS_PATH_RE, WSL_PATH_RE, resolveIndexPath, shellMountToWindowsPath } from './paths.js'
 
@@ -16,13 +16,30 @@ export function expandSpecPath(p: string): string {
   return WSL_PATH_RE.test(fwd) || MSYS_PATH_RE.test(fwd) ? shellMountToWindowsPath(fwd) : expanded
 }
 
-/** A relative path that is absent under `base` but present under the project root that holds `base`, as an absolute path inside that root; otherwise null. A file under `base` always wins, an absolute spelling is left alone, and a path that climbs out of the root is never returned, so this widens where a printed path is looked up and never what may be read. */
+let rootFallbackOff = false
+
+// limit: one remembered folder, so a marker added to it after a miss is not seen by this process; revisit-when: a long-lived caller of the fallback appears.
+let lastRootLookup: { base: string; root: string | undefined } | undefined
+
+/** The project root that holds `base`, looked up once per folder: a command that misses on many paths (grep over a list, section over many files) walks up for the marker once, not once per path. */
+function rootOfBase(base: string): string | undefined {
+  if (lastRootLookup?.base !== base) lastRootLookup = { base, root: findProject(base)?.root }
+  return lastRootLookup.root
+}
+
+/** Turns {@link projectRootFallback} off for this process, for good. The MCP server calls it at start: its callers name a project root per call, and a file above a named root is never answered, even when the root named is the server's own current folder. */
+export function disableProjectRootFallback(): void {
+  rootFallbackOff = true
+}
+
+/** A relative path that is absent under `base` but present under the project root that holds `base`, as an absolute path inside that root; otherwise null. Only for the command line's own current folder: a `base` that is any other folder is a root somebody named, and that root is the limit, so it gets null, as does every call after {@link disableProjectRootFallback}. A file under `base` always wins, an absolute spelling is left alone, and a path that climbs out of the root is never returned, so this widens where a printed path is looked up and never what may be read. */
 export function projectRootFallback(file: string, base: string): string | null {
+  if (rootFallbackOff || foldPath(path.resolve(expandSpecPath(base))) !== foldPath(path.resolve(process.cwd()))) return null
   const f = expandSpecPath(file)
   if (path.isAbsolute(f)) return null
   const here = path.resolve(expandSpecPath(base), f)
   if (fs.existsSync(here)) return null
-  const root = findProject(expandSpecPath(base))?.root
+  const root = rootOfBase(expandSpecPath(base))
   if (root === undefined) return null
   const there = path.resolve(root, f)
   return there !== here && isInsideRoot(there, root) && fs.existsSync(there) ? there : null

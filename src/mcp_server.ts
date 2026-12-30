@@ -54,7 +54,7 @@ import { pathSuffixClause } from './sql_path.js'
 import { extractErrorMessage, foldCaseForContainment } from './util.js'
 import { statThroughHandle } from './handle_stat.js'
 import { normalizePath, displaySafeJson, displaySafeText } from './paths.js'
-import { expandSpecPath } from './spec_path.js'
+import { disableProjectRootFallback, expandSpecPath } from './spec_path.js'
 import { expandGlobs } from './cli_diagnostics.js'
 import { displaySafeFailureText } from './command_error.js'
 import { echoedValue, stripUnsafeSuggestions } from './hint_suggestion_guard.js'
@@ -656,6 +656,8 @@ export function mcpToolAllowlist(): Set<string> {
 export async function createMcpServer(): Promise<McpServer> {
   const [{ McpServer }, { z }] = await Promise.all([import('./mcp_jsonrpc.js'), import('zod')])
   const server = new McpServer({ name: 'token-goat', version: VERSION })
+  // Every call here names its own project root, so no printed path is looked up above it.
+  disableProjectRootFallback()
 
   // Applied by wrapping `registerTool` rather than guarding each of the registration calls below. A per-call guard is a list that has to be extended by hand every time a tool is added, and the omission ships silently -- the new tool simply ignores the allowlist and nobody sees it. Here a tool cannot be registered without passing the filter, so a tool added later is covered by construction rather than by remembering.
   const allowlist = mcpToolAllowlist()
