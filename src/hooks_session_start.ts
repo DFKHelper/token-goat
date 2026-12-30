@@ -256,10 +256,11 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
   const notes = projectNotesFor(cwd, listingAnchorStatus())
   try {
     // The switch drops the reminder text only: the project-map request, the drift sweep, the capsule and the update notices still run.
-    const reminderOn = loadConfig().hints.session_start_reminder
-    // Computed once and passed to both the reminder and the drift sweep: a second lookup could disagree with the first if an index finished between them. Loaded here rather than imported, like note_anchor.js above, to keep it off the eager path of every other hook.
+    const config = loadConfig()
+    const reminderOn = config.hints.session_start_reminder
+    // Computed once and passed to both the reminder and the drift sweep: a second lookup could disagree with the first if an index finished between them. Loaded here rather than imported, like note_anchor.js above, to keep it off the eager path of every other hook. The exclusion list comes from the config read above, so the check reads no second file.
     const { isIndexedRoot } = await import('./indexed_roots.js')
-    const indexed = isIndexedRoot(cwd)
+    const indexed = isIndexedRoot(cwd, undefined, config.worker.blocked_roots)
     // Asks the worker for the saved project map when it is missing or stale, so a later spawn finds it ready; nothing is built here.
     if (cwd !== undefined && indexed) requestProjectMapIfStale(dataDir(), path.resolve(cwd))
     const workerLane = isSessionStartWorkerLane(event)

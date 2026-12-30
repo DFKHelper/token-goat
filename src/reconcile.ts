@@ -17,7 +17,7 @@ import { getDisplayRoot } from './project.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
 import { readGitMark, writeSweepStamp } from './reconcile_stamp.js'
 import { projectScopeClause } from './sql_path.js'
-import { countNoun, foldPath } from './util.js'
+import { countNoun, foldPath, isUnderBlockedRoot } from './util.js'
 
 /** Wall-clock budget for a sweep. Chosen so the session-start hook stays imperceptible even on a cold filesystem cache: this repo's own measurement is that hook cost is dominated by process startup rather than logic, and a sweep that pushed past that would turn a correctness improvement into a latency regression on every single session. */
 export const DEFAULT_RECONCILE_BUDGET_MS = 1500
@@ -355,7 +355,10 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
   // Absolutized before scoping: the index stores absolute paths, and `projectScopeClause` builds a prefix-range bound straight from the root it is handed. A relative `cwd` -- what `token-goat reconcile` from inside the project passes -- would produce a relative prefix that matches no stored row, so every tracked file would look unindexed and the sweep would enqueue the entire project as "added" on every run.
   const projectRoot = resolveIndexPath('.', cwd)
   // The indexing keys the scan below needs, read once: skip-eligibility mirrors the drain's own gate in makeIndexer.
-  const ixCfg = loadConfig(projectRoot).indexing
+  const cfg = loadConfig(projectRoot)
+  const ixCfg = cfg.indexing
+  // Read once per sweep, with the same test the worker's drain applies (a project file cannot set it: config_project.ts locks worker.blocked_roots, so this equals the worker's own bare loadConfig()). The worker drops such a path, so queueing one reported the same files as changed at every session start.
+  const blockedRoots = cfg.worker.blocked_roots
   const indexed = getProjectFileEntries(projectRoot, dbPath)
   // Read once per sweep: the scan below checks each tracked file against it, so a query per file would cost more than the stat it guards.
   const givenUp = loadGiveUps(dbPath, projectRoot)
@@ -413,6 +416,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     }
     scanned++
     lastScanned = file
+    // Counted as examined so the cursor passes it, but never queued: not as added, changed or, below, removed. It stays in `seenOnDisk`, so its row is not a deletion candidate merely because this skip happened.
+    if (isUnderBlockedRoot(file, blockedRoots)) continue
     const normalized = normalizePath(file)
     const folded = foldPath(normalized)
     const entry = indexed.get(folded)
@@ -497,6 +502,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     const order = resumeAt > 0 ? [...deletionCandidates.slice(resumeAt), ...deletionCandidates.slice(0, resumeAt)] : deletionCandidates
     let examined = 0
     for (const [folded, entry] of order) {
+      // An excluded row waits for `project prune`; the drain would drop its path, so reporting it gone or changed only queues work that never settles. Skipped before the budget read and the examined count, so it costs neither.
+      if (isUnderBlockedRoot(entry.filePath, blockedRoots)) continue
       // The scan loop costs one map lookup per row; this one costs a disk stat, so it needs the same clock. Read before the stat so a row that is still on disk, which exits early, cannot let the contents of the index decide whether the bound is consulted. Not before the first row: a pass that may stop having examined nothing saves no resume point, so a machine that spent the budget in the scan (or a budget of 0) never reached a deletion. Deletions already found stay reported, since each was confirmed by its own stat.
       const clockMs = Date.now()
       const overBudget = clockMs - startedAt >= budgetMs

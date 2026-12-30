@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The session-start drift check no longer queues, or reports as changed or deleted, files under a folder excluded with `project exclude` (the worker drops them, so they came back at every session start); a sibling folder whose name only starts with the same letters, and files outside the excluded folder, are still checked. A project that is excluded, or sits under an excluded folder, no longer counts as indexed for the session-start note, while a project with only a subfolder excluded still does. Upgrading reindexes every project once, because the parser fingerprint covers the file that holds that check.
 - `dead` now strips comments with the marks of the file's own language (`#` in Python, Ruby and shell, `--` in Lua and SQL, `//` in the C family and PHP), so a name used after `//` in Python, Ruby or Lua is a use and its function is no longer listed as dead; a name that only a comment of that language mentions still does not count, and a file in a language outside that table keeps all its text, so a name in its comments counts as a use.
 - `coverage-gaps` now asks the index about each distinct function name once instead of once per symbol, which cuts its run time on a large project; the list it prints is unchanged.
 - `scope --json` no longer carries each symbol's body (80 KB for a few functions where the text answer is 56 bytes); the name, kind, file, lines and the other fields stay, and the text output is unchanged. Use `read "file::symbol"` for the code.

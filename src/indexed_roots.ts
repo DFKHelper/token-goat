@@ -2,13 +2,14 @@
 
 import * as path from 'node:path'
 
+import { loadConfig } from './config.js'
 import { globalDbPath } from './constants.js'
 import { getDb } from './db.js'
 import { canonicalize } from './path_containment.js'
 import { isTooShallowToPrune } from './known_roots.js'
 import { findProject } from './project.js'
 import { pathEqClause } from './sql_path.js'
-import { foldPath, normalizePath } from './util.js'
+import { foldPath, isUnderBlockedRoot, normalizePath } from './util.js'
 
 /** The root a marker is filed under: the project `dir` belongs to, spelled as known_roots spells it, or `dir` itself for a folder with no project marker (a non-git folder indexed with `--walk`). */
 function indexedRootOf(dir: string): string | null {
@@ -61,13 +62,15 @@ export function recordIndexedRoot(dir: string, dbPath: string = globalDbPath()):
   }
 }
 
-/** True when the project containing `dir` was indexed on purpose (see {@link recordIndexedRoot}). False on any failure, which reads as "not indexed": the generic reminder and no drift sweep. */
-export function isIndexedRoot(dir: string | undefined, dbPath: string = globalDbPath()): boolean {
+/** True when the project containing `dir` was indexed on purpose (see {@link recordIndexedRoot}) and is not under `worker.blocked_roots`. False on any failure, which reads as "not indexed": the generic reminder and no drift sweep. A caller that already holds the exclusion list passes it; otherwise it is read, and only for a root that has a row. */
+export function isIndexedRoot(dir: string | undefined, dbPath: string = globalDbPath(), blockedRoots?: readonly string[]): boolean {
   if (dir === undefined) return false
   try {
     const root = indexedRootOf(dir)
     if (root === null) return false
-    return getDb(dbPath).prepare(`SELECT 1 FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`).get(foldPath(root)) !== undefined
+    if (getDb(dbPath).prepare(`SELECT 1 FROM indexed_roots WHERE ${pathEqClause('root')} LIMIT 1`).get(foldPath(root)) === undefined) return false
+    // The worker never indexes a path under worker.blocked_roots, so such a project is not indexed whatever an earlier index run recorded.
+    return !isUnderBlockedRoot(root, blockedRoots ?? loadConfig().worker.blocked_roots)
   } catch {
     return false
   }

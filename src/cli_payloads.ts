@@ -129,7 +129,7 @@ export function measurePayloads(cwd: string, dir?: string): PayloadReport {
   const project = findProject(cwd)
   const reminderOn = config.hints.session_start_reminder
 
-  const reminder = reminderOn ? buildReminder(isIndexedRoot(cwd)) : null
+  const reminder = reminderOn ? buildReminder(isIndexedRoot(cwd, undefined, config.worker.blocked_roots)) : null
   const capsule = reminderOn ? buildDeltaCapsule(cwd) : null
   // With the resolver session start passes, so the measured block carries the same markers.
   const notes = projectNotesFor(cwd, listingAnchorStatus())
