@@ -11,6 +11,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The shell guard now treats a commit message after `git -c <key>=<value>` as plain text only when the key is known to be harmless (`user.name`, `user.email`, `color.*`, `core.quotepath`, `core.autocrlf`, `core.safecrlf`, `commit.gpgsign` set to false, `i18n.*`, `advice.*`, `init.defaultBranch`, in any letter case); `diff.external`, `merge.<name>.driver` and every other key are still treated as one that may run a program, so the message is checked as a command.
 - `diff` no longer prints a changed line of a private key shown alone: when the file holds a private key block, every hunk that touches it is replaced by a placeholder with its header kept, even when the hunk carries no BEGIN or END line; a file over 16 MiB is not scanned. Upgrading reindexes once, because the parser fingerprint covers a changed file.
 - A private key stored as base64 is now also hidden when the base64 starts after one or two other bytes (a newline before the PEM header, for example); before, only a header on a whole 3-byte group was recognised.
 - After a failed Edit, the advice names the file by its short name again when the working folder is reached through a link or a Windows short name (`RUNNER~1`), instead of a long `../../..` path. A file outside the working folder is named by its full path.
