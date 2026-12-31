@@ -356,6 +356,43 @@ describe('a file name with a credential shape is withheld from map and changed, 
   }
 })
 
+// The top-symbol path of map --json: one indexed symbol per project, the file under a folder named by the case.
+describe('map --json top symbol keeps its file path readable under strict, unless the folder name is credential-shaped', () => {
+  const CRED_DIR = CRED_NAME.slice(0, -'.ts'.length)
+  const sandboxes: string[] = []
+  const makeSandbox = (folder: string): string => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'tg-strict-top-')))
+    sandboxes.push(dir)
+    mkdirSync(join(dir, 'src', folder), { recursive: true })
+    writeFileSync(join(dir, 'src', folder, 'one.ts'), 'export function zzTopSymbolOne(): number { return 1 }\n', 'utf-8')
+    execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' })
+    execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' })
+    execFileSync('git', ['-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '-m', 'first'], { cwd: dir, stdio: 'ignore' })
+    indexFileSync(normalizePath(join(dir, 'src', folder, 'one.ts')))
+    return dir
+  }
+  afterAll(() => {
+    setStrict(false)
+    for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true })
+  })
+  const mapJsonFor = (folder: string): string => {
+    const dir = makeSandbox(folder)
+    setStrict(true)
+    const r = spawnSync(process.execPath, [BUNDLE, 'map', '--json'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
+    return r.stdout.toString()
+  }
+  it('strict on: a random-looking folder keeps the top symbol file path readable', () => {
+    const text = mapJsonFor(DEEP_DIR)
+    expect(text).toContain('zzTopSymbolOne')
+    expect(text).toContain(DEEP_DIR)
+  })
+  it('strict on: a credential-shaped folder withholds the top symbol file path', () => {
+    const text = mapJsonFor(CRED_DIR)
+    expect(text).toContain('zzTopSymbolOne')
+    expect(text).not.toContain(CRED_DIR)
+  })
+})
+
 describe('strict off: the label is printed, and the body run is printed where strict is off', () => {
   for (const s of surfaces) {
     it(`${s.name}: the label is printed`, async () => {
