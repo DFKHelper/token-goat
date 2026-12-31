@@ -1,4 +1,4 @@
-/** Named brief for a subagent spawn: when the prompt tells the agent to read one absolute .md or .txt file, the file's text is appended to the spawn prompt so the agent does not spend a Read on it. Every condition must hold for a file, or it is not added and nothing is said. The read gate, the host's own permission answer for a Read, and the secret scan all run before any text is taken; the file is read with one bounded read from one open handle. */
+/** Named brief for a subagent spawn: when the prompt tells the agent to read one absolute .md or .txt file, the file's text is appended to the spawn prompt so the agent does not spend a Read on it. Every condition must hold for a file, or it is not added and nothing is said. The read gate, the host's permission answer for a Read (on Copilot CLI and Codex that answer is not read, see hostWouldReadWithoutAsking), and the secret scan all run before any text is taken; the file is read with one bounded read from one open handle. */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { redactIfDotenv } from './dotenv_redact.js'
@@ -158,7 +158,7 @@ function admittedFile(given: string, ctx: NamedBriefContext, left: number): { te
   return { text, bytes: read.bytes }
 }
 
-/** Whether the host would let a Read of this path through without a prompt. A path outside the project is read without asking only in bypassPermissions, the mode that never prompts. */
+/** Whether the host would let a Read of this path through without a prompt. A path outside the project is read without asking only in bypassPermissions, the mode that never prompts. On Copilot CLI and Codex the host's rules are not read, so an inside-folder path always passes here. */
 function hostWouldReadWithoutAsking(given: string, resolved: string, ctx: NamedBriefContext): boolean {
   const bypass = ctx.mode === 'bypassPermissions'
   const inside = isInsideRoot(resolved, ctx.cwd)
