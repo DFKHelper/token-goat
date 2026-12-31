@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- An edited file, or a file `index --defer-embed` left waiting, now gets the next free embedding slot ahead of the leftover backlog that the background walk queued, instead of waiting behind up to 50 leftover files; leftovers still embed in their own order, and a touch that leaves a walk-queued file's content unchanged is still treated as a leftover;
 - `token-goat doctor` now reports the free space of the volume a data folder will be created on when that folder does not exist yet, instead of "disk space check unavailable on this platform"; a path under a file, or any other read error, still reports it as unavailable;
 - `pack` and `budget` now say `(outside project root)` for a path typed outside the project, and `(symlink points outside project root)` only for a link inside the project that resolves outside; a path outside the project is still refused;
 - A `.db` or `.db3` file that is really UTF-16 LE text with its byte order mark is now handled as text instead of getting the sqlite answer; a real SQLite file, a file with NUL bytes and no mark, UTF-16 BE and UTF-32 still get the sqlite answer.
