@@ -265,7 +265,7 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     // The quiet limit counts time with neither reap output nor a new file, and a tick delayed by a machine stall counts as one interval, so a slow host does not fail the test; only a reap that stops advancing does.
     const watchdog = startWatchdog({ quietLimitMs: 60_000, label: 'the slowed reap made no progress' })
     const parent = spawn(sh, [file('parent.sh'), file('parentpid'), file('fifo'), file('release'), file('kid'), file('err')], { stdio: 'ignore', windowsHide: true, env: { ...process.env, [OWNER_VAR]: token } })
-    const reap = spawn(sh, ['-c', slowed], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, TG_REAP_TOKEN: token } })
+    const reap = spawn(sh, ['-c', 'eval "$TG_REAP_BODY"'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, TG_REAP_BODY: slowed, TG_REAP_TOKEN: token } })
     let reapErr = ''
     reap.stdout.on('data', () => { watchdog.progress('reap output') })
     reap.stderr.on('data', (chunk: Buffer) => { reapErr += chunk.toString() })
@@ -477,7 +477,7 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     fs.writeFileSync(file('parent.sh'), ['mkfifo "$2"', 'echo $$ > "$1"', 'read -r _ < "$2"'].join('\n'))
     const watchdog = startWatchdog({ quietLimitMs: 60_000, label: 'the reap with a killed scan made no progress' })
     const parent = spawn(sh, [file('parent.sh'), file('parentpid'), file('fifo')], { stdio: 'ignore', windowsHide: true, env: { ...process.env, [OWNER_VAR]: token } })
-    const reap = spawn(sh, ['-c', script], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env: { ...process.env, TG_REAP_TOKEN: token } })
+    const reap = spawn(sh, ['-c', 'eval "$TG_REAP_BODY"'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env: { ...process.env, TG_REAP_BODY: script, TG_REAP_TOKEN: token } })
     let reapErr = ''
     reap.stderr.on('data', (chunk: Buffer) => { reapErr += chunk.toString() })
     const reapExit = new Promise<number | null>((resolve, reject) => {

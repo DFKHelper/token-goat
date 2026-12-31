@@ -5,7 +5,7 @@ import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 
 import path from 'node:path'
 import { killAllIfCommandLine } from './kill_if_command_line.js'
 import { processesCarrying, processLinesCarrying } from './process_listing.js'
-import { OWNER_VAR, reapOwned } from './shell_argv.js'
+import { noteRunStart, OWNER_VAR, reapOwned } from './shell_argv.js'
 
 export interface OwnedRunOptions {
   /** The run's own directory: after a timeout, the last lines of its regular files go into the thrown error. */
@@ -131,6 +131,7 @@ export function spawnSyncOwned(shell: string, args: readonly string[], options: 
   const env: NodeJS.ProcessEnv = { ...(spawnOptions.env ?? process.env) }
   if (untagged === true) delete env[OWNER_VAR]
   else env[OWNER_VAR] = token
+  noteRunStart(token)
   const r = spawnSync(shell, args, { ...spawnOptions, env })
   if (errnoCode(r.error) !== 'ETIMEDOUT' && r.signal === null) return r
   listings += 1
