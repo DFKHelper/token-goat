@@ -452,6 +452,53 @@ describe('symlink escape guard', () => {
     }
   })
 
+  // HAND-DERIVED: the outside file is a plain file written by this test; the expected words follow from where the typed path lies, not from the implementation.
+  it('collectFiles names a typed path outside the project root as outside, not as a symlink', () => {
+    const siblingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pack-sibling-'))
+    try {
+      const siblingFile = path.join(siblingDir, 'plain.txt')
+      fs.writeFileSync(siblingFile, 'ordinary sibling content')
+
+      const result = collectFiles(TMP, [siblingFile])
+
+      expect(result.files).toEqual([])
+      expect(result.skipped).toHaveLength(1)
+      expect(result.skipped[0]).toMatch(/^\.\.\/.*plain\.txt \(outside project root\)$/)
+    } finally {
+      fs.rmSync(siblingDir, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!CAN_SYMLINK)('collectFiles names a link inside the project that points outside as a symlink', () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pack-outside-words-'))
+    try {
+      const secretPath = path.join(outsideDir, 'secret.txt')
+      fs.writeFileSync(secretPath, 'outside content')
+      fs.symlinkSync(secretPath, path.join(TMP, 'words-link.txt'))
+
+      const result = collectFiles(TMP, ['words-link.txt'])
+
+      expect(result.skipped).toEqual(['words-link.txt (symlink points outside project root)'])
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
+  })
+
+  it('estimateBudget names a typed path outside the project root the same way', () => {
+    const siblingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-budget-sibling-'))
+    try {
+      const siblingFile = path.join(siblingDir, 'plain.txt')
+      fs.writeFileSync(siblingFile, 'ordinary sibling content')
+
+      const result = estimateBudget(TMP, [siblingFile])
+
+      expect(result.skipped).toHaveLength(1)
+      expect(result.skipped[0]).toMatch(/^\.\.\/.*plain\.txt \(outside project root\)$/)
+    } finally {
+      fs.rmSync(siblingDir, { recursive: true, force: true })
+    }
+  })
+
   // Regression (mutation-testing gap): isPathWithinRoot uses path.relative rather than a naive string-prefix check, specifically so a sibling directory that merely shares root's path as a literal string prefix (e.g. root's own path with '-evil' appended) is never mistaken for a path inside root. A mutation to `resolvedPath.startsWith(rootReal)` still passed the full suite, since the existing outside-root fixtures use an unrelated mkdtempSync directory whose path never happens to share root's exact string prefix.
   it.skipIf(!CAN_SYMLINK)('collectFiles does not embed content from a sibling dir sharing a string prefix with root', () => {
     const siblingDir = `${TMP}-evil`

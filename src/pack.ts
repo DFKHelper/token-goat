@@ -168,7 +168,9 @@ function* resolveOpenCandidates(
       continue
     }
     if (opened === 'outside-root') {
-      skipped.push(`${rel} (symlink points outside project root)`)
+      // The typed path decides the words: a path that already lies outside is not a symlink, and only a link inside the root that resolves outside is one.
+      const typedOutside = rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)
+      skipped.push(`${rel} (${typedOutside ? 'outside project root' : 'symlink points outside project root'})`)
       continue
     }
 
