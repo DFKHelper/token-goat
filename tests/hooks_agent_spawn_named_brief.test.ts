@@ -292,7 +292,7 @@ describe('named file brief: paths, negation and reads', () => {
     const link = path.join(cwdBox, 'notes', 'net-link.md')
     fs.symlinkSync('\\\\probe-host\\share\\plan.md', link, 'file')
     expect(await rewrittenPrompt(`Read ${link} and then do the task.`)).not.toContain(BEGIN)
-    expect(fsProbe.seen.filter((p) => p.includes('probe-host'))).toEqual([])
+    expect(fsProbe.seen.filter((p) => p.includes('net-link.md'))).toEqual([])
   })
 
   // Each row is a prompt that negates the read, so the file must not be appended.
