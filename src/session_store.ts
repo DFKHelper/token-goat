@@ -1001,7 +1001,10 @@ export function saveSessionState(sessionId: string): void {
       // Defense-in-depth backstop, not the primary control: individual fields (e.g. recordOutstandingAgentSpawn in session.ts) redact at their own write sites, but CLAUDE.arch.md documents that this file is the one place a *new* SerializedSession field does not automatically inherit redaction -- relying on every future field's author to remember a redactSecrets() call is exactly the gap that shipped outstandingAgentSpawns unredacted. Sweeping the fully-serialized JSON here, at the sole place this state ever reaches disk, means a future field is covered whether or not its author remembered. Fail-safe like storeBlob(): if redaction itself throws, skip this write rather than risk persisting unredacted content -- the next successful save still merges from disk.
       let json: string
       try {
-        json = redactSerializedJson(JSON.stringify({ ...merged, files: merged.files.map(stripInProcessFields) })).text
+        // Paths are labels: strict mode would withhold a high-entropy path segment, and the manifest and resume packet read this file back.
+        json = redactSerializedJson(JSON.stringify({ ...merged, files: merged.files.map(stripInProcessFields) }), undefined, 0, {
+          labels: merged.files.map((f) => f.path),
+        }).text
       } catch (e) {
         // Nothing reached disk, so keep what this save held for the next one and say so in the error log: the save used to return as if it had written.
         _pendingUnsavedBySession.set(sessionId, capFiles(local, MAX_FILES))

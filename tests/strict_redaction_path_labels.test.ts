@@ -16,6 +16,13 @@ import { runBlame } from '../src/graph_analysis.js'
 import { runImpact } from '../src/graph_commands.js'
 import { runBriefCore } from '../src/read_brief.js'
 import { runSemantic } from '../src/read_semantic.js'
+import { buildManifest } from '../src/manifest.js'
+import { findProject } from '../src/project.js'
+import { setEntry } from '../src/project_memory.js'
+import { clearModuleCaches } from '../src/reset.js'
+import { buildResumePacket } from '../src/resume.js'
+import { recordFileEdit } from '../src/session.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import { runGrep, runRead } from '../src/read_commands.js'
 import { runOutline, runSkeleton } from '../src/read_outline.js'
 import { runParallelSearch } from '../src/search/search_cli.js'
@@ -211,6 +218,46 @@ describe('strict redaction: the exemption is decided per candidate at the guard'
     expect(out).not.toContain(BODY_RUN)
     expect(out).toContain(`${REL_DIR}/copilot_waste.[REDACTED:high_entropy]`)
   })
+})
+
+/** Each harness whose compaction hook output and session-start packet print the edited path, as the hook reads it. */
+const HARNESSES = ['claudecode', 'copilot_cli'] as const
+const STATE_SESSION = 'strict-labels-session'
+
+async function withHarness<T>(harness: string, fn: () => T | Promise<T>): Promise<T> {
+  const prev = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+  process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = harness
+  try {
+    return await fn()
+  } finally {
+    if (prev === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = prev
+  }
+}
+
+describe('strict redaction keeps the edited path readable in the manifest and the resume packet', () => {
+  beforeAll(() => {
+    setEntry(findProject(project)!.hash, 'strictnote', `token ${BODY_RUN}`)
+    recordFileEdit(FILE_ABS)
+    saveSessionState(STATE_SESSION)
+    // A hook or resume reads the state file from disk, as a new process does, not the copy this process still holds.
+    clearModuleCaches()
+    loadSessionState(STATE_SESSION)
+  })
+  for (const harness of HARNESSES) {
+    it(`${harness} manifest: the path stays readable and the note body stays withheld`, async () => {
+      setStrict(true)
+      const out = await withHarness(harness, () => buildManifest(STATE_SESSION, project))
+      expect(out).toContain(FILE_REL)
+      expect(out).not.toContain(BODY_RUN)
+    })
+    it(`${harness} resume packet: the path stays readable and the note body stays withheld`, async () => {
+      setStrict(true)
+      const out = (await withHarness(harness, () => buildResumePacket(STATE_SESSION))) ?? ''
+      expect(out).toContain(FILE_REL)
+      expect(out).not.toContain(BODY_RUN)
+    })
+  }
 })
 
 describe('strict off: the label is printed, and the body run is printed where strict is off', () => {
