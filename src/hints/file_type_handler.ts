@@ -1,5 +1,6 @@
 /** Universal large-file interception for non-code, non-markdown file types. Dispatches based on file extension and content length to provide targeted hints for PDFs, HTML, plain text, office binaries, CSV/TSV, and a generic catch-all for unrecognized large files. */
 
+import { detectSourceEncoding } from '../encoding.js'
 import { countNoun } from '../util.js'
 import { findHtmlHeadingMatches } from '../languages/common.js'
 import { fenceUntrustedFileContent } from '../injection_scan.js'
@@ -653,11 +654,12 @@ export function handleTranscript(filePath: string, content: string, contentLengt
 
 const SQLITE_MAGIC = 'SQLite format 3\0'
 
-/** True when the first bytes read are neither the SQLite header nor binary (a NUL in the first 16 bytes), so a `.db` file that is really text is handled as text; no bytes (an unreadable file) is false and keeps the database answer. */
+/** True when the first bytes read are neither the SQLite header nor binary (a NUL in the first 16 bytes, unless they open with the UTF-16 LE mark), so a `.db` file that is really text is handled as text; no bytes (an unreadable file) is false and keeps the database answer. */
 function headIsPlainText(head: Buffer | undefined): boolean {
   if (head === undefined || head.length === 0) return false
   const first = head.subarray(0, 16)
-  return first.toString('latin1') !== SQLITE_MAGIC && !first.includes(0)
+  if (first.toString('latin1') === SQLITE_MAGIC) return false
+  return !first.includes(0) || detectSourceEncoding(first) === 'utf16le'
 }
 
 /** SQLite handler — always blocks regardless of size, redirects to sqlite-* commands. */
