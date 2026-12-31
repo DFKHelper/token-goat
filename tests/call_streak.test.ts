@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { translateCopilotPayload } from '../src/bridges/copilot_cli.js'
 import { MAX_BATCH_HINTS_PER_SESSION, MAX_SEARCH_BRAKES_PER_SESSION, SERIAL_GAP_MS } from '../src/call_streak.js'
 import { callStreakAfterFailure } from '../src/call_streak.js'
 import type { HookEvent } from '../src/hook_registry.js'
@@ -179,13 +180,106 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect(third.pre).toContain(BATCH_MARK)
   })
 
-  it('a multi-segment shell call neither hints nor counts toward a serial run', async () => {
+  // HAND-DERIVED: a pipeline and an && chain of read-only stages (search, head, ls, fd): one serial read, not two.
+  it('a chain of read-only stages counts as one serial read and gets the batch hint on the third', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src | head -n 3')
+    const second = await serialBash(ctx, first.next, 'ls src && rg beta src')
+    const third = await serialBash(ctx, second.next, 'fd alpha src')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
+  })
+
+  // HAND-DERIVED: `npm test` after `&&` is a mutating stage, so the whole chain is mutating and breaks the run.
+  it('a chain with a mutating stage is not a read: it breaks the run and never hints', async () => {
     const ctx = newSession()
     const first = await serialBash(ctx, T0, 'rg alpha src')
-    const piped = await serialBash(ctx, first.next, 'rg alpha src | head -n 3')
-    const third = await serialBash(ctx, piped.next, 'rg beta src')
+    const second = await serialBash(ctx, first.next, 'rg alpha src && npm test')
+    const third = await serialBash(ctx, second.next, 'rg beta src')
     const fourth = await serialBash(ctx, third.next, 'ls src')
-    expect([first.pre, piped.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: a write redirect or a command substitution makes the whole chain mutating, whichever stage holds it.
+  it.each([['rg alpha src | head -n 3 > out.txt'], ['rg alpha $(ls src)']])('%s is mutating: it breaks the run', async (command) => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, command)
+    const third = await serialBash(ctx, second.next, 'rg beta src')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: an echo label before a search and a trailing echo after one; the search is the read in each chain.
+  it('echo and printf stages are neutral inside a read chain', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'echo ===; rg alpha src')
+    const second = await serialBash(ctx, first.next, 'rg beta src && echo done')
+    const third = await serialBash(ctx, second.next, 'printf x; fd alpha src')
+    expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
+  })
+
+  // HAND-DERIVED: a chain of only echo and printf stages reads nothing, so it breaks the run rather than counting.
+  it('a chain of only echo or printf stages is not a read and breaks the run', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, 'rg beta src')
+    const third = await serialBash(ctx, second.next, 'echo one; printf two')
+    const fourth = await serialBash(ctx, third.next, 'rg gamma src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: git status, git log and git show read the repository and write nothing, so each counts as a read.
+  it('git status, log and show count as read-only looks', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'git status --short')
+    const second = await serialBash(ctx, first.next, 'git log --oneline -n 3')
+    const third = await serialBash(ctx, second.next, 'git show HEAD --stat')
+    expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
+  })
+
+  // HAND-DERIVED: git's --output option writes the log or diff to a file, so that call is a write and breaks the run.
+  it.each([['git log --output=out.txt -n 3'], ['git diff --output out.txt HEAD~1']])('%s writes a file: it breaks the run', async (command) => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, command)
+    const third = await serialBash(ctx, second.next, 'rg beta src')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: the per-session cap holds for chains as for single reads: three runs of chained reads, each ended by an edit.
+  it('the batch hint cap still stops after two hints when the reads are chains', async () => {
+    const ctx = newSession()
+    const pres: string[] = []
+    let t = T0
+    for (let run = 0; run < 3; run += 1) {
+      for (const command of ['rg alpha src | head -n 3', 'ls src && fd alpha src', 'rg beta src']) {
+        const read = await serialBash(ctx, t, command)
+        pres.push(read.pre)
+        t = read.next
+      }
+      t = await edit(ctx, t)
+    }
+    expect(pres.filter((pre) => pre.includes(BATCH_MARK))).toHaveLength(MAX_BATCH_HINTS_PER_SESSION)
+    expect(pres[8]).not.toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: Copilot CLI sends toolName `bash` with `command` in toolArgs; translateCopilotPayload maps it to Bash.
+  it('a Copilot CLI chain of read-only stages counts as one serial read', async () => {
+    const ctx = newSession()
+    const copilotBash = async (t: number, command: string): Promise<{ pre: string; next: number }> => {
+      const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'bash', tool_input: { command } })
+      expect(translated.tool_name).toBe('Bash')
+      const pre = contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', translated.tool_name, 'toolu_bash'), tool_input: translated.tool_input }))
+      await at(t + POST_AFTER, 'post_tool_use', bashPost(ctx, command))
+      return { pre, next: t + POST_AFTER + SERIAL_STEP }
+    }
+    const first = await copilotBash(T0, 'rg alpha src | head -n 3')
+    const second = await copilotBash(first.next, 'ls src && rg beta src')
+    const third = await copilotBash(second.next, 'fd alpha src')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
   })
 
   it('an edit between serial shell reads breaks the run', async () => {

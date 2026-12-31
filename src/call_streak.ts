@@ -43,6 +43,15 @@ const TG_MEANING_SEARCH_RE = /^(?:token-goat|tg)\s+(?:answer|semantic)\b/
 /** token-goat's surgical reads. */
 const TG_READ_RE = /^(?:token-goat|tg)\s+(?:read|section|outline|skeleton|brief)\b/
 
+/** echo and printf stages: neutral inside a chain, and a chain of only these is not a read. */
+const NEUTRAL_STAGE_RE = /^(?:echo|printf)\b/
+
+/** git show, log, diff and status looks. */
+const GIT_READ_STAGE_RE = /^git\s+(?:show|log|diff|status)\b/
+
+/** A diff option that writes its output to a file. */
+const GIT_OUTPUT_OPTION_RE = /\s--output(?:=|\s|$)/
+
 /** An output redirection that writes a file; `2>&1` and `>/dev/null` do not. Deliberately loose, so a `>` inside a quoted pattern also disqualifies a command: that only costs a hint, never invents one. */
 const WRITE_REDIRECT_RE = /\d?>>?(?!\s*(?:&\d|\/dev\/null\b))/
 
@@ -110,8 +119,6 @@ interface CallKind {
   readonly search: boolean
   /** A `token-goat answer` or `token-goat semantic` call: what the brake asks for. */
   readonly meaningSearch: boolean
-  /** Bash with more than one segment: never hints, and breaks a serial run. */
-  readonly multiSegment?: boolean
 }
 
 const MUTATING: CallKind = { readOnly: false, search: false, meaningSearch: false }
@@ -130,7 +137,11 @@ function isListingStage(stage: string): boolean {
   return LISTING_STAGE_RE.test(stage) && !execFlag
 }
 
-/** Read-only: a file read, a search, a token-goat read, ls/wc/fd (no exec flag), or a pipeline of those. */
+function isReadOnlyStage(stage: string): boolean {
+  return SEARCH_COMMAND_RE.test(stage) || TG_SEARCH_RE.test(stage) || TG_READ_RE.test(stage) || isPassThroughStage(stage) || isListingStage(stage) || (GIT_READ_STAGE_RE.test(stage) && !GIT_OUTPUT_OPTION_RE.test(stage))
+}
+
+/** Read-only: a read, a search, a token-goat read, ls/wc/fd, git show/log/diff/status, or a chain of those. */
 function bashCallKind(event: HookEvent): CallKind {
   const raw = extractCommand(event)
   if (raw === undefined) return MUTATING
@@ -138,9 +149,10 @@ function bashCallKind(event: HookEvent): CallKind {
   const stages = splitShellSegments(cmd).map((s) => stripLeadingAssignments(s.trim())).filter((s) => s !== '')
   if (stages.length === 0 || stages.some((s) => WRITE_REDIRECT_RE.test(s)) || SUBSTITUTION_RE.test(cmd)) return MUTATING
   const searches = stages.filter((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s))
-  const readOnly = pureFileReadPath(cmd) !== null || stages.every((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s) || TG_READ_RE.test(s) || isPassThroughStage(s) || isListingStage(s))
+  const reads = stages.filter((s) => !NEUTRAL_STAGE_RE.test(s))
+  const readOnly = pureFileReadPath(cmd) !== null || (reads.length > 0 && reads.every(isReadOnlyStage))
   if (!readOnly) return MUTATING
-  return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? ''), multiSegment: stages.length > 1 }
+  return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? '') }
 }
 
 function callKind(event: HookEvent): CallKind {
@@ -207,8 +219,7 @@ function onReadOnlyPre(event: HookEvent, state: StreakState, kind: CallKind, now
     settleSelfScoredHints('search_brake', event, kind.meaningSearch)
     state.brakeVerdict = false
   }
-  // A pipeline or chain is not one serial read: it breaks the run and never hints.
-  if (!serial || kind.multiSegment) {
+  if (!serial) {
     state.serialRun = 0
     state.batchShownInRun = false
     return null
