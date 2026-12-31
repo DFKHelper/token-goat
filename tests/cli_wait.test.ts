@@ -140,6 +140,16 @@ describe('token-goat wait: the loop', () => {
     expect(sleeps).toBe(1)
   })
 
+  it('reads a file truncated and regrown past the old offset from its start again', () => {
+    const file = join(dir, 'regrow.log')
+    writeFileSync(file, 'old line\n')
+    const { result, sleeps } = waitOn(file, { for: 'READY', max: '5' }, (n) => {
+      if (n === 1) writeFileSync(file, `READY\n${'x'.repeat(40)}`)
+    })
+    expect(result.outcome).toBe('met')
+    expect(sleeps).toBe(1)
+  })
+
   it('settles in idle mode once the file is unchanged for the idle span', () => {
     const file = join(dir, 'quiet.log')
     writeFileSync(file, 'steady\n')

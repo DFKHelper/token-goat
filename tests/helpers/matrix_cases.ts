@@ -1530,6 +1530,17 @@ export const cases: Record<string, () => void | Promise<void>> = {
     const r = run(['wait', 'pkg.json', '--for', '3.2.1', '--max', '5'])
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout).toContain('appeared')
+    // Text that never comes ends at --max with the timeout status 124, and names the text it missed.
+    const late = run(['wait', 'pkg.json', '--for', 'zzz-never-appears', '--max', '1'])
+    expect(late.status, late.stderr).toBe(124)
+    expect(late.stdout).toContain('"zzz-never-appears" did not appear in "pkg.json"')
+    // A path that does not exist yet is waited for, so it also ends at --max with status 124.
+    const missing = run(['wait', 'no-such-file.log', '--for', 'READY', '--max', '1'])
+    expect(missing.status, missing.stderr).toBe(124)
+    expect(missing.stdout).toContain('"READY" did not appear in "no-such-file.log"')
+    // A --max of zero is refused before any wait starts.
+    const zero = run(['wait', 'pkg.json', '--for', '3.2.1', '--max', '0'])
+    expect(zero.status, zero.stderr).toBe(1)
   },
   'web-output': () => {
     // Reachability: process-local cache is always empty in a fresh process, so a bogus id is a graceful miss (exit 1), not an "unknown command" / crash.
