@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat doctor` now reports the free space of the volume a data folder will be created on when that folder does not exist yet, instead of "disk space check unavailable on this platform"; a path under a file, or any other read error, still reports it as unavailable;
 - A `.db` or `.db3` file that is really UTF-16 LE text with its byte order mark is now handled as text instead of getting the sqlite answer; a real SQLite file, a file with NUL bytes and no mark, UTF-16 BE and UTF-32 still get the sqlite answer.
 - A Read with `allow_large: true` of a large text file saved as UTF-16 LE with its byte order mark is now let through, because Claude Code shows such a file as text; a file with NUL bytes and no mark, UTF-16 BE, UTF-32 and any file with a binary extension are still refused, and a binary file that merely starts with the two mark bytes cannot be told apart.
 - The shell read hints, refusals and read records now judge a relative path by the folder the command ran in (the call's working folder joined with a leading `cd`) instead of the folder of the hook process, so a project file named relatively is no longer skipped as a temp file, and a temp file named relatively is no longer treated as project text; an absolute path and a call with no folder are judged as before.

@@ -2116,6 +2116,12 @@ describe('cli_doctor', () => {
   })
 
   describe('checkDiskSpace platform coverage (task #104)', () => {
+    // A path under a regular file makes statfsSync fail with ENOTDIR, which does not walk up to an existing ancestor, so the df fallback is still reached.
+    const underFile = (): string => {
+      const file = path.join(tempDir, 'plain-file')
+      fs.writeFileSync(file, 'x')
+      return path.join(file, 'does-not-exist-xyz')
+    }
     it('reports a real, non-placeholder available size for an existing directory', () => {
       // Regression: on stock Windows (no df on PATH) the old implementation always fell through to the generic "could not determine" message, silently never reporting a real number. fs.statfsSync works cross-platform (including Windows), so a valid, existing directory should now produce an actual size, not the placeholder text.
       const result = checkDiskSpace(tempDir)
@@ -2125,7 +2131,7 @@ describe('cli_doctor', () => {
     })
 
     it('warns instead of reporting ok when free space is below the low-disk threshold', async () => {
-      // Regression: checkDiskSpace used to hardcode status: 'ok' on every successful read regardless of how little space was actually left, making it a "check" that could never flag the exact problem ("running out of disk") it exists to catch. Forces the df-fallback path (statfsSync throws on a nonexistent path, and platform is pinned to non-win32 so the fallback isn't skipped) with a mocked spawnSync returning a `df -k` response reporting only 100MB available, well under LOW_DISK_WARN_BYTES (1 GiB).
+      // Regression: checkDiskSpace used to hardcode status: 'ok' on every successful read regardless of how little space was actually left, making it a "check" that could never flag the exact problem ("running out of disk") it exists to catch. Forces the df-fallback path (statfsSync throws ENOTDIR for a path under a file, and platform is pinned to non-win32 so the fallback isn't skipped) with a mocked spawnSync returning a `df -k` response reporting only 100MB available, well under LOW_DISK_WARN_BYTES (1 GiB).
       const originalPlatform = process.platform
       Object.defineProperty(process, 'platform', { value: 'linux' })
       const { spawnSync } = await import('child_process')
@@ -2137,7 +2143,7 @@ describe('cli_doctor', () => {
         stderr: '',
       })
       try {
-        const result = checkDiskSpace(path.join(tempDir, 'does-not-exist-xyz'))
+        const result = checkDiskSpace(underFile())
         expect(result.name).toBe('Disk Space')
         expect(result.status).toBe('warn')
         expect(result.message).toContain('running low')
@@ -2160,7 +2166,7 @@ describe('cli_doctor', () => {
         stderr: '',
       })
       try {
-        const result = checkDiskSpace(path.join(tempDir, 'does-not-exist-xyz'))
+        const result = checkDiskSpace(underFile())
         expect(result.status).toBe('ok')
         expect(mockedSpawnSync).toHaveBeenCalledWith('df', expect.arrayContaining(['-Pk']), expect.anything())
       } finally {
@@ -2169,11 +2175,11 @@ describe('cli_doctor', () => {
     })
 
     it('reports an explicit unavailable message, not a silent pass, when no check path works', () => {
-      // A nonexistent path makes fs.statfsSync throw a genuine ENOENT -- no module mocking needed (fs's ESM namespace exports are non-configurable, so statfsSync can't be stubbed directly). Forcing platform to win32 makes the df fallback correctly get skipped, matching a real stock-Windows machine where df is not on PATH either.
+      // A path under a regular file makes fs.statfsSync throw ENOTDIR -- no module mocking needed (fs's ESM namespace exports are non-configurable, so statfsSync can't be stubbed directly). Forcing platform to win32 makes the df fallback correctly get skipped, matching a real stock-Windows machine where df is not on PATH either.
       const originalPlatform = process.platform
       Object.defineProperty(process, 'platform', { value: 'win32' })
       try {
-        const result = checkDiskSpace(path.join(tempDir, 'does-not-exist-xyz'))
+        const result = checkDiskSpace(underFile())
         expect(result.name).toBe('Disk Space')
         expect(result.status).toBe('warn')
         expect(result.message).toBe('disk space check unavailable on this platform')

@@ -186,13 +186,30 @@ function vacuumOrDefer(db: ReturnType<typeof getDb>, opts: { noWait: boolean }):
   }
 }
 
-/** Free bytes for a non-superuser on the volume holding `dir`, or null when the platform cannot say. The doctor's disk row and the VACUUM room check read it through this one place. */
+/** Free bytes for a non-superuser on the volume holding `dir`, or null when the platform cannot say. A folder that does not exist yet is answered by its nearest existing ancestor, the folder it will be created in; only ENOENT walks up, so a file in the path or any other error stays null. The doctor's disk row and the VACUUM room check read it through this one place. */
 export function availableDiskBytes(dir: string): number | null {
+  const folder = nearestDirectory(dir)
+  if (folder === null) return null
   try {
-    const stats = fs.statfsSync(dir)
+    const stats = fs.statfsSync(folder)
     return stats.bavail * stats.bsize
   } catch {
     return null
+  }
+}
+
+/** The first of `dir` and its ancestors that exists, or null when that one is not a folder (a file in the path) or none exists. Windows reports a path under a file as ENOENT, so a file found on the way up is refused here rather than read as a volume. */
+function nearestDirectory(dir: string): string | null {
+  let probe = dir
+  for (;;) {
+    try {
+      return fs.statSync(probe).isDirectory() ? probe : null
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') return null
+      const parent = path.dirname(probe)
+      if (parent === probe) return null
+      probe = parent
+    }
   }
 }
 
