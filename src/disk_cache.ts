@@ -78,7 +78,7 @@ function subdirCacheDefaults(subdir: string): { maxCount: number; maxBytes: numb
 }
 
 /** Structural fields of the bash-output family (entries, command pointers, background-run records): their id and pointer are lookup keys of this shape. */
-export const RECORD_STRUCTURAL: StructuralFields = { id: /^(?:bgrun_|mcp_)?[0-9a-f]{16}$/, latestId: /^(?:mcp_)?[0-9a-f]{16}$/ }
+export const RECORD_STRUCTURAL: StructuralFields = { id: /^(?:bgrun_|mcp_|bgpoll_|taskpoll_)?[0-9a-f]{16}$/, latestId: /^(?:mcp_)?[0-9a-f]{16}$/ }
 
 /** Shape each structural field's value must match (no `g` flag) to skip the high-entropy pass. */
 export type StructuralFields = Readonly<Record<string, RegExp>>
