@@ -76,6 +76,25 @@ beforeEach(() => {
   sid = `named-cc-${Math.random().toString(36).slice(2)}`
 })
 
+/** Runs `body` with CLAUDE_PID naming a real child that has no flags, so the hidden-rule scan reads a plain claude command line. */
+async function withClaudeStandIn(body: () => Promise<void>): Promise<void> {
+  // The child waits on its stdin pipe, which this helper holds open; the finally block kills it.
+  const holder = writeFile(cwdBox, 'hold.js', 'process.stdin.resume()\n')
+  const child = spawn(process.execPath, [holder], { stdio: ['pipe', 'ignore', 'ignore'] })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', () => resolve())
+      child.once('error', reject)
+    })
+    vi.stubEnv('CLAUDE_CODE_ENTRYPOINT', 'cli')
+    vi.stubEnv('CLAUDE_PID', String(child.pid))
+    vi.stubEnv('CLAUDE_PROJECT_DIR', cwdBox)
+    await body()
+  } finally {
+    child.kill()
+  }
+}
+
 /** The prompt the hook hands the child, or '' when the hook added nothing to it. */
 async function rewrittenPrompt(prompt: string, mode: string = 'default'): Promise<string> {
   const payload = { session_id: sid, cwd: cwdBox, permission_mode: mode, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { prompt, description: 'd', subagent_type: 'general-purpose' } }
@@ -135,22 +154,29 @@ describe('named file brief under Claude Code', () => {
 
   // The terminal CLI's own command line is the one the check reads, so a real child with no flags stands in for claude: a flag would read as a rule source no file shows.
   it('adds a file outside the project in bypassPermissions when the claude command line carries no flag', async () => {
-    // The child waits on its stdin pipe, which this test holds open; the finally block kills it.
-    const holder = writeFile(cwdBox, 'hold.js', 'process.stdin.resume()\n')
-    const child = spawn(process.execPath, [holder], { stdio: ['pipe', 'ignore', 'ignore'] })
-    try {
-      await new Promise<void>((resolve, reject) => {
-        child.once('spawn', () => resolve())
-        child.once('error', reject)
-      })
-      vi.stubEnv('CLAUDE_CODE_ENTRYPOINT', 'cli')
-      vi.stubEnv('CLAUDE_PID', String(child.pid))
-      vi.stubEnv('CLAUDE_PROJECT_DIR', cwdBox)
+    await withClaudeStandIn(async () => {
       const outside = writeFile(outsideBox, 'elsewhere.md', NOTE_BODY)
       expect(await rewrittenPrompt(`Read ${outside} and then do the task.`, 'bypassPermissions')).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
-    } finally {
-      child.kill()
-    }
+    })
+  })
+
+  it.skipIf(!CAN_SYMLINK)('refuses a link whose own spelling a project Read rule denies, when its target is not denied', async () => {
+    writeProjectDeny('Read(./notes/link.md)')
+    const target = writeFile(cwdBox, 'private/plain.md', NOTE_BODY)
+    const link = path.join(cwdBox, 'notes', 'link.md')
+    fs.symlinkSync(target, link, 'file')
+    await withClaudeStandIn(async () => {
+      expect(await rewrittenPrompt(`Read ${link} and then do the task.`, 'bypassPermissions')).not.toContain(BEGIN)
+    })
+  })
+
+  // Under the stand-in the host would not prompt, so only the project's read gate can refuse this file: the deny rule must hold in bypassPermissions too.
+  it('refuses a file the project denies with a Read rule in bypassPermissions, where no prompt would stop it', async () => {
+    writeProjectDeny('Read(./private/**)')
+    const denied = writeFile(cwdBox, 'private/secret.md', NOTE_BODY)
+    await withClaudeStandIn(async () => {
+      expect(await rewrittenPrompt(`Read ${denied} and then do the task.`, 'bypassPermissions')).not.toContain(BEGIN)
+    })
   })
 
   it('adds nothing in auto mode, where the classifier reviews the call', async () => {
@@ -189,6 +215,13 @@ describe('named file brief under Claude Code', () => {
   it('adds nothing for a file that is not .md or .txt', async () => {
     const file = writeFile(cwdBox, 'notes/config.json', '{"a":1}\n')
     expect(await rewrittenPrompt(`Read ${file} and then do the task.`)).not.toContain(BEGIN)
+  })
+
+  it.skipIf(!CAN_SYMLINK)('adds nothing for a .md link that resolves to a file that is not .md or .txt', async () => {
+    const target = writeFile(cwdBox, 'notes/config.json', '{"a":1}\n')
+    const link = path.join(cwdBox, 'notes', 'link.md')
+    fs.symlinkSync(target, link, 'file')
+    expect(await rewrittenPrompt(`Read ${link} and then do the task.`)).not.toContain(BEGIN)
   })
 
   it('adds nothing when the prompt only negates the read', async () => {
