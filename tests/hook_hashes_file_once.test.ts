@@ -1,6 +1,5 @@
 // One pre_tool_use decision reads a file's bytes once to hash them (SHA-256, up to 2 MiB), however many of its checks and range records look at the hash: the hook is on every tool call's latency path. These rows count calls to fingerprintFile through the real hook path (relayInProcess, which loads and saves the session state around the handlers the way a real invocation does) for the three flows that once hashed again: a ranged Read after a Bash sed read, the first-read symbol policy's range record, and a multi-range sed command. Fixture provenance: the file contents, the sed commands, the windows and the same-size rewrite are HAND-DERIVED; the PreToolUse/PostToolUse envelopes are FORMAT-DERIVED from the Claude Code hook input documentation (tests/fixtures/harness_hook_payloads.ts, rows 'Bash command' and the ranged Read, CC_DOC), and the Bash tool_response is the CAPTURE shape tests/hooks_real_harness_payload_shape.test.ts records.
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +9,7 @@ import * as fingerprintModule from '../src/fingerprint.js'
 import type { NavigationEvidence } from '../src/read_navigation_evidence.js'
 import * as navigationEvidenceModule from '../src/read_navigation_evidence.js'
 import { relayInProcess } from '../src/relay.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 import { rewriteKeepingSizeAndMtime, stampWholeSecondMtime } from './helpers/same_stat_rewrite.js'
 
 const savedEnv: Record<string, string | undefined> = {}
@@ -19,7 +19,7 @@ let seq = 0
 beforeEach(() => {
   for (const key of ['TOKEN_GOAT_HARNESS_OVERRIDE', 'CLAUDE_CODE_SESSION_ID']) savedEnv[key] = process.env[key]
   process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
-  project = mkdtempSync(join(tmpdir(), 'tg-hash-once-'))
+  project = mkdtempSync(nonTempPrefix('tg-hash-once-'))
 })
 
 afterEach(() => {

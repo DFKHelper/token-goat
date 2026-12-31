@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { relayInProcess } from '../src/relay.js'
 import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const NOTICE = 'were already served verbatim in this session'
 const ALREADY_RAN = 'You already ran this exact'
@@ -106,7 +107,7 @@ beforeAll(() => {
   for (const key of ['TOKEN_GOAT_HARNESS_OVERRIDE', 'CLAUDE_CODE_SESSION_ID']) savedEnv[key] = process.env[key]
   process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-epoch-home-'))
-  work = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-epoch-work-'))
+  work = fs.mkdtempSync(nonTempPrefix('tg-epoch-work-'))
   fs.writeFileSync(path.join(work, 'big.txt'), slice(1, 200) + '\n', 'utf8')
   fs.writeFileSync(path.join(work, 'f.ts'), 'export function sym(): number {\n  return 1\n}\n', 'utf8')
 })

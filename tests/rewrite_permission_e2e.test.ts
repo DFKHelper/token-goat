@@ -8,6 +8,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { BUNDLE } from './helpers/bundle.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 import { startWatchdog } from './helpers/stall_proof_watchdog.js'
 
 let root: string
@@ -47,10 +48,10 @@ interface Sandbox {
   readonly env: NodeJS.ProcessEnv
 }
 
-function sandbox(name: string, userSettings?: unknown, projectSettings?: unknown): Sandbox {
+function sandbox(name: string, userSettings?: unknown, projectSettings?: unknown, projectDir?: string): Sandbox {
   const base = path.join(root, name)
   const home = path.join(base, 'home')
-  const project = path.join(base, 'proj')
+  const project = projectDir ?? path.join(base, 'proj')
   const temp = path.join(base, 'tmp')
   const claude = path.join(home, 'claude')
   for (const d of [home, project, temp, claude]) fs.mkdirSync(d, { recursive: true })
@@ -78,6 +79,8 @@ function sandbox(name: string, userSettings?: unknown, projectSettings?: unknown
     CLAUDE_CODE_ENTRYPOINT: 'cli',
   }
   delete env['TOKEN_GOAT_BASH_COMPRESS']
+  // A project outside the run root would be invisible to the spawned hook's settings filter, so its own folder becomes the permission root.
+  if (projectDir !== undefined) env['TG_TEST_PERMISSION_ROOT'] = projectDir
   return { home, project, temp, env }
 }
 
@@ -160,8 +163,16 @@ describe('read hints honor Claude Code Read rules (built bundle)', () => {
   const source = Array.from({ length: 400 }, (_, i) => `export function f${i}(a: number): number {\n  return a + ${i}\n}\n`).join('')
   let calls = 0
 
+  // The project folder sits outside the OS temp dir: a relative path under temp is judged as a temp file and skipped by the Read hints.
+  const projectRoots: string[] = []
+  afterAll(() => {
+    for (const dir of projectRoots) fs.rmSync(dir, { recursive: true, force: true })
+  })
+
   function project(name: string, rule: 'deny' | 'ask'): Sandbox {
-    const box = sandbox(name, undefined, { permissions: { [rule]: ['Read(./secrets/**)'] } })
+    const dir = fs.mkdtempSync(nonTempPrefix(`tg-perm-read-${name}-`))
+    projectRoots.push(dir)
+    const box = sandbox(name, undefined, { permissions: { [rule]: ['Read(./secrets/**)'] } }, dir)
     for (const dir of ['secrets', 'open']) {
       fs.mkdirSync(path.join(box.project, dir, 'node_modules', 'x'), { recursive: true })
       fs.writeFileSync(path.join(box.project, dir, 'package-lock.json'), lock)

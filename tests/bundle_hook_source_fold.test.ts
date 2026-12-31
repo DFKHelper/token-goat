@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { BUNDLE, HOOK_BUNDLE, ROOT, tgIsolatedEnv } from './helpers/bundle.js'
 import { registerHookServerCleanup, relay, sandbox, startServer, waitForSlots } from './helpers/hook_server_sandbox.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 registerHookServerCleanup()
 
@@ -16,12 +17,14 @@ type Kind = 'claude-read' | 'claude-cat' | 'copilot-view' | 'copilot-cat'
 type Entry = 'token-goat hook' | 'token-goat-hook.mjs' | 'hook server'
 
 let TMP = ''
+let PROJ = ''
 let SRC = ''
 let RUNNER = ''
 let copies = 0
 
 beforeAll(() => {
   TMP = mkdtempSync(path.join(tmpdir(), 'tg-bundle-fold-'))
+  PROJ = mkdtempSync(nonTempPrefix('tg-bundle-fold-'))
   mkdirSync(path.join(TMP, 'home'), { recursive: true })
   SRC = readFileSync(path.join(ROOT, 'src', 'read_commands.ts'), 'utf-8')
   RUNNER = path.join(TMP, 'run_in_process.mjs')
@@ -41,12 +44,13 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(TMP, { recursive: true, force: true })
+  rmSync(PROJ, { recursive: true, force: true })
 })
 
 /** A fresh copy per row: served lines are remembered per file and session, so a second row on one file would be elided, not folded. */
 function freshCopy(): string {
   const rel = `big${copies++}.ts`
-  copyFileSync(path.join(ROOT, 'src', 'read_commands.ts'), path.join(TMP, rel))
+  copyFileSync(path.join(ROOT, 'src', 'read_commands.ts'), path.join(PROJ, rel))
   return rel
 }
 
@@ -58,16 +62,16 @@ function numbered(body: string): string {
 }
 
 function payloadFor(kind: Kind, rel: string, session: string): Record<string, unknown> {
-  const file = path.join(TMP, rel)
+  const file = path.join(PROJ, rel)
   switch (kind) {
     case 'claude-read':
-      return { session_id: session, hook_event_name: 'PostToolUse', cwd: TMP, tool_name: 'Read', tool_input: { file_path: file }, tool_response: numbered(SRC) }
+      return { session_id: session, hook_event_name: 'PostToolUse', cwd: PROJ, tool_name: 'Read', tool_input: { file_path: file }, tool_response: numbered(SRC) }
     case 'claude-cat':
-      return { session_id: session, hook_event_name: 'PostToolUse', cwd: TMP, tool_name: 'Bash', tool_input: { command: `cat ${rel}` }, tool_response: { stdout: SRC, stderr: '', interrupted: false, isImage: false } }
+      return { session_id: session, hook_event_name: 'PostToolUse', cwd: PROJ, tool_name: 'Bash', tool_input: { command: `cat ${rel}` }, tool_response: { stdout: SRC, stderr: '', interrupted: false, isImage: false } }
     case 'copilot-view':
-      return { session_id: session, cwd: TMP, tool_name: 'view', tool_input: { path: file }, tool_response: SRC }
+      return { session_id: session, cwd: PROJ, tool_name: 'view', tool_input: { path: file }, tool_response: SRC }
     case 'copilot-cat':
-      return { session_id: session, cwd: TMP, tool_name: 'bash', tool_input: { command: `cat ${rel}` }, tool_response: SRC }
+      return { session_id: session, cwd: PROJ, tool_name: 'bash', tool_input: { command: `cat ${rel}` }, tool_response: SRC }
   }
 }
 

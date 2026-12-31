@@ -1,12 +1,12 @@
 /** A subagent's served-output and line-range ledgers are its own, and that isolation comes from the state key alone: every hook call loads and saves the session state under `sessionStateKey(event)`, which salts a subagent's key with its `agent_id` (hook_registry.ts). These tests drive the hook entry point (`relayInProcess`), the way the harness does, so a ledger that only looked isolated because a test called a handler twice in one process cannot pass. Fixture provenance: the payload keys (`session_id`, `cwd`, `hook_event_name`, `tool_name`, `tool_input`, `tool_response`, `agent_id`, `agent_type`) are FORMAT-DERIVED from the Claude Code hooks reference, https://code.claude.com/docs/en/hooks.md, and the subagent fields `agent_id` and `agent_type` from the tg-captures C4a-013 capture of a real subagent hook payload (cited at src/hooks_agent_spawn.ts:583), not from our own hook_registry.ts; the Read `tool_response` mirrors tests/read_already_served_deny.test.ts, whose post hook stores what it reads back from disk. The files are HAND-DERIVED: generated line text sized past the shared IDENTICAL_READ_MIN_BODY_BYTES floor, asserted below rather than assumed. */
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { relayInProcess } from '../src/relay.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES } from '../src/util.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 let home: string
 let work: string
@@ -96,7 +96,7 @@ beforeAll(() => {
   const configured = process.env['TOKEN_GOAT_HOME']
   if (configured === undefined || configured === '') throw new Error('tests/setup/isolate-home.ts must have pointed TOKEN_GOAT_HOME at a temp directory')
   home = configured
-  work = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-ledger-iso-'))
+  work = fs.mkdtempSync(nonTempPrefix('tg-ledger-iso-'))
   fs.writeFileSync(path.join(work, 'iso.ts'), rows(0, 39) + '\n', 'utf8')
   fs.writeFileSync(path.join(work, 'edit.ts'), rows(0, 39) + '\n', 'utf8')
   fs.writeFileSync(path.join(work, 'bash.ts'), rows(0, 39) + '\n', 'utf8')

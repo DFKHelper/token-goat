@@ -1,11 +1,11 @@
 // A whole read that came back folded, as a heading tree, or cut at the host's cap must not leave the model refused the lines it was never shown. Driven through relayInProcess, pre then post, in the shipped order. Fixture provenance: HAND-DERIVED. The documents and sources are synthetic text written for this test; the `N\tline` rendering is written from the shape READ_NUMBERED_ROW_RE accepts (as tests/hooks_read_markdown_outline.test.ts does), and the Bash payload keys are the ones tests/bash_failed_range_read_not_served.test.ts uses.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { relayInProcess } from '../src/relay.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const DENIED = /"permissionDecision":\s*"deny"|"decision":\s*"block"/i
 
@@ -16,7 +16,7 @@ const savedEnv: Record<string, string | undefined> = {}
 beforeEach(() => {
   for (const key of ['TOKEN_GOAT_HARNESS_OVERRIDE', 'CLAUDE_CODE_SESSION_ID']) savedEnv[key] = process.env[key]
   process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
-  project = mkdtempSync(join(tmpdir(), 'tg-withheld-'))
+  project = mkdtempSync(nonTempPrefix('tg-withheld-'))
 })
 
 afterEach(() => {

@@ -37,6 +37,7 @@ import { handlersFor, runHook } from '../src/hook_registry.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { normalizePath } from '../src/paths.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 let base: string
 let workspace: string
@@ -47,7 +48,7 @@ let insideFile: string
 const LINES = Array.from({ length: 200 }, (_, i) => `export const value${i} = ${i}`).join('\n') + '\n'
 
 beforeAll(() => {
-  base = fsReal.realpathSync.native(fsReal.mkdtempSync(path.join(os.tmpdir(), 'tg-vscode-gate-')))
+  base = fsReal.realpathSync.native(fsReal.mkdtempSync(nonTempPrefix('tg-vscode-gate-')))
   workspace = path.join(base, 'workspace')
   fsReal.mkdirSync(workspace)
   fsReal.mkdirSync(path.join(base, 'elsewhere'))

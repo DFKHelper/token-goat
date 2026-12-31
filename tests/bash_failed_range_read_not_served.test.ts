@@ -1,11 +1,11 @@
 // A `sed -n 'A,Bp'` read that failed, or printed nothing, showed the model no lines, so a ranged Read of those lines must not be refused as already served. HAND-DERIVED: the failure shapes are the exit codes and empty stdout a shell reports, read off the post hook's own extractors (extractExitCode, extractBashOutput), not off what the range recorder writes.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { relayInProcess } from '../src/relay.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const LINE_COUNT = 120
 const ORIGINAL = Array.from({ length: LINE_COUNT }, (_, i) => `export const v${i + 1} = ${i + 1}`)
@@ -18,7 +18,7 @@ const savedEnv: Record<string, string | undefined> = {}
 beforeEach(() => {
   for (const key of ['TOKEN_GOAT_HARNESS_OVERRIDE', 'CLAUDE_CODE_SESSION_ID']) savedEnv[key] = process.env[key]
   process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
-  project = mkdtempSync(join(tmpdir(), 'tg-failed-range-'))
+  project = mkdtempSync(nonTempPrefix('tg-failed-range-'))
 })
 
 afterEach(() => {

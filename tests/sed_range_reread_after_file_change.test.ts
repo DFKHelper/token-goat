@@ -1,6 +1,5 @@
 // A `sed -n 'A,Bp'` read of lines an earlier line-range read was served is answered with "You already read lines A-B ... overlaps" only while the file still holds what it held when those lines were served. The Read tool's repeated-range check (hooks_read.ts) compares the file against what it was when the ranges were recorded and drops them once it moved; the Bash pre hook took the overlap straight off the recorded ranges, so after a change made outside the session (a formatter, a checkout, another process) a sed re-read of the changed lines was told to recall the old text from earlier output. Every call goes through relayInProcess, which loads and saves the session state around the handlers the way each real hook invocation does. Fixture provenance: the PreToolUse/PostToolUse Bash envelopes are FORMAT-DERIVED from the Claude Code hook input documentation (tests/fixtures/harness_hook_payloads.ts, row 'Bash command', CC_DOC); the Bash tool_response { stdout, stderr, interrupted, isImage, noOutputExpected } is the CAPTURE shape tests/hooks_real_harness_payload_shape.test.ts records; the ranged Read envelope is the CAPTURE shape tests/code_fold.test.ts's rangedEvent documents; the file contents, the sed commands and the outside edit are HAND-DERIVED.
 import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { relayInProcess } from '../src/relay.js'
 import { RANGE_FINGERPRINT_MAX_BYTES } from '../src/session.js'
 import { stripRangeIdentities } from './helpers/legacy_range_state.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 import { rewriteKeepingSizeAndMtime, stampWholeSecondMtime } from './helpers/same_stat_rewrite.js'
 
 const LINE_COUNT = 120
@@ -21,7 +21,7 @@ const savedEnv: Record<string, string | undefined> = {}
 beforeEach(() => {
   for (const key of ['TOKEN_GOAT_HARNESS_OVERRIDE', 'CLAUDE_CODE_SESSION_ID']) savedEnv[key] = process.env[key]
   process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
-  project = mkdtempSync(join(tmpdir(), 'tg-sed-reread-'))
+  project = mkdtempSync(nonTempPrefix('tg-sed-reread-'))
 })
 
 afterEach(() => {
