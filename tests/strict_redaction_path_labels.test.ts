@@ -33,6 +33,7 @@ import type { SearchOptions } from '../src/search/types.js'
 import { runRefs } from '../src/read_refs.js'
 import { runSection } from '../src/read_section.js'
 import { runSymbol } from '../src/read_symbol.js'
+import { runChanged } from '../src/read_git.js'
 import { redactSecrets } from '../src/secret_redact.js'
 
 const BODY_RUN = 'Kq7Zx2Vm9Tn4Wp8Rb3Jc6Hs1Qa'
@@ -296,6 +297,53 @@ describe('strict redaction: the heading tree withholds a heading that holds a cr
     expect(sectionsList).not.toContain(BODY_RUN)
     expect(guidance).not.toContain(BODY_RUN)
   })
+})
+
+// Built from parts so no whole credential-shaped literal sits in the source; the parts join to a GitHub-token shape.
+const CRED_NAME = `${['ghp', '_', 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op0Qr1St2Uv3Wx4'].join('')}.ts`
+const ORDINARY_NAME = 'session_store_helpers_for_long_names.ts'
+
+describe('a file name with a credential shape is withheld from map and changed, strict on and off', () => {
+  const sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), 'tg-strict-names-')))
+  const gitIn = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: sandbox, stdio: 'ignore' })
+  }
+  beforeAll(() => {
+    writeFileSync(join(sandbox, 'base.ts'), 'export const base = 1\n', 'utf-8')
+    gitIn('init')
+    gitIn('config', 'user.email', 'test@test.com')
+    gitIn('config', 'user.name', 'Test')
+    gitIn('config', 'core.autocrlf', 'false')
+    gitIn('add', '.')
+    gitIn('commit', '-m', 'base')
+    writeFileSync(join(sandbox, CRED_NAME), 'export const x = 1\n', 'utf-8')
+    writeFileSync(join(sandbox, ORDINARY_NAME), 'export const y = 2\n', 'utf-8')
+    gitIn('add', '.')
+    gitIn('commit', '-m', 'names')
+  })
+  afterAll(() => {
+    rmSync(sandbox, { recursive: true, force: true })
+  })
+  for (const strict of [true, false]) {
+    it(`strict ${strict} map: the recent-file list withholds the credential-shaped name and prints the ordinary one`, () => {
+      setStrict(strict)
+      const out = formatProjectMap(buildProjectMap(sandbox, { compact: false }), false)
+      expect(out).toContain(ORDINARY_NAME)
+      expect(out).not.toContain(CRED_NAME)
+    })
+    it(`strict ${strict} changed: the plain list withholds the credential-shaped name and prints the ordinary one`, () => {
+      setStrict(strict)
+      const out = printed(() => runChanged({ ref: 'HEAD~1', projectRoot: sandbox }))
+      expect(out).toContain(ORDINARY_NAME)
+      expect(out).not.toContain(CRED_NAME)
+    })
+    it(`strict ${strict} changed --json: the items withhold the credential-shaped name and print the ordinary one`, () => {
+      setStrict(strict)
+      const out = printed(() => runChanged({ ref: 'HEAD~1', projectRoot: sandbox, json: true }))
+      expect(out).toContain(ORDINARY_NAME)
+      expect(out).not.toContain(CRED_NAME)
+    })
+  }
 })
 
 describe('strict off: the label is printed, and the body run is printed where strict is off', () => {

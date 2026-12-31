@@ -701,13 +701,14 @@ export function runChanged(opts: ChangedOptions = {}): number {
   const fullBytes = changedDiffBaselineBytes(projectRoot, ref, changedFiles, renamedFrom)
   if (opts.json === true) {
     const capped = guardJsonRows(changedFiles)
-    const text = displaySafeJson({ items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount })
+    const items = capped.items.map((f) => redactReadText(f, [f]))
+    const text = displaySafeJson({ items, truncated: capped.truncated, totalCount: capped.totalCount })
     emit(text)
     recordReadStat('changed_lookup', fullBytes, text, ref)
     return 0
   }
   for (const f of changedFiles) {
-    emit(displaySafeText(f))
+    emit(redactReadText(displaySafeText(f), [displaySafeText(f)]))
   }
   recordReadStat('changed_lookup', fullBytes, changedFiles.join('\n'), ref)
   return 0

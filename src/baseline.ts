@@ -491,7 +491,7 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
     lines.push('')
     lines.push('## Recent files')
     for (const f of map.recentFiles) {
-      lines.push(`- ${displaySafeText(f)}`)
+      lines.push(`- ${redactReadText(displaySafeText(f), [displaySafeText(f)])}`)
     }
   }
 
