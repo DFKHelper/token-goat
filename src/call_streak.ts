@@ -162,13 +162,14 @@ function bashCallKind(event: HookEvent, scope: 'any' | 'poll_only'): CallKind {
   const raw = extractCommand(event)
   if (raw === undefined) return MUTATING
   const cmd = stripCommandPrefix(unwrapCompressCommand(raw) ?? raw)
-  const stages = splitShellSegments(cmd).map((s) => stripLeadingAssignments(s.trim())).filter((s) => s !== '')
+  const shell = shellOfEvent(event)
+  const stages = splitShellSegments(cmd, shell).map((s) => stripLeadingAssignments(s.trim())).filter((s) => s !== '')
   if (stages.length === 0 || stages.some((s) => WRITE_REDIRECT_RE.test(s)) || SUBSTITUTION_RE.test(cmd)) return MUTATING
   const searches = stages.filter((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s))
   const reads = stages.filter((s) => !NEUTRAL_STAGE_RE.test(s))
   const readOnly = pureFileReadPath(cmd) !== null || (reads.length > 0 && reads.every(isReadOnlyStage))
   if (!readOnly) return MUTATING
-  const pollTarget = stages.length === 1 ? pollTargetOf(stages[0] ?? '', shellOfEvent(event)) : null
+  const pollTarget = stages.length === 1 ? pollTargetOf(stages[0] ?? '', shell) : null
   if (scope === 'poll_only' && pollTarget === null) return MUTATING
   return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? ''), pollTarget }
 }

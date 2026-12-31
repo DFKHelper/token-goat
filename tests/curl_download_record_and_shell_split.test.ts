@@ -175,6 +175,9 @@ describe('splitShellSegments knows the escaped quote inside double quotes', () =
 
   it('in PowerShell a quoted folder ending in a backslash still splits at the semicolon', () => {
     expect(splitShellSegments('Set-Location "C:\\work\\"; git checkout other', 'powershell')).toEqual(['Set-Location "C:\\work\\"', 'git checkout other'])
+    // HAND-DERIVED: a PowerShell backslash is a path separator, so the `;` after an unquoted trailing backslash still splits.
+    expect(splitShellSegments('ls C:\\x\\;Remove-Item y', 'powershell')).toEqual(['ls C:\\x\\', 'Remove-Item y'])
+    expect(splitShellSegments('ls C:\\x\\;Remove-Item y')).toEqual(['ls C:\\x\\;Remove-Item y'])
   })
 })
 

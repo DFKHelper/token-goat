@@ -105,7 +105,8 @@ export function splitShellSegments(cmd: string, shell: 'posix' | 'powershell' = 
       cur += ch
       continue
     }
-    if (ch === '\\' && i + 1 < cmd.length) {
+    // Only a POSIX shell reads a backslash as an escape; PowerShell takes it as a path separator, so `C:\x\;cmd` splits there.
+    if (ch === '\\' && shell === 'posix' && i + 1 < cmd.length) {
       cur += ch + cmd[i + 1]!
       i++
       continue

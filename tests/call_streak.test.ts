@@ -427,6 +427,35 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
   })
 
+  // HAND-DERIVED: in PowerShell a backslash is a path separator, so `C:\x\;` ends the listing and `Remove-Item` is a second, mutating stage; Copilot CLI runs this on Windows.
+  it('a Copilot CLI PowerShell listing whose path ends in a backslash before ; is mutating, not a read', async () => {
+    const ctx = newSession()
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      const first = await copilotBash(ctx, T0, 'rg alpha src')
+      const second = await copilotBash(ctx, first.next, 'ls C:\\x\\;Remove-Item y')
+      const third = await copilotBash(ctx, second.next, 'rg beta src')
+      const fourth = await copilotBash(ctx, third.next, 'ls src')
+      expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+    } finally {
+      if (realPlatform !== undefined) Object.defineProperty(process, 'platform', realPlatform)
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    }
+  })
+
+  // HAND-DERIVED: a plain PowerShell write (Set-Content) in the PowerShell tool is mutating, so the serial run starts over.
+  it('a Claude Code PowerShell write between serial reads breaks the run', async () => {
+    const ctx = newSession()
+    const pwsh = async (t: number, command: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', 'PowerShell', 'toolu_pwsh'), tool_input: { command } }))
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const write = await pwsh(first.next, 'Set-Content C:\\x\\build.log "done"')
+    const third = await serialBash(ctx, first.next + SERIAL_STEP, 'rg beta src')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, write, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
   it('an edit between serial shell reads breaks the run', async () => {
     const ctx = newSession()
     const first = await serialBash(ctx, T0, 'rg alpha src')
