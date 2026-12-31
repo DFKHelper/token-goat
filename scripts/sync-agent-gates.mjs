@@ -31,7 +31,7 @@ export async function renderGate() {
   const out = buildSync({ entryPoints: [join(repoRoot, 'src', 'bridges', 'guidance_block.ts')], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' })
   const code = out.outputFiles[0].text
   const mod = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
-  return mod.buildGuidanceBody(installClause())
+  return mod.buildGuidanceBody(installClause(), { hostBoundsFirstRead: true })
 }
 
 /** `text` with its gate region replaced by `gate`, or null when the file has neither markers nor the legacy heading. Text outside the region is untouched. */

@@ -40,7 +40,7 @@ describe('scripts/sync-agent-gates.mjs', () => {
   it('renders the canonical body between markers and keeps the text outside byte-identical', () => {
     expect(run(dir).status).toBe(0)
     const after = fs.readFileSync(path.join(dir, 'a.md'), 'utf8')
-    expect(after).toBe(intro + START + '\n' + buildGuidanceBody(clause) + '\n' + END + '\n')
+    expect(after).toBe(intro + START + '\n' + buildGuidanceBody(clause, { hostBoundsFirstRead: true }) + '\n' + END + '\n')
     expect(after).toContain('image-text')
   })
 

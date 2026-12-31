@@ -749,6 +749,7 @@ function buildClaudeMdBlock(): string {
     endMarker: CLAUDE_MD_END,
     fallbackToolClause: "Claude Code's own Read, Grep, and Glob preference rules",
     gdrive: loadConfig().gdrive.enabled,
+    hostBoundsFirstRead: true,
   })
 }
 

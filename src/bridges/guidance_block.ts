@@ -10,17 +10,22 @@ export interface GuidanceHarness {
   readonly fallbackToolClause: string
   /** See {@link GuidanceOptions.gdrive}. */
   readonly gdrive?: boolean
+  /** See {@link GuidanceOptions.hostBoundsFirstRead}. */
+  readonly hostBoundsFirstRead?: boolean
 }
 
 /** Per-install switches that change which commands the gate advertises. */
 export interface GuidanceOptions {
   /** Whether to name `gdrive-sections` in the `Commands:` line. False when an operator has set `gdrive.enabled = false`, which refuses the command outright: advertising a command the install will refuse teaches an agent to reach for a dead end, and an organisation that does not use Google Drive asked not to see the integration at all. Defaults to true. */
   readonly gdrive?: boolean
+  /** True only where the host's pre-read hook already bounds a first whole read (hooks_read.ts denies from its large-read threshold), so the `tokens <file>` size check is not advice to follow. Dropped from the exemption line and the failure-shape bullet; the `Commands:` line keeps it. Defaults to false: text unchanged. */
+  readonly hostBoundsFirstRead?: boolean
 }
 
 /** Render the shared token-goat routing gate *body* — the guidance itself, without any delimited-block markers. This is the single source of the gate wording used by all four surfaces: - `buildGuidanceBlock` wraps it in begin/end markers for the three files upserted into user-owned instruction files (CLAUDE.md, AGENTS.md, copilot-instructions.md); - the SKILL.md writer in `../install.ts` embeds it whole, under its own frontmatter, because a skill file is written as a complete standalone document rather than patched into a delimited region. `fallbackToolClause` names the surface's own read tools for the conflict-resolution clause, e.g. "Claude Code's own Read, Grep, and Glob preference rules". The sentence about shell binaries and tool identifiers is a shortened form of an older paragraph, kept because instruction-file loaders harvest names into a tool allowlist and warn on each unknown one; it names no tool or binary itself, and the body is byte-budgeted by tests/guards/always_on_payload_budgets.test.ts. */
 export function buildGuidanceBody(fallbackToolClause: string, opts: GuidanceOptions = {}): string {
   const gdrive = opts.gdrive !== false
+  const sizeCheck = opts.hostBoundsFirstRead !== true
   return [
     '## token-goat',
     '',
@@ -30,7 +35,9 @@ export function buildGuidanceBody(fallbackToolClause: string, opts: GuidanceOpti
     '',
     "Shell binaries and editor programs are commands run through the shell tool, never tool identifiers: keep them out of an agent's tools and allowed-tools lists, where loaders harvest the names and warn that each is unknown.",
     '',
-    'Exemptions (gate passes, read directly): file under ~200 lines (`tokens <file>`) and need all of it; unindexed (new/untracked); opaque binary (not image); target has no symbol handle.',
+    sizeCheck
+      ? 'Exemptions (gate passes, read directly): file under ~200 lines (`tokens <file>`) and need all of it; unindexed (new/untracked); opaque binary (not image); target has no symbol handle.'
+      : 'Exemptions (gate passes, read directly): file under ~200 lines and need all of it; unindexed (new/untracked); opaque binary (not image); target has no symbol handle.',
     '',
     'Failure shapes to catch yourself in, and the command that replaces each:',
     '- not knowing which command answers a question you can already state in words -> run `token-goat answer "<question>"` before asking for a command choice; it selects a command and refuses rather than guess',
@@ -47,7 +54,7 @@ export function buildGuidanceBody(fallbackToolClause: string, opts: GuidanceOpti
     '- opening an image for dimensions/format/size -> `image-meta file`',
     '- opening a screenshot, diagram, or scan to read the text in it -> `image-text file`',
     '- running tests immediately on edited code without fast static validation -> run language validator first (e.g. `ruff check --select F821 <file>`, `node --check`, `tsc --noEmit`) to catch missing imports and syntax errors before test execution',
-    '- checking file size/lines before reading -> `tokens <file>`',
+    ...(sizeCheck ? ['- checking file size/lines before reading -> `tokens <file>`'] : []),
     '- passing concatenated or unquoted paths to shell tools -> verify whitespace and argument separation in multi-path commands (e.g. `git add path1 path2`, never `git add path1path2`)',
     '',
     'Commands: `symbol NAME`, `answer "<question>"`, `tokens <file>`, `outline <file>`, `changed --symbol`, `config-get file KEY`, `json-outline`/`yaml-outline`/`xml-outline`, ' +
@@ -67,5 +74,6 @@ export function skillDescriptionLine(gdrive: boolean): string {
 
 /** Render the shared token-goat routing gate for one harness, wrapped in the harness's begin/end markers. The body is identical across harnesses (see {@link buildGuidanceBody}); only the markers and the fallback-tool clause vary. Returned as a single string ready to hand to `upsertDelimitedBlock`. */
 export function buildGuidanceBlock(h: GuidanceHarness): string {
-  return [h.beginMarker, buildGuidanceBody(h.fallbackToolClause, h.gdrive === undefined ? {} : { gdrive: h.gdrive }), h.endMarker].join('\n')
+  const opts: GuidanceOptions = { ...(h.gdrive === undefined ? {} : { gdrive: h.gdrive }), ...(h.hostBoundsFirstRead === undefined ? {} : { hostBoundsFirstRead: h.hostBoundsFirstRead }) }
+  return [h.beginMarker, buildGuidanceBody(h.fallbackToolClause, opts), h.endMarker].join('\n')
 }

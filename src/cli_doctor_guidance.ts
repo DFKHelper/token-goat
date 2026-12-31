@@ -53,6 +53,8 @@ export interface InstructionGateCandidate {
   readonly beginMarker: string
   readonly endMarker: string
   readonly fallbackToolClause: string
+  /** See {@link GuidanceOptions.hostBoundsFirstRead}; true only for a host whose pre-read hook bounds a first whole read. */
+  readonly hostBoundsFirstRead?: boolean
 }
 
 /** Identify possible instruction files in the workspace or home that should carry the token-goat gate. */
@@ -81,6 +83,7 @@ export function findInstructionGateCandidates(rootDir: string = process.cwd()): 
     beginMarker: INSTRUCTION_GATE_BEGIN,
     endMarker: INSTRUCTION_GATE_END,
     fallbackToolClause: "Claude Code's own Read, Grep, and Glob preference rules",
+    hostBoundsFirstRead: true,
   })
 
   // 2. AGENTS.md in project root (Codex / cross-agent standard)
@@ -200,7 +203,13 @@ function realPathOrSelf(p: string): string {
 
 /** The routing gate block `doctor --fix` writes for a candidate, byte for byte. */
 function doctorGateBlock(c: InstructionGateCandidate, gdrive: boolean): string {
-  return buildGuidanceBlock({ beginMarker: c.beginMarker, endMarker: c.endMarker, fallbackToolClause: c.fallbackToolClause, gdrive })
+  return buildGuidanceBlock({
+    beginMarker: c.beginMarker,
+    endMarker: c.endMarker,
+    fallbackToolClause: c.fallbackToolClause,
+    gdrive,
+    ...(c.hostBoundsFirstRead === undefined ? {} : { hostBoundsFirstRead: c.hostBoundsFirstRead }),
+  })
 }
 
 /** Strips the block `doctor --fix` wrote into a file that also holds another host's gate. Only a block identical to what doctor writes goes: a hand-edited one, or one an installer of ours wrote with different text, stays. Returns whether it removed one. */
@@ -246,6 +255,7 @@ function repairInstructionGatesScoped(rootDir: string): { repairs: string[]; err
         endMarker: target.endMarker,
         fallbackToolClause: target.fallbackToolClause,
         gdrive,
+        ...(target.hostBoundsFirstRead === undefined ? {} : { hostBoundsFirstRead: target.hostBoundsFirstRead }),
       })
       // Recorded as created when it was not there before, so `uninstall -p` removes the file once stripping the block leaves it empty, as it does for the CLAUDE.md install writes.
       recordCreatedBy([target.fullPath], () => {
