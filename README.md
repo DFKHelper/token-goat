@@ -106,6 +106,7 @@ The fastest way to reduce AI token costs is fixing these six, not writing shorte
 | `ruff` / `eslint` / `mypy` repeat the same rule 50 times | Grouped by rule with first 3 examples, ~80% smaller |
 | Same `pytest` / `cargo` / `git log` re-run mid-session | Small prior outputs (≤8 KB) served inline on first repeat; larger outputs get a hint pointing at `token-goat bash-output <id>` |
 | Same `Grep` pattern re-run with hundreds of matches | Pre-Grep dedup hint quotes the prior match count |
+| A hint, or a prose fold of a read, saves fewer bytes than the floor | Shown only when it saves at least `hints.min_session_hint_savings_bytes` bytes (512 by default; `TOKEN_GOAT_SESSION_HINT_MIN_BYTES` sets it). Below that, a hint is not shown and a prose fold is not applied, so the output reaches the model whole. Set the value to 0 to restore the old behavior |
 | `Grep` in `content` mode repeats the same file path on every match line | Post-Grep hook folds matches under one path header per file (lossless, path/line survive verbatim) |
 | Same docs URL fetched twice with the same prompt | Re-fetch denied (redirects to `token-goat web-output <id>`) once the cached body clears `web_dedup_min_bytes`, at every context pressure. A repeat with a different prompt passes through: the cached answer was written for the earlier question |
 | `token-goat section pyproject.toml::tool.ruff` | One TOML table extracted instead of the whole config; same for `.yaml`/`.yml`/`.json`/`.ini`/`.cfg`/`.env`/`Dockerfile` |
