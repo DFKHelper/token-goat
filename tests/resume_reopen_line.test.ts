@@ -31,11 +31,25 @@ function save(key: string, files: SerializedSession['files'], ranges: Array<[str
   keys.push(key)
 }
 
+const CWD_AT_START = process.cwd()
+const REPO_ROOT = path.resolve(SRC_DIR, '..')
+
+/** The path a `token-goat read` run from `cwd` takes for `file`: relative, with forward slashes. */
+function shownFrom(cwd: string, file: string): string {
+  return path.relative(cwd, file).replace(/\\/g, '/')
+}
+
+/** The contents of each quoted path the reopen line prints, resolved from `cwd` as the shell resolves them. */
+function readPrinted(line: string, cwd: string): string[] {
+  return [...line.matchAll(/"([^"]+)"/g)].map((m) => fs.readFileSync(path.resolve(cwd, m[1] ?? ''), 'utf8'))
+}
+
 function reopenLine(packet: string | null): string {
   return (packet ?? '').split('\n').find((l) => l.startsWith('You last looked at ')) ?? ''
 }
 
 afterEach(() => {
+  process.chdir(CWD_AT_START)
   for (const k of keys.splice(0)) fs.rmSync(path.join(tokenGoatHome(), SESSIONS_SUBDIR, sessionFileStem(k) + '.json'), { force: true })
   vi.restoreAllMocks()
 })
@@ -70,7 +84,9 @@ describe('buildResumePacket reopen line', () => {
       const spaced = path.join(dir, 'spaced file.ts')
       fs.writeFileSync(spaced, 'export const x = 1\n')
       save(SID, [entry(spaced, 2000), entry(repoFile('src/__gone_reopen_line.ts'), 3000)])
-      expect(reopenLine(await buildResumePacket(SID))).toBe(`You last looked at 1 file. Reopen what you need in one call: token-goat read "${spaced}"`)
+      const line = reopenLine(await buildResumePacket(SID))
+      expect(line).toBe(`You last looked at 1 file. Reopen what you need in one call: token-goat read "${shownFrom(process.cwd(), spaced)}"`)
+      expect(readPrinted(line, process.cwd())).toEqual(['export const x = 1\n'])
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -81,6 +97,50 @@ describe('buildResumePacket reopen line', () => {
     const packet = await buildResumePacket(SID)
     expect(packet ?? '').not.toContain('## Last files read')
     expect(reopenLine(packet)).toBe('')
+  })
+
+  it.each([
+    ['the repo root', REPO_ROOT, 'src/paths.ts'],
+    ['a subfolder of the repo', SRC_DIR, 'paths.ts'],
+  ])('names a repo file relative to %s, and the printed command reads it from there', async (_label, cwd, shown) => {
+    process.chdir(cwd)
+    save(SID, [entry(repoFile('src/paths.ts'), 2000)])
+    const line = reopenLine(await buildResumePacket(SID))
+    expect(line).toBe(`You last looked at 1 file. Reopen what you need in one call: token-goat read "${shown}"`)
+    expect(readPrinted(line, cwd)).toEqual([fs.readFileSync(repoFile('src/paths.ts'), 'utf8')])
+  })
+
+  it('names a file from a cwd outside any repo relative to that cwd, and the printed command reads it there', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reopen-outside-'))
+    try {
+      const big = path.join(dir, 'notes', 'big.md')
+      const sub = path.join(dir, 'wb1d-dogfood')
+      fs.mkdirSync(path.dirname(big))
+      fs.mkdirSync(sub)
+      fs.writeFileSync(big, '# big\n')
+      process.chdir(sub)
+      save(SID, [entry(big, 2000)])
+      const line = reopenLine(await buildResumePacket(SID))
+      expect(line).toBe('You last looked at 1 file. Reopen what you need in one call: token-goat read "../notes/big.md"')
+      expect(readPrinted(line, sub)).toEqual(['# big\n'])
+    } finally {
+      process.chdir(CWD_AT_START)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('names a repo file from a cwd outside the repo with a path that resolves from that cwd', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reopen-far-'))
+    try {
+      process.chdir(dir)
+      save(SID, [entry(repoFile('src/paths.ts'), 2000)])
+      const line = reopenLine(await buildResumePacket(SID))
+      expect(line).toBe(`You last looked at 1 file. Reopen what you need in one call: token-goat read "${shownFrom(dir, repoFile('src/paths.ts'))}"`)
+      expect(readPrinted(line, dir)).toEqual([fs.readFileSync(repoFile('src/paths.ts'), 'utf8')])
+    } finally {
+      process.chdir(CWD_AT_START)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it("a subagent's packet names its own files, not its parent's", async () => {
@@ -99,8 +159,8 @@ describe('buildResumePacket reopen line', () => {
       const specs = line.slice(line.indexOf('token-goat read ') + 'token-goat read '.length)
       expect(specs.length).toBeGreaterThan(0)
       expect(specs.length).toBeLessThanOrEqual(1200)
-      expect(specs.startsWith(`"${files[11] ?? ''}"`)).toBe(true)
-      expect(specs).not.toContain(files[0] ?? '')
+      expect(specs.startsWith(`"${shownFrom(process.cwd(), files[11] ?? '')}"`)).toBe(true)
+      expect(specs).not.toContain(shownFrom(process.cwd(), files[0] ?? ''))
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

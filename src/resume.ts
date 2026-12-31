@@ -1,10 +1,10 @@
 // Single-command post-compact restoration packet. Emits a structured context bundle for token-goat resume <session_id>.
 import { readFile, stat as statFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { isAbsolute, relative, resolve } from 'node:path'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
 import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, listSiblingSessionStates, readSessionStateFile, sessionFileStem } from './session_store.js'
-import { displaySafePath, displaySafeText, normalizePath, toDisplayPath } from './paths.js'
+import { displaySafePath, displaySafeText, normalizePath } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { canQuoteArg, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
 import { resolveProjectRoot } from './project.js'
@@ -128,8 +128,14 @@ function newestRangeByKey(raw: Record<string, unknown>): Map<string, [number, nu
   return out
 }
 
+/** The path a `token-goat read` run from the session cwd resolves to: relative to that cwd, or absolute when no relative form exists (another drive). */
+function pathFromSessionCwd(sessionCwd: string, absolute: string): string {
+  const rel = relative(sessionCwd, absolute)
+  return (isAbsolute(rel) ? absolute : rel).replace(/\\/g, '/')
+}
+
 /** The `token-goat read` arguments that reopen the newest files the session read and that still exist, newest first. */
-async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: ReadonlySet<string>): Promise<string[]> {
+async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: ReadonlySet<string>, sessionCwd: string): Promise<string[]> {
   const files = Array.isArray(raw['files']) ? (raw['files'] as Array<Record<string, unknown>>) : []
   const ranges = newestRangeByKey(raw)
   const readAt = (f: Record<string, unknown>): number => (typeof f['lastReadAt'] === 'number' ? f['lastReadAt'] : 0)
@@ -143,7 +149,7 @@ async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: Rea
     const absolute = resolve(root, file)
     // A file that is gone, or is not a regular file, has nothing to reopen; a stat that fails for any other reason counts the same.
     if (!(await statFile(absolute).then((s) => s.isFile(), () => false))) continue
-    const display = toDisplayPath(root, absolute)
+    const display = pathFromSessionCwd(sessionCwd, absolute)
     const symbols = Array.isArray(f['symbols_read']) ? (f['symbols_read'] as unknown[]) : []
     const symbol: unknown = symbols.at(-1)
     const range = ranges.get(foldPath(normalizePath(file)))
@@ -204,7 +210,7 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
   let reopen: string[] = []
   try {
     root = resolveProjectRoot()
-    reopen = await reopenSpecs(raw, root, new Set(editedPaths.map((p) => foldPath(p))))
+    reopen = await reopenSpecs(raw, root, new Set(editedPaths.map((p) => foldPath(p))), process.cwd())
   } catch {
     // fail-soft: the packet is still delivered; the git section resolves the root itself
   }
