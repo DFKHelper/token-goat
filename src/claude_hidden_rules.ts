@@ -555,6 +555,8 @@ const INDEXED_BLOB_CAP = 256
 
 /** limit: 4 MB per tracked rule file read from the index; a larger one is refused unread. revisit-when: a real rule file is refused by this size first. */
 const INDEXED_BLOB_BYTES = 4 * 1024 * 1024
+/** limit: 16 MB of tracked rule files read from the index per scan; a file past that total is refused unread. revisit-when: a real rule set is refused by this total first. */
+const INDEXED_BLOB_TOTAL_BYTES = 16 * 1024 * 1024
 /** Marks an indexed rule file over INDEXED_BLOB_BYTES, which is never read: the scan reports it as cut, as a file on disk past the head would be. */
 const OVERSIZED_BLOB: unique symbol = Symbol('oversized indexed blob')
 
@@ -570,7 +572,7 @@ function readBlobSizes(project: string, oids: string[], scan: Scan): Map<string,
   return sizes
 }
 
-/** The sizes first (`git cat-file --batch-check`), then one `--batch` for the rule files at most INDEXED_BLOB_BYTES; a larger file, a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). GIT_NO_LAZY_FETCH=1 keeps git off the network; it is an environment variable because git before 2.45 rejects the `--no-lazy-fetch` option and an older git ignores the variable, so a missing file still reads from the index there. */
+/** The sizes first (`git cat-file --batch-check`), then one `--batch` for the rule files at most INDEXED_BLOB_BYTES each and INDEXED_BLOB_TOTAL_BYTES in all (a file past that total reads as null); a larger file, a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). GIT_NO_LAZY_FETCH=1 keeps git off the network; it is an environment variable because git before 2.45 rejects the `--no-lazy-fetch` option and an older git ignores the variable, so a missing file still reads from the index there. */
 function readIndexedBlobs(project: string, objects: Map<string, string>, scan: Scan): Map<string, string | null | typeof OVERSIZED_BLOB> {
   const out = new Map<string, string | null | typeof OVERSIZED_BLOB>()
   const files = [...objects.keys()].filter((file) => !fs.existsSync(file)).slice(0, INDEXED_BLOB_CAP)
@@ -578,9 +580,12 @@ function readIndexedBlobs(project: string, objects: Map<string, string>, scan: S
   const oids = files.map((f) => objects.get(f) as string)
   const sizes = readBlobSizes(project, oids, scan)
   if (sizes === null) return out
+  let total = 0
   const small = oids.filter((oid) => {
     const size = sizes.get(oid)
-    return size !== undefined && size <= INDEXED_BLOB_BYTES
+    if (size === undefined || size > INDEXED_BLOB_BYTES) return false
+    total += size
+    return total <= INDEXED_BLOB_TOTAL_BYTES
   })
   const byOid = readCatFileBatch(small, (input) => scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input }))
   files.forEach((file, i) => {

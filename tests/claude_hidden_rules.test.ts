@@ -582,6 +582,33 @@ describe('hiddenRuleSource: rule files', () => {
     expect(check(dead)).toContain('from the index')
   }, 60_000)
 
+  // HAND-DERIVED from the total cap: five tracked skill files of 3.5 MB are 17.5 MB, so the fifth in path order passes the 16 MB total and reads as unavailable.
+  it('tracked rule files gone from disk past the 16 MB index total are refused unread, and the rest are still read', () => {
+    const b = box('missing-total-blob')
+    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const names = ['a', 'b', 'c', 'd', 'e']
+    const pad = 'x'.repeat(3.5 * 1024 * 1024)
+    for (const n of names) write(path.join(b.project, '.claude', 'skills', `${n}.md`), `---\nname: ${n}\n---\n${pad}\n`)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const oids = names.map((n) => runGit(['rev-parse', `:.claude/skills/${n}.md`], { cwd: b.project, timeoutMs: 15_000 }).stdout.trim())
+    for (const n of names) fs.rmSync(path.join(b.project, '.claude', 'skills', `${n}.md`))
+    const batchInputs: string[] = []
+    const counted: Box = {
+      ...b,
+      helpers: {
+        ...b.helpers,
+        runGit: (args, opts) => {
+          if (args.includes('--batch')) batchInputs.push(String(opts.input))
+          return b.helpers.runGit(args, opts)
+        },
+      },
+    }
+    expect(check(counted)).toBe(`cannot read ${path.join(b.project, '.claude', 'skills', 'e.md')} from the index`)
+    const sent = batchInputs.join('')
+    for (const oid of oids.slice(0, 4)) expect(sent).toContain(oid)
+    expect(sent).not.toContain(oids[4])
+  }, 60_000)
+
   // HAND-DERIVED from the size cap: a tracked rule file over 4 MB is refused unread, so its object never reaches `cat-file --batch`; a small one in the same scan is still read.
   it('a tracked rule file over 4 MB that is gone is refused unread, and its object never reaches cat-file --batch', () => {
     const b = box('missing-big-blob')
