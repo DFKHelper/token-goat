@@ -2,6 +2,7 @@
 import { readFile, stat as statFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { loadBlob } from './disk_cache.js'
+import { resolvedOrSelf } from './path_containment.js'
 import { readDenial } from './read_deny.js'
 import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, listSiblingSessionStates, readSessionStateFile, sessionFileStem } from './session_store.js'
 import { displaySafePath, displaySafeText, normalizePath } from './paths.js'
@@ -132,9 +133,9 @@ function newestRangeByKey(raw: Record<string, unknown>): Map<string, [number, nu
   return out
 }
 
-/** The path a `token-goat read` run from the session cwd resolves to: relative to that cwd, or absolute when no relative form exists (another drive). */
+/** The path a `token-goat read` run from the session cwd resolves to: relative to that cwd, or absolute when no relative form exists (another drive). Both sides are link-resolved first, so a file recorded through a link (`/var/...`) and a cwd given by its real path (`/private/var/...`) still relate by their short form. */
 function pathFromSessionCwd(sessionCwd: string, absolute: string): string {
-  const rel = relative(sessionCwd, absolute)
+  const rel = relative(resolvedOrSelf(sessionCwd), resolvedOrSelf(absolute))
   return (isAbsolute(rel) ? absolute : rel).replace(/\\/g, '/')
 }
 

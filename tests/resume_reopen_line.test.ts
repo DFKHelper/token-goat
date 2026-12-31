@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { invalidateConfigCache, saveConfig } from '../src/config.js'
 import { defaultConfig } from '../src/config_defaults.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
+import { resolvedOrSelf } from '../src/path_containment.js'
 import { buildResumePacket } from '../src/resume.js'
 import { importSessionState, recordFileLineRange, type FileEntry, type SerializedSession } from '../src/session.js'
 import { AGENT_SALT_SEPARATOR, saveSessionState, sessionFileStem, SESSIONS_SUBDIR } from '../src/session_store.js'
@@ -36,9 +37,9 @@ function save(key: string, files: SerializedSession['files'], ranges: Array<[str
 const CWD_AT_START = process.cwd()
 const REPO_ROOT = path.resolve(SRC_DIR, '..')
 
-/** The path a `token-goat read` run from `cwd` takes for `file`: relative, with forward slashes. */
+/** The path a `token-goat read` run from `cwd` takes for `file`: relative, with forward slashes, both sides link-resolved as the packet resolves them. */
 function shownFrom(cwd: string, file: string): string {
-  return path.relative(cwd, file).replace(/\\/g, '/')
+  return path.relative(resolvedOrSelf(cwd), resolvedOrSelf(file)).replace(/\\/g, '/')
 }
 
 /** The contents of each quoted path the reopen line prints, resolved from `cwd` as the shell resolves them. */
@@ -164,6 +165,30 @@ describe('buildResumePacket reopen line', () => {
     } finally {
       process.chdir(CWD_AT_START)
       fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('names a file recorded through a link from a cwd given by its real path, relative to that cwd', async () => {
+    // macOS: the working directory is /private/var/... while the file is recorded as /var/... (a link to it).
+    const real = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reopen-real-')))
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reopen-base-'))
+    const viaLink = path.join(base, 'via-link')
+    fs.mkdirSync(path.join(real, 'notes'))
+    fs.mkdirSync(path.join(real, 'wb'))
+    fs.writeFileSync(path.join(real, 'notes', 'big.md'), '# big\n')
+    fs.symlinkSync(real, viaLink, process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      process.chdir(path.join(real, 'wb'))
+      save(SID, [entry(path.join(viaLink, 'notes', 'big.md'), 2000)])
+      const line = reopenLine(await buildResumePacket(SID))
+      expect(line).toBe('You last looked at 1 file. Reopen what you need in one call: token-goat read "../notes/big.md"')
+      expect(readPrinted(line, path.join(real, 'wb'))).toEqual(['# big\n'])
+    } finally {
+      process.chdir(CWD_AT_START)
+      if (process.platform === 'win32') fs.rmdirSync(viaLink)
+      else fs.unlinkSync(viaLink)
+      fs.rmSync(base, { recursive: true, force: true })
+      fs.rmSync(real, { recursive: true, force: true })
     }
   })
 

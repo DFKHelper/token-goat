@@ -256,6 +256,12 @@ export function isInsideRoot(target: string, root: string): boolean {
   return sameDirectory(nt.slice(0, nr.length), nr);
 }
 
+/** `p` with every link on it followed, or `p` itself when the link walk cannot answer: the spelling both sides of a relative path must share before they are compared. */
+export function resolvedOrSelf(p: string): string {
+  const real = resolveThroughLinks(p);
+  return real === UNRESOLVABLE_PATH ? p : real;
+}
+
 /** Whether `p` names a place reached over the network, rather than merely being spelled with two leading slashes. `//server/share` and its `//?/UNC/server/share` device spelling are; the local device spellings -- `//?/C:/work`, `//./C:/work`, `//?/Volume{...}/work` -- are not, and resolving one of those costs a local `realpath` and no connection to anywhere. Split out from {@link isUncOrDevicePath}, which answers the wider question its callers want (does this path need the two-leading-slash spelling handled at all). Refusing on the wider answer would have declined a differently-cased drive-letter device path that can be checked for free. */
 export function isNetworkPath(p: string, platform: string = process.platform): boolean {
   return networkShareRoot(p, platform) !== null;
