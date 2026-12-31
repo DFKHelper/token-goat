@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import tls from 'node:tls'
 
 import { loadConfig } from './config.js'
 import { DownloadCooldownError, DownloadFailedError, activeDownloadCooldown, clearDownloadFailure, describeCause, isExplicitDownload, recordDownloadFailure } from './model_download_gate.js'
@@ -12,6 +13,13 @@ import type { PinnedFile } from './pinned_file.js'
 const ATTEMPTS = 3
 let retryDelayMs = 250
 let idleLimitMs = 60_000
+const SYSTEM_CA_CHAIN_ERRORS = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+])
 
 /** Test-only: the pause before retry n is this times n. null restores the default. */
 export function setPinnedRetryDelayForTesting(ms: number | null): void {
@@ -77,7 +85,24 @@ async function fetchOk(url: string, signal: AbortSignal): Promise<Response> {
   try {
     response = await fetch(url, { redirect: 'follow', signal })
   } catch (e) {
-    throw new HostFailure(`GET ${url} failed: ${describeCause(e)}`, transient(e), e)
+    if (!causeCodes(e).some((code) => SYSTEM_CA_CHAIN_ERRORS.has(code))) {
+      throw new HostFailure(`GET ${url} failed: ${describeCause(e)}`, transient(e), e)
+    }
+
+    try {
+      const systemCertificates = tls.getCACertificates('system')
+      if (systemCertificates.length === 0) {
+        throw new Error('Node.js returned no system CA certificates', { cause: e })
+      }
+      tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...systemCertificates])
+      response = await fetch(url, { redirect: 'follow', signal })
+    } catch (fallbackError) {
+      throw new HostFailure(
+        `GET ${url} failed: ${describeCause(e)}; system CA retry failed: ${describeCause(fallbackError)}`,
+        transient(fallbackError),
+        new AggregateError([e, fallbackError]),
+      )
+    }
   }
   if (response.ok) return response
   await response.body?.cancel().catch(() => undefined)

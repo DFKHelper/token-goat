@@ -2,6 +2,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import tls from 'node:tls'
 import * as zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 
@@ -54,14 +55,18 @@ function bodyResponse(bytes: Uint8Array): Response {
 }
 
 /** Substitute `fetch`, recording every URL asked for. The handler returns the body for a URL, or throws to stand in for "this file was never supposed to be requested". */
-function stubFetch(handler: (url: string) => Response | Promise<Response>): { urls: string[] } {
+function stubFetch(
+  handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
+): { urls: string[]; inits: (RequestInit | undefined)[] } {
   const urls: string[] = []
-  vi.stubGlobal('fetch', async (input: unknown) => {
+  const inits: (RequestInit | undefined)[] = []
+  vi.stubGlobal('fetch', async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     urls.push(url)
-    return handler(url)
+    inits.push(init)
+    return handler(url, init)
   })
-  return { urls }
+  return { urls, inits }
 }
 
 /** Where a given model file lands once accepted. */
@@ -93,6 +98,76 @@ function filesUnderModelDir(): string[] {
 }
 
 describe('ensureModelFiles: what it will fetch', () => {
+  it.each([
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'SELF_SIGNED_CERT_IN_CHAIN',
+    'UNABLE_TO_GET_ISSUER_CERT',
+    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  ])('retries %s with system CAs and keeps TLS verification enabled', async (code) => {
+    const defaultCertificates = ['default trusted CA']
+    const systemCertificates = ['OS trusted CA']
+    vi.spyOn(tls, 'getCACertificates').mockImplementation((type) =>
+      type === 'system' ? systemCertificates : defaultCertificates,
+    )
+    const setCertificates = vi.spyOn(tls, 'setDefaultCACertificates').mockImplementation(() => {})
+    let attempts = 0
+    const { urls, inits } = stubFetch(() => {
+      attempts++
+      if (attempts === 1) {
+        throw Object.assign(new Error('fetch failed'), {
+          cause: Object.assign(new Error('certificate verify failed'), { code }),
+        })
+      }
+      return new Response('nope', { status: 403, statusText: 'Forbidden' })
+    })
+
+    await expect(ensureModelFiles()).rejects.toThrow(/returned 403 Forbidden/)
+
+    expect(urls).toEqual([
+      `https://huggingface.co/${DEFAULT_MODEL}/resolve/${PINNED_MODEL_REVISION}/tokenizer.json`,
+      `https://huggingface.co/${DEFAULT_MODEL}/resolve/${PINNED_MODEL_REVISION}/tokenizer.json`,
+    ])
+    expect(setCertificates).toHaveBeenCalledWith([...defaultCertificates, ...systemCertificates])
+    expect(inits[1]).toMatchObject({ redirect: 'follow' })
+    expect(inits[1]).not.toHaveProperty('rejectUnauthorized')
+  })
+
+  it.each(['ENOTFOUND', 'CERT_HAS_EXPIRED'])('does not retry non-CA error %s with system certificates', async (code) => {
+    const setCertificates = vi.spyOn(tls, 'setDefaultCACertificates').mockImplementation(() => {})
+    const { urls } = stubFetch(() => {
+      throw Object.assign(new Error('fetch failed'), {
+        cause: Object.assign(new Error(`${code} failure`), { code }),
+      })
+    })
+
+    await expect(ensureModelFiles()).rejects.toThrow(code)
+
+    expect(urls).toEqual([
+      `https://huggingface.co/${DEFAULT_MODEL}/resolve/${PINNED_MODEL_REVISION}/tokenizer.json`,
+    ])
+    expect(setCertificates).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original cause when the system-CA retry also fails', async () => {
+    vi.spyOn(tls, 'getCACertificates').mockImplementation((type) =>
+      type === 'system' ? ['OS trusted CA'] : ['default trusted CA'],
+    )
+    vi.spyOn(tls, 'setDefaultCACertificates').mockImplementation(() => {})
+    let attempts = 0
+    stubFetch(() => {
+      attempts++
+      const message = attempts === 1 ? 'original CA-chain failure' : 'system-CA retry failure'
+      throw Object.assign(new Error(message), {
+        cause: Object.assign(new Error('certificate verify failed'), { code: 'SELF_SIGNED_CERT_IN_CHAIN' }),
+      })
+    })
+
+    await expect(ensureModelFiles()).rejects.toThrow(
+      /original CA-chain failure.*system CA retry failed.*system-CA retry failure/,
+    )
+  })
+
   it('asks only for the pinned model at the pinned immutable revision', async () => {
     const { urls } = stubFetch(() => bodyResponse(REAL_TOKENIZER))
 
