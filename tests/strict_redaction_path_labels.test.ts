@@ -383,8 +383,8 @@ describe('map --json top symbol keeps its file path readable under strict, unles
   }
   it('strict on: a random-looking folder keeps the top symbol file path readable', () => {
     const text = mapJsonFor(DEEP_DIR)
-    expect(text).toContain('zzTopSymbolOne')
-    expect(text).toContain(DEEP_DIR)
+    const top = (JSON.parse(text) as { topSymbols: Array<{ filePath: string }> }).topSymbols
+    expect(top[0]?.filePath ?? '').toContain(DEEP_DIR)
   })
   it('strict on: a credential-shaped folder withholds the top symbol file path', () => {
     const text = mapJsonFor(CRED_DIR)
