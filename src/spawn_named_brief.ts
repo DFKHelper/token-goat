@@ -19,8 +19,8 @@ const END_MARK = '<<<token-goat file end>>>'
 const DEFANGED_BEGIN_MARK = '&lt;&lt;&lt;token-goat file begin&gt;&gt;&gt;'
 const DEFANGED_END_MARK = '&lt;&lt;&lt;token-goat file end&gt;&gt;&gt;'
 
-/** A prompt names a file only as `read|open|follow <absolute path>`, optionally after `the <word>` and with quotes or backticks around the path. */
-const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?)?[`'"]?((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"]?(?:[\s).,;:!?]|$))/gi
+/** A prompt names a file only as `read|open|follow <absolute path>`, optionally after `the <word>` (with an `at`/`from` before the path) or `file:`, and with quotes or backticks around the path. */
+const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?(?:(?:at|from)\s+)?|(?:this\s+)?file:\s*)?[`'"]?((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"]?(?:[\s).,;:!?]|$))/gi
 
 /** A verb the prompt negates (`do not read <path>`) does not ask for the file. */
 const NEGATED_BEFORE_RE = /(?:\bnot|\bnever|n't)\s+$/i
