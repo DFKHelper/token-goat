@@ -39,7 +39,9 @@ const REPO_ROOT = path.resolve(SRC_DIR, '..')
 
 /** The path a `token-goat read` run from `cwd` takes for `file`: relative, with forward slashes, both sides link-resolved as the packet resolves them. */
 function shownFrom(cwd: string, file: string): string {
-  return path.relative(resolvedOrSelf(cwd), resolvedOrSelf(file)).replace(/\\/g, '/')
+  // No relative form across drives: show the file as recorded, as pathFromSessionCwd does.
+  const rel = path.relative(resolvedOrSelf(cwd), resolvedOrSelf(file))
+  return (path.isAbsolute(rel) ? file : rel).replace(/\\/g, '/')
 }
 
 /** The contents of each quoted path the reopen line prints, resolved from `cwd` as the shell resolves them. */
