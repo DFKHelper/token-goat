@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import type * as ChildProcessModule from 'node:child_process'
+import type { SpawnSyncOptions } from 'node:child_process'
 import type * as UtilModule from '../src/util.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -15,6 +17,16 @@ vi.mock('../src/util.js', async (importOriginal) => {
       gitSeam.calls.push(args)
       return actual.runGit(args, opts)
     },
+  }
+})
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof ChildProcessModule>()
+  const { seamSpawnSync } = await import('./helpers/python_interpreter_seam.js')
+  return {
+    ...actual,
+    spawnSync: (command: string, args: readonly string[], options: SpawnSyncOptions) =>
+      seamSpawnSync(actual.spawnSync, command, args, options),
   }
 })
 
@@ -47,16 +59,28 @@ const {
 }
 const { preBashHandler } = await import('../src/hooks_bash.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
+const { checkWithRealPython } = await import('./helpers/python_interpreter_seam.js')
 
 describe('findSyntaxError', () => {
   it.each([
     ['broken.ts', 'const value: number = ;\n'],
     ['broken.js', 'const value = ;\n'],
-    ['broken.py', 'def value(:\n    return 1\n'],
     ['broken.json', '{"value": }\n'],
   ])('reports syntax errors in %s with a source location', (filePath, content) => {
     const issue = findSyntaxError(filePath, content)
 
+    expect(issue).not.toBeNull()
+    expect(issue?.line).toBe(1)
+    expect(issue?.column).toBeGreaterThan(0)
+    expect(issue?.token).not.toBe('')
+    expect(issue?.message).not.toBe('')
+  })
+
+  // Provenance: CAPTURE -- the verdict comes from a real interpreter; the row fails unless one of them answered with a syntax report.
+  it('reports syntax errors in broken.py with a source location, once a real Python answered', () => {
+    const { value: issue, answers } = checkWithRealPython(() => findSyntaxError('broken.py', 'def value(:\n    return 1\n'))
+
+    expect(answers.some((answer) => answer.errorCode === undefined && answer.status !== null)).toBe(true)
     expect(issue).not.toBeNull()
     expect(issue?.line).toBe(1)
     expect(issue?.column).toBeGreaterThan(0)
@@ -73,10 +97,17 @@ describe('findSyntaxError', () => {
   it.each([
     ['valid.ts', 'const value: number = 1;\n'],
     ['valid.js', 'const value = 1;\n'],
-    ['valid.py', 'def value():\n    return 1\n'],
     ['valid.json', '{"value": 1}\n'],
   ])('accepts valid syntax in %s', (filePath, content) => {
     expect(findSyntaxError(filePath, content)).toBeNull()
+  })
+
+  // Provenance: CAPTURE -- status 0 is the real interpreter's exit for a file it compiles; the verdict null is only trusted with that answer.
+  it('accepts valid syntax in valid.py only after a real Python answered with status 0', () => {
+    const { value, answers } = checkWithRealPython(() => findSyntaxError('valid.py', 'def value():\n    return 1\n'))
+
+    expect(answers.some((answer) => answer.status === 0)).toBe(true)
+    expect(value).toBeNull()
   })
 
   it('ignores unsupported file types', () => {

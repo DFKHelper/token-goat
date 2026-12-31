@@ -81,4 +81,18 @@ describe('a Python syntax error is refused only when every interpreter tried rep
       expect(start.timeout).toBeLessThanOrEqual(5000)
     }
   })
+
+  // Provenance: FORMAT-DERIVED -- ETIMEDOUT is the spawnSync error code for a child that outlived its timeout (src/cli_doctor.ts tests the same code); the answer is stubbed, no Python runs.
+  it('gives null and asks no further interpreter when the first one ends at the time limit', () => {
+    answers.push({ error: { code: 'ETIMEDOUT' } }, reports('3.9.18'))
+    expect(findSyntaxError('/proj/a.py', SOURCE)).toBeNull()
+    expect(spawned).toHaveLength(1)
+  })
+
+  // Provenance: FORMAT-DERIVED -- the same ETIMEDOUT code as above, reached after a first interpreter that reported the syntax error.
+  it('gives null when the first interpreter reports the error and the next ends at the time limit', () => {
+    answers.push(reports('3.9.18'), { error: { code: 'ETIMEDOUT' } })
+    expect(findSyntaxError('/proj/a.py', SOURCE)).toBeNull()
+    expect(spawned).toHaveLength(2)
+  })
 })
