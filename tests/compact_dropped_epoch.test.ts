@@ -22,7 +22,8 @@ vi.mock('../src/git_async.js', async (importOriginal) => {
 const { buildResumePacket } = await import('../src/resume.js')
 
 const ROOT = `${parse(tmpdir()).root.split(sep).join('/')}tg-compact-epoch-project`
-const MARK = '(not in the compaction summary)'
+// The packet's heading for the files the summary left out; a packet with no such heading left none out.
+const ALSO = '## Also not in the compaction summary'
 let seq = 0
 
 // FORMAT-DERIVED: the PostCompact input shape of tests/resume_names_compaction_dropped_paths.test.ts (Claude Code 2.1.284 hook-input schema); the epochs are HAND-DERIVED round numbers.
@@ -63,6 +64,15 @@ function session(names: string[]): { sid: string; read: (n: string) => void } {
   return { sid, read }
 }
 
+/** The text under a heading, up to the next section; '' when the packet has no such heading. */
+function section(packet: string, heading: string): string {
+  const start = packet.indexOf(heading)
+  if (start === -1) return ''
+  const rest = packet.slice(start + heading.length)
+  const next = rest.indexOf('\n## ')
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
 beforeEach(() => clearModuleCaches())
 afterEach(() => clearModuleCaches())
 
@@ -71,14 +81,13 @@ describe('the left-out list when PostCompact runs first', () => {
     const { sid } = session(['first_a.ts'])
     compactedAt(sid, 1000)
     postCompact(sid)
-    expect(await buildResumePacket(sid)).toContain(`first_a.ts ${MARK}`)
+    expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('first_a.ts')
     expect(takePending(sid)).toBe('')
     sessionStartAnswered(sid, 1005)
 
     compactedAt(sid, 2000)
     postCompact(sid)
-    const second = (await buildResumePacket(sid)) ?? ''
-    expect(second).toContain(MARK)
+    expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('first_a.ts')
     expect(takePending(sid)).toBe('')
   })
 })
@@ -88,17 +97,17 @@ describe('the left-out list when PostCompact runs last', () => {
     const { sid, read } = session(['late_a.ts'])
     compactedAt(sid, 1000)
     sessionStartAnswered(sid, 1001)
-    expect(await buildResumePacket(sid)).not.toContain(MARK)
+    expect(await buildResumePacket(sid)).not.toContain(ALSO)
     postCompact(sid)
     const firstQueue = takePending(sid)
     expect(firstQueue).toContain('late_a.ts')
     // A packet built now, for the same compaction, repeats nothing.
-    expect(await buildResumePacket(sid)).not.toContain(MARK)
+    expect(await buildResumePacket(sid)).not.toContain(ALSO)
 
     read('late_b.ts')
     compactedAt(sid, 2000)
     sessionStartAnswered(sid, 2001)
-    expect(await buildResumePacket(sid)).not.toContain(MARK)
+    expect(await buildResumePacket(sid)).not.toContain(ALSO)
     postCompact(sid)
     const secondQueue = takePending(sid)
     expect(secondQueue).toContain('late_b.ts')
@@ -109,24 +118,24 @@ describe('the left-out list when PostCompact runs last', () => {
     const { sid, read } = session(['mixed_a.ts'])
     compactedAt(sid, 1000)
     postCompact(sid)
-    expect(await buildResumePacket(sid)).toContain(`mixed_a.ts ${MARK}`)
+    expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('mixed_a.ts')
     sessionStartAnswered(sid, 1005)
 
     read('mixed_b.ts')
     compactedAt(sid, 2000)
     sessionStartAnswered(sid, 2001)
-    expect(await buildResumePacket(sid)).not.toContain(MARK)
+    expect(await buildResumePacket(sid)).not.toContain(ALSO)
     postCompact(sid)
     const queued = takePending(sid)
     expect(queued).toContain('mixed_a.ts')
     expect(queued).toContain('mixed_b.ts')
-    expect(await buildResumePacket(sid)).not.toContain(MARK)
+    expect(await buildResumePacket(sid)).not.toContain(ALSO)
   })
 
   it('keeps the old order when no pre-compact epoch was ever stamped', async () => {
     const { sid } = session(['unstamped_a.ts'])
     postCompact(sid)
-    expect(await buildResumePacket(sid)).toContain(MARK)
+    expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('unstamped_a.ts')
     expect(takePending(sid)).toBe('')
   })
 })

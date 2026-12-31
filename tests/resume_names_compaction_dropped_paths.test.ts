@@ -1,4 +1,4 @@
-/** The resume packet names the files the compaction summary left out. postCompactHandler already searched the summary for every path the manifest printed, but only booked the count in the stats ledger, so the model coming out of a compaction was never told which files the summary forgot: the packet listed its top files read with no sign of which ones the summary still covered. Driven end to end: a real session is saved, the real postCompactHandler reads a summary, and the real buildResumePacket (what SessionStart(compact) injects and `token-goat resume` prints) is checked. PostCompact runs before SessionStart(compact) in Claude Code, which is what lets the second read what the first wrote. */
+/** The resume packet names the files the compaction summary left out. postCompactHandler already searched the summary for every path the manifest printed, but only booked the count in the stats ledger, so the model coming out of a compaction was never told which files the summary forgot: the packet listed the files read with no sign of which ones the summary still covered. Driven end to end: a real session is saved, the real postCompactHandler reads a summary, and the real buildResumePacket (what SessionStart(compact) injects and `token-goat resume` prints) is checked. PostCompact runs before SessionStart(compact) in Claude Code, which is what lets the second read what the first wrote. */
 import { parse, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -20,7 +20,8 @@ const { buildResumePacket } = await import('../src/resume.js')
 
 // A project-shaped absolute path outside the OS temp root, which the manifest filters out as noise. Nothing reads these files: the manifest and the packet only name them.
 const ROOT = `${parse(tmpdir()).root.split(sep).join('/')}tg-resume-dropped-project`
-const MARK = '(not in the compaction summary)'
+// The packet's heading for the files the summary left out; a packet with no such heading left none out.
+const ALSO = '## Also not in the compaction summary'
 let seq = 0
 
 // FORMAT-DERIVED: the PostCompact hook input, as declared by the hook-input schema in Claude Code 2.1.284's bundled binary ({hook_event_name: "PostCompact", trigger: "manual"|"auto", compact_summary: string}); the same shape tests/hooks_post_compact.test.ts uses. The Codex form has no compact_summary at all (Codex CLI 0.155.0 post-compact input, cited in postCompactHandler).
@@ -41,53 +42,55 @@ function sessionThatRead(names: string[]): { sid: string; paths: string[] } {
   return { sid, paths }
 }
 
-function lineFor(packet: string, file: string): string | undefined {
-  return packet.split('\n').find((l) => l.startsWith('- ') && l.includes(file))
+/** The text under a heading, up to the next section; '' when the packet has no such heading. */
+function section(packet: string, heading: string): string {
+  const start = packet.indexOf(heading)
+  if (start === -1) return ''
+  const rest = packet.slice(start + heading.length)
+  const next = rest.indexOf('\n## ')
+  return next === -1 ? rest : rest.slice(0, next)
 }
 
 beforeEach(() => clearModuleCaches())
 afterEach(() => clearModuleCaches())
 
 describe('resume packet after a compaction', () => {
-  it('marks the files the summary left out and leaves the ones it kept unmarked', async () => {
+  it('names the files the summary left out under their own heading, and not the ones it kept', async () => {
     const { sid, paths } = sessionThatRead(['kept_one.ts', 'lost_two.ts', 'lost_three.ts'])
     // HAND-DERIVED: a summary that names one of the three files and neither of the others.
     postCompact(sid, `Worked on ${paths[0]} and fixed the parser.`)
 
     const packet = (await buildResumePacket(sid)) ?? ''
-    expect(lineFor(packet, 'kept_one.ts')).toBeDefined()
-    expect(lineFor(packet, 'kept_one.ts')).not.toContain(MARK)
-    expect(lineFor(packet, 'lost_two.ts')).toContain(MARK)
-    expect(lineFor(packet, 'lost_three.ts')).toContain(MARK)
+    expect(packet).toContain(ALSO)
+    const left = section(packet, ALSO)
+    expect(left).toContain('lost_two.ts')
+    expect(left).toContain('lost_three.ts')
+    expect(left).not.toContain('kept_one.ts')
   })
 
-  it('lists a left-out file the packet would not otherwise show', async () => {
-    // HAND-DERIVED: ten files read once each; the packet shows eight under Top files read, so two are named nowhere else.
+  it('lists each left-out file under the heading', async () => {
+    // HAND-DERIVED: ten files read once each, and a summary that names none of them.
     const names = Array.from({ length: 10 }, (_, i) => `many_${String(i).padStart(2, '0')}.ts`)
     const { sid } = sessionThatRead(names)
     postCompact(sid, 'A summary that names no file at all.')
 
-    const packet = (await buildResumePacket(sid)) ?? ''
-    const [listed = '', extra = ''] = packet.split('## Also not in the compaction summary')
-    const marked = names.filter((n) => lineFor(listed, n)?.includes(MARK) === true)
-    const extraOnly = names.filter((n) => lineFor(listed, n) === undefined && lineFor(extra, n) !== undefined)
-    expect(marked).toHaveLength(8)
-    expect(extraOnly).toHaveLength(2)
+    const left = section((await buildResumePacket(sid)) ?? '', ALSO)
+    expect(names.filter((n) => left.includes(n))).toHaveLength(10)
   })
 
   it('drops the list when a later compaction carries no summary to check', async () => {
     const { sid } = sessionThatRead(['gone_later.ts'])
     postCompact(sid, 'nothing named')
-    expect(lineFor((await buildResumePacket(sid)) ?? '', 'gone_later.ts')).toContain(MARK)
+    expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('gone_later.ts')
 
     postCompact(sid, undefined)
-    expect(lineFor((await buildResumePacket(sid)) ?? '', 'gone_later.ts')).not.toContain(MARK)
+    expect((await buildResumePacket(sid)) ?? '').not.toContain(ALSO)
   })
 
   it("a subagent's compaction does not rewrite the parent's list", async () => {
     const { sid, paths } = sessionThatRead(['parent_file.ts'])
     postCompact(sid, 'nothing named')
     postCompact(sid, `the child kept ${paths[0]}`, 'child-agent-1')
-    expect(lineFor((await buildResumePacket(sid)) ?? '', 'parent_file.ts')).toContain(MARK)
+    expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('parent_file.ts')
   })
 })

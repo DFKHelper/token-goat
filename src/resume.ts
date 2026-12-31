@@ -1,11 +1,12 @@
 // Single-command post-compact restoration packet. Emits a structured context bundle for token-goat resume <session_id>.
-import { readFile } from 'node:fs/promises'
+import { readFile, stat as statFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
 import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, listSiblingSessionStates, readSessionStateFile, sessionFileStem } from './session_store.js'
-import { displaySafePath, displaySafeText } from './paths.js'
+import { displaySafePath, displaySafeText, normalizePath, toDisplayPath } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
-import { quotedArg } from './hint_suggestion_guard.js'
+import { canQuoteArg, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
 import { resolveProjectRoot } from './project.js'
 import { foldPath, runGitAsyncLazy, safeSlice } from './util.js'
 import { getBashOutput } from './bash_output_cache.js'
@@ -40,11 +41,17 @@ function changedPathsOfStatusZ(stdout: string): string[] {
   return out
 }
 
-/** How many of a session's most recent web fetches the packet names. Eight matches the top-files-read cap: one line each, and a session that fetched more than eight pages has almost certainly moved on from the first ones. */
+/** How many of a session's most recent web fetches the packet names, one line each, newest first. */
 const MAX_RESUME_WEB_FETCHES = 8
 
-/** How many left-out files the packet lists beyond the ones its own sections already mark. The manifest samples 64 paths; a summary that dropped most of them is better answered by `token-goat compact-manifest` than by a long list here, and the cap keeps the sections after this one inside MAX_RESUME_CHARS. */
+/** How many left-out files the packet lists; a longer list belongs in `token-goat compact-manifest`. */
 const MAX_RESUME_DROPPED = 16
+
+/** limit: 12 reopen files, newest read first. revisit-when: a real packet needs a file past the twelfth. */
+const MAX_RESUME_REOPEN_FILES = 12
+
+/** limit: 1,200 characters of reopen specs. revisit-when: a real reopen line is cut by this length first. */
+const MAX_RESUME_REOPEN_CHARS = 1_200
 
 /** Longest a command is printed in the "Recent bash commands" list: the rest stays behind its recall command, since a long command costs context after every compaction. */
 const MAX_RESUME_BASH_COMMAND_CHARS = 300
@@ -106,6 +113,51 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
   return skillLines
 }
 
+/** Each file's newest recorded line range, by the key `fileLineRanges` stores it under: `[key, [[start, end], ...]]` pairs. */
+function newestRangeByKey(raw: Record<string, unknown>): Map<string, [number, number]> {
+  const out = new Map<string, [number, number]>()
+  const pairs = Array.isArray(raw['fileLineRanges']) ? (raw['fileLineRanges'] as unknown[]) : []
+  for (const pair of pairs) {
+    const [key, ranges] = Array.isArray(pair) ? (pair as unknown[]) : []
+    if (typeof key !== 'string' || !Array.isArray(ranges)) continue
+    const last: unknown = (ranges as unknown[]).at(-1)
+    if (!Array.isArray(last)) continue
+    const [start, end] = last as unknown[]
+    if (typeof start === 'number' && typeof end === 'number') out.set(key, [start, end])
+  }
+  return out
+}
+
+/** The `token-goat read` arguments that reopen the newest files the session read and that still exist, newest first. */
+async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: ReadonlySet<string>): Promise<string[]> {
+  const files = Array.isArray(raw['files']) ? (raw['files'] as Array<Record<string, unknown>>) : []
+  const ranges = newestRangeByKey(raw)
+  const readAt = (f: Record<string, unknown>): number => (typeof f['lastReadAt'] === 'number' ? f['lastReadAt'] : 0)
+  const candidates = files
+    .filter((f) => f['wasEdited'] !== true && typeof f['path'] === 'string' && f['path'] !== '' && !skip.has(foldPath(f['path'])))
+    .sort((a, b) => readAt(b) - readAt(a))
+  const values: string[] = []
+  for (const f of candidates) {
+    if (values.length >= MAX_RESUME_REOPEN_FILES) break
+    const file = f['path'] as string
+    const absolute = resolve(root, file)
+    // A file that is gone, or is not a regular file, has nothing to reopen; a stat that fails for any other reason counts the same.
+    if (!(await statFile(absolute).then((s) => s.isFile(), () => false))) continue
+    const display = toDisplayPath(root, absolute)
+    const symbols = Array.isArray(f['symbols_read']) ? (f['symbols_read'] as unknown[]) : []
+    const symbol: unknown = symbols.at(-1)
+    const range = ranges.get(foldPath(normalizePath(file)))
+    const value =
+      typeof symbol === 'string' && symbol !== '' ? `${display}::${symbol}` : range !== undefined ? `${display}@${range[0]}-${range[1]}` : display
+    // A value the shell or the display would alter cannot be reopened as printed, so that file is left out rather than printed wrong.
+    if (!canQuoteArg(value) || displaySafeText(value) !== value) continue
+    // The cap counts the values as the reopen line prints them, quoted.
+    if (quotedArgs(...values, value).join(' ').length > MAX_RESUME_REOPEN_CHARS) break
+    values.push(value)
+  }
+  return values
+}
+
 /** Build a recovery context packet for the given session id. Returns null if the session blob is not found. Never throws. */
 export async function buildResumePacket(sessionId: string): Promise<string | null> {
   // A subagent's state key is salted, and its file is spelled by sessionFileStem, which loadBlob does not know.
@@ -147,19 +199,22 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
     lines.push('')
   }
 
-  const topRead = [...filesArr]
-    .filter((f) => f['wasEdited'] !== true)
-    .sort((a, b) => (typeof b['readCount'] === 'number' ? b['readCount'] : 0) - (typeof a['readCount'] === 'number' ? a['readCount'] : 0))
-    .slice(0, 8)
-    .map((f) => (typeof f['path'] === 'string' ? f['path'] : ''))
-    .filter(Boolean)
-  if (topRead.length > 0) {
-    lines.push('## Top files read')
-    for (const p of topRead) lines.push(row(p))
+  // The newest files the session read, reopened in one `token-goat read` call; edited files are above.
+  let root: string | undefined
+  let reopen: string[] = []
+  try {
+    root = resolveProjectRoot()
+    reopen = await reopenSpecs(raw, root, new Set(editedPaths.map((p) => foldPath(p))))
+  } catch {
+    // fail-soft: the packet is still delivered; the git section resolves the root itself
+  }
+  if (reopen.length > 0) {
+    lines.push('## Last files read')
+    lines.push(`You last looked at ${reopen.length} ${reopen.length === 1 ? 'file' : 'files'}. Reopen what you need in one call: token-goat read ${quotedArgs(...reopen).join(' ')}`)
     lines.push('')
   }
 
-  // What is left was dropped by the summary and is named nowhere above, so without this the packet would not mention it at all.
+  // Every file the summary dropped, reopen-line files too: the reopen line does not say which it lost.
   if (dropped.size > 0) {
     const rest = [...dropped]
     lines.push('## Also not in the compaction summary')
@@ -197,7 +252,7 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
   }
 
   try {
-    const projectRoot = resolveProjectRoot()
+    const projectRoot = root ?? resolveProjectRoot()
     // `diff --stat` lists a tracked file whose index timestamp is stale even when its content matches, so `status` (which compares content) names the changed paths first and the diffstat is limited to them.
     const status = await runGitAsyncLazy(['status', '--porcelain=v1', '-z', '--untracked-files=no'], { cwd: projectRoot, timeoutMs: RESUME_GIT_TIMEOUT_MS })
     const changed = changedPathsOfStatusZ(status.stdout)

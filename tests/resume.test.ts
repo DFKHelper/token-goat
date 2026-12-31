@@ -127,9 +127,10 @@ describe('buildResumePacket', () => {
     if (packet !== null) {
       expect(packet).not.toMatch(/\[\s*tg\s*\]/)
       expect(packet).not.toMatch(/\[\s*token-goat\b/i)
-      // Not merely dropped: both rows still name their file, so the packet keeps its recovery value.
+      // The edited row keeps its file name, neutralized, so the packet keeps its recovery value.
       expect(packet).toContain('injected-authority.ts')
-      expect(packet).toContain('read-me.ts')
+      // The read file is not on disk, so the reopen line leaves it out; the marker case with a real file is pinned in tests/resume_reopen_line.test.ts.
+      expect(packet).not.toContain('read-me.ts')
     }
   })
 
@@ -164,46 +165,31 @@ describe('buildResumePacket', () => {
     expect(editedLines).not.toContain('- newest-01.ts')
   })
 
-  it('lists the top-read files by readCount descending, excluding edited files from that section, capped at 8', async () => {
+  it('reopens the files read most recently, not the ones read most often, and keeps edited files out of that line', async () => {
     const sessionId = 'sid-top-read'
     const files = [
-      { path: 'edited.ts', wasEdited: true, readCount: 999 }, // excluded from Top files read despite highest count
-      ...Array.from({ length: 10 }, (_, i) => ({ path: `read-${i}.ts`, wasEdited: false, readCount: i })),
+      { path: 'src/util.ts', wasEdited: true, readCount: 999, lastReadAt: 9000 }, // edited: listed under Edited files, never reopened
+      { path: 'src/paths.ts', wasEdited: false, readCount: 50, lastReadAt: 1000 }, // read often, but long ago
+      { path: 'src/resume.ts', wasEdited: false, readCount: 1, lastReadAt: 2000 }, // read once, most recently
     ]
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files, bashOutputs: [] })).toBe(true)
 
-    const packet = await buildResumePacket(sessionId)
-    expect(packet).not.toBeNull()
-    if (packet !== null) {
-      expect(packet).toContain('## Top files read')
-      // edited.ts belongs to the "## Edited files" section, not "## Top files read".
-      const topReadSection = packet.split('## Top files read')[1] ?? ''
-      expect(topReadSection).not.toContain('edited.ts')
-      const readLines = packet.split('\n').filter((l) => l.startsWith('- read-'))
-      expect(readLines).toHaveLength(8)
-      // Highest readCount (read-9.ts, count 9) must come first.
-      expect(readLines[0]).toBe('- read-9.ts')
-      expect(readLines[7]).toBe('- read-2.ts')
-    }
+    const packet = (await buildResumePacket(sessionId)) ?? ''
+    expect(packet).toContain('- src/util.ts')
+    expect(packet).not.toContain('## Top files read')
+    expect(packet).toContain('You last looked at 2 files. Reopen what you need in one call: token-goat read "src/resume.ts" "src/paths.ts"')
   })
 
-  it('treats a missing/non-numeric readCount as 0 for sort purposes', async () => {
+  it('reopens a file with no recorded read time last', async () => {
     const sessionId = 'sid-missing-readcount'
     const files = [
-      { path: 'has-count.ts', wasEdited: false, readCount: 5 },
-      { path: 'no-count.ts', wasEdited: false },
+      { path: 'src/paths.ts', wasEdited: false, readCount: 5 },
+      { path: 'src/resume.ts', wasEdited: false, lastReadAt: 2000 },
     ]
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files, bashOutputs: [] })).toBe(true)
 
-    const packet = await buildResumePacket(sessionId)
-    expect(packet).not.toBeNull()
-    if (packet !== null) {
-      const readLines = packet.split('\n').filter((l) => l.startsWith('- '))
-      const countIdx = readLines.indexOf('- has-count.ts')
-      const noCountIdx = readLines.indexOf('- no-count.ts')
-      expect(countIdx).toBeGreaterThanOrEqual(0)
-      expect(noCountIdx).toBeGreaterThan(countIdx)
-    }
+    const packet = (await buildResumePacket(sessionId)) ?? ''
+    expect(packet).toContain('token-goat read "src/resume.ts" "src/paths.ts"')
   })
 
   it('includes the git diff --stat section when runGitAsync succeeds with non-empty output', async () => {
