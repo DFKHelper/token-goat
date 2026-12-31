@@ -211,8 +211,10 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     const coverage = callers.length === 0 ? indexCoverageLine(globalDbPath(), rootDir, true) : undefined
     if (coverage !== undefined) lines.push(`  ${coverage}`)
   }
+  const callerLabels: string[] = []
   for (const c of shown) {
     const callerDisplayPath = displaySafeText(toDisplayPath(rootDir, c.file))
+    callerLabels.push(callerDisplayPath)
     lines.push(`  ${displaySafeText(c.caller)}\t${callerDisplayPath}:${c.line}`)
     // brief's caller block is its OWN rendering site, not a call into runCallers -- `-C` has to be threaded here separately or the flag would silently do nothing for `brief`.
     const window = buildContextWindow(c.file, c.line, opts.context ?? 0)
@@ -227,7 +229,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     lines.push(`Section: ${section.heading} (lines ${section.lineStart}-${section.lineEnd})`)
   }
 
-  const text = guardText(warning + trimBlankLines(lines).join('\n'), 'symbol', undefined, [displaySafeText(toDisplayPath(rootDir, match.filePath))])
+  const text = guardText(warning + trimBlankLines(lines).join('\n'), 'symbol', undefined, [displaySafeText(toDisplayPath(rootDir, match.filePath)), ...callerLabels])
   if (opts.suppressStat !== true) recordReadStat('brief_view', fullSourceBytes, text, opts.spec)
   return { text, code: 0 }
 }

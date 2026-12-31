@@ -54,6 +54,11 @@ export function formatTerminalHit(hit: FusedSearchResult, rank: number): string 
   return lines.join('\n');
 }
 
+/** The path labels a text search prints (hit locations, shown copies, named files), passed to the outer redaction so strict mode leaves them readable. */
+function searchPathLabels(summary: SearchExecutionSummary, fileNames: readonly string[]): string[] {
+  return [...summary.results.flatMap((hit) => [hit.filePath, ...(hit.copyPaths ?? []).slice(0, TEXT_SHOWN_COPY_PATHS)]), ...fileNames].map((p) => displaySafeText(p));
+}
+
 /** Whether the summary is a weak semantic-only page: the semantic channel's best hit is above its weak distance and no other channel found anything. */
 function isWeakSemanticPage(summary: SearchExecutionSummary): boolean {
   return summary.lowConfidence !== undefined && ALL_CHANNELS.every((c) => c === 'semantic' || summary.channelCounts[c] === 0);
@@ -175,5 +180,6 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
   const coverageLine = indexCoverageLine(globalDbPath(), options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }), summary.totalHits !== 0);
   const coverage = coverageLine === undefined ? '' : `\n${coverageLine}`;
   const namedFiles = fileNames.length === 0 ? '' : `files named ${echoedValue(options.query.trim())}: ${fileNames.map((p) => displaySafeText(p)).join(', ')}\n`;
-  return { text: redactReadText(namedFiles + note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage), code: 0 };
+  const body = namedFiles + note + formatSearchText(summary, options.channels !== undefined, { limit: options.limit, projectRoot: options.projectRoot, minScore: options.minScore }) + coverage;
+  return { text: redactReadText(body, searchPathLabels(summary, fileNames)), code: 0 };
 }
