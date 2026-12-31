@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A file that `index` handed to the background worker now embeds in the order of its file time, so a file edited after an earlier batch was handed over embeds ahead of the older files of that batch instead of waiting behind all of them.
 - An edited file, or a file `index --defer-embed` left waiting, now gets the next free embedding slot ahead of the leftover backlog that the background walk queued, instead of waiting behind up to 50 leftover files; leftovers still embed in their own order, and a touch that leaves a walk-queued file's content unchanged is still treated as a leftover.
 - `token-goat doctor` now reports the free space of the volume a data folder will be created on when that folder does not exist yet, instead of "disk space check unavailable on this platform"; a path under a file, or any other read error, still reports it as unavailable.
 - `pack` and `budget` now say `(outside project root)` for a path typed outside the project, and `(symlink points outside project root)` only for a link inside the project that resolves outside; a path outside the project is still refused.

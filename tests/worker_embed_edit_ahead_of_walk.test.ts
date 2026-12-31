@@ -9,6 +9,7 @@ import { loadConfig } from '../src/config.js'
 import { appendDirtyQueuePaths } from '../src/dirty_queue.js'
 import { DEFAULT_DIM, isAvailable, setPipelineFnForTesting } from '../src/embeddings.js'
 import { modelFilesPresent } from '../src/embed_model.js'
+import { enqueueDirtyPathsSafe } from '../src/hooks_index.js'
 import { getFileEntry } from '../src/index_reader.js'
 import * as parserModule from '../src/parser.js'
 import { normalizePath, resolveIndexPath } from '../src/paths.js'
@@ -46,6 +47,10 @@ afterEach(() => {
   clearModuleCaches()
   fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
+
+/** Modification times in seconds: the newer one stands for an edit made after the older ones were written. */
+const OLD_TIME = 1_600_000_000
+const NEW_TIME = 1_700_000_000
 
 function files(prefix: string, count: number): string[] {
   return Array.from({ length: count }, (_, i) => {
@@ -99,6 +104,8 @@ it('embeds an edit queued behind five leftovers right after the one that is runn
 
 it('keeps two edited files in the order they were queued', async () => {
   const [first, second] = files('pair', 2)
+  fs.utimesSync(first!, OLD_TIME, OLD_TIME)
+  fs.utimesSync(second!, OLD_TIME, OLD_TIME)
   const { started, release } = holdEmbeds()
   appendDirtyQueuePaths(TMP, [first!, second!])
   drainOnce(TMP)
@@ -154,4 +161,45 @@ it.skipIf(!canEmbed)('stores the embed_sha of an edit queued behind leftovers on
   drainOnce(TMP)
   await pendingEmbeddings()
   expect(getFileEntry(resolveIndexPath(edit!), DB_PATH)?.embedSha ?? null, 'the edit was never embedded').not.toBeNull()
+})
+
+it('keeps two walk leftovers in the walk order when their times differ', async () => {
+  const leftovers = files('walkt', 3)
+  fs.utimesSync(leftovers[0]!, NEW_TIME, NEW_TIME)
+  fs.utimesSync(leftovers[1]!, OLD_TIME, OLD_TIME)
+  fs.utimesSync(leftovers[2]!, NEW_TIME - 100, NEW_TIME - 100)
+  await indexWithoutVectors(leftovers)
+  expect(requeueStaleEmbeddings(TMP, '')).toBeNull()
+  const { started, release } = holdEmbeds()
+  drainOnce(TMP)
+  await releaseInOrder(release, 3)
+  expect(started).toEqual(leftovers)
+})
+
+it('embeds a newer edit handed over by index ahead of older files handed over with it', async () => {
+  const handed = files('handed', 6)
+  for (const p of handed) fs.utimesSync(p, OLD_TIME, OLD_TIME)
+  enqueueDirtyPathsSafe(handed, { alreadyResolved: true, dir: TMP })
+  fs.writeFileSync(handed[3]!, 'export function handedFnEdited(): number {\n  return 9\n}\n')
+  fs.utimesSync(handed[3]!, NEW_TIME, NEW_TIME)
+  const { started, release } = holdEmbeds()
+  drainOnce(TMP)
+  await releaseInOrder(release, 6)
+  expect(started).toEqual([handed[0], handed[3], handed[1], handed[2], handed[4], handed[5]])
+})
+
+it('stores the embed_sha of an edit handed over by index on the real default path', async () => {
+  setPipelineFnForTesting((async () => async () => ({ data: Float32Array.from({ length: DEFAULT_DIM }, (_, i) => i / 1000) })) as never)
+  const handed = files('stored', 3)
+  for (const p of handed) fs.utimesSync(p, OLD_TIME, OLD_TIME)
+  enqueueDirtyPathsSafe(handed, { alreadyResolved: true, dir: TMP })
+  fs.writeFileSync(handed[2]!, 'export function storedFnEdited(): number {\n  return 9\n}\n')
+  fs.utimesSync(handed[2]!, NEW_TIME, NEW_TIME)
+  drainOnce(TMP)
+  await pendingEmbeddings()
+  for (const p of handed) {
+    const entry = getFileEntry(resolveIndexPath(p), DB_PATH)
+    expect(entry?.embedSha ?? null, `${p} was never embedded`).not.toBeNull()
+    expect(entry?.embedSha, 'the stored embed_sha is not the sha of the bytes it embedded').toBe(entry?.sha)
+  }
 })

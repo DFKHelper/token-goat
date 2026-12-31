@@ -405,10 +405,30 @@ export function pendingEmbeddings(): Promise<unknown> {
   return Promise.allSettled([...inFlightEmbeddings.values()])
 }
 
-/** Global concurrency gate for embedding pipelines across ALL files, honoring `config.worker.max_pool_workers`. {@link inFlightEmbeddings} only serializes duplicate work on the SAME file -- a dirty batch of N distinct changed files previously fired N concurrent `indexFileEmbeddings` transformer-inference pipelines with no cap at all, which can spike CPU/memory proportionally to batch size. `activeEmbedSlots` tracks how many pipelines are currently running; `embedSlotWaiters` holds resolvers for callers queued behind the cap, woken one at a time (FIFO) as slots free up in {@link makeReleaseEmbedSlot}. */
+/** Global concurrency gate for embedding pipelines across ALL files, honoring `config.worker.max_pool_workers`. {@link inFlightEmbeddings} only serializes duplicate work on the SAME file -- a dirty batch of N distinct changed files previously fired N concurrent `indexFileEmbeddings` transformer-inference pipelines with no cap at all, which can spike CPU/memory proportionally to batch size. `activeEmbedSlots` tracks how many pipelines are currently running; `embedSlotWaiters` holds callers queued behind the cap, woken one at a time in the order {@link insertEmbedSlotWaiter} keeps, as slots free up in {@link makeReleaseEmbedSlot}. */
 let activeEmbedSlots = 0
 
-const embedSlotWaiters: Array<{ start: () => void; abandon: () => void; leftover: boolean }> = []
+type EmbedSlotWaiter = { start: () => void; abandon: () => void; leftover: boolean; mtimeMs: number }
+
+const embedSlotWaiters: EmbedSlotWaiter[] = []
+
+/** Whether `queued` is served after `incoming` in {@link embedSlotWaiters}: a walk leftover after every edit, and an edit after each edit with a newer file time. Equal times are not after, so they keep the order they were queued. */
+function embedWaiterServedAfter(queued: EmbedSlotWaiter, incoming: EmbedSlotWaiter): boolean {
+  if (queued.leftover !== incoming.leftover) return queued.leftover
+  return !incoming.leftover && queued.mtimeMs < incoming.mtimeMs
+}
+
+/** Places `waiter` in {@link embedSlotWaiters} by halving, so one insert costs about log2(n) comparisons however many files a drain queued. */
+function insertEmbedSlotWaiter(waiter: EmbedSlotWaiter): void {
+  let low = 0
+  let high = embedSlotWaiters.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (embedWaiterServedAfter(embedSlotWaiters[mid]!, waiter)) high = mid
+    else low = mid + 1
+  }
+  embedSlotWaiters.splice(low, 0, waiter)
+}
 
 /** The leftover files the last backlog walk queued, by folded path, each with the content sha it queued. A drain that reaches one with that sha is embedding a leftover; any other embed is an edit. Replaced by each walk, so it holds at most one batch. */
 let walkQueued = new Map<string, string>()
@@ -497,7 +517,7 @@ export function describeRunningEmbeds(): string {
 }
 
 /** Run {@link indexFileEmbeddings} for `absPath`, serialized against any other in-flight embed call for the same path (see {@link inFlightEmbeddings}) AND capped globally across all files by {@link acquireEmbedSlot}/{@link makeReleaseEmbedSlot}. Errors are swallowed (mirrors the `.catch(() => undefined)` the direct call used before this wrapper existed) so one failed embed never breaks the chain for the next caller. `configRoot` is the file's own project ({@link embedPolicyResolver}), applied at dispatch rather than here because a queued call dispatches after this function has returned. */
-function embedFileSerialized(absPath: string, dbPath: string, sha: string, configRoot: string, leftover = false): Promise<unknown> {
+function embedFileSerialized(absPath: string, dbPath: string, sha: string, configRoot: string, leftover = false, mtimeMs = Number.NEGATIVE_INFINITY): Promise<unknown> {
   const key = foldPath(absPath)
   // The same bytes of the same file are already waiting or running: one model run serves both requests. A different sha is an edit and still chains behind it, so it is never lost.
   const waiting = inFlightEmbedTails.get(key)
@@ -557,11 +577,9 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
         },
         abandon: () => resolve(undefined),
         leftover,
+        mtimeMs,
       }
-      // An edit goes ahead of every queued leftover, and leftovers keep their order among themselves.
-      const firstLeftover = embedSlotWaiters.findIndex((queued) => queued.leftover)
-      if (leftover || firstLeftover === -1) embedSlotWaiters.push(waiter)
-      else embedSlotWaiters.splice(firstLeftover, 0, waiter)
+      insertEmbedSlotWaiter(waiter)
     })
   }
   // A rejection that escaped indexFileEmbeddings' own onError routing (a stamp write, a model load) is logged here, never dropped; the chain still settles so the path's tracking clears.
@@ -773,7 +791,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       }
       // Embeddings are fired and forgotten here, never awaited: the worker's drain loop is synchronous by design (drainOnce/processDirtyBatch must return instantly so the dirty queue clears promptly), and chunk/vector freshness can safely lag a beat behind symbol freshness since semantic search tolerates staleness in a way exact symbol lookups do not. indexFileEmbeddings already swallows its own errors internally, and embedFileSerialized ends its chain with a .catch so the promise returned here can never reject -- that backstop lives there, not on this line, and removing it would leave this un-awaited call able to take the daemon down with an unhandled rejection. Returning the promise (rather than voiding it) lets a caller that wants to - such as a test - await it explicitly instead of racing it. Routed through embedFileSerialized so two overlapping drains of the same rapidly re-edited file chain onto one another instead of racing -- see its doc comment for the stale-overwrite bug this closes. The model is not on this machine and its download is held (offline, or failed moments ago): an embed now would only fail again. The file keeps a NULL embed_sha, so runWorkerLoop's backlog sweep embeds it once embeddingsReady turns true.
       if (modelDownloadHeld() && !isEmbedExcludedSecretFile(absPath)) return parseUnchanged ? false : undefined
-      return embedFileSerialized(absPath, dbPath, sha, configRoot, leftover)
+      return embedFileSerialized(absPath, dbPath, sha, configRoot, leftover, stamp?.mtimeMs)
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.
       if (isSqliteLockError(err)) return { kind: INDEX_LOCK_FAILURE, error: err }
