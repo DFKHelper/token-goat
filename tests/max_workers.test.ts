@@ -49,15 +49,15 @@ describe('resolveMaxWorkers', () => {
     expect(resolveMaxWorkers('linux', ROOMY_CPUS, ROOMY_MEMORY_GB)).toBe(WORKER_CEILING)
   })
 
-  it('caps a small win32 machine at WORKER_CEILING_WIN32 and a roomy one at 8', () => {
-    expect(resolveMaxWorkers('win32', 26, 128)).toBe(8)
+  it('caps a small win32 machine at WORKER_CEILING_WIN32 and a roomy one at 12', () => {
+    expect(resolveMaxWorkers('win32', 26, 128)).toBe(12)
     expect(resolveMaxWorkers('win32', 4, 16)).toBe(WORKER_CEILING_WIN32)
   })
 
   it('holds win32 at 4 right below each bar and clears it exactly at the bar', () => {
     expect(resolveMaxWorkers('win32', 23, 128)).toBe(4)
     expect(resolveMaxWorkers('win32', 26, 59)).toBe(4)
-    expect(resolveMaxWorkers('win32', 24, 60)).toBe(8)
+    expect(resolveMaxWorkers('win32', 24, 60)).toBe(12)
   })
 
   it('keeps every win32 CI run at 4, even on a roomy machine', () => {
@@ -98,12 +98,12 @@ describe('resolveMaxWorkers', () => {
 // Provenance: HAND-DERIVED. Every expected width is min(width, max(floor, floor(idle cores))), with floor 2 from 8 cores up and 1 below, worked out on paper from the row's own numbers; the 26-core row with 8 idle cores is the shape of the rejected pre-push run (log C:/tgwt/push_fail2_7f42686d9.tests.log: 40 forks workers failed to start), where 8 free cores still carry the full 4 workers.
 describe('resolveMaxWorkers follows the idle CPU', () => {
   it('keeps the full width on a big busy machine that still has free cores', () => {
-    // 26 cores, 8 idle, win32 width 8: min(8, floor(8)) = 8
+    // 26 cores, 8 idle, win32 width 12: min(12, floor(8)) = 8
     expect(resolveMaxWorkers('win32', 26, 128, 8)).toBe(8)
   })
 
   it('narrows a large busy machine to its free cores, below the roomy width', () => {
-    // 26 cores, 3 idle, win32 width 8: floor(3) = 3
+    // 26 cores, 3 idle, win32 width 12: floor(3) = 3
     expect(resolveMaxWorkers('win32', 26, 128, 3)).toBe(3)
   })
 
@@ -135,13 +135,13 @@ describe('resolveMaxWorkers follows the idle CPU', () => {
   })
 
   it('never goes above the width the machine shape gives', () => {
-    expect(resolveMaxWorkers('win32', 26, 128, 500)).toBe(8)
+    expect(resolveMaxWorkers('win32', 26, 128, 500)).toBe(12)
     expect(resolveMaxWorkers('linux', 26, 128, 500)).toBe(WORKER_CEILING)
   })
 
   it('leaves the width alone when there is no sample', () => {
-    expect(resolveMaxWorkers('win32', 26, 128, undefined)).toBe(8)
-    expect(resolveMaxWorkers('win32', 26, 128, Number.NaN)).toBe(8)
+    expect(resolveMaxWorkers('win32', 26, 128, undefined)).toBe(12)
+    expect(resolveMaxWorkers('win32', 26, 128, Number.NaN)).toBe(12)
   })
 
   it('lets the env override win over the idle narrowing', () => {
