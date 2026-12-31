@@ -93,3 +93,61 @@ describe('Copilot CLI task brief through the installed shim', () => {
     expect(prompt.includes(BEGIN), JSON.stringify(out).slice(0, 200)).toBe(expectBrief)
   })
 })
+
+// Provenance: the Claude Code envelope is the CAPTURE shape tests/bash_read_of_absent_file_is_not_recorded.test.ts documents; the PowerShell command is HAND-DERIVED; the Copilot CLI toolName and toolArgs are FORMAT-DERIVED from src/hook_adapters.ts.
+describe('a PowerShell log look gets the wait hint on the second look, through the built bundle', () => {
+  let pollProj: string
+  let pollHooks: string
+  let log: string
+
+  beforeAll(() => {
+    pollProj = mkTemp('tg-ps-poll-ws-')
+    pollHooks = mkTemp('tg-ps-poll-hooks-')
+    installCopilotHooksFile(pollHooks, 'copilot')
+    log = path.join(pollProj, 'build.log')
+    fs.writeFileSync(log, 'start\n')
+  })
+
+  const claudeLook = (sid: string, command: string): string => {
+    const payload = {
+      session_id: sid,
+      cwd: pollProj,
+      hook_event_name: 'PreToolUse',
+      tool_name: 'PowerShell',
+      tool_input: { command },
+      tool_use_id: `toolu_${sid}`,
+    }
+    const res = spawnSync(process.execPath, [BUNDLE, 'hook', 'pre_tool_use', '--harness', 'claudecode'], {
+      cwd: pollProj,
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+      timeout: 60000,
+      env: { ...process.env },
+    })
+    expect(res.status, res.stderr).toBe(0)
+    return res.stdout
+  }
+
+  const copilotLook = (sid: string, command: string): string =>
+    JSON.stringify(runShim(pollHooks, { sessionId: sid, cwd: pollProj, toolName: 'powershell', toolArgs: JSON.stringify({ command, description: 'read the log' }) }, pollProj))
+
+  it('Claude Code: the first look is silent and the second names token-goat wait', () => {
+    const sid = `ps-poll-claude-${Math.random().toString(36).slice(2)}`
+    const command = `Get-Content "${log}" -Tail 5`
+    expect(claudeLook(sid, command)).not.toContain('token-goat wait')
+    expect(claudeLook(sid, command)).toContain('token-goat wait')
+  })
+
+  it('Claude Code: a PowerShell listing repeated twice gets no wait hint', () => {
+    const sid = `ps-poll-list-${Math.random().toString(36).slice(2)}`
+    expect(claudeLook(sid, 'Get-ChildItem .')).not.toContain('token-goat wait')
+    expect(claudeLook(sid, 'Get-ChildItem .')).not.toContain('token-goat wait')
+  })
+
+  it('Copilot CLI: the first look is silent and the second names token-goat wait', () => {
+    const sid = `ps-poll-copilot-${Math.random().toString(36).slice(2)}`
+    const command = `Get-Content "${log}" -Tail 5`
+    expect(copilotLook(sid, command)).not.toContain('token-goat wait')
+    expect(copilotLook(sid, command)).toContain('token-goat wait')
+  })
+})
