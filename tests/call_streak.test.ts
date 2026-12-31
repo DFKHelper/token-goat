@@ -318,20 +318,45 @@ describe('call streak through the real relay (clock pinned to captured timings)'
   })
 
   // HAND-DERIVED: Copilot CLI sends toolName `bash` with `command` in toolArgs; translateCopilotPayload maps it to Bash.
+  const copilotBash = async (ctx: Ctx, t: number, command: string): Promise<{ pre: string; next: number }> => {
+    const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'bash', tool_input: { command } })
+    expect(translated.tool_name).toBe('Bash')
+    const pre = contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', translated.tool_name, 'toolu_bash'), tool_input: translated.tool_input }))
+    await at(t + POST_AFTER, 'post_tool_use', bashPost(ctx, command))
+    return { pre, next: t + POST_AFTER + SERIAL_STEP }
+  }
+
   it('a Copilot CLI chain of read-only stages counts as one serial read', async () => {
     const ctx = newSession()
-    const copilotBash = async (t: number, command: string): Promise<{ pre: string; next: number }> => {
-      const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'bash', tool_input: { command } })
-      expect(translated.tool_name).toBe('Bash')
-      const pre = contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', translated.tool_name, 'toolu_bash'), tool_input: translated.tool_input }))
-      await at(t + POST_AFTER, 'post_tool_use', bashPost(ctx, command))
-      return { pre, next: t + POST_AFTER + SERIAL_STEP }
-    }
-    const first = await copilotBash(T0, 'rg alpha src | head -n 3')
-    const second = await copilotBash(first.next, 'ls src && rg beta src')
-    const third = await copilotBash(second.next, 'fd alpha src')
+    const first = await copilotBash(ctx, T0, 'rg alpha src | head -n 3')
+    const second = await copilotBash(ctx, first.next, 'ls src && rg beta src')
+    const third = await copilotBash(ctx, second.next, 'fd alpha src')
     expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
     expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
+  })
+
+  // HAND-DERIVED: a cd prefix before a read-only stage is neutral, so the chain is one serial read, as on Claude Code.
+  it('a Copilot CLI cd prefix then a read counts as one serial read', async () => {
+    const ctx = newSession()
+    const first = await copilotBash(ctx, T0, 'rg alpha src')
+    const second = await copilotBash(ctx, first.next, 'cd src && rg alpha .')
+    const third = await copilotBash(ctx, second.next, 'ls src')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: a sed in place makes the chain mutating, and xargs runs a command the classifier cannot read: both break the run.
+  it.each([
+    ['a sed in place', "sed -i 's/alpha/beta/' src/a.ts"],
+    ['a cd prefix then a sed in place', "cd src && sed -i 's/alpha/beta/' a.ts; sed -n '1,40p' b.ts"],
+    ['a pipe into xargs', 'rg -l foo src | xargs sed -n 1,5p'],
+  ])('a Copilot CLI chain with %s is not a read and never hints', async (_shape, command) => {
+    const ctx = newSession()
+    const first = await copilotBash(ctx, T0, 'rg alpha src')
+    const second = await copilotBash(ctx, first.next, command)
+    const third = await copilotBash(ctx, second.next, 'rg beta src')
+    const fourth = await copilotBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
   })
 
   it('an edit between serial shell reads breaks the run', async () => {
