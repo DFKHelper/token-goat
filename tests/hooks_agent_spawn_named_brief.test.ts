@@ -429,6 +429,12 @@ describe('named file brief: paths, negation and reads', () => {
     ['a line break inside the negated sentence', 'Do not\nread {f} and then do the task.'],
     ['an abbreviation between the negation and the read', 'Do not edit e.g. read {f} and then do the task.'],
     ['a negation after the path in the same clause', 'Open {f}, it must not be read.'],
+    ['a negation about the file in the next sentence', 'Read {f}. Do not open it.'],
+    ['a negation about the file after a semicolon', 'Read {f}; it must not be read.'],
+    ['a negation before the verb with no circumstances', 'Under no circumstances read {f}.'],
+    ['no need to read', 'No need to read {f}.'],
+    ['a prohibition on reading the file', 'Reading {f} is prohibited.'],
+    ['a note that the file is not needed', '{f} is not needed, read nothing from it.'],
   ])('adds nothing when the prompt negates the read (%s)', async (_row, template) => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(template.replace('{f}', file))).not.toContain(BEGIN)
@@ -441,6 +447,11 @@ describe('named file brief: paths, negation and reads', () => {
     ['a semicolon', 'Do not edit anything; read {f} and then do the task.'],
     ['a blank line', 'Do not edit anything\n\nRead {f} and then do the task.'],
     ['an abbreviation with no negation in the clause', 'Read {f}, e.g. for the summary, and then do the task.'],
+    ['a negation of editing the file in the next sentence', 'Read {f}. Do not edit it.'],
+    ['a negation of any other read in the next sentence', 'Read {f}. Do not read anything else.'],
+    ['a negation of other files after a semicolon', 'Read {f}; do not open other files.'],
+    ['a note after the path with no negation', 'Read {f} and note any problems.'],
+    ['a note label before the verb', 'Note: read {f}.'],
   ])('still appends the file after a clause break (%s)', async (_row, template) => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(template.replace('{f}', file))).toContain(`${BEGIN}\n${fenced(NOTE_BODY)}\n${END}`)

@@ -30,7 +30,13 @@ const DEFANGED_END_MARK = '&lt;&lt;&lt;token-goat file end&gt;&gt;&gt;'
 const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?(?:(?:at|from)\s+)?|(?:this\s+)?file:\s*)?[`'"]?((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"]?(?:[\s).,;:!?]|$))/gi
 
 /** A negation word in the clause of a named path, before the verb (`do not, under any circumstance, read <path>`) means the prompt does not ask for the file. */
-const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of|dont|cannot|can\s+not|refrain\s+from|no\s+reading\s+of|skip|ignore)\b|n't\b/gi
+const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of|dont|cannot|can\s+not|refrain\s+from|no\s+reading\s+of|no\s+(?:circumstances?|need)|skip|ignore)\b|n't\b/gi
+
+/** A negated read or open in the sentence after the path's own clause break; the object must be this file (`it`, `this file`, its name), so `do not read anything else` does not count. */
+const NEGATED_READ_OF_THIS_FILE_RE = /(?:\b(?:not|never|avoid|without|dont|cannot|can\s+not|refrain\s+from)\b|n't\b)(?:\s+(?:be|been|being|to|at|all|ever)\b){0,2}\s+(?:read|reading|open|opening|view|viewing|load|loading|fetch|fetching|look\s+at|consult)\b/i
+
+/** A sentence that makes this file the subject of a negated read, as in `it must not be read`. */
+const SUBJECT_NEGATED_READ_RE = /\b(?:it|this\s+file|that\s+file|the\s+file)\s+(?:(?:must|should|shall|will|can|may|is|has|needs?)\s*)?(?:not|never|n't)\s+(?:been\s+|be\s+|being\s+)?(?:read|reading|open|opening|view|viewing|load|loading|fetch|fetching|look\s+at|consult)\b/i
 
 /** After the path, a negation counts only when it is about reading the file (`open <path>, it must not be read`, `never read this`, `skip it`), so `do not edit it` or `do not commit it` leaves the read in place. */
 const NEGATED_READ_AFTER_RE = /(?:\b(?:not|never|avoid|without|instead\s+of|dont|cannot|can\s+not|refrain\s+from)\b|n't\b)(?:\s+(?:be|been|being|to|it|this|that|the|file|at|all|them|any)\b){0,3}\s+(?:read|reading|open|opening|view|viewing|load|loading|fetch|fetching|look\s+at|consult)\b|\b(?:skip|ignore)\s+(?:it|this|that|them|the\s+file)\b|\bno\s+reading\s+of\b/i
@@ -71,10 +77,27 @@ function namedPaths(prompt: string): string[] {
     const clauseEnd = breaksBeforePathEnd < breaks.length ? (breaks[breaksBeforePathEnd]?.start ?? text.length) : text.length
     const nextPath = paths[i + 1]?.index ?? text.length
     const afterWindow = text.slice(pathEnd, Math.min(clauseEnd, nextPath))
-    if (anyBetween(negations, clauseStart, verb) || NEGATED_READ_AFTER_RE.test(afterWindow)) continue
+    const sentenceAfter = sentenceAfterPath(text, breaks, breaksBeforePathEnd, pathEnd, nextPath)
+    if (anyBetween(negations, clauseStart, verb) || NEGATED_READ_AFTER_RE.test(afterWindow) || negatesThisFile(sentenceAfter, given)) continue
     if (!out.includes(given)) out.push(given)
   }
   return out
+}
+
+/** The sentence after the path's own clause break, when that break ends the path's sentence; empty otherwise. */
+function sentenceAfterPath(text: string, breaks: readonly { start: number; end: number }[], idx: number, pathEnd: number, limit: number): string {
+  const own = breaks[idx]
+  if (own === undefined || own.start !== pathEnd) return ''
+  const next = breaks[idx + 1]?.start ?? text.length
+  return text.slice(own.end, Math.min(next, limit))
+}
+
+/** Whether a sentence negates reading this file: `do not open it`, `never read this file`, `do not read a.md`, or `it must not be read`. */
+function negatesThisFile(sentence: string, given: string): boolean {
+  if (sentence === '') return false
+  const name = (given.split(/[\\/]/).pop() ?? given).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const objectAfter = new RegExp(`${NEGATED_READ_OF_THIS_FILE_RE.source}\\s+(?:it|this(?:\\s+file)?|that(?:\\s+file)?|the\\s+file|its\\s+name|${name})\\b`, 'i')
+  return objectAfter.test(sentence) || SUBJECT_NEGATED_READ_RE.test(sentence)
 }
 
 /** The prompt with curly apostrophes straightened and every named path blanked, so a word inside a file name (`do-not-edit.md`) reads as no negation. Same length as the prompt, so positions carry over. */
