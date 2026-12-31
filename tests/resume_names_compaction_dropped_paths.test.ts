@@ -84,7 +84,9 @@ describe('resume packet after a compaction', () => {
     expect(section((await buildResumePacket(sid)) ?? '', ALSO)).toContain('gone_later.ts')
 
     postCompact(sid, undefined)
-    expect((await buildResumePacket(sid)) ?? '').not.toContain(ALSO)
+    const after = await buildResumePacket(sid)
+    expect(after).not.toBeNull()
+    expect(after ?? '').not.toContain(ALSO)
   })
 
   it("a subagent's compaction does not rewrite the parent's list", async () => {
