@@ -9,7 +9,7 @@ import type { createMcpServer as CreateMcpServerFn } from './mcp_server.js'
 import { assertReadAllowed, indexVerdict } from './read_deny.js'
 import type { StdioServerTransport as StdioServerTransportClass } from './mcp_stdio.js'
 
-import { buildProjectMap, formatProjectMap, mapLookupBytesSaved, MAX_FILES_SCANNED } from './baseline.js'
+import { buildProjectMap, formatProjectMap, mapJsonTree, mapLookupBytesSaved, MAX_FILES_SCANNED } from './baseline.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { _useRichStats } from './stats_report.js'
 import { UNTRUSTED_WEB_TAG } from './injection_scan.js'
@@ -35,7 +35,6 @@ import { getFileEntry } from './index_reader.js'
 import { claimAuthorityForIndex, parserStampCurrent } from './stamp_authority.js'
 import { indexSkipsFile } from './index_eligibility.js'
 import { displaySafeText, hostPathOfTypedPath, resolveIndexPath, displaySafeJson } from './paths.js'
-import { redactReadJson } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { isUnderSystemTemp, resolveProjectRoot } from './project.js'
 import { runParallelSearch } from './search/search_cli.js'
@@ -644,7 +643,7 @@ function cmdMap(opts: { compact?: boolean; json?: boolean; cwd?: string }): void
   const map = buildProjectMap(opts.cwd ?? process.cwd(), { compact: opts.compact === true, emitsJson: opts.json === true })
   const text = formatProjectMap(map, map.compact)
   if (opts.json === true) {
-    out(redactReadJson(map, 0))
+    out(displaySafeJson(mapJsonTree(map), 0))
   } else {
     out(text)
   }

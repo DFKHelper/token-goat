@@ -1,5 +1,5 @@
 /** Path labels under `redaction.strict`: a label token-goat builds from an indexed file path keeps its path readable, while a credential-shaped body run stays withheld. PROVENANCE HAND-DERIVED: the directory names below are written by hand to be mixed case with digits (the shape a Windows temp worktree or a deep checkout gives the strict pass), and the body run is a 27-character string of distinct characters chosen so the high-entropy pass matches it; neither is copied out of `looksLikeCredential`. Every surface is run in-process through its own entry point with the strict flag set in the isolated home. */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,6 +35,7 @@ import { runSection } from '../src/read_section.js'
 import { runSymbol } from '../src/read_symbol.js'
 import { runChanged } from '../src/read_git.js'
 import { redactSecrets } from '../src/secret_redact.js'
+import { BUNDLE } from './helpers/bundle.js'
 
 const BODY_RUN = 'Kq7Zx2Vm9Tn4Wp8Rb3Jc6Hs1Qa'
 const DEEP_DIR = 'Wt9Mp4Qz7Xc2Lk5Vn8Rd3Ju6'
@@ -318,6 +319,7 @@ describe('a file name with a credential shape is withheld from map and changed, 
     gitIn('commit', '-m', 'base')
     writeFileSync(join(sandbox, CRED_NAME), 'export const x = 1\n', 'utf-8')
     writeFileSync(join(sandbox, ORDINARY_NAME), 'export const y = 2\n', 'utf-8')
+    writeFileSync(join(sandbox, `${DEEP_DIR}.ts`), 'export const z = 3\n', 'utf-8')
     gitIn('add', '.')
     gitIn('commit', '-m', 'names')
   })
@@ -330,6 +332,14 @@ describe('a file name with a credential shape is withheld from map and changed, 
       const out = formatProjectMap(buildProjectMap(sandbox, { compact: false }), false)
       expect(out).toContain(ORDINARY_NAME)
       expect(out).not.toContain(CRED_NAME)
+    })
+    it(`strict ${strict} map --json: the recent-file list withholds the credential-shaped name and keeps the random-looking one`, () => {
+      setStrict(strict)
+      const r = spawnSync(process.execPath, [BUNDLE, 'map', '--json'], { cwd: sandbox, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
+      const text = r.stdout.toString()
+      expect(text).toContain(ORDINARY_NAME)
+      expect(text).toContain(`${DEEP_DIR}.ts`)
+      expect(text).not.toContain(CRED_NAME)
     })
     it(`strict ${strict} changed: the plain list withholds the credential-shaped name and prints the ordinary one`, () => {
       setStrict(strict)

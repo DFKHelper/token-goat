@@ -20,7 +20,7 @@ import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
 import { testPathSqlCondition } from './test_path_sql.js'
 import { foldPath, isCaseInsensitiveFs, isTestFile } from './util.js'
 import { displaySafeText, normalizePath, toDisplayPath, displaySafePath } from './paths.js'
-import { redactReadText } from './fence_cap.js'
+import { redactReadText, redactReadTree } from './fence_cap.js'
 import { quotedArg, fencedCommand } from './hint_suggestion_guard.js'
 import { findClaudeMdFiles } from './cli_context_stats.js'
 import { hasSkipSegmentBelowRoot } from './skip_scope.js'
@@ -497,6 +497,30 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
 
 
   return lines.join(String.fromCharCode(10))
+}
+
+// map --json tree: each file name is redacted under its own name as label, as the text form prints it.
+function labelledFileName(name: string): string {
+  const shown = displaySafeText(name)
+  return redactReadText(shown, [shown])
+}
+
+function withLabelledFilePath(entry: unknown, filePath: string): unknown {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return entry
+  return { ...entry, filePath: labelledFileName(filePath) }
+}
+
+export function mapJsonTree(map: ProjectMap): unknown {
+  const tree = redactReadTree(map)
+  if (typeof tree !== 'object' || tree === null || Array.isArray(tree)) return tree
+  const symbols = redactReadTree(map.topSymbols)
+  // A list that did not come back as a list keeps the redacted paths of the tree, which is the stricter form.
+  if (!Array.isArray(symbols)) return tree
+  return {
+    ...tree,
+    recentFiles: map.recentFiles.map(labelledFileName),
+    topSymbols: symbols.map((entry, i) => withLabelledFilePath(entry, map.topSymbols[i]?.filePath ?? '')),
+  }
 }
 
 /** Approximate the bytes a `map` call saves versus reading its surfaced files individually, for the `map_lookup` stat. The baseline is a plain listing of the deduplicated paths the map surfaces (recentFiles + topSymbols' files), minus the map text actually emitted — NOT those files' on-disk contents, which this used to claim and which no caller would ever have read instead. The dedup is why both path lists must be canonicalized through {@link normalizePath} first: recentFiles are RELATIVE to `map.rootDir` (see {@link buildProjectMap}) while topSymbols' filePaths are ABSOLUTE and stored via normalizePath (forward-slash, 8.3-expanded, lower-cased drive on Windows). Without canonicalizing, a file present in BOTH lists lands as two distinct Set keys -- e.g. `'src/cli.ts'` and `'c:/proj/src/cli.ts'`, or (on Windows) a native back-slash resolve vs the forward-slash normalized form -- that never dedup, so its size is counted twice and the stat is inflated. Shared by cmdMap (cli.ts) and the MCP `map` tool (mcp_server.ts) so the two accountings cannot drift. */
