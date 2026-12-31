@@ -449,20 +449,20 @@ describe('hiddenRuleSource: rule files', () => {
 
   it('a tracked JSON rule file gone from disk is judged from the index under the same limits', () => {
     const b = box('json-index')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const file = path.join(b.project, '.claude', 'skills', 's', 'icons.json')
     write(file, jsonWithPad(465 * 1024, 'PermissionRequest'))
-    expect(runGit(['add', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '.claude'], { cwd: b.project }).exitCode).toBe(0)
     fs.rmSync(file)
     expect(check(b, {}, { filesOnly: true })).toBe(`rule source ${file}`)
   }, 30_000)
 
   it('a tracked JSON rule file past the 4 MB cap in the index is withheld as cannot scan', () => {
     const b = box('json-index-big')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const file = path.join(b.project, '.claude', 'skills', 's', 'icons.json')
     write(file, jsonWithPad(4 * 1024 * 1024, 'Stop'))
-    expect(runGit(['add', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '.claude'], { cwd: b.project }).exitCode).toBe(0)
     fs.rmSync(file)
     expect(check(b, {}, { filesOnly: true })).toBe(`cannot scan ${file}: it runs past the first ${4 * 1024 * 1024} bytes read`)
   }, 60_000)
@@ -487,7 +487,7 @@ describe('hiddenRuleSource: rule files', () => {
     const b = box('nested-git')
     // Files only: this test is about which skill folders the scan reads, and the claude process's command line, which each check would otherwise read through a PowerShell spawn of 1.5 to 3 s on a quiet machine, adds nothing to that answer.
     const files = { filesOnly: true }
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, '.gitignore'), 'vendor/\n')
     write(path.join(b.project, 'vendor', '.claude', 'skills', 's', 'SKILL.md'), '---\ndisallowed-tools: Bash(curl *)\n---\n')
     expect(check(b, {}, files)).toBeNull()
@@ -499,12 +499,12 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED: git lists a tracked file in its index whether or not it is still on disk; Claude Code reads skills from disk, so a gone file adds no rule. A tracked path replaced by a directory cannot be opened as a file (EISDIR, not ENOENT) and stays hidden; one whose parent became a file is gone too, which the OS reports as ENOTDIR on Linux and macOS and as ENOENT on Windows (open(2) and CreateFile name those errors for a path component that is not a directory and for one that does not exist), so the test holds on every platform because the scan reads both as missing.
   it('a tracked skill file that is gone adds no rule, and one that cannot be opened stays hidden', () => {
     const b = box('missing-file')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const gone = path.join(b.project, '.claude', 'skills', 'gone.md')
     const blocked = path.join(b.project, '.claude', 'skills', 'blocked.md')
     write(gone, '---\nname: gone\n---\n')
     write(blocked, '---\nname: blocked\n---\n')
-    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project }).exitCode).toBe(0)
     fs.rmSync(gone)
     expect(check(b)).toBeNull()
     fs.rmSync(blocked)
@@ -514,7 +514,7 @@ describe('hiddenRuleSource: rule files', () => {
     fs.rmSync(blocked, { recursive: true })
     const below = path.join(b.project, '.claude', 'skills', 'sub', 'deep.md')
     write(below, '---\nname: deep\n---\n')
-    expect(runGit(['add', '-f', '.claude/skills/sub/deep.md'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.claude/skills/sub/deep.md'], { cwd: b.project }).exitCode).toBe(0)
     fs.rmSync(path.dirname(below), { recursive: true })
     fs.writeFileSync(path.dirname(below), 'a file where the folder was')
     resetHiddenRuleCache()
@@ -524,19 +524,19 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED from the threat: a tracked skill moved away and back between two calls is the same skill, so while it is away the index copy answers for it. A pattern rule in the blob is a reason, bare tool names are none, a path git never listed is none, and a blob git cannot print is strict.
   it('a tracked skill file that is gone is read from the index, and an untracked one adds no rule', () => {
     const b = box('missing-indexed')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const ruled = path.join(b.project, '.claude', 'skills', 'ruled.md')
     const bare = path.join(b.project, '.claude', 'skills', 'bare.md')
     write(ruled, PATTERN_SKILL)
     write(bare, '---\nname: bare\ndisallowed-tools: Bash, WebFetch\n---\n')
-    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project }).exitCode).toBe(0)
     expect(check(b)).toContain('ruled.md')
     fs.rmSync(bare)
     fs.renameSync(ruled, `${ruled}.away`)
     resetHiddenRuleCache()
     expect(check(b)).toContain('ruled.md')
     fs.rmSync(`${ruled}.away`)
-    expect(runGit(['rm', '-q', '--cached', '.claude/skills/ruled.md'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['rm', '-q', '--cached', '.claude/skills/ruled.md'], { cwd: b.project }).exitCode).toBe(0)
     resetHiddenRuleCache()
     expect(check(b)).toBeNull()
   }, 120_000)
@@ -544,11 +544,11 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED from the cost: each tracked file missing on disk used to cost one blocking `git cat-file` (15 s limit each), so the number of git processes must not grow with the number of missing files. A rule in one of them must still be found, and a git that does not answer reads as hidden.
   it('tracked skill files that are gone are read from the index with one git process, not one each', () => {
     const b = box('missing-batch')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const names = ['a', 'b', 'c', 'd', 'e']
     for (const n of names) write(path.join(b.project, '.claude', 'skills', `${n}.md`), `---\nname: ${n}\n---\n`)
     write(path.join(b.project, '.claude', 'skills', 'z.md'), PATTERN_SKILL)
-    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project }).exitCode).toBe(0)
     for (const n of [...names, 'z']) fs.rmSync(path.join(b.project, '.claude', 'skills', `${n}.md`))
     const catFiles: string[][] = []
     const catOpts: Array<{ env?: Readonly<Record<string, string>> }> = []
@@ -571,9 +571,9 @@ describe('hiddenRuleSource: rule files', () => {
 
   it('a git that cannot answer for the missing files leaves the scan doubtful', () => {
     const b = box('missing-batch-dead')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, '.claude', 'skills', 'a.md'), '---\nname: a\n---\n')
-    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project }).exitCode).toBe(0)
     fs.rmSync(path.join(b.project, '.claude', 'skills', 'a.md'))
     const dead: Box = {
       ...b,
@@ -585,12 +585,12 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED from the total cap: five tracked skill files of 3.5 MB are 17.5 MB, so the fifth in path order passes the 16 MB total and reads as unavailable.
   it('tracked rule files gone from disk past the 16 MB index total are refused unread, and the rest are still read', () => {
     const b = box('missing-total-blob')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const names = ['a', 'b', 'c', 'd', 'e']
     const pad = 'x'.repeat(3.5 * 1024 * 1024)
     for (const n of names) write(path.join(b.project, '.claude', 'skills', `${n}.md`), `---\nname: ${n}\n---\n${pad}\n`)
-    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
-    const oids = names.map((n) => runGit(['rev-parse', `:.claude/skills/${n}.md`], { cwd: b.project, timeoutMs: 15_000 }).stdout.trim())
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project }).exitCode).toBe(0)
+    const oids = names.map((n) => runGit(['rev-parse', `:.claude/skills/${n}.md`], { cwd: b.project }).stdout.trim())
     for (const n of names) fs.rmSync(path.join(b.project, '.claude', 'skills', `${n}.md`))
     const batchInputs: string[] = []
     const counted: Box = {
@@ -612,14 +612,14 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED from the size cap: a tracked rule file over 4 MB is refused unread, so its object never reaches `cat-file --batch`; a small one in the same scan is still read.
   it('a tracked rule file over 4 MB that is gone is refused unread, and its object never reaches cat-file --batch', () => {
     const b = box('missing-big-blob')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const big = path.join(b.project, '.claude', 'skills', 'big.md')
     const small = path.join(b.project, '.claude', 'skills', 'z.md')
     write(big, `---\nname: big\n---\n${'x'.repeat(4 * 1024 * 1024)}\n`)
     write(small, PATTERN_SKILL)
-    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
-    const bigOid = runGit(['rev-parse', ':.claude/skills/big.md'], { cwd: b.project, timeoutMs: 15_000 }).stdout.trim()
-    const smallOid = runGit(['rev-parse', ':.claude/skills/z.md'], { cwd: b.project, timeoutMs: 15_000 }).stdout.trim()
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project }).exitCode).toBe(0)
+    const bigOid = runGit(['rev-parse', ':.claude/skills/big.md'], { cwd: b.project }).stdout.trim()
+    const smallOid = runGit(['rev-parse', ':.claude/skills/z.md'], { cwd: b.project }).stdout.trim()
     fs.rmSync(big)
     fs.rmSync(small)
     const batchInputs: string[] = []
@@ -649,10 +649,10 @@ describe('hiddenRuleSource: rule files', () => {
 
   it('a nested scan that was clean is dropped when a file it read changes, so a rename away and back is not trusted', () => {
     const b = box('nested-rename')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const skill = path.join(b.project, 'pkg', '.claude', 'skills', 's', 'SKILL.md')
     write(skill, '---\nname: s\n---\n')
-    expect(runGit(['add', '-f', 'pkg'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', 'pkg'], { cwd: b.project }).exitCode).toBe(0)
     age(b.project)
     expect(check(b)).toBeNull()
     fs.renameSync(skill, `${skill}.away`)
@@ -664,9 +664,9 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED from the threat: a clean nested answer was kept for the whole minute, so a skill that arrives by untracked add, pull or checkout inside it went unseen. The clock is held at one instant so only the stamps can drop the answer.
   it('a nested scan that was clean sees a skill added to a listed folder, or a new .claude folder, at once', () => {
     const b = box('nested-added')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, 'pkg', '.claude', 'skills', 'a', 'SKILL.md'), '---\nname: a\n---\n')
-    expect(runGit(['add', '-f', '.'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.'], { cwd: b.project }).exitCode).toBe(0)
     age(b.project)
     expect(check(b, {}, { now: 1_000 })).toBeNull()
     write(path.join(b.project, 'pkg', '.claude', 'skills', 'new', 'SKILL.md'), PATTERN_SKILL)
@@ -675,9 +675,9 @@ describe('hiddenRuleSource: rule files', () => {
 
   it('a nested scan that was clean sees a new .claude folder in a folder it listed at once', () => {
     const b = box('nested-added-folder')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, 'other', 'readme.txt'), 'x\n')
-    expect(runGit(['add', '-f', '.'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.'], { cwd: b.project }).exitCode).toBe(0)
     age(b.project)
     expect(check(b, {}, { now: 1_000 })).toBeNull()
     write(path.join(b.project, 'other', '.claude', 'agents', 'x.md'), '---\nname: x\ndisallowedTools: Bash(curl *)\n---\n')
@@ -687,23 +687,23 @@ describe('hiddenRuleSource: rule files', () => {
   it.for(['plain', 'separate'] as const)('a nested scan that was clean sees a skill that git add or a checkout brings in below the folders it stamps (%s git dir)', { timeout: 60_000 }, (kind) => {
     const b = box(`nested-index-${kind}`)
     const init = kind === 'plain' ? ['init', '-q'] : ['init', '-q', '--separate-git-dir', path.join(root, 'nested-index-gitdir')]
-    expect(runGit(init, { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(init, { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, 'a', 'b', 'c', 'd', 'e', 'x.txt'), 'x\n')
-    expect(runGit(['add', '-f', '.'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.'], { cwd: b.project }).exitCode).toBe(0)
     age(b.project, path.join(root, 'nested-index-gitdir'))
     expect(check(b, {}, { now: 1_000 })).toBeNull()
     const skill = path.join(b.project, 'a', 'b', 'c', 'd', 'e', '.claude', 'skills', 's', 'SKILL.md')
     write(skill, PATTERN_SKILL)
-    expect(runGit(['add', '-f', 'a'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', 'a'], { cwd: b.project }).exitCode).toBe(0)
     expect(check(b, {}, { now: 1_000 })).toContain('SKILL.md')
   })
 
   // HAND-DERIVED from the threat: the stamps are taken after git lists, so a .claude made between the two was baked into the stamp, unseen by the scan, and the clean answer was kept for the minute. The seam creates it right after the last listing call.
   it('a .claude made between the git listing and the stamping is not cached as clean', () => {
     const b = box('nested-race')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, 'other', 'readme.txt'), 'x\n')
-    expect(runGit(['add', '-f', '.'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.'], { cwd: b.project }).exitCode).toBe(0)
     age(b.project)
     let made = false
     const raced: Box = {
@@ -728,9 +728,9 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED: a stamp newer than 2 s before the scan may be rewritten again in the same clock tick, so its clean answer is not reused (git's racy-index rule).
   it('a nested scan built on a stamp written within the last 2 s is redone on the next call', () => {
     const b = box('nested-racy')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, 'other', 'readme.txt'), 'x\n')
-    expect(runGit(['add', '-f', '.'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['add', '-f', '.'], { cwd: b.project }).exitCode).toBe(0)
     postdate(b.project)
     let listings = 0
     const counted: Box = { ...b, helpers: { ...b.helpers, runGit: (args, opts) => (args[0] === 'ls-files' && listings++, b.helpers.runGit(args, opts)) } }
@@ -748,7 +748,7 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED: folders past the stamp cap are not stamped, so a .claude made in one of them was never seen to change and the minute kept the clean answer.
   it('a nested scan with more folders than it stamps is not cached as clean', () => {
     const b = box('nested-cap')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     for (let i = 0; i < 2_100; i++) write(path.join(b.project, `d${i}`, 'f.txt'), 'x')
     age(b.project)
     expect(check(b, {}, { now: 1_000 })).toBeNull()
@@ -759,7 +759,7 @@ describe('hiddenRuleSource: rule files', () => {
   // HAND-DERIVED: a skill added beside one already listed, far below the project, changes only the folders along its path.
   it('a nested scan that was clean sees a skill added beside a listed one, however deep', () => {
     const b = box('nested-deep')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     const skills = path.join(b.project, 'a', 'b', 'c', 'd', 'e', '.claude', 'skills')
     write(path.join(skills, 's', 'SKILL.md'), '---\nname: s\n---\n')
     age(b.project)
@@ -849,17 +849,17 @@ describe('hiddenRuleSource: nested skills behind node_modules and links', () => 
     const b = box(`link-git-${how}`)
     const ext = path.join(root, `link-git-${how}`, 'ext')
     write(path.join(ext, '.claude', 'skills', 's', 'SKILL.md'), PATTERN_SKILL)
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
-    expect(runGit(['config', 'core.symlinks', 'true'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
+    expect(runGit(['config', 'core.symlinks', 'true'], { cwd: b.project }).exitCode).toBe(0)
     if (how === 'ignored') write(path.join(b.project, '.gitignore'), 'linked\n')
     if (!link(ext, path.join(b.project, 'linked'))) return ctx.skip()
-    if (how === 'tracked') expect(runGit(['add', 'linked'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    if (how === 'tracked') expect(runGit(['add', 'linked'], { cwd: b.project }).exitCode).toBe(0)
     expect(check(b), how).toContain('SKILL.md')
   })
 
   it('inside a git checkout a skill directory under an ignored directory still does not count', () => {
     const b = box('git-ignored-dir')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, '.gitignore'), 'node_modules/\n')
     write(path.join(b.project, 'node_modules', 'pkg', '.claude', 'skills', 's', 'SKILL.md'), PATTERN_SKILL)
     expect(check(b)).toBeNull()
@@ -876,7 +876,7 @@ describe('hiddenRuleSource: nested skills behind node_modules and links', () => 
   ] as const)('inside a git checkout an ignored skill or .claude folder counts while the folder holding .claude is not ignored: %j', (ignore, skill) => {
     resetHiddenRuleCache()
     const b = box(`git-ignored-${skill[0]}`)
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, '.gitignore'), `${ignore}\n`)
     write(path.join(b.project, 'g', 'x.txt'), 'kept\n')
     write(path.join(b.project, ...skill.split('/')), PATTERN_SKILL)
@@ -886,7 +886,7 @@ describe('hiddenRuleSource: nested skills behind node_modules and links', () => 
   it('inside a git checkout a skill folder under an ignored holder directory does not count', () => {
     resetHiddenRuleCache()
     const b = box('git-ignored-holder')
-    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    expect(runGit(['init', '-q'], { cwd: b.project }).exitCode).toBe(0)
     write(path.join(b.project, '.gitignore'), 'e/\nf/deep/\n')
     write(path.join(b.project, 'e', 'sub', '.claude', 'skills', 's', 'SKILL.md'), PATTERN_SKILL)
     write(path.join(b.project, 'f', 'deep', '.claude', 'skills', 's', 'SKILL.md'), PATTERN_SKILL)
