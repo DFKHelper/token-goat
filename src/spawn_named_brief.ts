@@ -108,6 +108,13 @@ function pathParts(tail: string): string[] {
   return tail.split(/[\\/]+/).filter((part) => part !== '' && part !== '.')
 }
 
+/** Whether every `..` in a link target comes before its first ordinary component, so it resolves only by stepping up from the link's own folder. */
+function dotDotLeadsOnly(tail: string): boolean {
+  const parts = pathParts(tail)
+  const first = parts.findIndex((part) => part !== '..')
+  return first === -1 || parts.slice(first).every((part) => part !== '..')
+}
+
 /** Whether `given` names only plain local paths once every symbolic link on the way is followed: each component is lstat-ed from the root down, and a link's target is checked (readlink, never an open) before any deeper component is touched. A link's target replaces the link, so a chained link is followed too, up to LINK_HOP_LIMIT links. */
 function linkChainIsPlain(given: string): boolean {
   const root = path.parse(given).root
@@ -116,7 +123,7 @@ function linkChainIsPlain(given: string): boolean {
   let links = 0
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i] as string
-    // A `..` after a link resolves through the link's target, which a lexical walk cannot see; refuse it.
+    // A `..` in the given path is refused: it resolves through a link's target, which a lexical walk cannot see.
     if (part === '..') return false
     const at = path.join(cur, part)
     let isLink: boolean
@@ -131,7 +138,9 @@ function linkChainIsPlain(given: string): boolean {
     }
     links++
     if (links > LINK_HOP_LIMIT) return false
-    const target = path.resolve(cur, fs.readlinkSync(at))
+    const link = fs.readlinkSync(at)
+    if (!dotDotLeadsOnly(link.slice(path.parse(link).root.length))) return false
+    const target = path.resolve(cur, link)
     if (!isPlainLocalPath(target)) return false
     const targetRoot = path.parse(target).root
     parts = [...pathParts(target.slice(targetRoot.length)), ...parts.slice(i + 1)]

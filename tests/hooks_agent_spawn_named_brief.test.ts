@@ -384,6 +384,21 @@ describe('named file brief: paths, negation and reads', () => {
     expect(await rewrittenPrompt(`Read ${path.join(loopA, 'plan.md')} and then do the task.`)).not.toContain(BEGIN)
   })
 
+  it.skipIf(!CAN_SYMLINK)('refuses a file under a link whose target steps back after an ordinary folder', async () => {
+    writeFile(cwdBox, 'real/plan.md', NOTE_BODY)
+    fs.mkdirSync(path.join(cwdBox, 'notes', 'sub'), { recursive: true })
+    const hop = path.join(cwdBox, 'notes', 'hop')
+    fs.symlinkSync('sub/../../real', hop, 'dir')
+    expect(await rewrittenPrompt(`Read ${path.join(hop, 'plan.md')} and then do the task.`)).not.toContain(BEGIN)
+  })
+
+  it.skipIf(!CAN_SYMLINK)('keeps the brief for a file under a link whose target only steps back before any folder name', async () => {
+    writeFile(cwdBox, 'real/plan.md', NOTE_BODY)
+    const up = path.join(cwdBox, 'notes', 'up')
+    fs.symlinkSync('../real', up, 'dir')
+    expect(await rewrittenPrompt(`Read ${path.join(up, 'plan.md')} and then do the task.`)).toContain(`${BEGIN}\n${fenced(NOTE_BODY)}\n${END}`)
+  })
+
   // Each row is a prompt that negates the read, so the file must not be appended.
   it.each([
     ['never', 'Never read {f} for this task.'],
