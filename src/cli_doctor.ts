@@ -55,7 +55,7 @@ import { HOOK_PROBE_ENV, firstReceiptShownAt, patternCoverage, readUnmappedTools
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
 import { checkNativeHooks, isHostSilenceFailure } from './cli_doctor_native.js'
-import { checkHarnessRewriteDue, copilotHooksRecovery, shimIsCurrent } from './cli_doctor_hooks.js'
+import { checkHarnessRewriteDue, checkHiddenRuleWithholding, copilotHooksRecovery, shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
 import { commandForEntry } from './entry_command.js'
 import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
@@ -1047,6 +1047,8 @@ export async function runDoctor(
   const { results, antivirusAt } = collectDoctorRows(dataDir, configPath, rootDir, processes, opts)
   const antivirus = checkAntivirusExclusionPosture(rootDir, undefined, await defenderExclusions)
   if (antivirus) results.splice(antivirusAt, 0, antivirus)
+  const hiddenRules = await checkHiddenRuleWithholding(rootDir)
+  if (hiddenRules) results.push(hiddenRules)
   return results
 }
 

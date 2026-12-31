@@ -4,9 +4,10 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
 import { dataDir } from './constants.js'
-import { extractErrorMessage, foldPath } from './util.js'
+import { extractErrorMessage, foldPath, runGit } from './util.js'
 import { displaySafeText } from './paths.js'
-import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, refreshShimOnly, settingsPath, type HookEventGaps } from './install.js'
+import { claudeConfigDir } from './claude_config_dir.js'
+import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, refreshShimOnly, settingsPath, type HookEventGaps } from './install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { parseNativeInvocation, type WiredHookEntry } from './native_hook.js'
 import { CLAUDECODE_HOOK_SCRIPT } from './bridges/claudecode.js'
@@ -175,6 +176,27 @@ export function checkHarnessRewriteDue(): DoctorResult | null {
     name: 'Harness hooks',
     status: 'warn',
     message: `${due.map(([label]) => label).join(', ')} ${due.length === 1 ? 'has' : 'have'} token-goat wiring that no longer matches this install (a Node binary, bundle or hook entry is gone or missing); run ${fencedCommand(commandForEntry('token-goat doctor --repair'))} to rewrite it.`,
+  }
+}
+
+/** The warn row for Claude Code rewrites a rule source no settings file shows withholds (claude_hidden_rules.ts). Read from the files alone: doctor runs outside any session, so the claude command line is not its to read. Null when nothing is withheld, and on a machine with no token-goat Claude Code hook, where no rewrite is made. Reads only; loaded by a dynamic import so doctor's own startup stays as it was. */
+export async function checkHiddenRuleWithholding(rootDir: string | undefined): Promise<DoctorResult | null> {
+  if (!claudeHooksInstalledAnyScope()) return null
+  const rules = await import('./claude_hidden_rules.js')
+  const permission = await import('./rewrite_permission.js')
+  const helpers = {
+    configDir: claudeConfigDir,
+    managedDirs: permission.managedDirs,
+    selfAndAncestors: permission.selfAndAncestors,
+    sourceAllowed: permission.sourceAllowed,
+    runGit,
+  }
+  const reason = rules.hiddenRuleSource(rootDir ?? process.cwd(), process.env['CLAUDE_PROJECT_DIR'], process.env, helpers, { filesOnly: true })
+  if (reason === null) return null
+  return {
+    name: 'Claude Code rule sources',
+    status: 'warn',
+    message: `Claude Code rewrites are withheld: ${displaySafeText(reason)}, a rule source token-goat cannot read; token-goat leaves commands as they are.`,
   }
 }
 
