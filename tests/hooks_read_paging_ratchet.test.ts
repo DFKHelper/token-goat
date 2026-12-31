@@ -5,6 +5,8 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
+import { configPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
@@ -154,5 +156,46 @@ describe('read paging ratchets', () => {
     expect(result.hookType).not.toBe('deny')
     expect(JSON.stringify(result)).not.toContain('already served verbatim in this session; withheld here')
     expect(JSON.stringify(result)).not.toContain('partial line redaction')
+  })
+
+  describe('prose-fold savings floor on a whole-file Read', () => {
+    // Provenance: HAND-DERIVED. One paragraph whose fold nets under the 512-byte default floor once its notice is counted; the floor-0 run of the same file is the control that shows the fold would otherwise happen.
+    const SENTENCE = 'The opening sentence of this paragraph states its one point plainly for the reader.'
+    const TAIL = ' It then restates that point at length, in more words than a scanning reader has any use for.'
+    const doc = ['# Notes', '', '## Section', '', `Lead sentence here. ${SENTENCE}${TAIL.repeat(5)}`, '', 'Tail line.', ''].join('\n')
+    const numbered = doc.split('\n').map((line, i) => `${i + 1}\t${line}`).join('\n')
+
+    function setFloor(bytes: number): void {
+      const cfg = defaultConfig()
+      cfg.hints.min_session_hint_savings_bytes = bytes
+      fs.mkdirSync(path.dirname(configPath()), { recursive: true })
+      saveConfig(cfg)
+      invalidateConfigCache()
+    }
+
+    afterEach(() => {
+      invalidateConfigCache()
+      fs.rmSync(configPath(), { force: true })
+    })
+
+    it('delivers the paragraph whole when its net saving is under the floor', () => {
+      setFloor(512)
+      target = path.join(dir, 'notes.md')
+      fs.writeFileSync(target, doc)
+
+      const result = postReadHandler(event('post_tool_use', { content: numbered }))
+
+      expect(result.hookType).not.toBe('rewriteOutput')
+    })
+
+    it('folds the same paragraph when the floor is 0, so the floor is what withholds it', () => {
+      setFloor(0)
+      target = path.join(dir, 'notes.md')
+      fs.writeFileSync(target, doc)
+
+      const result = postReadHandler(event('post_tool_use', { content: numbered }))
+
+      expect(result.hookType).toBe('rewriteOutput')
+    })
   })
 })

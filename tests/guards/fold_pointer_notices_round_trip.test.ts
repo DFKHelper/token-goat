@@ -152,7 +152,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
     const marker = 'the unique sentence this test looks for after following the pointer'
     // Long enough that the fold's net savings clears isRewriteWorthwhile's floor for the whole delivery, not just planProseFolds' own per-paragraph floor -- a shorter filler here folded correctly in isolation but the full postReadHandler pipeline still declined the rewrite, because the notice and fence overhead outweighed too small a saving.
     const filler = 'It then continues for a good while longer, restating the point in more detail than a reader scanning the document has any use for, which is exactly the text this fold exists to remove from the delivered output. '
-    const paragraph = `This opening sentence stays visible. ${filler.repeat(3)}${marker}.`
+    const paragraph = `This opening sentence stays visible. ${filler.repeat(4)}${marker}.`
     const pad = '```\n' + 'filler line to push the file size past the markdown size threshold\n'.repeat(160) + '```'
     const body = ['# Fixture', '', pad, '', '## First Section', '', paragraph, '', '## Second Section', '', 'tail', ''].join('\n')
     const file = normalizePath(path.join(os.tmpdir(), `tg-guard-fold-ptr-${process.pid}-${Math.random().toString(36).slice(2)}.md`))
@@ -185,7 +185,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
   it('SHAPE token-goat section, heading holding U+FE0F or `$(`: no pointer names it, and the plain heading beside it still returns its withheld sentence', () => {
     const marker = 'the unique sentence this test looks for after following the plain heading pointer'
     const filler = 'It then continues for a good while longer, restating the point in more detail than a reader scanning the document has any use for, which is exactly the text this fold exists to remove from the delivered output. '
-    const longParagraph = (sentence: string): string => `This opening sentence stays visible. ${filler.repeat(3)}${sentence}.`
+    const longParagraph = (sentence: string): string => `This opening sentence stays visible. ${filler.repeat(4)}${sentence}.`
     const pad = '```\n' + 'filler line to push the file size past the markdown size threshold\n'.repeat(160) + '```'
     for (const heading of [`Overview${String.fromCodePoint(0xfe0f)}`, 'Run $(id) first']) {
       clearModuleCaches()
@@ -328,7 +328,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
     clearModuleCaches()
     const marker = 'the unique sentence proving an unsectioned lead-in paragraph now survives whole'
     const filler = 'It then continues for a good while longer, restating the point in more detail than a reader scanning the document has any use for, which is exactly the text this fold would otherwise remove from the delivered output. '
-    const paragraph = `This opening sentence stays visible. ${filler.repeat(3)}${marker}.`
+    const paragraph = `This opening sentence stays visible. ${filler.repeat(4)}${marker}.`
     // Sits on the very first line, before any heading, so findContainingSection has nothing to resolve -- the case this fix targets.
     const body = [paragraph, '', '## Only Section', '', 'tail content after the only heading.', ''].join('\n')
     const file = normalizePath(path.join(os.tmpdir(), `tg-guard-lead-in-para-${process.pid}-${Math.random().toString(36).slice(2)}.md`))
@@ -371,7 +371,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
     clearModuleCaches()
     const marker = 'the unique sentence living only in the second Fixed section of this duplicate-heading document'
     const filler = 'It then continues for a good while longer, restating the point in more detail than a reader scanning the document has any use for, which is exactly the text this fold exists to remove from the delivered output. '
-    const paragraph = `This opening sentence stays visible. ${filler.repeat(3)}${marker}.`
+    const paragraph = `This opening sentence stays visible. ${filler.repeat(4)}${marker}.`
     const pad = '```\n' + 'filler line to push the file size past the markdown size threshold\n'.repeat(160) + '```'
     const firstOccurrenceBody = 'first-occurrence tail text, distinct from the withheld paragraph and never the intended recall target.'
     // Two headings sharing the exact same text, exactly the shape resolveHeaderPos disambiguates by ordinal but findContainingSection's plain `header.heading` pointer does not carry.

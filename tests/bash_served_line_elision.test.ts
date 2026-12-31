@@ -1,11 +1,15 @@
 /** Per-stretch elision of already-served lines on the shell surface (hooks_bash_post.ts `elideServedShellLines`). The containment collapse next to it is all-or-nothing: it fires only when a whole output appears verbatim inside one earlier body. Two shell reads of one file usually overlap without nesting -- `sed -n '100,140p'` after `sed -n '120,160p'` is contained in nothing, yet half of it has already been shown -- and that shape used to ship every already-seen line again. These tests pin the narrower rule: withhold the stretches that were served, keep everything else, and refuse to annotate a read whose line numbers the command does not determine. Fixture provenance: - `LINES`, the stand-in file content, is HAND-DERIVED: one distinguishable line per file line, sized past IDENTICAL_READ_MIN_BODY_BYTES so the floor is never what a test is measuring. Nothing about the elision logic is baked into it -- the slices below are computed from the command's own ranges, the way a real `sed` would compute them, not read off the matcher. - The PostToolUse payload shape is FORMAT-DERIVED from `src/hook_registry.ts::serializeOutput`, the same provenance and the same caveat as `bash_identical_read_collapse.test.ts` records. - The commands name real repo files because the read extractors deliberately exempt temp paths (`bash_extractors.ts::isTempPath`), so a fixture under os.tmpdir() is classified as "not a file read" and every case here would pass by never running the code at all. */
 import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
+import { configPath } from '../src/constants.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
+import { indexServedBody, planServedElisions, renderedRunBytes, servedRunNotice, type NumberedRow, type ServedBody, type ServedRun } from '../src/served_lines.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 import { BUNDLE } from './helpers/bundle.js'
@@ -159,6 +163,84 @@ describe('postBashHandler: per-stretch elision of already-served shell lines', (
     expect(out.hookType).not.toBe('rewriteOutput')
   })
 
+})
+
+describe('postBashHandler: savings floor on served-line elision', () => {
+  // Forty-odd bytes a line: under the 512-byte default floor once the notice is paid for, though each line on its own is not small.
+  const shortLine = (n: number): string => `short line ${n} ${'z'.repeat(28)}`
+  const shortSlice = (lo: number, hi: number): string => {
+    const out: string[] = []
+    for (let n = lo; n <= hi; n++) out.push(shortLine(n))
+    return out.join('\n')
+  }
+
+  function setFloor(bytes: number): void {
+    const cfg = defaultConfig()
+    cfg.hints.min_session_hint_savings_bytes = bytes
+    saveConfig(cfg)
+    invalidateConfigCache()
+  }
+
+  /** Rows for a read of 100 through 140 against 120 through 160 already served. Neither contains the other, so the planner's per-stretch cut is the only thing priced. */
+  function servedFixture(): { rows: NumberedRow[]; bodies: ServedBody[] } {
+    const rows: NumberedRow[] = Array.from({ length: 41 }, (_, i) => ({ no: 100 + i, text: fileLine(100 + i), raw: fileLine(100 + i) }))
+    return { rows, bodies: [indexServedBody('prior', slice(120, 160))] }
+  }
+
+  /** The planner's first cut under a floor of `bytes`, or null when it withholds nothing. Calls the planner directly: the hook path adds other rewrites (containment, pointers) whose own floors would confound a boundary search. */
+  function cutAt(bytes: number): ServedRun | null {
+    setFloor(bytes)
+    const { rows, bodies } = servedFixture()
+    return planServedElisions(rows, bodies)[0] ?? null
+  }
+
+  beforeEach(() => {
+    clearModuleCaches()
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true })
+  })
+
+  afterEach(() => {
+    invalidateConfigCache()
+    try {
+      fs.unlinkSync(configPath())
+    } catch {
+      // ok — may not exist
+    }
+  })
+
+  it('plans no cut for a five-line overlap of short lines whose net, after its notice, is under the floor', () => {
+    // Each short line is about 42 bytes, so the five withheld weigh about 215 and the notice about 145: a net that is positive, which the old planner took, but under the 512-byte default.
+    const rows: NumberedRow[] = Array.from({ length: 10 }, (_, i) => ({ no: i + 1, text: shortLine(i + 1), raw: shortLine(i + 1) }))
+    const bodies = [indexServedBody('prior', shortSlice(1, 5))]
+    setFloor(512)
+    expect(planServedElisions(rows, bodies)).toEqual([])
+    setFloor(0)
+    expect(planServedElisions(rows, bodies)).toHaveLength(1)
+  })
+
+  it('withholds the served stretch at exactly the floor its net clears, with the notice counted against it', () => {
+    // Binary search on the floor: the planner cuts for every floor up to the net and for none above it. The net is what the withheld lines weigh less the notice that replaces them.
+    let lo = 0
+    let hi = 1_000_000
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (cutAt(mid) !== null) lo = mid
+      else hi = mid
+    }
+    expect(lo).toBeGreaterThan(0)
+    const cut = cutAt(lo)
+    expect(cut).not.toBeNull()
+    const { rows } = servedFixture()
+    const first = rows[cut?.start ?? -1]
+    const last = rows[(cut?.start ?? 0) + (cut?.len ?? 0) - 1]
+    const notice = servedRunNotice(first?.no ?? null, last?.no ?? null, cut?.id ?? '', cut?.len ?? 0, cut?.at ?? null)
+    expect(lo).toBe(renderedRunBytes(rows, cut?.start ?? 0, cut?.len ?? 0) - (Buffer.byteLength(notice, 'utf-8') + 1))
+    expect(cutAt(lo + 1)).toBeNull()
+  })
+
+  it('withholds nothing at the largest floor the config accepts', () => {
+    expect(cutAt(1_000_000)).toBeNull()
+  })
 })
 
 function runHook(command: string, output: string, sessionId: string) {

@@ -2,9 +2,11 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect } from 'vitest'
 import { planProseFolds, foldDetail } from '../src/code_fold.js'
-import { proseFoldNotice } from '../src/fold_delivery.js'
+import { foldDelivery, proseFoldNotice } from '../src/fold_delivery.js'
+import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
+import { configPath } from '../src/constants.js'
 import { normalizePath } from '../src/paths.js'
 
 /** Folding a long prose paragraph down to its opening sentence. Fixture provenance: HAND-DERIVED for the logic cases, CAPTURE for the shape. The paragraphs below are written for this test and every expected cut is computed from the input by reading it, not by running the planner and recording what it said. The document *shape* they imitate -- one heading line, then list items whose whole body is a single physical line of several hundred characters -- is this repository's own changelog, which is what real reads of it deliver. There is no ratio assertion here on purpose. A fold ratio improves when more is removed, so a floor on it is satisfied by exactly the failure this planner has to avoid. Every test below names text that must survive instead. */
@@ -119,5 +121,78 @@ describe('prose fold', () => {
     const detail = foldDetail('docs/a.md', folds)
     expect(detail).toBe('docs/a.md::#2-2')
     expect(detail).not.toContain('withholds')
+  })
+})
+
+describe('prose fold: savings floor across one delivery', () => {
+  // Provenance: HAND-DERIVED. Paragraph lengths are chosen so one paragraph nets under the 512-byte default floor and two together clear it; the test reads the planner's own output, not a copy of its arithmetic.
+  const SENTENCE = 'The opening sentence of this paragraph states its one point plainly for the reader.'
+  const TAIL = ' It then restates that point at length, in more words than a scanning reader has any use for.'
+  const longParagraph = (lead: string): string => `${lead} ${SENTENCE}${TAIL.repeat(5)}`
+  let doc = ''
+
+  function setFloor(bytes: number): void {
+    const cfg = defaultConfig()
+    cfg.hints.min_session_hint_savings_bytes = bytes
+    saveConfig(cfg)
+    invalidateConfigCache()
+  }
+
+  // The section a fold names is resolved from the file on disk by line number, so the file must hold the same lines the rows do.
+  function deliver(lines: readonly string[]) {
+    fs.writeFileSync(doc, lines.join('\n'))
+    const rows = lines.map((text, i) => ({ no: i + 1, text, raw: `${i + 1}\t${text}` }))
+    return foldDelivery(rows, normalizePath(doc), 'doc.md')
+  }
+
+  beforeEach(() => {
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true })
+    doc = path.join(os.tmpdir(), `tg-prose-floor-${process.pid}-${Math.random().toString(36).slice(2)}.md`)
+  })
+
+  afterEach(() => {
+    fs.rmSync(doc, { force: true })
+    invalidateConfigCache()
+    try {
+      fs.unlinkSync(configPath())
+    } catch {
+      // ok — may not exist
+    }
+  })
+
+  it('withholds nothing for one paragraph whose net after its notice is under the floor', () => {
+    setFloor(512)
+    expect(deliver(['# Guide', '', longParagraph('First.')])).toBeNull()
+  })
+
+  it('folds two paragraphs together when their summed net clears the floor, though each alone would not', () => {
+    setFloor(512)
+    const out = deliver(['# Guide', '', longParagraph('First.'), '', longParagraph('Second.')])
+    expect(out).not.toBeNull()
+    expect(out?.folds.filter((f) => f.kind === 'prose')).toHaveLength(2)
+  })
+
+  it('counts the notice bytes against the floor, so a paragraph whose raw bytes clear it alone is still refused', () => {
+    // The raw paragraph is about 500 bytes, so a floor of 400 would pass if the notice were not counted. It is not free: the notice is about 145 bytes of the fold's own withheld span.
+    setFloor(400)
+    expect(deliver(['# Guide', '', longParagraph('First.')])).toBeNull()
+  })
+
+  it('keeps a lone paragraph folded at floor 0, as before the floor existed', () => {
+    setFloor(0)
+    const out = deliver(['# Guide', '', longParagraph('First.')])
+    expect(out?.folds.filter((f) => f.kind === 'prose')).toHaveLength(1)
+  })
+
+  it('measures the floor in UTF-8 bytes, so a multi-byte paragraph clears it where an ASCII one of the same length does not', () => {
+    // Same character count as the ASCII paragraph that the first test shows falling under the floor, with most letters two bytes each.
+    const ascii = longParagraph('First.')
+    const accented = ascii.replace(/[a-z]/g, 'é')
+    expect(accented.length).toBe(ascii.length)
+    expect(Buffer.byteLength(accented, 'utf-8')).toBeGreaterThan(ascii.length + 200)
+    setFloor(512)
+    expect(deliver(['# Guide', '', ascii])).toBeNull()
+    const out = deliver(['# Guide', '', accented])
+    expect(out?.folds.filter((f) => f.kind === 'prose')).toHaveLength(1)
   })
 })

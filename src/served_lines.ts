@@ -1,5 +1,7 @@
 /** Finding the stretches of a delivered file window that this session has already served. Extracted from the Read hook so the shell surface can apply the same rule. Both surfaces deliver file lines and both feed the same per-file served-output store, but only the Read hook could withhold a partial overlap: the shell path had all-or-nothing containment, which fires only when a whole read sits verbatim inside one earlier body. Measured over 201 session transcripts, that caught 0.49 MB across 211 of 3,848 shell range reads, while another 1.96 MB of already-served lines shipped again inside reads that merely overlapped rather than nested. Everything here is deliberately free of hook types and of any notion of which tool produced the rows, so the two callers share the search and differ only in how they render the result. */
 
+import { meetsSavingsFloor } from './hint_stats.js'
+
 /** A delivered line: its number in the file, its text, and the form it occupies in the output. `no` is null when the caller cannot know the number, which costs only the notice's precision: the search itself is on text and never on position. */
 export interface NumberedRow {
   readonly no: number | null
@@ -117,7 +119,8 @@ export function planServedElisions(rows: readonly NumberedRow[], bodies: readonl
     const last = rows[bestRun.start + bestRun.len - 1]
     if (first === undefined || last === undefined) break
     const noticeBytes = Buffer.byteLength(servedRunNotice(first.no, last.no, bestRun.id, bestRun.len, bestRun.at), 'utf-8') + 1
-    if (renderedRunBytes(rows, bestRun.start, bestRun.len) <= noticeBytes) break
+    const netBytes = renderedRunBytes(rows, bestRun.start, bestRun.len) - noticeBytes
+    if (netBytes <= 0 || !meetsSavingsFloor(netBytes)) break
     cuts.push(bestRun)
     const chosen = spans[bestSpan]
     if (chosen === undefined) break
