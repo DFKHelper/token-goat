@@ -3,10 +3,12 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { buildGuidanceBlock, buildGuidanceBody } from '../src/bridges/guidance_block.js'
+import { repairInstructionGates } from '../src/cli_doctor_guidance.js'
 import { closeAllDbs } from '../src/db.js'
+import { installClaudeMd } from '../src/install.js'
 import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { makeHookEvent } from './helpers/hook-event.js'
@@ -90,5 +92,83 @@ describe('first whole read on the Claude Code payload: what the hook does at eac
     const result = preReadHandler(readEvent())
     expect(result.hookType).toBe('deny')
     expect(JSON.stringify(result)).toContain('outline')
+  })
+})
+
+// Probe: asks this platform whether a symlink can be made; the symlink row is skipped where it cannot.
+const SYMLINKS_WORK = (() => {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-symlink-probe-'))
+  try {
+    const target = path.join(probe, 'target.md')
+    fs.writeFileSync(target, '')
+    fs.symlinkSync(target, path.join(probe, 'link.md'))
+    return true
+  } catch {
+    return false
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true })
+  }
+})()
+
+describe('gate text when CLAUDE.md and AGENTS.md are one file, and when an old block is installed', () => {
+  let dir: string
+
+  beforeEach(() => {
+    clearModuleCaches()
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shared-gate-'))
+    vi.spyOn(process, 'cwd').mockReturnValue(dir)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    closeAllDbs()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  // Provenance: HAND-DERIVED. The shared-file rows link the two names with fs.linkSync or fs.symlinkSync; the assertions read the file the gate writer left on disk.
+  it('an install of a CLAUDE.md hard-linked to AGENTS.md writes the full text', () => {
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Notes\n')
+    fs.linkSync(path.join(dir, 'AGENTS.md'), path.join(dir, 'CLAUDE.md'))
+    installClaudeMd('project')
+    expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain(SIZE_CHECK_BULLET)
+  })
+
+  it('a doctor repair of a CLAUDE.md hard-linked to AGENTS.md writes the full text', () => {
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Notes\n')
+    fs.linkSync(path.join(dir, 'AGENTS.md'), path.join(dir, 'CLAUDE.md'))
+    repairInstructionGates(dir)
+    expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain(SIZE_CHECK_BULLET)
+  })
+
+  it.skipIf(!SYMLINKS_WORK)('an install of a CLAUDE.md symlinked to AGENTS.md writes the full text', () => {
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Notes\n')
+    fs.symlinkSync(path.join(dir, 'AGENTS.md'), path.join(dir, 'CLAUDE.md'))
+    installClaudeMd('project')
+    expect(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')).toContain(SIZE_CHECK_BULLET)
+  })
+
+  it('a CLAUDE.md that is its own file keeps the bounded text and leaves AGENTS.md alone', () => {
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Notes\n')
+    installClaudeMd('project')
+    expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).not.toContain(SIZE_CHECK_BULLET)
+    expect(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')).toBe('# Notes\n')
+  })
+
+  // Provenance: FORMAT-DERIVED. The two old lines are copied from src/bridges/guidance_block.ts at 9fb231ad1^ (git show), the text the gate carried before the size check was dropped.
+  it('an install replaces an old installed block in place and keeps the text outside its markers', () => {
+    const oldBlock = [
+      '<!-- token-goat-begin -->',
+      '## token-goat',
+      'Exemptions (gate passes, read directly): file under ~200 lines (`tokens <file>`) and need all of it; unindexed (new/untracked); opaque binary (not image); target has no symbol handle.',
+      '- checking file size/lines before reading -> `tokens <file>`',
+      '<!-- token-goat-end -->',
+    ].join('\n')
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), `# My notes\n\n${oldBlock}\n\nkeep me\n`)
+    installClaudeMd('project')
+    const text = fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')
+    expect(text).not.toContain(SIZE_CHECK_BULLET)
+    expect(text).toContain('file under ~200 lines and need all of it; unindexed')
+    expect(text.startsWith('# My notes\n\n<!-- token-goat-begin -->')).toBe(true)
+    expect(text.endsWith('<!-- token-goat-end -->\n\nkeep me\n')).toBe(true)
   })
 })

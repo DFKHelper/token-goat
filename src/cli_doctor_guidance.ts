@@ -6,7 +6,7 @@ import { buildGuidanceBlock } from './bridges/guidance_block.js'
 import { assertProjectScopeTarget, withInstallScope } from './bridges/project_scope_guard.js'
 import { stripDelimitedBlock, upsertDelimitedBlock } from './util_config.js'
 import { loadConfig } from './config.js'
-import { claudeMdPath, isInstalled } from './install.js'
+import { claudeMdPath, claudeMdSharesAgentsFile, isInstalled } from './install.js'
 import { codexAgentsPath, isCodexInstalled } from './bridges/codex_install.js'
 import { copilotCliInstructionsPath, isCopilotCliInstalled } from './bridges/copilot_cli_install.js'
 import { SIBLING_GATE_MARKERS, VISUALSTUDIO_ADDENDUM_HEADING, VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from './bridges/visualstudio_install.js'
@@ -83,7 +83,7 @@ export function findInstructionGateCandidates(rootDir: string = process.cwd()): 
     beginMarker: INSTRUCTION_GATE_BEGIN,
     endMarker: INSTRUCTION_GATE_END,
     fallbackToolClause: "Claude Code's own Read, Grep, and Glob preference rules",
-    hostBoundsFirstRead: true,
+    hostBoundsFirstRead: !claudeMdSharesAgentsFile(rootDir),
   })
 
   // 2. AGENTS.md in project root (Codex / cross-agent standard)

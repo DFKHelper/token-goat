@@ -743,18 +743,33 @@ export function claudeMdPath(scope: HookScope = 'user'): string {
   return scope === 'user' ? path.join(claudeConfigDir(), 'CLAUDE.md') : path.join(normalizeDarwinSystemAlias(process.cwd()), 'CLAUDE.md')
 }
 
-function buildClaudeMdBlock(): string {
+/** Whether CLAUDE.md and AGENTS.md in `dir` are one file on disk, through a symlink or a hard link. Codex reads that file as AGENTS.md, which bounds no first read, so the full gate text goes in. */
+export function claudeMdSharesAgentsFile(dir: string): boolean {
+  const claude = path.join(dir, 'CLAUDE.md')
+  const agents = path.join(dir, 'AGENTS.md')
+  try {
+    const a = fs.statSync(claude)
+    const b = fs.statSync(agents)
+    if (a.ino !== 0 && a.ino === b.ino && a.dev === b.dev) return true
+    return fs.realpathSync(claude) === fs.realpathSync(agents)
+  } catch {
+    // A missing file is the usual case: the two names are then separate files.
+    return false
+  }
+}
+
+function buildClaudeMdBlock(hostBoundsFirstRead: boolean): string {
   return buildGuidanceBlock({
     beginMarker: CLAUDE_MD_BEGIN,
     endMarker: CLAUDE_MD_END,
     fallbackToolClause: "Claude Code's own Read, Grep, and Glob preference rules",
     gdrive: loadConfig().gdrive.enabled,
-    hostBoundsFirstRead: true,
+    hostBoundsFirstRead,
   })
 }
 
 function writeClaudeMdBlock(p: string): boolean {
-  return upsertDelimitedBlock(p, CLAUDE_MD_BEGIN, CLAUDE_MD_END, buildClaudeMdBlock())
+  return upsertDelimitedBlock(p, CLAUDE_MD_BEGIN, CLAUDE_MD_END, buildClaudeMdBlock(!claudeMdSharesAgentsFile(path.dirname(p))))
 }
 
 function stripClaudeMdBlock(p: string): boolean {
