@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { translateCopilotPayload } from '../src/bridges/copilot_cli.js'
-import { MAX_BATCH_HINTS_PER_SESSION, MAX_SEARCH_BRAKES_PER_SESSION, SERIAL_GAP_MS } from '../src/call_streak.js'
+import { MAX_BATCH_HINTS_PER_SESSION, MAX_POLL_HINTS_PER_SESSION, MAX_SEARCH_BRAKES_PER_SESSION, SERIAL_GAP_MS } from '../src/call_streak.js'
+import { DEFAULT_MAX_SECONDS } from '../src/cli_wait.js'
 import { callStreakAfterFailure } from '../src/call_streak.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { globalDbPath } from '../src/constants.js'
@@ -651,8 +652,8 @@ describe('call streak on the shipping clock', () => {
 })
 
 describe('hint categories', () => {
-  it('knows the two streak categories and the two dedup categories', () => {
-    for (const c of ['read_batch', 'search_brake', 'grep_dedup_hint', 'glob_dedup_hint']) expect(isHintCategory(c)).toBe(true)
+  it('knows the streak, dedup and poll categories', () => {
+    for (const c of ['read_batch', 'search_brake', 'grep_dedup_hint', 'glob_dedup_hint', 'wait_poll']) expect(isHintCategory(c)).toBe(true)
   })
 })
 
@@ -667,6 +668,89 @@ describe('callStreakAfterFailure takes its clock from the caller', () => {
     expect(target).not.toBeNull()
     const state = JSON.parse(readFileSync(target!, 'utf8')) as { lastReadPostAt: number }
     expect(state.lastReadPostAt).toBe(fixed)
+  })
+})
+
+describe('a second look at one log file', () => {
+  // HAND-DERIVED: each command is typed by hand from the shapes the poll hint names; no captured host payload is needed.
+  const look = async (ctx: Ctx, t: number, command: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', bashPre(ctx, command)))
+
+  it('hints the second tail of one log file, once, with the wait command', async () => {
+    const ctx = newSession()
+    expect(await look(ctx, T0, 'tail -n 5 build.log')).not.toContain('Second look')
+    const second = await look(ctx, T0 + 10, 'tail -n 5 build.log')
+    expect(second).toContain('[token-goat] Second look at build.log. Wait once instead: token-goat wait "build.log" --for "<text>" --max 110')
+    expect(second).toContain(`--max ${DEFAULT_MAX_SECONDS}`)
+  })
+
+  it('is silent when the second look is at another file', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'tail -n 5 build.log')
+    expect(await look(ctx, T0 + 10, 'tail -n 5 other.log')).not.toContain('Second look')
+  })
+
+  it('a mutating call between two looks starts the run over', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'tail -n 5 build.log')
+    await look(ctx, T0 + 10, 'npm test')
+    expect(await look(ctx, T0 + 20, 'tail -n 5 build.log')).not.toContain('Second look')
+  })
+
+  it('stops at the session cap across pairs of looks', async () => {
+    const ctx = newSession()
+    const hints: string[] = []
+    let t = T0
+    for (const file of ['a.log', 'b.log', 'c.log']) {
+      await look(ctx, t, `tail -n 5 ${file}`)
+      hints.push(await look(ctx, t + 10, `tail -n 5 ${file}`))
+      t += 20
+    }
+    expect(hints.filter((h) => h.includes('Second look'))).toHaveLength(MAX_POLL_HINTS_PER_SESSION)
+    expect(hints[2]).not.toContain('Second look')
+  })
+
+  it('quotes a path with a space in the wait command', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'tail -n 5 "my build.log"')
+    expect(await look(ctx, T0 + 10, 'tail -n 5 "my build.log"')).toContain('Second look at my build.log. Wait once instead: token-goat wait "my build.log" --for')
+  })
+
+  it('a source file read twice with sed is not a poll', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'sed -n 1,20p src/a.ts')
+    expect(await look(ctx, T0 + 10, 'sed -n 1,20p src/a.ts')).not.toContain('Second look')
+  })
+
+  it('a sed window or a head of a log file is a look', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'sed -n 1,20p build.log')
+    expect(await look(ctx, T0 + 10, 'sed -n 1,20p build.log')).toContain('Second look at build.log.')
+    const heads = newSession()
+    await look(heads, T0, 'head -n 5 build.log')
+    expect(await look(heads, T0 + 10, 'head -n 5 build.log')).toContain('Second look at build.log.')
+  })
+
+  it('a plain grep or wc of a log file is a look; a grep of source is not', async () => {
+    const logs = newSession()
+    await look(logs, T0, 'grep -c ERROR build.log')
+    expect(await look(logs, T0 + 10, 'grep -c ERROR build.log')).toContain('Second look at build.log.')
+    const counts = newSession()
+    await look(counts, T0, 'wc -l build.log')
+    expect(await look(counts, T0 + 10, 'wc -l build.log')).toContain('Second look at build.log.')
+    const source = newSession()
+    await look(source, T0, 'grep -c ERROR src/a.ts')
+    expect(await look(source, T0 + 10, 'grep -c ERROR src/a.ts')).not.toContain('Second look')
+  })
+
+  // HAND-DERIVED: Copilot CLI sends the same command as toolArgs, which translateCopilotPayload maps to Bash.
+  it('a Copilot CLI second tail of a log gets the same hint', async () => {
+    const ctx = newSession()
+    const copilotPre = async (t: number, command: string): Promise<string> => {
+      const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'bash', tool_input: { command } })
+      return contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', translated.tool_name, 'toolu_bash'), tool_input: translated.tool_input }))
+    }
+    await copilotPre(T0, 'tail -n 5 build.log')
+    expect(await copilotPre(T0 + 10, 'tail -n 5 build.log')).toContain('Second look at build.log.')
   })
 })
 

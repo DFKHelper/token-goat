@@ -61,7 +61,7 @@ export function generateCompactHelp(): string {
     '  skill-diff, skill-section, listing-size',
     '',
     'Compression: compress-text, retrieve, handoff-create, handoff-resolve,',
-    '  compress, recall, bash-output, web-output, mcp-output, bench',
+    '  compress, recall, bash-output, web-output, mcp-output, wait, bench',
     '',
     'Config & Integration: install, uninstall, upgrade, mcp-serve, mcp-status, hook,',
     '  bridges-status, worker, hook-server, statusline, version, config, config-get,',

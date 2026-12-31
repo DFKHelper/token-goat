@@ -10,6 +10,7 @@ interface DiagnosticCommandHandlers {
   cmdWebOutput: GuardedAction
   cmdMcpOutput: GuardedAction
   cmdPrSlice: GuardedAction
+  cmdWait: GuardedAction
 }
 
 /** Registers `gate` and `permissions suggest`; their logic loads lazily from cli_diagnostics. */
@@ -90,6 +91,15 @@ export function registerDiagnosticCommands(
     .option('--verify-last-write [seconds]', 'verify the file or cache entry was written within [seconds] (default: 60s) to catch stale/no-op terminal output')
     .option('--strict', 'exit non-zero when --verify-last-write detects stale output')
     .action(guard(handlers.cmdBashOutput))
+
+  program
+    .command('wait <file>')
+    .description('block until --for text appears in a file, or until the file stops changing; then print one status line and the last lines')
+    .option('--for <text>', 'the text to wait for; without it, wait until the file stops changing')
+    .option('--max <seconds>', 'give up after this many seconds (default 110, top 570); exit 124 when it passes first')
+    .option('--idle <seconds>', 'without --for: settle once the file is unchanged this long (default 5)')
+    .option('--tail <n>', 'print the last n lines when done (default 10, top 200)')
+    .action(guard(handlers.cmdWait))
 
   program
     .command('web-output [id]')

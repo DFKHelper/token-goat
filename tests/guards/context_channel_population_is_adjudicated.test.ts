@@ -61,7 +61,9 @@ const ADJUDICATED: Readonly<Record<string, string>> = {
     'Echoes a fix command a model ran in an earlier session, so the text is session-influenced. It is stored only if isLearnableCommand passed it (one line, no backtick or control character, no credential, nothing about token-goat, and every part starting with a verb on the build, test and install allowlist in recovery_fix_policy.ts), worded as unverified history, escaped with displaySafeText and set inside one backtick fence by fencedCommand.',
   'call_streak.ts::trackedLine':
     'Emits batchHintText or searchBrakeText, whose only interpolation is a streak count this module computed; the command in the brake is a fixed template with placeholder arguments. No path, pattern, command or tool name from the payload is echoed.',
-  'call_streak.ts::onReadOnlyPre': 'Reaches the channel only through trackedLine. Interpolates nothing of its own.',
+  'call_streak.ts::pollLook':
+    'Emits the second-look hint for a log-like file: the path goes through displaySafePath and the wait command through quotedArg, after canQuoteArg has checked that the path can be quoted; the only other text is a fixed template. No payload text beyond the file path reaches the line.',
+  'call_streak.ts::onReadOnlyPre':'Reaches the channel only through trackedLine. Interpolates nothing of its own.',
   'call_streak.ts::onSearchMiss': 'Reaches the channel only through trackedLine. Interpolates nothing of its own.',
   'call_streak.ts::onReadOnlyPost': 'Reaches the channel only through onSearchMiss. Interpolates nothing of its own.',
   'call_streak.ts::applyCallStreak': 'Appends the line trackedLine returned to the handlers\' own answer, or wraps it alone. Interpolates nothing of its own.',

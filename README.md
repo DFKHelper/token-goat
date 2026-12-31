@@ -27,6 +27,7 @@ Each of these also costs a turn. A model that pages a file ten lines at a time, 
 - `token-goat answer "<question>"` answers a plain-English question from the index alone, or refuses with a reason.
 - `token-goat read "file::symbol"` returns one function in place of paging through the file.
 - `token-goat bash-output <id>` and `token-goat web-output <id>` recall captured output instead of running the command or fetch again.
+- `token-goat wait <file> --for <text>` blocks until the text appears in a file, in place of repeated polls of a log; a second look in a row at one log file gets that hint.
 - A repeat read of a file the session already has gets a "You've already read this file" hint in place of the whole file.
 - Before compaction, a session manifest is injected for the summary to use.
 

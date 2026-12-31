@@ -561,7 +561,7 @@ function failureReport(code: number, output: string): string {
 /** Read-only: edits no file, runs no program, changes no config, note, memory or index. Unsure: not listed. */
 export const READ_ONLY_COMMANDS: readonly string[] = [
   'csv-profile', 'csv-query', 'html-outline', 'html-query', 'json-outline', 'json-query', 'permissions suggest',
-  'version', 'xml-outline', 'xml-query', 'yaml-outline', 'yaml-query', 'zip-list', 'zip-read',
+  'version', 'wait', 'xml-outline', 'xml-query', 'yaml-outline', 'yaml-query', 'zip-list', 'zip-read',
 ]
 
 /** Not read-only: a write, a program run, a network fetch, a config or note change, or an unverified read. */

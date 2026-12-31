@@ -1525,6 +1525,12 @@ export const cases: Record<string, () => void | Promise<void>> = {
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout).toContain('3.2.1')
   },
+  'wait': () => {
+    // Reachability: a file that already holds the text returns at once, so the wait does not sleep.
+    const r = run(['wait', 'pkg.json', '--for', '3.2.1', '--max', '5'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('appeared')
+  },
   'web-output': () => {
     // Reachability: process-local cache is always empty in a fresh process, so a bogus id is a graceful miss (exit 1), not an "unknown command" / crash.
     const r = run(['web-output', 'no-such-id'])

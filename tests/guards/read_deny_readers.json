@@ -169,6 +169,11 @@
     "accessors": 0,
     "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read and before readFileEnd, its only caller, whose two reads (the first four bytes, then the window) are both behind it"
   },
+  "cli_wait.ts": {
+    "reads": 4,
+    "accessors": 0,
+    "reason": "guarded at cli_wait.ts:runWait: assertReadAllowed runs on the resolved file before the poll loop, and tailOf calls it before its window read; the four read sites (the poll reads and tailOf's window read) all run behind that check"
+  },
   "cli_diagnostics.ts": {
     "reads": 4,
     "accessors": 0,

@@ -36,6 +36,8 @@ export const HINT_CATEGORIES = [
   'duplicate_function',
   // hooks_tool_failure.ts: a failed call whose exact error this session already advised on. Logged with no correlator, so it counts as spend and emissions but never a verdict.
   'repeat_failure',
+  // call_streak.ts: a second look in a row at one log file, pointing at token-goat wait. Uncorrelated.
+  'wait_poll',
 ] as const
 
 export type HintCategory = (typeof HINT_CATEGORIES)[number]
@@ -61,6 +63,7 @@ export const HINT_TEXT_REVISIONS: Readonly<Record<HintCategory, number>> = {
   edit_callers_tests: 1,
   duplicate_function: 1,
   repeat_failure: 1,
+  wait_poll: 1,
 }
 
 // How many subsequent tool-use events (any tool) a pending hint stays eligible for auto-detected credit before it's given up on as "not acted on." 5 is deliberately small: the categories tracked here are all "do the narrower thing right now instead" nudges, so a genuine follow-through should show up within the immediate next couple of tool calls, not dozens of turns later where crediting it to this specific hint would stop being credible.

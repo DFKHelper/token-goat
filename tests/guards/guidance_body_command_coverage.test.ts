@@ -22,6 +22,7 @@ const NAV_REASON = "read-adjacent search/listing utility that falls outside the 
 const OMISSIONS: readonly Omission[] = [
   // Lifecycle / operator
   { command: 'install', reason: LIFECYCLE_REASON },
+  { command: 'wait', reason: 'blocks until text appears in a file or the file settles, a bounded wait rather than a read; the second-look poll hint names it where a poll is seen, and the gate rows cover reads and searches, not waiting' },
   { command: 'uninstall', reason: LIFECYCLE_REASON },
   { command: 'upgrade', reason: LIFECYCLE_REASON },
   { command: 'worker', reason: LIFECYCLE_REASON },

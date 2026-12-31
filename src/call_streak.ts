@@ -5,9 +5,11 @@ import { dirname } from 'node:path'
 
 import { splitShellSegments, stripLeadingAssignments } from './bash_extractors.js'
 import { applyHintTracking, settleSelfScoredHints, uncorrelatedHint, type HintCategory } from './hint_stats.js'
+import { canQuoteArg, quotedArg } from './hint_suggestion_guard.js'
 import { sessionStateKey, type HookEvent } from './hook_registry.js'
 import { extractCommand, PIPELINE_PASSTHROUGH_HEADS, pureFileReadPath, stripCommandPrefix, unwrapCompressCommand } from './hooks_bash_commands.js'
 import { adviceOutput, contextOutput, estimateResultCount, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, structuredResultCount } from './hooks_common.js'
+import { displaySafePath } from './paths.js'
 import { sessionSidecarPath } from './session_store.js'
 import { recordStat } from './stats.js'
 import { SEARCH_COMMAND_RE } from './tool_error_class.js'
@@ -28,6 +30,9 @@ export const MAX_BATCH_HINTS_PER_SESSION = 2
 
 /** Search brakes per agent per session, on the same reasoning as {@link MAX_BATCH_HINTS_PER_SESSION}. */
 export const MAX_SEARCH_BRAKES_PER_SESSION = 2
+
+/** Poll hints shown per session: the second look in a row at one log-like file (see pollLook). */
+export const MAX_POLL_HINTS_PER_SESSION = 2
 
 /** How long a read-only pre may stay in flight with no post before it is treated as lost (a crashed or cancelled call). Generous on purpose: a false expiry counts a still-running call as serial and can speak a hint it should not, while a late one only withholds a hint. */
 export const IN_FLIGHT_EXPIRY_MS = 600_000
@@ -82,10 +87,16 @@ interface StreakState {
   brakeShown: number
   /** A shown brake awaits the next search from a later turn. */
   brakeVerdict: boolean
+  /** The file the last read-only call looked at when it was a poll target, '' when none. */
+  pollTarget: string
+  /** Looks in a row at `pollTarget`, with no other call between. */
+  pollRun: number
+  /** Poll hints shown this session. */
+  pollShown: number
 }
 
 function freshState(): StreakState {
-  return { promptId: '', lastReadPostAt: 0, phase: 'idle', phaseAt: 0, serialRun: 0, batchShownInRun: false, batchShown: 0, batchVerdict: 'none', zeroHits: 0, brakeShownInRun: false, brakeShown: 0, brakeVerdict: false }
+  return { promptId: '', lastReadPostAt: 0, phase: 'idle', phaseAt: 0, serialRun: 0, batchShownInRun: false, batchShown: 0, batchVerdict: 'none', zeroHits: 0, brakeShownInRun: false, brakeShown: 0, brakeVerdict: false, pollTarget: '', pollRun: 0, pollShown: 0 }
 }
 
 function readState(target: string): StreakState {
@@ -119,9 +130,11 @@ interface CallKind {
   readonly search: boolean
   /** A `token-goat answer` or `token-goat semantic` call: what the brake asks for. */
   readonly meaningSearch: boolean
+  /** The file a lone read-only stage polls (see pollTargetOf), or null. */
+  readonly pollTarget: string | null
 }
 
-const MUTATING: CallKind = { readOnly: false, search: false, meaningSearch: false }
+const MUTATING: CallKind = { readOnly: false, search: false, meaningSearch: false, pollTarget: null }
 
 function isPassThroughStage(stage: string): boolean {
   const head = (stage.split(/\s/, 1)[0] ?? '').replace(/^.*[/\\]/, '')
@@ -152,16 +165,17 @@ function bashCallKind(event: HookEvent): CallKind {
   const reads = stages.filter((s) => !NEUTRAL_STAGE_RE.test(s))
   const readOnly = pureFileReadPath(cmd) !== null || (reads.length > 0 && reads.every(isReadOnlyStage))
   if (!readOnly) return MUTATING
-  return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? '') }
+  const pollTarget = stages.length === 1 ? pollTargetOf(stages[0] ?? '') : null
+  return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? ''), pollTarget }
 }
 
 function callKind(event: HookEvent): CallKind {
   switch (event.toolName) {
     case 'Read':
-      return { readOnly: true, search: false, meaningSearch: false }
+      return { readOnly: true, search: false, meaningSearch: false, pollTarget: null }
     case 'Grep':
     case 'Glob':
-      return { readOnly: true, search: true, meaningSearch: false }
+      return { readOnly: true, search: true, meaningSearch: false, pollTarget: null }
     case 'Bash':
       return bashCallKind(event)
     default:
@@ -194,6 +208,58 @@ function trackedLine(event: HookEvent, category: HintCategory, text: string): st
   return out.context
 }
 
+const PLAIN_WORD_RE = /^[\w./:@+-]+$/
+const GREP_LOOK_RE = /^grep\s+(?:-[ivncxwEFH]+\s+)*(\S+)\s+(\S+)$/
+const WC_LOOK_RE = /^wc\s+(?:-[lwcm]+\s+)*(\S+)$/
+const LOG_NAME_RE = /[.](?:log|out|output)$/i
+const TXT_NAME_RE = /[.]txt$/i
+const TASK_DIR_RE = /(?:^|\/)(?:tmp|temp|tasks?)\//i
+
+/** A log-like file: a `.log`, `.out` or `.output` file, or a `.txt` file under a temp or task folder. */
+function isLogLikePath(path: string): boolean {
+  const normal = path.replace(/\\/g, '/')
+  return LOG_NAME_RE.test(normal) || (TXT_NAME_RE.test(normal) && TASK_DIR_RE.test(normal))
+}
+
+/** The file a plain `grep PATTERN FILE` or `wc FILE` stage reads; null for any other shape. */
+function plainLookFile(stage: string): string | null {
+  const grep = GREP_LOOK_RE.exec(stage)
+  const file = grep !== null ? grep[2] : WC_LOOK_RE.exec(stage)?.[1]
+  if (file === undefined || !PLAIN_WORD_RE.test(file)) return null
+  return grep === null || PLAIN_WORD_RE.test(grep[1] ?? '') ? file : null
+}
+
+const PLAIN_READ_LOOK_RE = /^(tail|head|cat|sed)(?:\s+-n\s*\d+|\s+-\d+|\s+-n\s+'?\d+(?:,\d+)?p'?)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+2>(?:&1|\/dev\/null))?$/
+
+/** The file a plain `tail`, `head`, `cat` or `sed -n` stage reads; null for any other shape. */
+function plainReadLookFile(stage: string): string | null {
+  const m = PLAIN_READ_LOOK_RE.exec(stage)
+  return m === null ? null : (m[2] ?? m[3] ?? m[4] ?? null)
+}
+
+/** The file a lone stage polls: `tail` on any file, or a log-like file read by cat, sed, head, grep or wc. */
+function pollTargetOf(stage: string): string | null {
+  const verb = stage.split(/\s/, 1)[0] ?? ''
+  const file = verb === 'grep' || verb === 'wc' ? plainLookFile(stage) : plainReadLookFile(stage)
+  if (file === null) return null
+  return verb === 'tail' || isLogLikePath(file) ? file : null
+}
+
+/** Counts looks at one file in a row; the second gets the wait hint, up to the session cap. */
+function pollLook(event: HookEvent, state: StreakState, target: string | null, canSpeak: boolean): string | null {
+  if (target === null) {
+    state.pollTarget = ''
+    state.pollRun = 0
+    return null
+  }
+  state.pollRun = target === state.pollTarget ? state.pollRun + 1 : 1
+  state.pollTarget = target
+  if (state.pollRun !== 2 || state.pollShown >= MAX_POLL_HINTS_PER_SESSION || !canSpeak || !canQuoteArg(target)) return null
+  const line = trackedLine(event, 'wait_poll', `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead: token-goat wait ${quotedArg(target)} --for "<text>" --max 110`)
+  if (line !== null) state.pollShown += 1
+  return line
+}
+
 /** A mutating call, or a new user prompt: whatever came next may depend on it, so both streaks start over. */
 function breakStreaks(event: HookEvent, state: StreakState): void {
   if (state.batchVerdict === 'second_call') {
@@ -201,7 +267,7 @@ function breakStreaks(event: HookEvent, state: StreakState): void {
     settleSelfScoredHints('read_batch', event, false)
     state.batchVerdict = 'none'
   }
-  Object.assign(state, { lastReadPostAt: 0, phase: 'idle', phaseAt: 0, serialRun: 0, batchShownInRun: false, zeroHits: 0, brakeShownInRun: false })
+  Object.assign(state, { lastReadPostAt: 0, phase: 'idle', phaseAt: 0, serialRun: 0, batchShownInRun: false, zeroHits: 0, brakeShownInRun: false, pollTarget: '', pollRun: 0 })
 }
 
 function onReadOnlyPre(event: HookEvent, state: StreakState, kind: CallKind, now: number, canSpeak: boolean): string | null {
@@ -292,7 +358,11 @@ export function applyCallStreak(event: HookEvent, output: HookOutput, now: numbe
         breakStreaks(event, state)
         return null
       }
-      return event.eventName === 'pre_tool_use' ? onReadOnlyPre(event, state, kind, now, canSpeak) : onReadOnlyPost(event, state, kind, now, canSpeak)
+      if (event.eventName !== 'pre_tool_use') return onReadOnlyPost(event, state, kind, now, canSpeak)
+      const pollLine = pollLook(event, state, kind.pollTarget, canSpeak)
+      // One hint per call; the serial run still counts the call.
+      const batchLine = onReadOnlyPre(event, state, kind, now, canSpeak && pollLine === null)
+      return pollLine ?? batchLine
     })
     if (line === null) return output
     return output.hookType === 'context' ? { ...output, context: `${output.context}\n${line}` } : contextOutput(line)

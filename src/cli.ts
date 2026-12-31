@@ -71,6 +71,7 @@ import { cmdHookServerRun, cmdHookServerStatus, cmdHookServerStop } from './cli_
 import { cmdInstall, cmdMcpStatus, cmdUninstall } from './cli_install.js'
 import { runPayloads } from './cli_payloads.js'
 import { _applyFiltersAndPrint, cmdBashOutput, cmdMcpOutput, cmdWebOutput, type RecallFilterOpts } from './cli_cached_output.js'
+import { cmdWait } from './cli_wait.js'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { BRIDGE_CAPABILITY_MATRIX, bridgesStatusToJson, formatBridgesStatus } from './bridges_status.js'
 import { KNOWN_HARNESS_NAMES } from './bridges/registry.js'
@@ -1220,6 +1221,7 @@ export function buildProgram(): Command {
     cmdWebOutput,
     cmdMcpOutput,
     cmdPrSlice,
+    cmdWait,
   })
 
   registerFormatCommands(program, guard)

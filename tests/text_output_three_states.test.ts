@@ -31,7 +31,7 @@ const EXEMPT_COMMANDS: Record<string, string> = (() => {
         'json-query', 'yaml-outline', 'yaml-query', 'xml-outline', 'xml-query', 'html-outline', 'html-query', 'html-lint', 'php-lint', 'openapi-op', 'openapi-outline',
         'sqlite-query', 'sqlite-schema', 'sqlite-tables', 'coverage-report-gaps', 'transcript',
         'transcript-outline', 'video-chapters', 'logfold', 'trace', 'todo', 'lockdeps', 'manifest-sweep',
-        'gdrive-sections', 'dep-docs', 'compress', 'compress-text', 'pack', 'bench', 'xlsx-columns'],
+        'gdrive-sections', 'dep-docs', 'compress', 'compress-text', 'pack', 'bench', 'xlsx-columns', 'wait'],
     'parent command with no output of its own -- every leaf is a subcommand classified separately':
       ['note', 'permissions'],
     'emits a single scalar/report payload (status, counts, one number), not a listing that can be filtered to empty':
