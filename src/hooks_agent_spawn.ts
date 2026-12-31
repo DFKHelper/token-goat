@@ -25,13 +25,15 @@ import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/i
 import { getHarnessName } from './bridges/registry.js'
 import { isInsideRoot } from './project.js'
 import { agentTypeOf, permissionNeutralRewrite } from './rewrite_permission.js'
-import { namedBriefSuffix } from './spawn_named_brief.js'
+import type * as SpawnNamedBriefModule from './spawn_named_brief.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { PRE_TOOL_CONTEXT_DROPPED } from './harness_channels.js'
 import type * as AgentReceiptModule from './agent_receipt.js'
 
 // Loaded on first use: the hook entry parses every eager byte on each tool call, and a receipt is only looked for when a subagent stops or its result arrives.
 const loadAgentReceipt = (): Promise<typeof AgentReceiptModule> => import('./agent_receipt.js')
+// Loaded on first use: only a spawn whose prompt names a file to read needs the named-brief module.
+const loadSpawnNamedBrief = (): Promise<typeof SpawnNamedBriefModule> => import('./spawn_named_brief.js')
 
 /** Target token budget for the entire briefing (project map + cached ids + reminder + report contract). Measured against this repo's own compact map (46 tokens) plus a realistic mid-size project's compact map (~140 tokens, e.g. "Files: 640" + 10 top symbols) combined with the imperative surgical-read reminder (136 tokens, grown from a one-liner in c574b1f6), the report contract added below (~95 tokens), and a 1-3 entry cache-ids block (26-50 tokens): worst-case realistic total lands around 400-470 tokens. 450 left too little headroom once the contract was added, so 550 leaves a real margin above that; revisit this number again if either tail block grows further. */
 const BRIEFING_TARGET_TOKENS = 550
@@ -225,7 +227,7 @@ function readSpawnBrief(toolName: string | undefined, toolInput: Record<string, 
   return { text: joined, withSuffix: (suffix) => ({ ...toolInput, items: [...items, { type: 'text', text: suffix }] }) }
 }
 
-export function preAgentHandler(event: HookEvent): HookOutput {
+export async function preAgentHandler(event: HookEvent): Promise<HookOutput> {
   // Only fire on a subagent spawn tool
   if (!isAgentTool(event.toolName)) return passOutput()
 
@@ -253,7 +255,7 @@ export function preAgentHandler(event: HookEvent): HookOutput {
 
     // The named file is looked for only where the rewrite can carry it: an encrypted brief and a context-only answer never take one.
     const answersWithContext = advisory !== '' && !PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())
-    const named = event.toolName === 'collaborationspawn_agent' || answersWithContext || !loadConfig().hints.spawn_named_brief ? '' : namedBriefSuffix({ prompt, cwd: getCwd(event) ?? process.cwd(), harness: getHarnessName(), mode: event.raw['permission_mode'], agentType: agentTypeOf(event.raw), now: Date.now() })
+    const named = event.toolName === 'collaborationspawn_agent' || answersWithContext || !loadConfig().hints.spawn_named_brief ? '' : await (await loadSpawnNamedBrief()).namedBriefSuffix({ prompt, cwd: getCwd(event) ?? process.cwd(), harness: getHarnessName(), mode: event.raw['permission_mode'], agentType: agentTypeOf(event.raw), now: Date.now() })
 
     // If there is nothing to add (briefing failed to build and no duplicate warning), pass through unchanged
     if (!briefing && !advisory && !named) return passOutput()
