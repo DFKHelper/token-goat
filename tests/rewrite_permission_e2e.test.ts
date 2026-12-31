@@ -288,6 +288,20 @@ describe('rewrites in every permission mode (built bundle)', () => {
     expect(outcome(hook(hooked, 'Bash', { command: 'go build ./...' }, 'bypassPermissions', claudeEnv(hooked)))).toBe('skip')
   }, 120_000)
 
+  // A 465 KB JSON skill file is read whole (up to 4 MB), so its last word decides: no hook name, approve; PermissionRequest at the end, no rewrite.
+  it('in bypassPermissions a 465 KB JSON skill file with no hook name approves a Bash rewrite, and a PermissionRequest at its end does not', () => {
+    const padded = (key: string): string => `{"pad":"${'x'.repeat(465 * 1024)}","hooks":{"${key}":[]}}`
+    const run = (box: Sandbox): Outcome => outcome(hook(box, 'Bash', { command: 'git log -30' }, 'bypassPermissions', claudeEnv(box)))
+    const quiet = sandbox('bypass-json-quiet')
+    fs.mkdirSync(path.join(quiet.home, 'claude', 'skills', 'synced'), { recursive: true })
+    fs.writeFileSync(path.join(quiet.home, 'claude', 'skills', 'synced', 'icons.json'), padded('Stop'))
+    expect(run(quiet)).toBe('approve')
+    const hooked = sandbox('bypass-json-hook')
+    fs.mkdirSync(path.join(hooked.home, 'claude', 'skills', 'synced'), { recursive: true })
+    fs.writeFileSync(path.join(hooked.home, 'claude', 'skills', 'synced', 'icons.json'), padded('PermissionRequest'))
+    expect(run(hooked)).toBe('skip')
+  }, 120_000)
+
   // HAND-DERIVED from the bypass case above: a skill's `disallowed-tools` pattern or a PermissionRequest hook adds session rules in every mode, so an approval the hook would emit in default, acceptEdits or dontAsk is withheld while one applies, for the terminal CLI and for VS Code alike. The same project without the skill still approves, which shows the skip is the skill's doing.
   it('outside bypassPermissions a skill or hook rule the hook cannot read withholds the approval, for the CLI and for VS Code', () => {
     const allow = { permissions: { allow: ['Bash(go build:*)'] } }
