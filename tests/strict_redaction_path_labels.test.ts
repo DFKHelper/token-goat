@@ -15,6 +15,7 @@ import { buildProjectMap, formatProjectMap } from '../src/baseline.js'
 import { runBlame } from '../src/graph_analysis.js'
 import { runImpact } from '../src/graph_commands.js'
 import { runBriefCore } from '../src/read_brief.js'
+import { runSemantic } from '../src/read_semantic.js'
 import { runGrep, runRead } from '../src/read_commands.js'
 import { runOutline, runSkeleton } from '../src/read_outline.js'
 import { runParallelSearch } from '../src/search/search_cli.js'
@@ -139,6 +140,11 @@ const surfaces: Array<{ name: string; run: () => string | Promise<string>; label
   {
     name: 'search',
     run: async () => (await runParallelSearch({ query: 'findProjectSession', projectRoot: project, limit: 5 } as SearchOptions)).text,
+    label: FILE_REL,
+  },
+  {
+    name: 'semantic',
+    run: async () => (await runSemantic('findProjectSession', { projectRoot: project })).text,
     label: FILE_REL,
   },
   {

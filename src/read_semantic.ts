@@ -494,7 +494,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
       }
       return `# ${i + 1}. ${h.name} (${h.kind}) — ${toDisplayPath(rootDir, h.filePath)}:${h.startLine}-${h.endLine} (keyword)\n${previewLines(h.previewText, 3)}`
     })
-    const text = guardText(blocks.join('\n\n'), 'semantic')
+    const text = guardText(blocks.join('\n\n'), 'semantic', undefined, hits.map((h) => toDisplayPath(rootDir, h.filePath)))
     // stderr rather than appended to `text`: this function returns its text to callers that route it to stdout (and to the MCP server in-process), so a notice folded into the payload would become part of the search result itself.
     if (hits.length < eligibleCount) {
       warnLine(`Showing ${hits.length} of ${candidatesClipped ? 'at least ' : ''}${countNoun(eligibleCount, 'match', 'matches')} (raise --limit to see the rest).`)
@@ -569,6 +569,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
           })
           .join('\n\n'),
         'semantic',
+        undefined,
+        evidenceHits.map((entry) => toDisplayPath(rootDir, entry.source)),
       )
       recordReadStat('semantic_search', evidenceFullBytes, text, query)
       return { text, code: 0 }
