@@ -38,13 +38,13 @@ function setPerOutputCap(bytes: number | null): void {
   invalidateConfigCache()
 }
 
-/** Three served lines of 170 bytes, then fresh 80-byte lines, so the whole output is over the cap by 300 bytes. */
+/** Five served lines of 170 bytes, whose elided net clears the 512-byte savings floor, then fresh 80-byte lines, so the whole output is over the cap by 1000 bytes. */
 function probe(): { served: string; whole: string } {
   const lineOf = (n: number, w: number): string => `${n} unstored `.padEnd(w, 'x')
-  const served = [1, 2, 3].map((n) => lineOf(n, 170))
+  const served = [1, 2, 3, 4, 5].map((n) => lineOf(n, 170))
   const rest: string[] = []
   let bytes = Buffer.byteLength(served.join('\n'), 'utf-8')
-  for (let n = 4; bytes + 81 < CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES + 300; n++) {
+  for (let n = 6; bytes + 81 < CLAUDE_CODE_BASH_OUTPUT_CAP_BYTES + 1000; n++) {
     rest.push(lineOf(n, 80))
     bytes += 81
   }
@@ -79,7 +79,7 @@ describe('a clipped rewrite whose full output was not stored', () => {
 
   async function clippedBody(): Promise<string> {
     const { served, whole } = probe()
-    await postBashHandler(postEvent("sed -n '1,3p' README.md", served, 'clip-unstored'))
+    await postBashHandler(postEvent("sed -n '1,5p' README.md", served, 'clip-unstored'))
     // Only the over-cap full copy is refused: the served lines above were stored under the default cap.
     setPerOutputCap(4096)
     const out = await postBashHandler(postEvent("sed -n '1,9999p' README.md", whole, 'clip-unstored'))
