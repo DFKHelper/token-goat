@@ -185,8 +185,8 @@ function strictlyInteriorOnWindow(folds: readonly BodyFold[], rowCount: number, 
 }
 
 /** All-or-nothing savings floor on the prose folds of one delivery. Each fold's net is the raw bytes it withholds minus its own notice, the newline included on both sides, and the set clears only when the summed net meets `hints.min_session_hint_savings_bytes`. Judged as a set because a document's paragraphs are folded together and one short paragraph folded beside a long one should not be the only reason a reader needs a second call. A floor of 0 keeps the set as planned, as it did before the floor existed. */
-function proseFoldsClearFloor(folds: readonly BodyFold[], rows: readonly FoldRow[], normalizedPath: string, shownPath: string): boolean {
-  if (folds.length === 0 || loadConfig().hints.min_session_hint_savings_bytes <= 0) return true
+function proseFoldsClearFloor(folds: readonly BodyFold[], rows: readonly FoldRow[], normalizedPath: string, shownPath: string, minSavingsBytes: number): boolean {
+  if (folds.length === 0 || minSavingsBytes <= 0) return true
   let net = 0
   for (const fold of folds) {
     let withheld = 0
@@ -194,27 +194,28 @@ function proseFoldsClearFloor(folds: readonly BodyFold[], rows: readonly FoldRow
     const notice = proseFoldNotice(fold.keep ?? '', fold.firstLine, shownPath, normalizedPath) ?? ''
     net += withheld - (Buffer.byteLength(notice, 'utf-8') + 1)
   }
-  return meetsSavingsFloor(net)
+  return meetsSavingsFloor(net, minSavingsBytes)
 }
 
 /** Fold the long bodies and long comment blocks out of one delivered slice of a file. Returns null when nothing is worth folding, which the callers treat as "leave the output exactly as it arrived". Header and trailer lines are the caller's business: a Read result carries a preamble this never sees, and a shell read has none. `layout` decides how each folded span sits in `numbered` (see {@link FoldLayout}); `raw` is the same either way. */
 export function foldDelivery(rows: readonly FoldRow[], normalizedPath: string, shownPath: string, windowed = false, layout: FoldLayout = 'compact'): FoldedDelivery | null {
+  const hints = loadConfig().hints
   const syntax = commentSyntaxFor(normalizedPath)
   // Resolved only when a body fold could use it. Spans cost a whole-file hash against the index plus, on a miss, an append to the dirty reindex queue, and both are pure waste for the caller that cannot fold bodies. That caller is now every stock install: prose folding ships on, so `foldingEnabled` is true everywhere and each read of a source file reaches this line, where the old default left it unreachable. A miss is also the common case rather than the rare one (measured on a real index, the parser stamp was stale on 95% of this project's files), so an unguarded call would enqueue most source files for reindex on every read and fold nothing at all in return.
-  const foldBodies = loadConfig().hints.fold_code_bodies
+  const foldBodies = hints.fold_code_bodies
   const spans = foldBodies ? resolveFoldSpans(normalizedPath, syntax !== null, rows) : []
 
   // A body whose `read` spec no quote mark holds has no printable pointer, so it is kept rather than counted as folded.
   const bodyFolds = foldBodies ? planBodyFolds(rows, spans, BODY_FOLD_KEEP_LINES, BODY_FOLD_MIN_SPAN).filter((f) => canQuoteArg(bodyFoldSpec(f.name, shownPath, f.declLine))) : []
   const claimed = new Set<number>()
   for (const fold of bodyFolds) for (let i = fold.startIdx; i < fold.startIdx + fold.len; i++) claimed.add(i)
-  const commentFolds = loadConfig().hints.fold_comment_blocks ? strictlyInteriorOnWindow(planCommentFolds(rows, syntax, COMMENT_FOLD_KEEP_LINES, COMMENT_FOLD_MIN_BLOCK, claimed), rows.length, windowed) : []
+  const commentFolds = hints.fold_comment_blocks ? strictlyInteriorOnWindow(planCommentFolds(rows, syntax, COMMENT_FOLD_KEEP_LINES, COMMENT_FOLD_MIN_BLOCK, claimed), rows.length, windowed) : []
   for (const fold of commentFolds) for (let i = fold.startIdx; i < fold.startIdx + fold.len; i++) claimed.add(i)
   // Prose folding is the only thing that reaches a document, which has no symbol spans for the body planner and no comment syntax for the comment planner. It carries its own setting because the trade differs from code's: a folded body is recovered by naming its symbol, while a folded paragraph is recovered from the cached original. Admitted on a window through {@link strictlyInteriorOnWindow} rather than declined outright. The decline this replaces was justified on the grounds that both notices point at a ranged Read of their own span, so a recall would re-fold and hand back less than was promised. That holds for the PROSE fold, whose pointer is `limit=1` on the very row it folded, which the planner would fold again to the same opening sentence. It does NOT hold for the comment fold, and the old comment here was wrong to claim it did: the recall range starts after the kept `/**` and summary line, and planCommentFolds needs an opening marker to enter a block, so the recalled rows are not a comment run and fold to nothing. Measured, not reasoned -- the test's positive control failed when it asserted otherwise. The edge filter is kept for both anyway, since it costs one predicate and makes the property structural rather than dependent on where a planner happens to place its kept lines. A body fold is never filtered, its pointer being a `token-goat read "file::symbol"` that does not re-enter this path. A candidate prose fold whose line has no enclosing section is dropped here, before it ever reaches `folds`, rather than surviving into the merged list and only being caught when its notice is built: `folds` is what {@link isRewriteWorthwhile}/`isStructuralRewriteAccepted` price as bytes withheld, and a fold entry that ends up delivering its span raw (see the null-notice branch below) is not actually withholding anything, so it must never count as one.
-  const candidateProse = isProseFoldablePath(normalizedPath) && loadConfig().hints.fold_prose_paragraphs
+  const candidateProse = isProseFoldablePath(normalizedPath) && hints.fold_prose_paragraphs
     ? strictlyInteriorOnWindow(planProseFolds(rows, claimed), rows.length, windowed).filter((f) => proseFoldHeading(normalizedPath, f.firstLine, shownPath) !== null)
     : []
-  const proseFolds = proseFoldsClearFloor(candidateProse, rows, normalizedPath, shownPath) ? candidateProse : []
+  const proseFolds = proseFoldsClearFloor(candidateProse, rows, normalizedPath, shownPath, hints.min_session_hint_savings_bytes) ? candidateProse : []
   const folds = mergeFolds(mergeFolds(bodyFolds, commentFolds), proseFolds)
   if (folds.length === 0) return null
 
