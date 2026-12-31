@@ -191,6 +191,45 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
   })
 
+  // HAND-DERIVED: shell command shapes an agent writes for a read (sed -n ranges, head/tail/cat, search flags, pipes, cd prefixes, stderr redirects, token-goat reads) against what the shell does; each row is three serial calls of one shape.
+  it.each([
+    ['sed -n a quoted range of one file', "sed -n '1,40p' src/a.ts"],
+    ['grep then sed -n over two files (the dogfood chain)', "grep -n a src/a.ts; sed -n '1,40p' src/b.ts"],
+    ['sed -n a quoted range followed by a pipe into head', "sed -n '1,200p' src/a.ts | head -n 20"],
+    ['head of a file', 'head -n 20 src/a.ts'],
+    ['tail of a file piped into wc', 'tail -n 20 src/a.ts | wc -l'],
+    ['cat of a file', 'cat src/a.ts'],
+    ['rg with flags into head', 'rg -n --type ts alpha src | head -n 5'],
+    ['grep with flags and stderr to the null device', 'grep -rn alpha src 2>/dev/null | head -n 20'],
+    ['rg with stderr merged into a pipe into wc', 'rg alpha src 2>&1 | wc -l'],
+    ['cd prefix then a read', 'cd src && rg alpha .'],
+    ['a token-goat read in the chain', 'token-goat read src/a.ts alpha; rg beta src'],
+    ['git show piped into head', 'git show HEAD:src/a.ts | head -n 5'],
+    ['ls piped into head', 'ls src | head -n 3'],
+  ])('a read-only chain with %s gets the batch hint on the third serial call', async (_shape, command) => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, command)
+    const second = await serialBash(ctx, first.next, command)
+    const third = await serialBash(ctx, second.next, command)
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: a chain that writes a file, edits in place, or tees is a mutating call, so the run never reaches the hint.
+  it.each([
+    ['a redirect of search output to a file', 'rg alpha src > out.txt; cat out.txt'],
+    ['a redirect of a sed window to a file', "sed -n '1,40p' src/a.ts > window.txt"],
+    ['a tee of a pipeline', 'rg alpha src | tee found.txt'],
+    ['sed in place', "sed -i 's/alpha/beta/' src/a.ts"],
+    ['a cat piped into tee', 'cat src/a.ts | tee copy.ts'],
+  ])('a chain with %s is never read-only and never hints', async (_shape, command) => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, command)
+    const second = await serialBash(ctx, first.next, command)
+    const third = await serialBash(ctx, second.next, command)
+    expect([first.pre, second.pre, third.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
   // HAND-DERIVED: `npm test` after `&&` is a mutating stage, so the whole chain is mutating and breaks the run.
   it('a chain with a mutating stage is not a read: it breaks the run and never hints', async () => {
     const ctx = newSession()

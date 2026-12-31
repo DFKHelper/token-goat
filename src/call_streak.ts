@@ -150,8 +150,11 @@ function isListingStage(stage: string): boolean {
   return LISTING_STAGE_RE.test(stage) && !execFlag
 }
 
+// sed -n with one print range and only file operands after it: no -i, no w command, no flag after the script.
+const SED_PRINT_STAGE_RE = /^sed\s+-n\s+(?:'[\d,$p]+'|"[\d,$p]+"|[\d,$]+p)(?:\s+[^\s-]\S*)*$/
+
 function isReadOnlyStage(stage: string): boolean {
-  return SEARCH_COMMAND_RE.test(stage) || TG_SEARCH_RE.test(stage) || TG_READ_RE.test(stage) || isPassThroughStage(stage) || isListingStage(stage) || (GIT_READ_STAGE_RE.test(stage) && !GIT_OUTPUT_OPTION_RE.test(stage))
+  return SEARCH_COMMAND_RE.test(stage) || TG_SEARCH_RE.test(stage) || TG_READ_RE.test(stage) || isPassThroughStage(stage) || isListingStage(stage) || SED_PRINT_STAGE_RE.test(stage) || (GIT_READ_STAGE_RE.test(stage) && !GIT_OUTPUT_OPTION_RE.test(stage))
 }
 
 /** Read-only: a read, a search, a token-goat read, ls/wc/fd, git show/log/diff/status, or a chain of those. */
