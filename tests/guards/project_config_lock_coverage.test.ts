@@ -52,6 +52,7 @@ const REVIEWED_OVERRIDABLE: readonly string[] = [
   'hints.reread_deny_min_bytes',
   'hints.serve_diff_on_reread',
   'hints.session_start_reminder',
+  'hints.spawn_named_brief',
   'hints.stable_doc_compacts',
   'hints.stop_verification_advisory',
   'hints.agent_receipt',

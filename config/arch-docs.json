@@ -86,6 +86,7 @@
     ["src/hooks_agent_spawn.ts","Hook Subsystem"],
     ["src/project_map_briefing.ts","Hook Subsystem"],
     ["src/hooks_agent_spawn_register.ts","Hook Subsystem"],
+    ["src/spawn_named_brief.ts","Hook Subsystem"],
     ["src/hooks_bash.ts","Hook Subsystem"],
     ["src/hooks_bash_commands.ts","Hook Subsystem"],
     ["src/hooks_bash_post.ts","Hook Subsystem"],

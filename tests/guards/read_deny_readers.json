@@ -819,6 +819,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "spawn_named_brief.ts": {
+    "reads": 2,
+    "accessors": 0,
+    "reason": "guarded at spawn_named_brief.ts:admittedFile: assertReadAllowed (Read deny rules, realpath) and the host's permission answer (neutralRewriteVerdict) run before readBounded reads the file; the text is neutralised and secret-scanned before it leaves the module"
+  },
   "skill_cache.ts": {
     "reads": 10,
     "accessors": 0,

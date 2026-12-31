@@ -168,6 +168,8 @@ export interface HintsConfig {
   mcp_dedup_ttl_secs: number
   // Whether the SessionStart hook (hooks_session_start.ts) injects a short command-routing reminder as additionalContext at session start/resume/compact-restart. The one-time static CLAUDE.md block install.ts writes only reaches the model once per install, with zero reinforcement across a long session -- this re-injects a short reminder every time a SessionStart fires. Defaults true; set false to silence it entirely.
   session_start_reminder: boolean
+  // Whether a subagent spawn whose prompt names one absolute .md or .txt file to read gets that file's text appended to the prompt (spawn_named_brief.ts). Defaults true; set false to leave every spawn prompt as written.
+  spawn_named_brief: boolean
 }
 
 export interface HooksConfig {

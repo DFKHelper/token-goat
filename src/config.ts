@@ -883,6 +883,8 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   hi.mcp_dedup_ttl_secs = envInt('TOKEN_GOAT_MCP_DEDUP_TTL_SECS', hi.mcp_dedup_ttl_secs, ...boundsOf('hints.mcp_dedup_ttl_secs'))
   hi.session_start_reminder = validatedBool(hi_raw['session_start_reminder'], hi.session_start_reminder)
   hi.session_start_reminder = envBool('TOKEN_GOAT_SESSION_START_REMINDER', hi.session_start_reminder)
+  hi.spawn_named_brief = validatedBool(hi_raw['spawn_named_brief'], hi.spawn_named_brief)
+  hi.spawn_named_brief = envBool('TOKEN_GOAT_SPAWN_NAMED_BRIEF', hi.spawn_named_brief)
   hi.min_session_hint_savings_bytes = envInt('TOKEN_GOAT_SESSION_HINT_MIN_BYTES', hi.min_session_hint_savings_bytes, ...boundsOf('hints.min_session_hint_savings_bytes'))
   // Scalar hints fields that were readable from config.toml but had no env override, so the only way to change them for a single run (a dogfood check, a one-off CLI invocation, a test) was to write a config.toml into the data dir and remember to delete it. Every other scalar hints field already had one; these were the leftovers. Registered in CONFIG_KEY_ENV_OVERRIDES below too, which is what feeds allEnvKeys() -- so each is automatically covered by loadConfig()'s cache fingerprint and by withoutConfigEnv()'s transient-override strip, and cannot leak into a persisted config.toml. `backoff_thresholds` is deliberately excluded: it is the one non-scalar hints field (number[]), and there is no existing env helper that parses a list, so giving it one would mean inventing a serialization format rather than following the established pattern -- see the coverage guard in tests/guards/hints_env_override_coverage.test.ts, which pins that exemption.
   hi.reread_deny = envBool('TOKEN_GOAT_REREAD_DENY', hi.reread_deny)
@@ -1102,6 +1104,7 @@ export const CONFIG_KEY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]
   'hints.cross_session_read_dedup_ttl_secs': ['TOKEN_GOAT_CROSS_SESSION_READ_DEDUP_TTL_SECS'],
   'hints.mcp_dedup_ttl_secs': ['TOKEN_GOAT_MCP_DEDUP_TTL_SECS'],
   'hints.session_start_reminder': ['TOKEN_GOAT_SESSION_START_REMINDER'],
+  'hints.spawn_named_brief': ['TOKEN_GOAT_SPAWN_NAMED_BRIEF'],
   'hints.min_session_hint_savings_bytes': ['TOKEN_GOAT_SESSION_HINT_MIN_BYTES'],
   'hints.reread_deny': ['TOKEN_GOAT_REREAD_DENY'],
   'hints.reread_deny_min_bytes': ['TOKEN_GOAT_REREAD_DENY_MIN_BYTES'],
@@ -1378,6 +1381,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
       cross_session_read_dedup_ttl_secs: config.hints.cross_session_read_dedup_ttl_secs,
       mcp_dedup_ttl_secs: config.hints.mcp_dedup_ttl_secs,
       session_start_reminder: config.hints.session_start_reminder,
+      spawn_named_brief: config.hints.spawn_named_brief,
     },
     hooks: {
       latency_budget_ms: config.hooks.latency_budget_ms,

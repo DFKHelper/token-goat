@@ -25,6 +25,7 @@ import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/i
 import { getHarnessName } from './bridges/registry.js'
 import { isInsideRoot } from './project.js'
 import { agentTypeOf, permissionNeutralRewrite } from './rewrite_permission.js'
+import { namedBriefSuffix } from './spawn_named_brief.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { PRE_TOOL_CONTEXT_DROPPED } from './harness_channels.js'
 import type * as AgentReceiptModule from './agent_receipt.js'
@@ -250,18 +251,23 @@ export function preAgentHandler(event: HookEvent): HookOutput {
       ? `\n\n&#91;token-goat] A similar subagent spawn already appears to be outstanding this session (prompt starts: ${echoedValue(neutralizeSpokenMarkers(truncateForWarning(duplicateOf, 80)))}). This is advisory only -- proceeding is fine if intentional.`
       : ''
 
+    // The named file is looked for only where the rewrite can carry it: an encrypted brief and a context-only answer never take one.
+    const answersWithContext = advisory !== '' && !PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())
+    const named = event.toolName === 'collaborationspawn_agent' || answersWithContext || !loadConfig().hints.spawn_named_brief ? '' : namedBriefSuffix({ prompt, cwd: getCwd(event) ?? process.cwd(), harness: getHarnessName(), mode: event.raw['permission_mode'], agentType: agentTypeOf(event.raw), now: Date.now() })
+
     // If there is nothing to add (briefing failed to build and no duplicate warning), pass through unchanged
-    if (!briefing && !advisory) return passOutput()
+    if (!briefing && !advisory && !named) return passOutput()
 
     // An encrypted brief is never rewritten: the text goes out as added context instead.
     if (event.toolName === 'collaborationspawn_agent') return contextOutput((briefing + advisory).trim())
     // The notice is for the parent that is about to spawn, so it goes out as added context and never into the child's prompt. A rewrite answer cannot carry context, so on a host with a pre-tool context channel the notice answers the call and this near-duplicate spawn goes out without the briefing (its twin already got one); a host that drops pre-tool context gets the briefing rewrite and no notice.
     if (advisory && !PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())) return contextOutput(advisory.trim())
-    if (!briefing) return passOutput()
-    const updatedPrompt = prompt + briefing
-    const updatedInput = brief.withSuffix(briefing)
+    if (!briefing && !named) return passOutput()
+    const suffix = briefing + named
+    const updatedPrompt = prompt + suffix
+    const updatedInput = brief.withSuffix(suffix)
 
-    // The prompt is all that changes and Agent rules match the subagent type, so the rewrite carries no permission decision; rewrite_permission.ts declines it only when a rule could look further.
+    // The prompt is all that changes and Agent rules match the subagent type, so outside bypassPermissions the rewrite carries no permission decision; in bypassPermissions rewrite_permission.ts approves it unless a hidden rule could apply, and declines it when a deny or ask rule could look further.
     return permissionNeutralRewrite(updatedInput, { kind: 'agent', harness: getHarnessName(), mode: event.raw['permission_mode'], cwd: getCwd(event) ?? process.cwd(), original: prompt, rewritten: updatedPrompt, agentType: agentTypeOf(event.raw) }) ?? passOutput()
   } catch {
     // Any unexpected error: fail open, never block the spawn

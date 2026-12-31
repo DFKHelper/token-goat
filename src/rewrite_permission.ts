@@ -856,12 +856,18 @@ const UNSEEN_SHELL_RULES: ReadonlySet<HarnessName> = new Set<HarnessName>(['copi
 
 /** The rewriteInput output for `updatedInput`, or null when the rewrite must not ship. Claude Code's own settings are read only on the harnesses that read them (Claude Code, and VS Code, which also loads `.claude` settings); a Codex shell rewrite is checked against Codex's rules files; a shell rewrite on a harness in {@link UNSEEN_SHELL_RULES} never ships; every other harness gets the rewrite with no decision, and its serializer decides what it needs. */
 export function permissionNeutralRewrite(updatedInput: Record<string, unknown>, req: RewriteRequest): HookOutput | null {
+  const verdict = neutralRewriteVerdict(req)
+  if (verdict === null) return null
+  return { hookType: 'rewriteInput', updatedInput, approve: verdict === 'approve' }
+}
+
+/** The verdict {@link permissionNeutralRewrite} would act on, or null when the rewrite must not ship. Exported so a caller can ask whether the host would allow a call without emitting a rewrite. */
+export function neutralRewriteVerdict(req: RewriteRequest): RewriteVerdict | null {
   if (UNSEEN_SHELL_RULES.has(req.harness) && (req.kind === 'shell-wrap' || req.kind === 'shell-query')) return null
   // Codex's rules match commands only, and until loadCodexRules has run its check cannot, so an unchecked Codex shell rewrite is skipped.
   const codexShell = req.harness === 'codex' && (req.kind === 'shell-wrap' || req.kind === 'shell-query')
   const verdict = req.harness === 'claudecode' || req.harness === 'vscode' ? decideRewrite(loadPermissionSnapshot(req.cwd), req) : codexShell ? (codexDecide?.(req) ?? 'skip') : 'rewrite'
-  if (verdict === 'skip') return null
-  return { hookType: 'rewriteInput', updatedInput, approve: verdict === 'approve' }
+  return verdict === 'skip' ? null : verdict
 }
 
 /** Whether a hint naming a token-goat command that reads these paths must be held back on Claude Code or VS Code, which loads its settings: that command reads the file with no Read rule applying, so the hint would lead around a deny, or past an ask, Claude Code raises for the call it replaces. True for a Read deny or ask rule that could cover a path or the shell `command` naming it, an unreadable settings source, blocked reads outside the working directory, or a command whose `$`, `~` or glob names files no hook can see while any Read rule exists; a path the caller must not touch (`declined`) is matched as written, never resolved on disk. */

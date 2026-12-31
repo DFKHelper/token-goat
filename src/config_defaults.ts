@@ -210,6 +210,7 @@ export const CONFIG_DEFAULTS: Record<string, object> = {
     cross_session_read_dedup_ttl_secs: 2700,
     mcp_dedup_ttl_secs: 45,
     session_start_reminder: true,
+    spawn_named_brief: true,
   },
   hooks: {
     latency_budget_ms: 1500,
