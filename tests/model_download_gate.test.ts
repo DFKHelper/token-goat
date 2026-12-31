@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import tls from 'node:tls'
 import * as zlib from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -186,10 +187,8 @@ describe('a download that cannot reach the host', () => {
     expect(urls).toHaveLength(3)
   })
 
-  // PROVENANCE: CAPTURE. node v24.12.0 against badssl.com hosts: `fetch('https://self-signed.badssl.com/')` and its siblings reject with TypeError('fetch failed') whose `cause` is an Error carrying the code below, which is not in its message. `fetch('not a url')` rejects with TypeError('Failed to parse URL from not a url') whose cause is a TypeError with code ERR_INVALID_URL. A retry a quarter second later meets the same certificate or the same string, so each is tried once.
+  // PROVENANCE: CAPTURE. node v24.12.0 against badssl.com hosts: `fetch('https://self-signed.badssl.com/')` and its siblings reject with TypeError('fetch failed') whose `cause` is an Error carrying the code below, which is not in its message. `fetch('not a url')` rejects with TypeError('Failed to parse URL from not a url') whose cause is a TypeError with code ERR_INVALID_URL. A retry a quarter second later meets the same certificate or the same string, so the codes in the table below are tried once; the two chain codes get one retry with system CAs instead (next test).
   it.each([
-    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca'],
-    ['SELF_SIGNED_CERT_IN_CHAIN', 'self-signed certificate in certificate chain'],
     ['CERT_HAS_EXPIRED', 'certificate has expired'],
     ['ERR_TLS_CERT_ALTNAME_INVALID', "Hostname/IP does not match certificate's altnames: Host: huggingface.co. is not in the cert's altnames: DNS:*.badssl.com, DNS:badssl.com"],
     ['ERR_INVALID_URL', 'Invalid URL'],
@@ -199,6 +198,25 @@ describe('a download that cannot reach the host', () => {
     })
     await expect(ensureModelFiles()).rejects.toThrow(message.slice(0, 20))
     expect(urls).toHaveLength(1)
+    expect(lastDownloadFailure()).toMatchObject({ failures: 1 })
+  })
+
+  // PROVENANCE: CAPTURE for the two codes (the badssl rows above); HAND-DERIVED for the mocked tls calls, which replace this machine's store.
+  it.each([
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'self-signed certificate'],
+    ['SELF_SIGNED_CERT_IN_CHAIN', 'self-signed certificate in certificate chain'],
+  ])('retries a %s rejection once with the system CA store, then keeps both failures', async (code, message) => {
+    const defaultCertificates = ['default trusted CA']
+    const systemCertificates = ['OS trusted CA']
+    vi.spyOn(tls, 'getCACertificates').mockImplementation((type) => (type === 'system' ? systemCertificates : defaultCertificates))
+    const setCertificates = vi.spyOn(tls, 'setDefaultCACertificates').mockImplementation(() => {})
+    const { urls } = stubFetch((_url, call) => {
+      const cause = new Error(call === 1 ? message : 'system-CA retry failure')
+      throw new TypeError('fetch failed', { cause: Object.assign(cause, { code }) })
+    })
+    await expect(ensureModelFiles()).rejects.toThrow(new RegExp(`${message}.*system CA retry failed: fetch failed \\(system-CA retry failure\\)`))
+    expect(urls, 'one normal attempt and one with system certificates, with no backoff retries').toHaveLength(2)
+    expect(setCertificates).toHaveBeenCalledWith(expect.arrayContaining(systemCertificates))
     expect(lastDownloadFailure()).toMatchObject({ failures: 1 })
   })
 
