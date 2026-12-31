@@ -336,6 +336,15 @@ describe('call streak through the real relay (clock pinned to captured timings)'
   })
 
   // HAND-DERIVED: a cd prefix before a read-only stage is neutral, so the chain is one serial read, as on Claude Code.
+  it('a Copilot CLI case-insensitive grep look waits without --for', async () => {
+    const ctx = newSession()
+    const first = await copilotBash(ctx, T0, 'grep -i ERROR build.log')
+    const second = await copilotBash(ctx, first.next, 'grep -i ERROR build.log')
+    expect(first.pre).not.toContain('Second look')
+    expect(second.pre).toContain('Second look at build.log. Wait once instead, which ends when the file stops changing')
+    expect(second.pre).not.toContain('--for "ERROR"')
+  })
+
   it('a Copilot CLI cd prefix then a read counts as one serial read', async () => {
     const ctx = newSession()
     const first = await copilotBash(ctx, T0, 'rg alpha src')
@@ -755,8 +764,24 @@ describe('a second look at one log file', () => {
     const ctx = newSession()
     expect(await look(ctx, T0, 'tail -n 5 build.log')).not.toContain('Second look')
     const second = await look(ctx, T0 + 10, 'tail -n 5 build.log')
-    expect(second).toContain('[token-goat] Second look at build.log. Wait once instead: token-goat wait "build.log" --max 110')
+    expect(second).toContain('[token-goat] Second look at build.log. Wait once instead, which ends when the file stops changing (or add --for <text> to wait for a line): token-goat wait "build.log" --max 110')
     expect(second).toContain(`--max ${DEFAULT_MAX_SECONDS}`)
+  })
+
+  // HAND-DERIVED: grep -i matches case-insensitively, so its text must not become a case-sensitive --for; the other flags stay literal.
+  it('a case-insensitive grep look waits without --for, and says what the wait ends on', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'grep -i ERROR build.log')
+    const second = await look(ctx, T0 + 10, 'grep -i ERROR build.log')
+    expect(second).toContain('Second look at build.log. Wait once instead, which ends when the file stops changing')
+    expect(second).toContain('(or add --for <text> to wait for a line): token-goat wait "build.log" --max 110')
+    expect(second).not.toContain('--for "ERROR"')
+  })
+
+  it('a plain grep look waits for its own text with --for', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'grep ERROR build.log')
+    expect(await look(ctx, T0 + 10, 'grep ERROR build.log')).toContain('token-goat wait "build.log" --for "ERROR" --max 110')
   })
 
   it('is silent when the second look is at another file', async () => {
@@ -788,7 +813,7 @@ describe('a second look at one log file', () => {
   it('quotes a path with a space in the wait command', async () => {
     const ctx = newSession()
     await look(ctx, T0, 'tail -n 5 "my build.log"')
-    expect(await look(ctx, T0 + 10, 'tail -n 5 "my build.log"')).toContain('Second look at my build.log. Wait once instead: token-goat wait "my build.log" --max 110')
+    expect(await look(ctx, T0 + 10, 'tail -n 5 "my build.log"')).toContain('Second look at my build.log. Wait once instead, which ends when the file stops changing (or add --for <text> to wait for a line): token-goat wait "my build.log" --max 110')
   })
 
   it('a source file read twice with sed is not a poll', async () => {
@@ -861,8 +886,8 @@ describe('a second look at one log file', () => {
     const ctx = newSession()
     await look(ctx, T0, command)
     const second = await look(ctx, T0 + 10, command)
-    expect(second).toContain('Wait once instead: token-goat wait "build.log" --max 110')
-    expect(second).not.toContain('--for')
+    expect(second).toContain('Wait once instead, which ends when the file stops changing (or add --for <text> to wait for a line): token-goat wait "build.log" --max 110')
+    expect(second).not.toContain('--for "')
   })
 
   // HAND-DERIVED: Copilot CLI sends the same command as toolArgs, which translateCopilotPayload maps to Bash.

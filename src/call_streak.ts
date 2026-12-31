@@ -275,7 +275,7 @@ function pollLook(event: HookEvent, state: StreakState, look: PollLook | null, c
   if (text !== null && !canQuoteArg(text)) return null
   // Without the look's own grep text, wait with no --for: it settles once the file stops changing.
   const line = trackedLine(event, 'wait_poll', text === null
-    ? `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead: token-goat wait ${quotedArg(target)} --max 110`
+    ? `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead, which ends when the file stops changing (or add --for <text> to wait for a line): token-goat wait ${quotedArg(target)} --max 110`
     : `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead: token-goat wait ${quotedArg(target)} --for ${quotedArg(text)} --max 110`)
   if (line !== null) state.pollShown += 1
   return line
