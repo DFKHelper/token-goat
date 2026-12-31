@@ -43,6 +43,12 @@ const SCAN_TTL_MS = 60_000
 /** A stamp whose modification time is this close to the scan, or later, was written while the scan could still have been reading: the clean answer is not kept. */
 const RACY_MS = 2_000
 const FILE_HEAD_BYTES = 256 * 1024
+/** A JSON rule file is read whole up to this many bytes; past it the scan answers cannot scan. */
+const JSON_FILE_BYTES = 4 * 1024 * 1024
+/** The JSON bytes one scan may read in total, across every file it checks. */
+const JSON_SCAN_BYTES = 16 * 1024 * 1024
+const HOOK_NAME = 'PermissionRequest'
+const JSON_UNICODE_ESCAPE = /\\u([0-9a-fA-F]{4})/g
 /** The opening line of a markdown file's frontmatter. */
 const OPENS_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n/
 
@@ -319,6 +325,8 @@ interface Scan {
   volatile: boolean
   /** Real paths of the directories already walked, so a link back up the tree is walked once. */
   readonly walked: Set<string>
+  /** JSON bytes this scan may still read; a file past zero ends the scan as cannot scan. */
+  jsonBytesLeft: number
   /** Set inside a git checkout: the text of a tracked file as the index holds it, undefined for a path git does not track, null when git could not print it. */
   indexedText?: (file: string) => string | null | undefined
 }
@@ -331,7 +339,7 @@ interface Place {
 }
 
 function newScan(helpers: HiddenRuleHelpers, stamped: boolean): Scan {
-  return { helpers, budget: SCAN_BUDGET, reason: null, stamps: stamped ? new Map() : undefined, agents: new Set(), pluginAgents: new Set(), startedAt: Date.now(), volatile: false, walked: new Set() }
+  return { helpers, budget: SCAN_BUDGET, reason: null, stamps: stamped ? new Map() : undefined, agents: new Set(), pluginAgents: new Set(), startedAt: Date.now(), volatile: false, walked: new Set(), jsonBytesLeft: JSON_SCAN_BYTES }
 }
 
 function result(scan: Scan): ScanResult {
@@ -363,14 +371,29 @@ function stillCurrent(stamps: ReadonlyMap<string, string>): boolean {
   return true
 }
 
-/** The first bytes of a file (`cut` when the file runs past them), or why there are none: `missing` when there is no such file (no entry, a link to nothing, or a parent that is not a directory), `unreadable` when it exists but cannot be read. */
-function head(file: string): { readonly text: string; readonly cut: boolean } | { readonly failure: 'missing' | 'unreadable' } {
+/** The first `limit` bytes of a file as `text`, `read` of them, and `cut` when bytes past them may hold text the scan never saw. */
+interface Head {
+  readonly text: string
+  readonly read: number
+  readonly cut: boolean
+}
+
+function headOfBytes(buf: Buffer, limit: number): Head {
+  const read = Math.min(buf.length, limit)
+  return { text: buf.subarray(0, read).toString('utf8'), read, cut: buf.length > limit }
+}
+
+/** The first `limit` bytes of a file, allocated by its size so a small file costs its own bytes, or why there are none: `missing` when there is no such file (no entry, a link to nothing, or a parent that is not a directory), `unreadable` when it exists but cannot be read. `cut` also covers a file that grows or shrinks under the read. */
+function head(file: string, limit: number): Head | { readonly failure: 'missing' | 'unreadable' } {
   let fd: number | undefined
   try {
     fd = fs.openSync(file, 'r')
-    const buf = Buffer.alloc(FILE_HEAD_BYTES)
-    const got = fs.readSync(fd, buf, 0, FILE_HEAD_BYTES, 0)
-    return { text: buf.subarray(0, got).toString('utf8'), cut: got === FILE_HEAD_BYTES && fs.fstatSync(fd).size > got }
+    const st = fs.fstatSync(fd)
+    if (!st.isFile()) return { failure: 'unreadable' }
+    const want = Math.min(st.size, limit)
+    const buf = Buffer.alloc(want)
+    const got = fs.readSync(fd, buf, 0, want, 0)
+    return { text: buf.subarray(0, got).toString('utf8'), read: got, cut: got < want || fs.fstatSync(fd).size > got }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
     return { failure: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable' }
@@ -379,17 +402,23 @@ function head(file: string): { readonly text: string; readonly cut: boolean } | 
   }
 }
 
+/** Whether a file's text names the hook event, a JSON file also in its `\uXXXX` escapes (a false match here only costs a rewrite). */
+function namesHook(text: string, json: boolean): boolean {
+  if (text.includes(HOOK_NAME)) return true
+  return json && text.includes('\\u') && text.replace(JSON_UNICODE_ESCAPE, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).includes(HOOK_NAME)
+}
+
 function checkFile(file: string, scan: Scan, place: Place): void {
   const lower = file.toLowerCase()
   const json = lower.endsWith('.json')
   if (!json && !lower.endsWith('.md')) return
   record(scan, file)
-  const read = head(file)
-  let text: string
-  let cut: boolean
-  if ('failure' in read) {
+  const limit = json ? JSON_FILE_BYTES : FILE_HEAD_BYTES
+  const got = head(file, limit)
+  let part: Head
+  if ('failure' in got) {
     // A file that exists and cannot be read might add a rule. One that is not there adds none unless git tracks it: Claude Code reads skills from disk, but a skill moved away and back between two calls is the same skill, so the index copy answers for it.
-    if (read.failure === 'unreadable') {
+    if (got.failure === 'unreadable') {
       scan.reason = `cannot read ${file}`
       return
     }
@@ -399,17 +428,23 @@ function checkFile(file: string, scan: Scan, place: Place): void {
       scan.reason = `cannot read ${file} from the index`
       return
     }
-    text = indexed.slice(0, FILE_HEAD_BYTES)
-    cut = indexed.length > FILE_HEAD_BYTES
+    part = headOfBytes(Buffer.from(indexed, 'utf8'), limit)
   } else {
-    text = read.text
-    cut = read.cut
+    part = got
   }
+  if (json) {
+    scan.jsonBytesLeft -= part.read
+    if (scan.jsonBytesLeft < 0) {
+      scan.reason = `cannot scan ${file}: the JSON rule files of one scan run past ${JSON_SCAN_BYTES} bytes`
+      return
+    }
+  }
+  const text = part.text
   const front = json ? undefined : (frontmatter(text) ?? '')
-  // Only the head of a file is read, so a JSON file that runs past it, or frontmatter whose closing --- does, may hold a rule the scan never saw: it cannot be scanned.
-  const unfinished = cut && (json || (OPENS_FRONTMATTER.test(text) && frontmatter(text) === undefined))
-  if (front === undefined ? text.includes('PermissionRequest') : frontmatterAddsRule(front)) scan.reason = `rule source ${file}`
-  else if (unfinished) scan.reason = `cannot scan ${file}: it runs past the first ${FILE_HEAD_BYTES} bytes read`
+  // Only the first bytes of a file are read, so a JSON file that runs past its cap, or frontmatter whose closing --- does, may hold a rule the scan never saw: it cannot be scanned.
+  const unfinished = part.cut && (json || (OPENS_FRONTMATTER.test(text) && frontmatter(text) === undefined))
+  if (front === undefined ? namesHook(text, json) : frontmatterAddsRule(front)) scan.reason = `rule source ${file}`
+  else if (unfinished) scan.reason = `cannot scan ${file}: it runs past the first ${limit} bytes read`
   else if (front !== undefined && place.agents) {
     // An agent's type is its frontmatter name, not its file name.
     const name = /^name[ \t]*:(.*)$/m.exec(front)?.[1]?.trim().replace(/^(["'])(.*)\1$/, '$2')

@@ -151,6 +151,11 @@ function write(file: string, text: string): void {
   fs.writeFileSync(file, text)
 }
 
+/** A JSON document of about `bytes` bytes whose only hook key is `key`, generated in the test rather than committed. */
+function jsonWithPad(bytes: number, key: string): string {
+  return `{"pad":"${'x'.repeat(bytes)}","hooks":{"${key}":[]}}`
+}
+
 /** Set the modification time of everything under `dirs` an hour back: the scan keeps no clean answer built on a stamp newer than 2 s, so a test that wants the cache to be trusted ages its fixtures first. */
 function age(...dirs: string[]): void {
   setTimes(-3_600_000, dirs)
@@ -400,15 +405,67 @@ describe('hiddenRuleSource: rule files', () => {
     expect(check(b)).toBeNull()
   }, 30_000)
 
-  it('a JSON file that runs past the 256 KB head cannot be scanned, but a small one still can', () => {
+  it('a JSON file that runs past the 4 MB cap cannot be scanned, but a small one still can', () => {
     const b = box('long-json')
     const file = path.join(b.config, 'skills', 'big', 'rules.json')
-    write(file, JSON.stringify({ pad: 'x'.repeat(300 * 1024), hooks: { PermissionRequest: [] } }))
-    expect(check(b)).toBe(`cannot scan ${file}: it runs past the first ${256 * 1024} bytes read`)
+    write(file, JSON.stringify({ pad: 'x'.repeat(4 * 1024 * 1024), hooks: { PermissionRequest: [] } }))
+    expect(check(b)).toBe(`cannot scan ${file}: it runs past the first ${4 * 1024 * 1024} bytes read`)
     const c = box('short-json')
     write(path.join(c.config, 'skills', 's', 'rules.json'), '{"a":1}')
     expect(check(c)).toBeNull()
   }, 30_000)
+
+  // The 465 KB size is that of Claude Code's own synced skill icons.json, which the head-only read used to refuse.
+  it('a 465 KB JSON file with no rule under a skill folder is read whole and hides nothing', () => {
+    const b = box('json-whole')
+    write(path.join(b.config, 'skills', 'synced', 'icons.json'), jsonWithPad(465 * 1024, 'Stop'))
+    expect(check(b)).toBeNull()
+  }, 30_000)
+
+  it('the word at the very end of a 465 KB JSON file hides a rule', () => {
+    const b = box('json-tail')
+    const file = path.join(b.config, 'skills', 'synced', 'icons.json')
+    write(file, jsonWithPad(465 * 1024, 'PermissionRequest'))
+    expect(check(b)).toBe(`rule source ${file}`)
+  }, 30_000)
+
+  it('the word written in JSON unicode escapes hides a rule', () => {
+    const b = box('json-escaped')
+    const file = path.join(b.config, 'skills', 'synced', 'icons.json')
+    write(file, jsonWithPad(465 * 1024, '\\u0050ermissionRequest'))
+    expect(check(b)).toBe(`rule source ${file}`)
+  }, 30_000)
+
+  // Each file is under the 4 MB cap; five of them total 15 MB, under the 16 MB scan budget, and a sixth takes it past.
+  it('JSON files that together pass the 16 MB scan budget are withheld, and five of them are not', () => {
+    const b = box('json-budget')
+    const dir = path.join(b.config, 'skills', 'synced')
+    for (let i = 0; i < 5; i++) write(path.join(dir, `f${i}.json`), jsonWithPad(3 * 1024 * 1024, 'Stop'))
+    expect(check(b)).toBeNull()
+    write(path.join(dir, 'f5.json'), jsonWithPad(3 * 1024 * 1024, 'Stop'))
+    resetHiddenRuleCache()
+    expect(check(b)).toMatch(/^cannot scan .*f\d\.json: the JSON rule files of one scan run past 16777216 bytes$/)
+  }, 60_000)
+
+  it('a tracked JSON rule file gone from disk is judged from the index under the same limits', () => {
+    const b = box('json-index')
+    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const file = path.join(b.project, '.claude', 'skills', 's', 'icons.json')
+    write(file, jsonWithPad(465 * 1024, 'PermissionRequest'))
+    expect(runGit(['add', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    fs.rmSync(file)
+    expect(check(b, {}, { filesOnly: true })).toBe(`rule source ${file}`)
+  }, 30_000)
+
+  it('a tracked JSON rule file past the 4 MB cap in the index is withheld as cannot scan', () => {
+    const b = box('json-index-big')
+    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const file = path.join(b.project, '.claude', 'skills', 's', 'icons.json')
+    write(file, jsonWithPad(4 * 1024 * 1024, 'Stop'))
+    expect(runGit(['add', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    fs.rmSync(file)
+    expect(check(b, {}, { filesOnly: true })).toBe(`cannot scan ${file}: it runs past the first ${4 * 1024 * 1024} bytes read`)
+  }, 60_000)
 
   it('an installed plugin with a PermissionRequest hook hides a rule;the plugin listing beside the cache does not', () => {
     const b = box('plugin')
