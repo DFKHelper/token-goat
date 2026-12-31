@@ -2,10 +2,13 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { redactIfDotenv } from './dotenv_redact.js'
+import { guardAndFenceFileText } from './fence_cap.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
+import { isCappedOutput } from './overflow_guard.js'
 import { isInsideRoot } from './project.js'
 import { assertReadAllowed } from './read_deny.js'
+import { WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
 import { redactSecrets } from './secret_redact.js'
 import { neutralRewriteVerdict, type RewriteRequest } from './rewrite_permission.js'
 
@@ -128,8 +131,10 @@ export function namedBriefSuffix(ctx: NamedBriefContext): string {
   for (const given of namedPaths(ctx.prompt).slice(0, NAMED_BRIEF_MAX_FILES)) {
     const file = admittedFile(given, ctx, left)
     if (file === null) continue
+    const block = briefBlock(given, file.text, ctx)
+    if (block === null) continue
     left -= file.bytes
-    suffix += briefBlock(given, file.text, ctx)
+    suffix += block
   }
   return suffix
 }
@@ -205,11 +210,13 @@ function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
-/** The file's text as the agent sees it: spoken markers escaped, and the block's own marks defanged so the text cannot close the block early. */
-function briefBlock(given: string, text: string, ctx: NamedBriefContext): string {
+/** The file's text fenced as a Read of a named document is; null when the fence cuts or withholds any of it. */
+function briefBlock(given: string, text: string, ctx: NamedBriefContext): string | null {
   const lineBreaks = text.split('\n').length - 1
   const lines = text.endsWith('\n') ? lineBreaks : lineBreaks + 1
-  const body = neutralizeSpokenMarkers(text).split(BEGIN_MARK).join(DEFANGED_BEGIN_MARK).split(END_MARK).join(DEFANGED_END_MARK)
+  const defanged = neutralizeSpokenMarkers(text).split(BEGIN_MARK).join(DEFANGED_BEGIN_MARK).split(END_MARK).join(DEFANGED_END_MARK)
+  const body = guardAndFenceFileText(defanged, 'named-brief')
+  if (isCappedOutput(body) || body.includes(WITHHELD_PLACEHOLDER)) return null
   const separator = body.endsWith('\n') ? '' : '\n'
   const label = echoedValue(neutralizeSpokenMarkers(given))
   return `\n\n[token-goat] ${label}, the file your task names, whole file, ${lines} lines, as of ${new Date(ctx.now).toISOString()}. No need to open it:\n${BEGIN_MARK}\n${body}${separator}${END_MARK}`
