@@ -1,8 +1,9 @@
 import * as fs from 'node:fs'
 
-import { querySymbols } from './index_reader.js'
+import { getFileEntry, querySymbols } from './index_reader.js'
 import { ATX_CLASS_BREAK_RE, matchAtxHeading } from './line_matchers.js'
 import { eachUnfencedLine } from './markdown_lines.js'
+import { languageHasFlag } from './language_specs.js'
 import { detectLanguage } from './parser_types.js'
 import { fingerprintContent } from './fingerprint.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
@@ -181,6 +182,10 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
     else if (allHeadings.length === 0) {
       const unreadable = isDirectoryOrUnexaminable(filePath) || baseReader(filePath) === null
       messages.push(unreadable ? `${quotedArg(specFilePath)} could not be read` : `${quotedArg(specFilePath)} has no headings`)
+      // An unindexed source file gets the outline command, which indexes it on the way; an indexed file and a data or prose file keep their text.
+      if (!unreadable && getFileEntry(filePath) === null && languageHasFlag(detectLanguage(filePath), 'sourceHints')) {
+        messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
+      }
     }
     else messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
     if (querySymbols({ name: heading, filePath, limit: 1 }).length > 0) {
