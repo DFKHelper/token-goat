@@ -275,7 +275,7 @@ token-goat install --cursor
 
 `--cursor` never writes `~/.cursor/hooks.json` (or `.cursor/hooks.json`), on purpose. Cursor's own shipped code loads `~/.claude/settings.json` by default (`thirdPartyExtensibilityEnabled` defaults to on) and translates Claude Code's hook step names into its own before deduping against anything already in `hooks.json` by exact command string. So a plain `token-goat install` for Claude Code already makes those same hooks fire once inside Cursor, automatically, with no separate Cursor hooks file to install or keep in sync. Writing a second copy into `hooks.json` would only add a way for the two copies to drift and fire twice, and `~/.cursor/hooks.json` may already be a real file some other tool manages — token-goat never touches it. If you have not run a plain `token-goat install` yet, Cursor's MCP tools still work, but no hooks fire there until you do.
 
-`token-goat doctor` reports the MCP entry and whether Claude Code hooks are installed for Cursor to pick up. To remove: `token-goat uninstall --cursor` (add `-p` for the project install). It removes only token-goat's MCP entry.
+`token-goat doctor` reports the MCP entry and whether Claude Code hooks are installed for Cursor to pick up. To remove: `token-goat uninstall --cursor`, which takes the MCP entry out of both the user and the project file; `-p`/`--project` or `--user` limits it to one. It removes only token-goat's MCP entry.
 
 ### Grok CLI (xAI Grok Build) users
 
@@ -342,7 +342,7 @@ This writes an atomic, delimited routing block into Aider's coding conventions f
 
 Token-goat also includes a built-in terminal-output compression filter for `aider` when it runs on your PATH, stripping spinner noise and banners.
 
-To remove: `token-goat uninstall --aider` (add `-p`/`--project` for the project-level conventions file).
+To remove: `token-goat uninstall --aider`, which takes the token-goat block out of both the user and the project-level conventions file; `-p`/`--project` or `--user` limits it to one.
 
 ### Cline, Windsurf, Cursor, and other AI tool CLIs
 
@@ -637,7 +637,7 @@ Three things follow, and they are worth knowing before you decide. It never leav
 
 | Path | What |
 |------|------|
-| `%APPDATA%\Zed\settings.json` (Windows) / `~/.config/zed/settings.json` (macOS/Linux) | Merges the `token-goat` entry (`command`, `args` and a `timeout` of 30 seconds; Zed reads that value in seconds, and an entry of ours that still holds the old 30000 is replaced) under Zed's `context_servers` root key, preserving unrelated keys, comments, and other context servers. Refuses to write if a non-token-goat `token-goat` entry is already there. Uninstall removes the entry, and deletes the file if nothing else is left in it. |
+| `%APPDATA%\Zed\settings.json` (Windows) / `~/.config/zed/settings.json` (macOS; on Linux, `$XDG_CONFIG_HOME/zed/settings.json` when that variable is set) | Merges the `token-goat` entry (`command`, `args` and a `timeout` of 30 seconds; Zed reads that value in seconds, and an entry of ours that still holds the old 30000 is replaced) under Zed's `context_servers` root key, preserving unrelated keys, comments, and other context servers. Refuses to write if a non-token-goat `token-goat` entry is already there. Uninstall removes the entry, and deletes the file if nothing else is left in it. |
 | `%APPDATA%\Zed\token-goat-mcp.cmd` (Windows) / `~/.config/zed/token-goat-mcp.sh` (macOS/Linux) | The shim script the `settings.json` entry's `command` points at; runs `node <bundle path> mcp-serve`. Regenerated on every `install --zed` run. |
 
 **With `--cursor`** (Cursor MCP server; user scope by default, `-p`/`--project` for `<project>/.cursor/mcp.json`)
