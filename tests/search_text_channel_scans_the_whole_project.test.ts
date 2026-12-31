@@ -16,10 +16,15 @@ import type * as ReadDenyModule from '../src/read_deny.js'
 // A file named denied-* is refused by a Read rule here; every other file keeps the real verdict.
 vi.mock('../src/read_deny.js', async (importOriginal) => {
   const actual = await importOriginal<typeof ReadDenyModule>()
+  const refuse = (target: string): string | null => (path.basename(target).startsWith('denied-') ? `read refused: ${target}` : null)
   return {
     ...actual,
-    readDenial: (target: string, ctx?: Parameters<typeof actual.readDenial>[1]) =>
-      path.basename(target).startsWith('denied-') ? `read refused: ${target}` : actual.readDenial(target, ctx),
+    readDenial: (target: string, ctx?: Parameters<typeof actual.readDenial>[1]) => refuse(target) ?? actual.readDenial(target, ctx),
+    // The search asks one judge per sweep, so the same rule has to answer there.
+    readDenialJudge: (ctx?: Parameters<typeof actual.readDenialJudge>[0]) => {
+      const judge = actual.readDenialJudge(ctx)
+      return (target: string) => refuse(target) ?? judge(target)
+    },
   }
 })
 

@@ -26,13 +26,19 @@ vi.mock('../src/bridges/project_scope_guard.js', async (importOriginal) => {
 
 vi.mock('../src/read_deny.js', async (importOriginal) => {
   const actual: typeof ReadDeny = await importOriginal()
+  const judged = (target: string, real: () => string | null): string | null => {
+    checks.denial.push(target)
+    const rule = checks.denyAfter
+    if (rule !== null && target === rule.file && checks.denial.filter((f) => f === rule.file).length > rule.calls) return 'denied between the passes'
+    return real()
+  }
   return {
     ...actual,
-    readDenial: (...args: Parameters<typeof actual.readDenial>) => {
-      checks.denial.push(args[0])
-      const rule = checks.denyAfter
-      if (rule !== null && args[0] === rule.file && checks.denial.filter((f) => f === rule.file).length > rule.calls) return 'denied between the passes'
-      return actual.readDenial(...args)
+    readDenial: (...args: Parameters<typeof actual.readDenial>) => judged(args[0], () => actual.readDenial(...args)),
+    // The search asks one judge per sweep, so each of its checks is counted here too.
+    readDenialJudge: (...args: Parameters<typeof actual.readDenialJudge>) => {
+      const judge = actual.readDenialJudge(...args)
+      return (target: string) => judged(target, () => judge(target))
     },
   }
 })
