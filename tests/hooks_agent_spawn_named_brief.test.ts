@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -125,11 +126,31 @@ describe('named file brief under Claude Code', () => {
     expect(await rewrittenPrompt(`Read ${link} and then do the task.`)).not.toContain(BEGIN)
   })
 
-  // A bypassPermissions approval needs the hidden-rule scan to come back clear, and under a VS Code entry point (which this file stubs) the scan reads a host that answers its own prompts as possibly hidden. So the outside-project file is refused in both modes here; the bypass approval itself is not exercised by this file (see the report).
+  // A bypassPermissions approval needs the hidden-rule scan to come back clear, and under a VS Code entry point (which this file stubs) the scan reads a host that answers its own prompts as possibly hidden. So the outside-project file is refused in both modes here; the approval is covered by the next-but-one case with a real process standing in for claude.
   it('adds nothing for a file outside the project in default mode or bypassPermissions under this host', async () => {
     const outside = writeFile(outsideBox, 'elsewhere.md', NOTE_BODY)
     expect(await rewrittenPrompt(`Read ${outside} and then do the task.`)).not.toContain(BEGIN)
     expect(await rewrittenPrompt(`Read ${outside} and then do the task.`, 'bypassPermissions')).not.toContain(BEGIN)
+  })
+
+  // The terminal CLI's own command line is the one the check reads, so a real child with no flags stands in for claude: a flag would read as a rule source no file shows.
+  it('adds a file outside the project in bypassPermissions when the claude command line carries no flag', async () => {
+    // The child waits on its stdin pipe, which this test holds open; the finally block kills it.
+    const holder = writeFile(cwdBox, 'hold.js', 'process.stdin.resume()\n')
+    const child = spawn(process.execPath, [holder], { stdio: ['pipe', 'ignore', 'ignore'] })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once('spawn', () => resolve())
+        child.once('error', reject)
+      })
+      vi.stubEnv('CLAUDE_CODE_ENTRYPOINT', 'cli')
+      vi.stubEnv('CLAUDE_PID', String(child.pid))
+      vi.stubEnv('CLAUDE_PROJECT_DIR', cwdBox)
+      const outside = writeFile(outsideBox, 'elsewhere.md', NOTE_BODY)
+      expect(await rewrittenPrompt(`Read ${outside} and then do the task.`, 'bypassPermissions')).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
+    } finally {
+      child.kill()
+    }
   })
 
   it('adds nothing in auto mode, where the classifier reviews the call', async () => {
