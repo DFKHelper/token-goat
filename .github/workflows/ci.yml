@@ -16,6 +16,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  # onnxruntime-node ships its CPU build in the npm package; on Linux x64 its install script also fetches GPU libraries from NuGet, which nothing here loads and which fails the whole `npm ci` when that host cannot be reached.
+  ONNXRUNTIME_NODE_INSTALL: skip
 
 jobs:
   lint:

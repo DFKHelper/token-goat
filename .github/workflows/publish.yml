@@ -11,6 +11,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  # onnxruntime-node ships its CPU build in the npm package; on Linux x64 its install script also fetches GPU libraries from NuGet, which nothing here loads and which fails the whole `npm ci` when that host cannot be reached.
+  ONNXRUNTIME_NODE_INSTALL: skip
 
 jobs:
   # Everything that executes dependency code lives here, and nothing here can reach the registry token. `npm ci` installs a tree of ~490 packages and `npm test` runs all of them; the current generation of npm supply-chain attacks installs cleanly and fires from inside a function the host calls during normal operation, so a compromised dependency executes in this job as a matter of course. What it must not also get is a job holding the credential: when build and publish shared one, dependency code ran on the same filesystem as the publish step and could rewrite `dist/`, or add a `prepublishOnly` to package.json that npm would then execute with NODE_AUTH_TOKEN in scope. Splitting the jobs closes both of those. It does not make the release untamperable, and nothing here pretends otherwise: `npm run build` *is* esbuild, so dependency code always runs upstream of the artifact this hands over. What the split buys is that artifacts are the only thing that crosses, rather than a whole writable checkout plus a token; the publish job replaces this artifact's dist/native with the signed and attested binaries.
