@@ -191,6 +191,36 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
   })
 
+  // HAND-DERIVED: `token-goat search` is a read-only search, as `token-goat symbol` and `answer` already are: a run of them is a serial read.
+  it('three serial token-goat search calls get the batch hint on the third pre, and only there', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'token-goat search foo')
+    const second = await serialBash(ctx, first.next, 'token-goat search bar')
+    const third = await serialBash(ctx, second.next, 'token-goat search baz')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: a token-goat search piped to head, and one chained with a read, are read-only stages: one serial read each.
+  it('a token-goat search chained with a read counts as one serial read', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'token-goat search foo | head -n 3')
+    const second = await serialBash(ctx, first.next, 'ls src && token-goat search bar')
+    const third = await serialBash(ctx, second.next, 'fd alpha src')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: a token-goat search whose output is redirected to a file writes, so it breaks the run like any other write.
+  it('a token-goat search redirected to a file is a write: it breaks the run', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, 'token-goat search foo > out.txt')
+    const third = await serialBash(ctx, second.next, 'rg beta src')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
   // HAND-DERIVED: shell command shapes an agent writes for a read (sed -n ranges, head/tail/cat, search flags, pipes, cd prefixes, stderr redirects, token-goat reads) against what the shell does; each row is three serial calls of one shape.
   it.each([
     ['sed -n a quoted range of one file', "sed -n '1,40p' src/a.ts"],
@@ -714,6 +744,23 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     }
     expect(outs.join('\n')).not.toContain(BRAKE_MARK)
     expect((await serialGrep(ctx, t, 'm5', 0)).post).toContain(BRAKE_MARK)
+  })
+
+  it('a token-goat search with no output is a miss for the brake; one that finds something resets the count', async () => {
+    const ctx = newSession()
+    const tokenGoatSearch = async (t: number, stdout: string): Promise<string> => {
+      await at(t, 'pre_tool_use', bashPre(ctx, 'token-goat search foo'))
+      const payload = { ...base(ctx, 'PostToolUse', 'Bash', 'toolu_bash'), tool_input: { command: 'token-goat search foo', description: 'Search' }, tool_response: { stdout, stderr: '' } }
+      return contextOf(await at(t + POST_AFTER, 'post_tool_use', payload))
+    }
+    let t = T0
+    const outs: string[] = []
+    for (const stdout of ['', '', 'src/a.ts:1:alpha', '', '']) {
+      outs.push(await tokenGoatSearch(t, stdout))
+      t += POST_AFTER + SERIAL_STEP
+    }
+    expect(outs.join('\n')).not.toContain(BRAKE_MARK)
+    expect(await tokenGoatSearch(t, '')).toContain(BRAKE_MARK)
   })
 
   it('a content-mode Grep that matched counts as a hit even though its numFiles is 0', async () => {

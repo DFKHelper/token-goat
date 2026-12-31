@@ -39,8 +39,8 @@ export const IN_FLIGHT_EXPIRY_MS = 600_000
 
 const STREAK_SUFFIX = '.call-streak'
 
-/** token-goat's own search subcommands, the set the transcript census behind these constants counted as Bash searches. */
-const TG_SEARCH_RE = /^(?:token-goat|tg)\s+(?:answer|semantic|symbol|refs|locate)\b/
+/** token-goat's own search subcommands. The census behind the constants above predates `search`, which is listed here by hand. */
+const TG_SEARCH_RE = /^(?:token-goat|tg)\s+(?:answer|semantic|symbol|refs|locate|search)\b/
 
 /** The two searches the brake points at: search by meaning rather than by literal. */
 const TG_MEANING_SEARCH_RE = /^(?:token-goat|tg)\s+(?:answer|semantic)\b/
