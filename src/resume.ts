@@ -149,6 +149,8 @@ async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: Rea
     const absolute = resolve(root, file)
     // A file that is gone, or is not a regular file, has nothing to reopen; a stat that fails for any other reason counts the same.
     if (!(await statFile(absolute).then((s) => s.isFile(), () => false))) continue
+    // A file the host's Read rules deny is left out: the reopen line would name a read the host refuses.
+    if (readDenial(absolute, { cwd: root, projectDir: root }) !== null) continue
     const display = pathFromSessionCwd(sessionCwd, absolute)
     const symbols = Array.isArray(f['symbols_read']) ? (f['symbols_read'] as unknown[]) : []
     const symbol: unknown = symbols.at(-1)

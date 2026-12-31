@@ -92,6 +92,42 @@ describe('buildResumePacket reopen line', () => {
     }
   })
 
+  it('leaves out a file the host Read rules deny, and names the others', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reopen-deny-'))
+    try {
+      const denied = path.join(dir, 'private.md')
+      const open = path.join(dir, 'open.md')
+      fs.mkdirSync(path.join(dir, '.claude'))
+      fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(./private.md)'] } }))
+      fs.writeFileSync(denied, '# private\n')
+      fs.writeFileSync(open, '# open\n')
+      process.chdir(dir)
+      save(SID, [entry(denied, 3000), entry(open, 2000)])
+      const line = reopenLine(await buildResumePacket(SID))
+      expect(line).toBe(`You last looked at 1 file. Reopen what you need in one call: token-goat read "${shownFrom(process.cwd(), open)}"`)
+    } finally {
+      process.chdir(CWD_AT_START)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves out a file whose name would print as a token-goat marker, and names the others', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-reopen-marker-'))
+    try {
+      const marked = path.join(dir, '[tg] plan.md')
+      const open = path.join(dir, 'open.md')
+      fs.writeFileSync(marked, '# plan\n')
+      fs.writeFileSync(open, '# open\n')
+      process.chdir(dir)
+      save(SID, [entry(marked, 3000), entry(open, 2000)])
+      const line = reopenLine(await buildResumePacket(SID))
+      expect(line).toBe(`You last looked at 1 file. Reopen what you need in one call: token-goat read "${shownFrom(process.cwd(), open)}"`)
+    } finally {
+      process.chdir(CWD_AT_START)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('gives no reopen heading when no file the session read still exists', async () => {
     save(SID, [entry(repoFile('src/__gone_only.ts'), 1000)])
     const packet = await buildResumePacket(SID)
