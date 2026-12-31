@@ -15,6 +15,9 @@ export const SESSION_READ_CAP_BYTES = 32 * 1024 * 1024
 /** The one line that names what the start holds beyond the parts we can name. */
 export const NOT_ITEMISED_LABEL = 'not itemised (system prompt, tool definitions)'
 
+/** The same line when the window starts at a compaction: the first request then also carries the summary and the first message. */
+export const NOT_ITEMISED_AFTER_COMPACTION_LABEL = 'not itemised (system prompt, tool definitions, compaction summary, first message)'
+
 /** Substrings that let the scan skip every line that cannot carry a listing, a deferred-tool delta, a window start or a usage object. */
 const SCAN_HINTS = ['_listing', 'deferred_tools_delta', 'compact_boundary', '"usage"']
 const PROMPT_KEYS = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens']
@@ -40,6 +43,8 @@ export interface SessionStart {
   deferred_tools: EstimatedPart | null
   /** Measured by the host: the prompt size of the first request after the last window start. */
   first_request_tokens: number | null
+  /** True when the window starts at a compaction (Claude Code only). */
+  after_compaction: boolean
   /** Measured by the host: the prompt size of the last request (Copilot CLI: its last shutdown). */
   now_tokens: number | null
   /** Requests in the last window whose usage was read (Claude Code only). */
@@ -74,6 +79,7 @@ function unmeasured(host: SessionStart['host'], note: string | null): SessionSta
     first_request_tokens: null,
     now_tokens: null,
     requests_in_window: null,
+    after_compaction: false,
     tool_definitions_tokens: null,
     not_itemised_tokens: null,
   }
@@ -188,6 +194,7 @@ export async function measureSessionStart(projectRoot: string, session?: string)
     first_request_tokens: firstRequest,
     now_tokens: scan.nowRequest,
     requests_in_window: firstRequest === null ? null : scan.requests,
+    after_compaction: scan.boundarySeen,
     tool_definitions_tokens: null,
     not_itemised_tokens: null,
   }
@@ -227,7 +234,14 @@ export function renderSessionStart(start: SessionStart): string {
     lines.push('  first request after the last window start: not measured on this host')
   }
   if (start.tool_definitions_tokens !== null) lines.push(`  ${start.tool_definitions_tokens} tok  tool definitions (host count)`)
-  const diff = start.not_itemised_tokens === null ? notMeasured(start) : `${start.not_itemised_tokens} tok`
-  lines.push(`${NOT_ITEMISED_LABEL}: ${diff}`)
+  lines.push(`${start.after_compaction ? NOT_ITEMISED_AFTER_COMPACTION_LABEL : NOT_ITEMISED_LABEL}: ${notItemisedText(start)}`)
   return lines.join('\n')
+}
+
+/** The not-itemised amount for the render; a negative estimate says the estimates exceed the measure, never a minus sign. */
+function notItemisedText(start: SessionStart): string {
+  const tokens = start.not_itemised_tokens
+  if (tokens === null) return notMeasured(start)
+  if (tokens < 0) return `estimates exceed the measured size by ${-tokens} tok`
+  return `${tokens} tok`
 }

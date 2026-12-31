@@ -4,7 +4,12 @@ import * as path from 'node:path'
 import * as os from 'node:os'
 
 import { runContextStats } from '../src/cli_context_stats.js'
-import { SESSION_READ_CAP_BYTES, NOT_ITEMISED_LABEL, type SessionStart } from '../src/session_start_size.js'
+import {
+  SESSION_READ_CAP_BYTES,
+  NOT_ITEMISED_LABEL,
+  NOT_ITEMISED_AFTER_COMPACTION_LABEL,
+  type SessionStart,
+} from '../src/session_start_size.js'
 
 // Provenance: every fixture is synthetic. Record and attachment shapes are FORMAT-DERIVED from Claude Code transcripts on this machine (key names only, read by key shape, no text copied): attachment.type skill_listing (content), agent_listing_delta (addedLines, addedTypes), deferred_tools_delta (addedNames); type "system" with subtype "compact_boundary"; message.usage with input_tokens, cache_creation_input_tokens, cache_read_input_tokens, and a message.id repeated per streamed block. The Copilot event shape is FORMAT-DERIVED from src/copilot_waste.ts (session.shutdown data fields); its token figures 6569, 7268 and 111 are the real-session figures quoted in that file's header comment.
 
@@ -115,6 +120,38 @@ describe('context-stats session start', () => {
     expect(start.first_request_tokens).toBe(410)
     expect(start.now_tokens).toBe(450)
     expect(start.requests_in_window).toBe(2)
+  })
+
+  it('after a compaction, the not-itemised line also names the summary and the first message', async () => {
+    const file = writeTranscript(
+      'compacted-label.jsonl',
+      jsonl([
+        usageRecord('a', 100, 0, 1000),
+        { type: 'system', subtype: 'compact_boundary', compactMetadata: { preTokens: 1100, postTokens: 410 } },
+        usageRecord('b', 10, 0, 400),
+      ]),
+    )
+    const start = JSON.parse(await capture({ project: tempDir, json: true, session: file }))['session_start']
+    expect(start.after_compaction).toBe(true)
+    const human = await capture({ project: tempDir, session: file })
+    expect(human).toContain(`${NOT_ITEMISED_AFTER_COMPACTION_LABEL}: ${start.not_itemised_tokens} tok`)
+    expect(human).not.toContain(`${NOT_ITEMISED_LABEL}:`)
+  })
+
+  it('when the named parts exceed the first request, says the estimates exceed the measured size', async () => {
+    const file = writeTranscript(
+      'oversized-listing.jsonl',
+      jsonl([
+        { type: 'attachment', attachment: { type: 'skill_listing', isInitial: true, content: Array.from({ length: 200 }, (_, i) => `- skill-${i}: ${'y'.repeat(30)}`).join('\n') } },
+        usageRecord('m1', 100, 0, 300),
+      ]),
+    )
+    const start = JSON.parse(await capture({ project: tempDir, json: true, session: file }))['session_start']
+    expect(start.after_compaction).toBe(false)
+    expect(start.not_itemised_tokens).toBeLessThan(0)
+    const human = await capture({ project: tempDir, session: file })
+    expect(human).toContain(`${NOT_ITEMISED_LABEL}: estimates exceed the measured size by ${-start.not_itemised_tokens} tok`)
+    expect(human).not.toMatch(/not itemised[^\n]*: -\d/)
   })
 
   it('with no usage record, says so and leaves the measured numbers null', async () => {
