@@ -644,7 +644,7 @@ describe('hiddenRuleSource: rule files', () => {
     const fifo = path.join(b.config, 'skills', 'pipe', 'rules.json')
     fs.mkdirSync(path.dirname(fifo), { recursive: true })
     execFileSync('mkfifo', [fifo])
-    expect(check(b)).not.toBeNull()
+    expect(check(b)).toBe(`cannot read ${fifo}`)
   }, 30_000)
 
   it('a nested scan that was clean is dropped when a file it read changes, so a rename away and back is not trusted', () => {

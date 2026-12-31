@@ -410,10 +410,15 @@ function namesHook(text: string, json: boolean): boolean {
   return json && text.includes('\\u') && text.replace(JSON_UNICODE_ESCAPE, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).includes(HOOK_NAME)
 }
 
+// The names a rule file can have: markdown or JSON, whatever the case.
+function isRuleFile(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower.endsWith('.json') || lower.endsWith('.md')
+}
+
 function checkFile(file: string, scan: Scan, place: Place): void {
-  const lower = file.toLowerCase()
-  const json = lower.endsWith('.json')
-  if (!json && !lower.endsWith('.md')) return
+  if (!isRuleFile(file)) return
+  const json = file.toLowerCase().endsWith('.json')
   record(scan, file)
   const limit = json ? JSON_FILE_BYTES : FILE_HEAD_BYTES
   const got = head(file, limit)
@@ -502,6 +507,9 @@ function scanDir(dir: string, scan: Scan, place: Place): void {
       else scanDir(full, scan, { ...place, depth: place.depth + 1, agents: place.agents || entry.name === 'agents' })
     } else if (isFile) {
       checkFile(full, scan, place)
+    } else if (!isDir && isRuleFile(entry.name)) {
+      // A FIFO, socket or device under a rule file's name: never opened, since a read can block.
+      scan.reason = `cannot read ${full}`
     }
   }
 }
