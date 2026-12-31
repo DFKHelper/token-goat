@@ -15,8 +15,11 @@ import { neutralRewriteVerdict, type RewriteRequest } from './rewrite_permission
 /** Total text the named files may add to one spawn prompt, in bytes. */
 export const NAMED_BRIEF_CAP_BYTES = 16 * 1024
 
-/** How many named files one spawn prompt may bring: the first two it names, in order. */
+/** How many named files one spawn prompt may bring: the first two that pass every check, in order. */
 const NAMED_BRIEF_MAX_FILES = 2
+
+// limit: named paths checked per prompt, bounding the file-system probes; revisit-when: a real prompt names more than 8 files to read
+const NAMED_BRIEF_MAX_PATHS = 8
 
 const BEGIN_MARK = '<<<token-goat file begin>>>'
 const END_MARK = '<<<token-goat file end>>>'
@@ -155,12 +158,15 @@ export function namedBriefSuffix(ctx: NamedBriefContext): string {
   if (ctx.mode === 'auto') return ''
   let suffix = ''
   let left = NAMED_BRIEF_CAP_BYTES
-  for (const given of namedPaths(ctx.prompt).slice(0, NAMED_BRIEF_MAX_FILES)) {
+  let admitted = 0
+  for (const given of namedPaths(ctx.prompt).slice(0, NAMED_BRIEF_MAX_PATHS)) {
+    if (admitted === NAMED_BRIEF_MAX_FILES) break
     const file = admittedFile(given, ctx, left)
     if (file === null) continue
     const block = briefBlock(given, file.text, ctx)
     if (block === null) continue
     left -= file.bytes
+    admitted += 1
     suffix += block
   }
   return suffix

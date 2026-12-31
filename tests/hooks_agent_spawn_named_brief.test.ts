@@ -244,6 +244,25 @@ describe('named file brief under Claude Code', () => {
     expect(out).not.toContain('third file')
   })
 
+  it('admits the first two files that pass, skipping a named file that does not exist', async () => {
+    const missing = path.join(cwdBox, 'notes', 'absent.md')
+    const a = writeFile(cwdBox, 'notes/a.md', 'first file\n')
+    const b = writeFile(cwdBox, 'notes/b.txt', 'second file\n')
+    const c = writeFile(cwdBox, 'notes/c.md', 'third file\n')
+    const out = await rewrittenPrompt(`Read ${missing} and read ${a} and read ${b} and read ${c} then do the task.`)
+    expect(out).toContain('first file')
+    expect(out).toContain('second file')
+    expect(out).not.toContain('third file')
+  })
+
+  it('checks at most eight named paths, so a ninth file is never admitted', async () => {
+    const missing = Array.from({ length: 8 }, (_, i) => path.join(cwdBox, 'notes', `absent${i}.md`))
+    const late = writeFile(cwdBox, 'notes/late.md', 'ninth file\n')
+    const reads = [...missing, late].map((p) => `read ${p}`).join(' and ')
+    const out = await rewrittenPrompt(`${reads} then do the task.`)
+    expect(out).not.toContain('ninth file')
+  })
+
   it('adds nothing when the named file holds a secret', async () => {
     // provenance: HAND-DERIVED, the AWS documentation example key id, matched by the aws_access_key pattern in src/secret_redact.ts.
     const file = writeFile(cwdBox, 'notes/keys.md', 'key = AKIAIOSFODNN7EXAMPLE\n')
