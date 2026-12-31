@@ -7,7 +7,8 @@ import {
 } from './unbounded_walk_tools.js'
 import {
   listerProven, nonRecursiveUnderUnprovenLister, PLAIN_COMMAND, PLAIN_COMMAND_DIR, STDIN_ROOT, walkerWithFlagsOnly,
-  WALKER_FAMILY, WALKER_NAMES, WRAPPER_NAMES, XARGS_FILE_OPTION, XARGS_SHELL_NAMES, XARGS_VALUED, XARGS_WALKERS,
+  FILE_LIST_COMMANDS, WALKER_FAMILY, WALKER_NAMES, WRAPPER_NAMES, XARGS_FILE_OPTION, XARGS_SHELL_NAMES, XARGS_VALUED,
+  XARGS_WALKERS,
   xargsCommand,
 } from './unbounded_walk_xargs.js'
 
@@ -128,8 +129,9 @@ function inspectXargs(
   const rest = args.slice(i)
   // No command word: a bare `xargs` runs echo; a backtick command split off its segment is judged as a segment of its own.
   if (rest.length === 0) return null
-  // A list read from a file is not the lister's output, so no lister can vouch for it.
-  if (args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))) return refuse('xargs')
+  // A list read from a file is not the lister's output, so no lister can vouch for it; only a non-walking command may take one.
+  const fromFile = args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))
+  if (fromFile && (rest[0]!.quoted || !FILE_LIST_COMMANDS.has(rest[0]!.text))) return refuse('xargs')
   const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [], xargsInner: true }
   // `xargs xargs xargs ...` recurses once per word, so it stops at the nesting limit like a nested script does.
   const hit = depth < MAX_NESTING ? inspectSegment(inner, ctx, depth + 1, false) : atNestingLimit(rest.map((w) => w.text).join(' '))

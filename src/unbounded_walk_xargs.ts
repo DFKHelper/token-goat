@@ -123,7 +123,8 @@ export function xargsCommand(args: readonly Word[]): { words: readonly Word[]; r
     } else if (t === '-I' && XARGS_REPLACE.test(value)) {
       replace = value
       i += 2
-    } else return null
+    } else if ((t === '-a' || t === '--arg-file') && value !== '') i += 2
+    else return null
   }
   return { words: args.slice(i), replace }
 }
@@ -146,6 +147,8 @@ export const WALKER_FAMILY: ReadonlySet<string> = new Set([...WALKER_NAMES, ...W
 export const XARGS_SHELL_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval', 'cmd', 'powershell', 'pwsh'])
 /** An xargs option that reads the list from a file: `-a`, `-a<file>`, a cluster with it, or any `--a...`. */
 export const XARGS_FILE_OPTION = /^(-[A-Za-z0-9]*a|-a.*|--a.*)$/
+/** Commands that never walk a tree, so a file-list `xargs -a` may feed them; `ls` still has its own flag check. */
+export const FILE_LIST_COMMANDS: ReadonlySet<string> = new Set(['ls', 'wc', 'cat', 'stat', 'head', 'tail'])
 export const PLAIN_COMMAND = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/
 export const PLAIN_COMMAND_DIR = /^[A-Za-z0-9_.+/:~-]*$/
 
