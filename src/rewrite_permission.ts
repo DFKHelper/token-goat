@@ -864,7 +864,7 @@ export function permissionNeutralRewrite(updatedInput: Record<string, unknown>, 
 /** The verdict {@link permissionNeutralRewrite} would act on, or null when the rewrite must not ship. Exported so a caller can ask whether the host would allow a call without emitting a rewrite. */
 export function neutralRewriteVerdict(req: RewriteRequest): RewriteVerdict | null {
   if (UNSEEN_SHELL_RULES.has(req.harness) && (req.kind === 'shell-wrap' || req.kind === 'shell-query')) return null
-  // Codex's rules match commands only, and until loadCodexRules has run its check cannot, so an unchecked Codex shell rewrite is skipped.
+  // Only Claude Code and VS Code answer for a read. Copilot CLI and Codex keep no readable deny list for a file read, so their verdict is 'rewrite' and assertReadAllowed alone judges the read. Codex's rules match commands only, and until loadCodexRules has run its check cannot, so an unchecked Codex shell rewrite is skipped.
   const codexShell = req.harness === 'codex' && (req.kind === 'shell-wrap' || req.kind === 'shell-query')
   const verdict = req.harness === 'claudecode' || req.harness === 'vscode' ? decideRewrite(loadPermissionSnapshot(req.cwd), req) : codexShell ? (codexDecide?.(req) ?? 'skip') : 'rewrite'
   return verdict === 'skip' ? null : verdict
