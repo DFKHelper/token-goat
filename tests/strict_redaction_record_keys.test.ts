@@ -95,6 +95,7 @@ describe('strict redaction keeps record keys findable', () => {
     expect(loadConfig().redaction.strict).toBe(true)
     expect(created.id).toMatch(/^tg_handoff_/)
     const stored = JSON.parse(fs.readFileSync(path.join(home, 'content', `${created.id}.json`), 'utf-8')) as Record<string, unknown>
+    expect(stored['id']).toBe(created.id)
     expect(stored['rootKey']).toMatch(/^[0-9a-f]{16}$/)
     clearModuleCaches()
     expect(resolveHandoff(name, { projectRoot: root, full: true })).toBe('plain handoff text')
