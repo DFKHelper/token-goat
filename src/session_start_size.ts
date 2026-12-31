@@ -89,8 +89,10 @@ function estimate(bytes: number, count: number): EstimatedPart {
   return { count, tokens: Math.floor(bytes / 4) }
 }
 
-function promptTokens(usage: Record<string, unknown>): number {
-  return PROMPT_KEYS.reduce((n, k) => n + (typeof usage[k] === 'number' ? (usage[k] as number) : 0), 0)
+/** The prompt-side token count of one usage record, or null when it carries none of PROMPT_KEYS: unmeasured, not zero. */
+function promptTokens(usage: Record<string, unknown>): number | null {
+  const counted = PROMPT_KEYS.filter((k) => typeof usage[k] === 'number')
+  return counted.length === 0 ? null : counted.reduce((n, k) => n + (usage[k] as number), 0)
 }
 
 /** One pass over a Claude Code transcript from `start`: listings as they stand at the end, deferred tool names, and usage from the last window start. */
@@ -134,8 +136,10 @@ async function scanClaudeTranscript(file: string, start: number): Promise<Claude
     if (message === null || typeof message !== 'object') continue
     const usage = (message as Record<string, unknown>)['usage']
     if (usage === null || typeof usage !== 'object') continue
-    sawUsage = true
     const prompt = promptTokens(usage as Record<string, unknown>)
+    // A usage record with no token count says nothing about the window, so it is skipped rather than counted as zero.
+    if (prompt === null) continue
+    sawUsage = true
     nowRequest = prompt
     if (firstRequest === null) firstRequest = prompt
     const id = (message as Record<string, unknown>)['id']
@@ -173,10 +177,20 @@ export async function measureSessionStart(projectRoot: string, session?: string)
     throw err
   }
   if (transcript === null) return unmeasured(null, 'no session transcript found')
-  const bytes = fs.statSync(transcript).size
+  let bytes: number
+  try {
+    bytes = fs.statSync(transcript).size
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    return unmeasured(null, 'transcript vanished before it was measured')
+  }
   if (isCopilotTranscript(transcript)) return measureCopilotSession(transcript, bytes)
   const tail = bytes > SESSION_READ_CAP_BYTES
-  const scan = await scanClaudeTranscript(transcript, tail ? bytes - SESSION_READ_CAP_BYTES : 0)
+  const scan = await scanClaudeTranscript(transcript, tail ? bytes - SESSION_READ_CAP_BYTES : 0).catch((err: unknown) => {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
+  })
+  if (scan === null) return unmeasured(null, 'transcript vanished before it was measured')
   // Past the cap, a window start read from before the tail is unknown: only a compaction in the tail fixes it.
   const windowStartKnown = !tail || scan.boundarySeen
   const firstRequest = windowStartKnown ? scan.firstRequest : null
