@@ -167,9 +167,11 @@ function bashCallKind(event: HookEvent, scope: 'any' | 'poll_only'): CallKind {
   if (stages.length === 0 || stages.some((s) => WRITE_REDIRECT_RE.test(s)) || SUBSTITUTION_RE.test(cmd)) return MUTATING
   const searches = stages.filter((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s))
   const reads = stages.filter((s) => !NEUTRAL_STAGE_RE.test(s))
-  const readOnly = pureFileReadPath(cmd) !== null || (reads.length > 0 && reads.every(isReadOnlyStage))
+  // A PowerShell look trimmed by a Select-Object -Last or -First pipe is one look; the pipe's second stage is not read.
+  const trimmed = shell === 'powershell' ? PS_TRIMMED_LOOK_RE.exec(cmd) : null
+  const pollTarget = trimmed !== null ? pollTargetOf(trimmed[1] ?? '', shell) : stages.length === 1 ? pollTargetOf(stages[0] ?? '', shell) : null
+  const readOnly = pollTarget !== null || pureFileReadPath(cmd) !== null || (reads.length > 0 && reads.every(isReadOnlyStage))
   if (!readOnly) return MUTATING
-  const pollTarget = stages.length === 1 ? pollTargetOf(stages[0] ?? '', shell) : null
   if (scope === 'poll_only' && pollTarget === null) return MUTATING
   return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? ''), pollTarget }
 }
@@ -260,11 +262,54 @@ function plainReadLookOf(stage: string): PollLook | null {
   return file === null ? null : { file, text: null }
 }
 
-/** The log-like file a lone stage polls, with its grep text when it has one; null otherwise. */
+const PS_READ_VERB_RE = /^(?:get-content|gc|cat|type)$/i
+const PS_SEARCH_VERB_RE = /^(?:select-string|sls)$/i
+const PS_SWITCH_TOKEN_RE = /^-([a-z]+)$/i
+const PS_COUNT_TOKEN_RE = /^\d+$/
+// A pipe into `Select-Object -Last N` or `-First N` only trims a look's lines, so the look stays one look.
+const PS_TRIMMED_LOOK_RE = /^([^|]+)\|\s*(?:select-object|select)\s+-(?:last|first)\s+\d+$/i
+
+/** The log-like file a lone stage polls, with its grep text when it has one; null otherwise. A PowerShell Get-Content or Select-String stage is read token by token: a value is a plain word or a quoted one with no `$`, backtick or inner quote, and a switch is one the cmdlet takes. */
 function pollTargetOf(stage: string, shell: 'posix' | 'powershell'): PollLook | null {
   const verb = stage.split(/\s/, 1)[0] ?? ''
-  const look = verb === 'grep' || verb === 'wc' ? plainLookOf(stage, shell) : plainReadLookOf(stage)
-  return look !== null && isLogLikePath(look.file) ? look : null
+  if (shell !== 'powershell' || !(PS_READ_VERB_RE.test(verb) || PS_SEARCH_VERB_RE.test(verb))) {
+    const look = verb === 'grep' || verb === 'wc' ? plainLookOf(stage, shell) : plainReadLookOf(stage)
+    return look !== null && isLogLikePath(look.file) ? look : null
+  }
+  const search = PS_SEARCH_VERB_RE.test(verb)
+  const required = search ? ['pattern', 'path'] : ['path']
+  const valued = search ? ['pattern', 'path', 'literalpath'] : ['path', 'literalpath']
+  const counted = search ? [] : ['tail', 'last', 'totalcount', 'head', 'first']
+  const flagged = search ? ['simplematch', 'quiet'] : ['raw']
+  const values = new Map<string, string>()
+  const take = (slot: string, token: string | undefined): boolean => {
+    const word = token ?? ''
+    const quoted = /^(["'])(.*)\1$/.exec(word)
+    const [, quote = '', body = ''] = quoted ?? []
+    const value = quoted === null ? (PLAIN_POWERSHELL_WORD_RE.test(word) ? word : null) : body !== '' && !body.includes(quote) && (quote === "'" || !/[$`]/.test(body)) ? body : null
+    if (value === null || values.has(slot)) return false
+    values.set(slot, value)
+    return true
+  }
+  const [, ...args] = stage.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i] ?? ''
+    const switchName = PS_SWITCH_TOKEN_RE.exec(token)?.[1]?.toLowerCase()
+    if (switchName === undefined) {
+      const slot = required.find((name) => !values.has(name))
+      if (slot === undefined || !take(slot, token)) return null
+    } else if (valued.includes(switchName)) {
+      i++
+      if (!take(switchName === 'pattern' ? 'pattern' : 'path', args[i])) return null
+    } else if (counted.includes(switchName)) {
+      i++
+      if (!PS_COUNT_TOKEN_RE.test(args[i] ?? '')) return null
+    } else if (!flagged.includes(switchName)) {
+      return null
+    }
+  }
+  const file = values.get('path')
+  return file !== undefined && required.every((name) => values.has(name)) && isLogLikePath(file) ? { file, text: null } : null
 }
 
 /** Counts looks at one file in a row; the second gets the wait hint, up to the session cap. */

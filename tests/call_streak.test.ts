@@ -990,6 +990,75 @@ describe('a second look at one log file', () => {
   })
 })
 
+describe('a PowerShell look at one log file', () => {
+  const claudePwsh = async (ctx: Ctx, t: number, command: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', 'PowerShell', 'toolu_pwsh'), tool_input: { command } }))
+  // The platform stub makes shellOfEvent answer PowerShell for a Copilot CLI `powershell` call, which the bridge sends as Bash.
+  const copilotPwsh = async (ctx: Ctx, t: number, command: string): Promise<string> => {
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'powershell', tool_input: { command } })
+      return contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', translated.tool_name, 'toolu_pwsh_copilot'), tool_input: translated.tool_input }))
+    } finally {
+      if (realPlatform !== undefined) Object.defineProperty(process, 'platform', realPlatform)
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    }
+  }
+  const HOSTS: Array<[string, (ctx: Ctx, t: number, command: string) => Promise<string>]> = [
+    ['Claude Code PowerShell tool', claudePwsh],
+    ['Copilot CLI powershell on Windows', copilotPwsh],
+  ]
+  // HAND-DERIVED: each form is typed by hand from the Get-Content / Select-String shapes the poll hint names, not from a captured payload.
+  const POSITIVE = [
+    'Get-Content build.log -Tail 5',
+    'gc build.log -Tail 5',
+    'cat build.log',
+    'type build.log',
+    'Get-Content "build.log" -Last 5',
+    "Get-Content 'build.log' -TotalCount 5",
+    'Get-Content -Path build.log -Head 5',
+    'Get-Content -LiteralPath build.log -First 5 -Raw',
+    'get-content -raw -tail 5 build.log',
+    'GET-CONTENT -Path "build.log" -Raw -Tail 5',
+    'Select-String ERROR build.log',
+    'sls "ERROR" build.log',
+    'Select-String -Pattern ERROR -Path build.log',
+    "Select-String -SimpleMatch -Pattern 'ERROR' -LiteralPath build.log -Quiet",
+    'Get-Content build.log | Select-Object -Last 5',
+  ]
+  // HAND-DERIVED: each form is one a PowerShell look must refuse: a streaming switch, a second command, a redirect, an expanding string, a bad count, a second file.
+  const NEGATIVE = [
+    'Get-Content build.log -Wait',
+    'Get-Content build.log -Tail 5; Remove-Item x.txt',
+    'Get-Content build.log > out.txt',
+    'Get-Content "build-$env:RUN.log" -Tail 5',
+    'Get-Content build.log -Tail five',
+    'Get-Content build.log -Path other.log',
+    'Get-Content "build.log -Tail 5',
+    'Get-Content src/a.ts -Tail 5',
+    'Select-String ERROR build.log src/a.ts',
+    'Get-Content build.log | Select-Object -Property Length',
+    'Get-Content build.log | Where-Object { $_ -match "x" }',
+  ]
+
+  describe.each(HOSTS)('%s', (_host, look) => {
+    it.each(POSITIVE)('%s: the second look hints the wait on build.log', async (command) => {
+      const ctx = newSession()
+      expect(await look(ctx, T0, command)).not.toContain('Second look')
+      const second = await look(ctx, T0 + 10, command)
+      expect(second).toContain('Second look at build.log.')
+      expect(second).toContain('token-goat wait "build.log" --max 110')
+    })
+
+    it.each(NEGATIVE)('%s: the second look is not a poll', async (command) => {
+      const ctx = newSession()
+      await look(ctx, T0, command)
+      expect(await look(ctx, T0 + 10, command)).not.toContain('Second look')
+    })
+  })
+})
+
 describe('hints.quiet_hours on the batch hint', () => {
   // HAND-DERIVED: the window is written around the captured instant T0 by tests/helpers/quiet_hours.ts; the third serial Grep carries the hint outside it, as the row above pins.
   afterEach(releaseClockAndWindow)
