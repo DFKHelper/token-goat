@@ -370,6 +370,46 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     }
   })
 
+  // HAND-DERIVED: PowerShell starts a second statement at a line break, `;`, `&`, `$(` or `{`; a repeat of a call with that write is never a look, and a trimmed one-line look still polls.
+  const PS_LOG = 'C:/logs/build.log'
+  const PS_WRITE_SEPARATORS = ['\n', '\r\n', '\r', '; ', ' & ']
+  const psWriteCalls = [
+    ...PS_WRITE_SEPARATORS.map((sep) => `Get-Content ${PS_LOG} -Tail 5${sep}Clear-Content ${PS_LOG}`),
+    ...PS_WRITE_SEPARATORS.map((sep) => `Select-String ERROR ${PS_LOG}${sep}Clear-Content -Path ${PS_LOG} | Select-Object -Last 5`),
+    // A Select-String with no pattern reads the write's verb as its pattern and `-Path` as its path: a valid look unless the separator splits it.
+    ...PS_WRITE_SEPARATORS.map((sep) => `Select-String${sep}Clear-Content -Path ${PS_LOG} | Select-Object -Last 5`),
+    ...PS_WRITE_SEPARATORS.map((sep) => `Select-String${sep}Clear-Content -Path ${PS_LOG}`),
+    `Get-Content ${PS_LOG} -Tail 5 $(Clear-Content ${PS_LOG})`,
+    `Get-Content ${PS_LOG} -Tail 5 {Clear-Content ${PS_LOG}}`,
+  ]
+  it.each(psWriteCalls)('Claude Code PowerShell: a write in %j is never a look, so a repeat gets no wait hint', async (command) => {
+    const ctx = newSession()
+    const pwsh = async (t: number, cmd: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', 'PowerShell', 'toolu_pwsh'), tool_input: { command: cmd } }))
+    await pwsh(T0, command)
+    expect(await pwsh(T0 + SERIAL_STEP, command)).not.toContain('Second look')
+  })
+  it.each(psWriteCalls)('Copilot CLI on Windows: a write in %j is never a look, so a repeat gets no wait hint', async (command) => {
+    const ctx = newSession()
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      const first = await copilotBash(ctx, T0, command)
+      const second = await copilotBash(ctx, first.next, command)
+      expect(second.pre).not.toContain('Second look')
+    } finally {
+      if (realPlatform !== undefined) Object.defineProperty(process, 'platform', realPlatform)
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    }
+  })
+  it('a trimmed one-line PowerShell look still gets the wait hint on the second look', async () => {
+    const ctx = newSession()
+    const pwsh = async (t: number, command: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', 'PowerShell', 'toolu_pwsh'), tool_input: { command } }))
+    const look = `Select-String ERROR ${PS_LOG} | Select-Object -Last 5`
+    await pwsh(T0, look)
+    expect(await pwsh(T0 + SERIAL_STEP, look)).toContain('Second look at')
+  })
+
   // HAND-DERIVED: a POSIX shell reads a backslash as an escape, so the same text is not a plain path there and does not poll.
   it('a Copilot CLI grep on a backslash path does not poll on a POSIX host', async () => {
     const ctx = newSession()

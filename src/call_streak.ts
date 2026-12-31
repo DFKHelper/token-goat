@@ -266,11 +266,13 @@ const PS_READ_VERB_RE = /^(?:get-content|gc|cat|type)$/i
 const PS_SEARCH_VERB_RE = /^(?:select-string|sls)$/i
 const PS_SWITCH_TOKEN_RE = /^-([a-z]+)$/i
 const PS_COUNT_TOKEN_RE = /^\d+$/
-// A pipe into `Select-Object -Last N` or `-First N` only trims a look's lines, so the look stays one look.
-const PS_TRIMMED_LOOK_RE = /^([^|]+)\|\s*(?:select-object|select)\s+-(?:last|first)\s+\d+$/i
+// A pipe into `Select-Object -Last N` or `-First N` only trims a look's lines, so the look stays one look; a first stage holding a line break or a statement separator is not one stage.
+const PS_TRIMMED_LOOK_RE = /^([^|;&<>$(){}`\r\n]+)\|\s*(?:select-object|select)\s+-(?:last|first)\s+\d+$/i
 
 /** The log-like file a lone stage polls, with its grep text when it has one; null otherwise. A PowerShell Get-Content or Select-String stage is read token by token: a value is a plain word or a quoted one with no `$`, backtick or inner quote, and a switch is one the cmdlet takes. */
 function pollTargetOf(stage: string, shell: 'posix' | 'powershell'): PollLook | null {
+  // A carriage return or line feed ends a statement in both shells, so a stage that holds one is more than one stage.
+  if (/[\r\n]/.test(stage)) return null
   const verb = stage.split(/\s/, 1)[0] ?? ''
   if (shell !== 'powershell' || !(PS_READ_VERB_RE.test(verb) || PS_SEARCH_VERB_RE.test(verb))) {
     const look = verb === 'grep' || verb === 'wc' ? plainLookOf(stage, shell) : plainReadLookOf(stage)
