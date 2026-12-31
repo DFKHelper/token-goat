@@ -106,6 +106,17 @@ async function rewrittenPrompt(prompt: string, mode: string = 'default'): Promis
 }
 
 describe('named file brief under Claude Code', () => {
+  // Provenance: HAND-DERIVED. The settings file is ordinary JSON with a 465 KB string value and no hook name, so the hidden-rule scan (claude_hidden_rules.ts) reads it whole and finds no rule source.
+  it('appends the named brief in bypassPermissions when the project settings file is 465 KB of JSON with no hook name', async () => {
+    fs.mkdirSync(path.join(cwdBox, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(cwdBox, '.claude', 'settings.json'), JSON.stringify({ note: 'x'.repeat(465 * 1024), permissions: { allow: ['Bash(npm test:*)'] } }))
+    const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    await withClaudeStandIn(async () => {
+      const out = await rewrittenPrompt(`Read ${file} and then do the task.`, 'bypassPermissions')
+      expect(out).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
+    })
+  })
+
   it('appends the whole named .md file, labelled and fenced, after the original prompt in default mode', async () => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     const prompt = `Read ${file} and then do the task.`
