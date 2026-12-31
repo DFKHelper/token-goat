@@ -342,6 +342,9 @@ describe('named file brief: paths, negation and reads', () => {
     ['without reading', 'Do the task without reading {f}.'],
     ['instead of reading', 'Do the task instead of read {f}.'],
     ['a line break inside the negated sentence', 'Do not\nread {f} and then do the task.'],
+    ['an abbreviation between the negation and the read', 'Do not edit e.g. read {f} and then do the task.'],
+    ['a negation after the path in the same clause', 'Open {f}, it must not be read.'],
+    ['a negation after the path, joined by and', 'Read {f} and do not edit it.'],
   ])('adds nothing when the prompt negates the read (%s)', async (_row, template) => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(template.replace('{f}', file))).not.toContain(BEGIN)
@@ -353,9 +356,31 @@ describe('named file brief: paths, negation and reads', () => {
     ['a line break after a full stop', 'Do not edit anything.\nRead {f} and then do the task.'],
     ['a semicolon', 'Do not edit anything; read {f} and then do the task.'],
     ['a blank line', 'Do not edit anything\n\nRead {f} and then do the task.'],
+    ['an abbreviation with no negation in the clause', 'Read {f}, e.g. for the summary, and then do the task.'],
   ])('still appends the file after a clause break (%s)', async (_row, template) => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(template.replace('{f}', file))).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
+  })
+
+  // Work counter: the characters that matchAll scans over the prompt. One pass over the text costs about its length; a rescan of the text before each path costs a multiple of it.
+  it('scans the prompt a bounded number of times, not once per named path', async () => {
+    const workFor = async (paths: number): Promise<{ work: number; length: number }> => {
+      const prompt = Array.from({ length: paths }, (_, i) => `Read ${path.join(cwdBox, 'notes', `missing-${i}.md`)} and then do the task.`).join(' ')
+      const original = String.prototype.matchAll
+      let work = 0
+      const spy = vi.spyOn(String.prototype, 'matchAll').mockImplementation(function (this: string, ...args: [RegExp]) {
+        work += this.length
+        return original.apply(this, args)
+      })
+      try {
+        expect(await rewrittenPrompt(prompt)).not.toContain(BEGIN)
+      } finally {
+        spy.mockRestore()
+      }
+      return { work, length: prompt.length }
+    }
+    const long = await workFor(400)
+    expect(long.work).toBeLessThan(10 * long.length)
   })
 
   // Provenance: HAND-DERIVED. A byte order mark written by hand as the three UTF-8 bytes EF BB BF before the text.

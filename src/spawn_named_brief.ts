@@ -23,11 +23,11 @@ const DEFANGED_END_MARK = '&lt;&lt;&lt;token-goat file end&gt;&gt;&gt;'
 /** A prompt names a file only as `read|open|follow <absolute path>`, optionally after `the <word>` (with an `at`/`from` before the path) or `file:`, and with quotes or backticks around the path. */
 const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?(?:(?:at|from)\s+)?|(?:this\s+)?file:\s*)?[`'"]?((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"]?(?:[\s).,;:!?]|$))/gi
 
-/** A negation anywhere in the clause before a verb (`do not, under any circumstance, read <path>`) means the prompt does not ask for the file. */
-const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of)\b|n't\b/i
+/** A negation word in the clause of a named path, before the verb (`do not, under any circumstance, read <path>`) or after the path (`open <path>, it must not be read`), means the prompt does not ask for the file. */
+const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of)\b|n't\b/gi
 
-/** Where a clause starts: after a full stop, `!`, `?` or `;` followed by a space, or after a blank line. A single line break inside a sentence does not end it. */
-const CLAUSE_START_RE = /[.;!?](?=\s)|;|\n[ \t]*\n/g
+/** Where a clause breaks: after a full stop (not after `e.g.`, `i.e.`, `etc.`, `vs.` or `cf.`) followed by a space, after `!` or `?` followed by a space, after `;`, or after a blank line. A single line break inside a sentence does not end it. */
+const CLAUSE_START_RE = /(?<!\b(?:e\.g|i\.e|etc|vs|cf))\.(?=\s)|[!?](?=\s)|;|\n[ \t]*\n/gi
 
 /** Symbolic links followed by hand before a file is judged; past this the chain is refused. */
 const LINK_HOP_LIMIT = 32
@@ -42,23 +42,38 @@ export interface NamedBriefContext {
   readonly now: number
 }
 
-/** The paths the prompt asks the agent to read, in order, without duplicates. */
+/** The paths the prompt asks the agent to read, in order, without duplicates. The clause breaks and the negation words are located once for the whole prompt, so each path is judged by a search of those positions rather than a rescan of the text. */
 function namedPaths(prompt: string): string[] {
   const out: string[] = []
+  const breaks = [...prompt.matchAll(CLAUSE_START_RE)].map((b) => ({ start: b.index ?? 0, end: (b.index ?? 0) + b[0].length }))
+  const negations = [...prompt.matchAll(NEGATION_RE)].map((m) => m.index ?? 0)
+  let breaksBeforeVerb = 0
+  let breaksBeforePathEnd = 0
   for (const m of prompt.matchAll(NAMED_PATH_RE)) {
     const given = m[2] ?? ''
-    const leadLength = /^[\s(:]/.test(m[0]) ? 1 : 0
-    if (negatedClause(prompt.slice(0, (m.index ?? 0) + leadLength))) continue
+    const at = m.index ?? 0
+    const verb = at + (/^[\s(:]/.test(m[0]) ? 1 : 0)
+    const pathEnd = at + m[0].length
+    while (breaksBeforeVerb < breaks.length && (breaks[breaksBeforeVerb]?.end ?? 0) <= verb) breaksBeforeVerb++
+    while (breaksBeforePathEnd < breaks.length && (breaks[breaksBeforePathEnd]?.start ?? 0) < pathEnd) breaksBeforePathEnd++
+    const clauseStart = breaksBeforeVerb > 0 ? (breaks[breaksBeforeVerb - 1]?.end ?? 0) : 0
+    const clauseEnd = breaksBeforePathEnd < breaks.length ? (breaks[breaksBeforePathEnd]?.start ?? prompt.length) : prompt.length
+    if (anyBetween(negations, clauseStart, verb) || anyBetween(negations, pathEnd, clauseEnd)) continue
     if (!out.includes(given)) out.push(given)
   }
   return out
 }
 
-/** Whether the clause that ends at a verb negates it: a negation word sits between the clause's start and the verb. */
-function negatedClause(before: string): boolean {
-  let start = 0
-  for (const b of before.matchAll(CLAUSE_START_RE)) start = (b.index ?? 0) + b[0].length
-  return NEGATION_RE.test(before.slice(start))
+/** Whether the sorted positions hold one in [lo, hi), found by binary search. */
+function anyBetween(sorted: readonly number[], lo: number, hi: number): boolean {
+  let a = 0
+  let b = sorted.length
+  while (a < b) {
+    const mid = (a + b) >> 1
+    if ((sorted[mid] ?? 0) < lo) a = mid + 1
+    else b = mid
+  }
+  return a < sorted.length && (sorted[a] ?? 0) < hi
 }
 
 /** A drive-letter or POSIX absolute path with no doubled separator: a UNC, `//host` or `\\?\` spelling is not one. */
