@@ -52,7 +52,7 @@ export const SURGICAL_COMMANDS: readonly string[] = [
 /** Commands a hook or hint names that do not read a file slice, so running one is not a substitute for a refused read. */
 export const NON_SURGICAL_COMMANDS: readonly string[] = [
   'hint-stats', 'compress', 'hook', 'stats', 'replace', 'write-file', 'install', 'uninstall', 'index', 'bridges', 'hooks', 'doctor', 'config',
-  'update', 'recall', 'web-history', 'logfold', 'scope', 'failures', 'resume',
+  'update', 'recall', 'web-history', 'logfold', 'scope', 'failures', 'resume', 'wait',
 ]
 
 /** An invocation of one of {@link SURGICAL_COMMANDS} through `token-goat`, `tg` or a `node ...token-goat.mjs` launcher, after a line start or a shell separator. Matches lower-case text only. */
