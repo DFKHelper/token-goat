@@ -569,7 +569,7 @@ export function emitGuarded(text: string, command: string): void {
     return
   }
   // A data command's stdout is parsed by the program it is piped to, so its size line goes to stderr; an MCP answer carries both streams in one text, so the reader still sees it.
-  const body = guardBody(text, command)
+  const body = guardBody(text, command, undefined, [])
   const header = largeResultHeader(body, undefined)
   if (header !== '') emitErr(header)
   emit(body)
@@ -579,16 +579,16 @@ export function emitGuarded(text: string, command: string): void {
 const DATA_COMMANDS: ReadonlySet<string> = new Set(['json-query', 'yaml-query', 'xml-query', 'config-get'])
 
 /** Text a read command prints, redacted and then capped: the secret pass runs first so the cap cannot cut a credential short of the length its pattern needs. Every text-mode read command prints through here, from the stored index body or a live disk slice alike. */
-export function guardText(text: string, command: string, resume?: TrimResume): string {
-  const guarded = guardBody(text, command, resume)
+export function guardText(text: string, command: string, resume?: TrimResume, labels: readonly string[] = []): string {
+  const guarded = guardBody(text, command, resume, labels)
   const header = largeResultHeader(guarded, resume)
   return header === '' ? guarded : `${header}\n${guarded}`
 }
 
 /** The redacted and capped text, without the size line. */
-function guardBody(text: string, command: string, resume?: TrimResume): string {
+function guardBody(text: string, command: string, resume: TrimResume | undefined, labels: readonly string[]): string {
   const cfg = loadConfig()
-  const redacted = redactReadText(text)
+  const redacted = redactReadText(text, labels)
   return cfg.overflow_guard.enabled ? trimToBudget(redacted, cfg.overflow_guard.max_tokens, command, resume !== undefined ? { resume } : {}) : redacted
 }
 

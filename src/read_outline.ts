@@ -366,7 +366,7 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
     lines.push(`  ${lineStr}  ${sym.kind.padEnd(10)}  ${displaySafeText(sym.name)}  ${displaySafeText(firstBodyLine(sym.body === '' ? resolveBody(sym) : sym.body))}${statsStr}`)
   }
   if (skeletonRows.notice !== null) lines.push(skeletonRows.notice)
-  const guarded = guardText(staleWarning(resolved, 'skeleton') + lines.join('\n'), 'symbol')
+  const guarded = guardText(staleWarning(resolved, 'skeleton') + lines.join('\n'), 'symbol', undefined, [displaySafeText(opts.file)])
   const text = leftOut === null ? guarded : `${guarded}\nNot listed: ${countNoun(leftOut.count, leftOut.kind)}, because the index keeps the first ${INI_ENTRY_CAP} of ${leftOut.total}. Show them with: ${leftOut.command}`
   recordReadStat('stub_view', fullSourceBytes, text, opts.file)
   return { text, code: 0 }
@@ -464,7 +464,7 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
     lines.push(`  ${rangeStr}  ${kindStr}  ${displaySafeText(sym.name)}  (${bodyLen}ℓ)${docFirst}${statsStr}${notebookSuffix}`)
   }
   if (outlineRows.notice !== null) lines.push(outlineRows.notice)
-  const guarded = guardText(staleWarning(resolved, 'outline') + lines.join('\n'), 'symbol')
+  const guarded = guardText(staleWarning(resolved, 'outline') + lines.join('\n'), 'symbol', undefined, [displaySafeText(opts.file)])
   const text = leftOut === null ? guarded : `${guarded}\nNot listed: ${countNoun(leftOut.count, leftOut.kind)}, because the index keeps the first ${INI_ENTRY_CAP} of ${leftOut.total}. Show them with: ${leftOut.command}`
   recordReadStat('outline', fullSourceBytes, text, opts.file)
   return { text, code: 0 }

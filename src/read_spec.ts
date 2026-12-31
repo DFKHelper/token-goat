@@ -313,7 +313,7 @@ export function runLineRegion(
     blocks.push(`# ${tag}${r.label}  ${span} (~${Math.ceil(body.length / 4)} tok)\n${body}`)
   })
   // The trailing half of the healStaleIndex/staleWarning pair every other single-file surgical-read command runs (runRead's symbol path, read_section, read_outline, cli_file_ops). healStaleIndex fails safe on a reparse it cannot complete: the stale rows stay, and this second look is what tells the reader the regions below were resolved against them.
-  return { text: guardText(staleWarning(resolved, 'read') + blocks.join('\n\n'), 'lines'), code: 0 }
+  return { text: guardText(staleWarning(resolved, 'read') + blocks.join('\n\n'), 'lines', undefined, [file]), code: 0 }
 }
 
 export function findParentName(entry: SymbolEntry, fileSymbols: SymbolEntry[]): string | null {

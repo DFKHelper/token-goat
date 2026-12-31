@@ -879,7 +879,7 @@ export function runImports(opts: ImportsExportsOptions): number {
     emitErr(formatCommandError(couldNotReadError(opts.file)))
     return 1
   }
-  const imports = extractImports(text, importsExtensionFor(opts.file)).map(redactReadText)
+  const imports = extractImports(text, importsExtensionFor(opts.file)).map((line) => redactReadText(line))
 
   if (imports.length === 0) {
     if (opts.jsonSink !== undefined) {

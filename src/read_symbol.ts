@@ -461,7 +461,7 @@ function runSymbolMemoized(opts: SymbolOptions): { text: string; code: number } 
     return preview.trim() !== '' ? `${header}\n${preview}${elided}` : header
   })
   const warning = opts.file !== undefined ? staleWarning(resolveSpecPath(opts.file, opts.projectRoot ?? process.cwd()), 'symbol') : ''
-  const text = guardText(warning + blocks.join('\n\n'), 'symbol')
+  const text = guardText(warning + blocks.join('\n\n'), 'symbol', undefined, results.map((sym) => displaySafeText(toDisplayPath(symbolDisplayRoot, sym.filePath))))
   // Under a client-side filter the sweep walked every row in scope, so its kept count is the exact total rather than a floor.
   let cachedTotal: TruncationTotal | undefined
   const symbolTotal = (): TruncationTotal => {

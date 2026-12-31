@@ -227,7 +227,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     lines.push(`Section: ${section.heading} (lines ${section.lineStart}-${section.lineEnd})`)
   }
 
-  const text = guardText(warning + trimBlankLines(lines).join('\n'), 'symbol')
+  const text = guardText(warning + trimBlankLines(lines).join('\n'), 'symbol', undefined, [displaySafeText(toDisplayPath(rootDir, match.filePath))])
   if (opts.suppressStat !== true) recordReadStat('brief_view', fullSourceBytes, text, opts.spec)
   return { text, code: 0 }
 }

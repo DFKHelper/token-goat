@@ -360,7 +360,7 @@ const CODE_KEY_REACH = 128
 const KEY_LIKE_WORD = /(?:^|[^\w$])(?=[\w$]*\d)[\w$]{6,}/
 
 /** Scan `text` for high-confidence secret patterns and replace each match with `[REDACTED:<kind>]`. Never partially reveals a matched secret. Pure and synchronous: callers decide how to handle a thrown error (regex engine failures are not expected in practice given the patterns above, but this function does not swallow them itself; see `storeBlob()` for the fail-safe wrapping applied at the actual disk-write choke point). */
-export function redactSecrets(text: string, config: Config = loadConfigOrDefaults(loadConfig), opts: { keepLineCount?: boolean } = {}): RedactResult {
+export function redactSecrets(text: string, config: Config = loadConfigOrDefaults(loadConfig), opts: { keepLineCount?: boolean; labels?: readonly string[] } = {}): RedactResult {
   let count = 0
   let out = text
   // With keepLineCount a match spanning lines (a PEM private-key block, a custom pattern) leaves one placeholder per line it covered and keeps each line break, so a caller that numbers lines (`bash-output --file -n`, `--lines A-B`) stays aligned with the original text after it; the default collapses the match to one placeholder.
@@ -404,8 +404,17 @@ export function redactSecrets(text: string, config: Config = loadConfigOrDefault
   }
 
   if (config.redaction.strict) {
-    out = out.replace(STRICT_CANDIDATE, (candidate) => {
+    // [start, end) of every exact occurrence of a path label in `out`. A run wholly inside one is the label itself, so it stays readable; a run that only overlaps one is body text and is still withheld.
+    const spans: Array<[number, number]> = []
+    for (const label of opts.labels ?? []) {
+      if (label === '') continue
+      for (let at = out.indexOf(label); at !== -1; at = out.indexOf(label, at + 1)) spans.push([at, at + label.length])
+    }
+    out = out.replace(STRICT_CANDIDATE, (candidate: string, offset: number) => {
       if (!looksLikeCredential(candidate)) return candidate
+      let inLabel = false
+      for (const [start, end] of spans) if (offset >= start && offset + candidate.length <= end) inLabel = true
+      if (inLabel) return candidate
       count++
       return '[REDACTED:high_entropy]'
     })
@@ -497,7 +506,7 @@ function isIdentifierValue(text: string): boolean {
 export function redactCutSecrets(
   text: string,
   config: Config = loadConfigOrDefaults(loadConfig),
-  opts: { keepLineCount?: boolean; wholeValue?: boolean } = { keepLineCount: true },
+  opts: { keepLineCount?: boolean; wholeValue?: boolean; labels?: readonly string[] } = { keepLineCount: true },
 ): RedactResult {
   if (!(opts.wholeValue === true && isIdentifierValue(text)) && isKeyBodyOnly(text)) return { text: blankSpan(text, 0, text.length), count: 1 }
   const paired = redactSecrets(text, config, opts)

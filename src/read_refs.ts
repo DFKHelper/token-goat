@@ -673,7 +673,8 @@ function runRefsSingle(opts: RefsOptions): number {
   const refsFooter = opts.top !== undefined ? '' : truncationFooter(results.length, opts.limit ?? 100, () => refsTotal(clientFiltered, filteredTotal, results.length, () => countRefs(queryOpts), preScanCount, scanLimit), 'references', '--limit')
   const text = lines.join('\n')
   // Guarded first, footer after: the overflow guard must not be able to trim off the very line that says how much was left out.
-  emit(guardText(text, 'symbol') + refsFooter + (mineFirstNote !== undefined ? `\n${mineFirstNote}` : ''))
+  const labels = [...new Set(results.map((ref) => displaySafeText(refsDisplayPath(ref.filePath))))]
+  emit(guardText(text, 'symbol', undefined, labels) + refsFooter + (mineFirstNote !== undefined ? `\n${mineFirstNote}` : ''))
   recordReadStat('symbol_read', fullSourceBytes, text + refsFooter, symName)
   return 0
 }

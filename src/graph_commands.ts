@@ -253,7 +253,7 @@ export function runCallers(opts: CallersOptions): number {
 
   for (const e of entries) {
     const displayPath = toDisplayPath(rootDir, e.file)
-    emit(redactReadText(`${displaySafeText(e.caller)}\t${displaySafeText(displayPath)}:${e.line}`))
+    emit(redactReadText(`${displaySafeText(e.caller)}\t${displaySafeText(displayPath)}:${e.line}`, [displaySafeText(displayPath)]))
     const window = buildContextWindow(e.file, e.line, contextLines)
     if (window !== null) for (const l of renderContextWindow(displayPath, e.line, window, '', '    ')) emit(l)
   }

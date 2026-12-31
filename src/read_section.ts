@@ -281,6 +281,7 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
     opts.grep === undefined
       ? { headerLines: 1, firstLine: result.lineStart, lastLine: lineEnd, command: (start, end) => `token-goat read ${quotedArg(`${filePath}@${start}-${end}`)}` }
       : undefined,
+    [filePath],
   )
   if (opts.suppressStat !== true) recordReadStat(kind, fullSourceBytes, text, heading)
   if (

@@ -1,0 +1,191 @@
+/** Path labels under `redaction.strict`: a label token-goat builds from an indexed file path keeps its path readable, while a credential-shaped body run stays withheld. PROVENANCE HAND-DERIVED: the directory names below are written by hand to be mixed case with digits (the shape a Windows temp worktree or a deep checkout gives the strict pass), and the body run is a 27-character string of distinct characters chosen so the high-entropy pass matches it; neither is copied out of `looksLikeCredential`. Every surface is run in-process through its own entry point with the strict flag set in the isolated home. */
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import { invalidateConfigCache, saveConfig } from '../src/config.js'
+import { defaultConfig } from '../src/config_defaults.js'
+import { indexFileSync } from '../src/parser.js'
+import { normalizePath } from '../src/paths.js'
+import { runCallers } from '../src/graph_commands.js'
+import { runBriefCore } from '../src/read_brief.js'
+import { runGrep, runRead } from '../src/read_commands.js'
+import { runOutline, runSkeleton } from '../src/read_outline.js'
+import { runRefs } from '../src/read_refs.js'
+import { runSection } from '../src/read_section.js'
+import { runSymbol } from '../src/read_symbol.js'
+import { redactSecrets } from '../src/secret_redact.js'
+
+const BODY_RUN = 'Kq7Zx2Vm9Tn4Wp8Rb3Jc6Hs1Qa'
+const DEEP_DIR = 'Wt9Mp4Qz7Xc2Lk5Vn8Rd3Ju6'
+const REL_DIR = `src/${DEEP_DIR}`
+const SOURCE = [
+  'export function findProjectSession(): number {',
+  `  const blob = "${BODY_RUN}"`,
+  '  return blob.length',
+  '}',
+  'export function callsFind(): number {',
+  '  return findProjectSession() + 1',
+  '}',
+  `export function tailRun(): string {`,
+  `  return "${REL_DIR}/copilot_waste.ts${BODY_RUN}"`,
+  '}',
+  '',
+].join('\n')
+const NOTES = ['## Notes', '', `token ${BODY_RUN}`, ''].join('\n')
+
+const project = join(
+  realpathSync.native(mkdtempSync(join(tmpdir(), 'tg-strict-labels-'))),
+  'Kq7Zx2Vm9Tn4Wp8Rb3Jc6Hs1Ab',
+  'Wt9Mp4Qz7Xc2Lk5Vn8Rd3Ju6',
+)
+
+function git(...args: string[]): void {
+  execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+}
+
+/** Captures what a command writes to stdout while it runs, plus any text it returns. */
+function printed(fn: () => unknown): string {
+  let out = ''
+  const origOut = process.stdout.write.bind(process.stdout)
+  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+    out += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    return true
+  }) as typeof process.stdout.write
+  try {
+    const r = fn()
+    if (typeof r === 'object' && r !== null && 'text' in r) out += String((r as { text: unknown }).text)
+  } finally {
+    process.stdout.write = origOut
+  }
+  return out
+}
+
+function setStrict(strict: boolean): void {
+  const cfg = defaultConfig()
+  cfg.redaction.strict = strict
+  saveConfig(cfg)
+  invalidateConfigCache()
+}
+
+beforeAll(() => {
+  mkdirSync(join(project, REL_DIR), { recursive: true })
+  writeFileSync(join(project, REL_DIR, 'copilot_waste.ts'), SOURCE, 'utf-8')
+  writeFileSync(join(project, REL_DIR, 'NOTES.md'), NOTES, 'utf-8')
+  git('init')
+  git('config', 'user.email', 'test@test.com')
+  git('config', 'user.name', 'Test')
+  git('config', 'core.autocrlf', 'false')
+  git('add', '.')
+  git('commit', '-m', 'first')
+  indexFileSync(normalizePath(join(project, REL_DIR, 'copilot_waste.ts')))
+  setStrict(true)
+})
+
+afterAll(() => {
+  setStrict(false)
+  rmSync(join(project, '..', '..'), { recursive: true, force: true })
+})
+
+const FILE_REL = `${REL_DIR}/copilot_waste.ts`
+const FILE_ABS = join(project, REL_DIR, 'copilot_waste.ts')
+const NOTES_ABS = join(project, REL_DIR, 'NOTES.md')
+
+/** Each surface prints the label it must keep readable, exactly as a reader would copy it. */
+const surfaces: Array<{ name: string; run: () => string; label: string }> = [
+  {
+    name: 'symbol',
+    run: () => (runSymbol({ name: 'findProjectSession', projectRoot: project }) as { text: string }).text,
+    label: `${FILE_REL}:1-4`,
+  },
+  {
+    name: 'read',
+    run: () => (runRead({ spec: `${FILE_ABS}:2`, projectRoot: project }) as { text: string }).text,
+    label: FILE_ABS,
+  },
+  {
+    name: 'section',
+    run: () => (runSection({ spec: `${NOTES_ABS}::Notes`, projectRoot: project }) as { text: string }).text,
+    label: NOTES_ABS,
+  },
+  {
+    name: 'outline',
+    run: () => (runOutline({ file: FILE_REL, projectRoot: project }) as { text: string }).text,
+    label: FILE_REL,
+  },
+  {
+    name: 'skeleton',
+    run: () => (runSkeleton({ file: FILE_REL, projectRoot: project }) as { text: string }).text,
+    label: FILE_REL,
+  },
+  {
+    name: 'brief',
+    run: () => (runBriefCore({ spec: `${FILE_REL}::findProjectSession`, projectRoot: project }) as { text: string }).text,
+    label: FILE_REL,
+  },
+  {
+    name: 'grep',
+    run: () => printed(() => runGrep({ pattern: 'findProjectSession', path: FILE_ABS })),
+    label: FILE_ABS,
+  },
+  {
+    name: 'refs',
+    run: () => printed(() => runRefs({ spec: `${FILE_ABS}::findProjectSession`, projectRoot: project })),
+    label: `${FILE_REL}:6`,
+  },
+  {
+    name: 'callers',
+    run: () => printed(() => runCallers({ symbol: `${normalizePath(FILE_ABS)}::findProjectSession` })),
+    label: `${FILE_REL}:6`,
+  },
+]
+
+describe('strict redaction keeps the path label of a command that names a file', () => {
+  for (const s of surfaces) {
+    it(`${s.name}: the label stays readable and the body run stays withheld`, () => {
+      setStrict(true)
+      const out = s.run()
+      expect(out).toContain(s.label)
+      expect(out).not.toContain(BODY_RUN)
+    })
+  }
+})
+
+describe('strict redaction: only a run wholly inside a label is exempt', () => {
+  it('a body run that starts inside a label is withheld with the label around it', () => {
+    setStrict(true)
+    const out = (runSymbol({ name: 'tailRun', projectRoot: project }) as { text: string }).text
+    expect(out).toContain(`${REL_DIR}/copilot_waste.ts:8-10`)
+    expect(out).not.toContain(BODY_RUN)
+    expect(out).toContain('[REDACTED:high_entropy]')
+  })
+})
+
+describe('strict redaction: the exemption is decided per candidate at the guard', () => {
+  const label = `${REL_DIR}/copilot_waste.ts`
+  it('keeps a label readable and withholds a run that starts inside it and runs past its end', () => {
+    const cfg = defaultConfig()
+    cfg.redaction.strict = true
+    const text = `# tailRun (function) \u2014 ${label}:8-10\n  return "${label}${BODY_RUN}"`
+    const out = redactSecrets(text, cfg, { labels: [label] }).text
+    expect(out).toContain(`# tailRun (function) \u2014 ${label}:8-10`)
+    expect(out).not.toContain(BODY_RUN)
+    expect(out).toContain(`${REL_DIR}/copilot_waste.[REDACTED:high_entropy]`)
+  })
+})
+
+describe('strict off: the label is printed, and the body run is printed where strict is off', () => {
+  for (const s of surfaces) {
+    it(`${s.name}: the label is printed`, () => {
+      setStrict(false)
+      expect(s.run()).toContain(s.label)
+    })
+  }
+  it('symbol: the body run is printed when strict is off', () => {
+    setStrict(false)
+    expect(surfaces[0].run()).toContain(BODY_RUN)
+  })
+})

@@ -49,15 +49,15 @@ export function guardRedactAndFence(text: string, command: string, tag: string):
 export { WITHHELD_PLACEHOLDER }
 
 /** The text of an indexed file a read command is about to print, with secret-shaped values replaced and every line break kept, so the `-n` numbering and line ranges a reader quotes still point at the same lines. The index stores file text whole and answers from any project, so a stored body is as unvetted as the file it was cut from. */
-export function redactReadText(text: string): string {
-  return redactOrWithhold(text, true)
+export function redactReadText(text: string, labels: readonly string[] = []): string {
+  return redactOrWithhold(text, true, false, labels)
 }
 
 /** {@link redactReadText} for a list of lines, redacted as the one text they came from so a block spanning several of them (a PEM key) is seen whole, and returned with the same number of elements. */
 export function redactReadLines(lines: readonly string[]): string[] {
-  if (lines.some((line) => line.includes('\n'))) return lines.map(redactReadText)
+  if (lines.some((line) => line.includes('\n'))) return lines.map((line) => redactReadText(line))
   const redacted = redactReadText(lines.join('\n')).split('\n')
-  return redacted.length === lines.length ? redacted : lines.map(redactReadText)
+  return redacted.length === lines.length ? redacted : lines.map((line) => redactReadText(line))
 }
 
 const DIFF_FILE_HEADER_RE = /^diff --git /
