@@ -67,6 +67,14 @@ interface ClaudeScan {
   boundarySeen: boolean
 }
 
+/** The not-measured result for a transcript the OS will not let us read, or null for any other error (which the caller rethrows). */
+function unreadable(err: unknown): SessionStart | null {
+  const code = (err as NodeJS.ErrnoException).code
+  if (code === 'EBUSY') return unmeasured(null, 'transcript is locked by another process')
+  if (code === 'EPERM' || code === 'EACCES') return unmeasured(null, 'transcript cannot be read: permission denied')
+  return null
+}
+
 function unmeasured(host: SessionStart['host'], note: string | null): SessionStart {
   return {
     host,
@@ -174,6 +182,8 @@ export async function measureSessionStart(projectRoot: string, session?: string)
     if (transcript !== null) assertReadAllowed(transcript, { cwd: projectRoot, projectDir: projectRoot })
   } catch (err) {
     if (err instanceof ReadDeniedError) return unmeasured('claude-code', 'transcript denied by a read rule')
+    const refused = unreadable(err)
+    if (refused !== null) return refused
     throw err
   }
   if (transcript === null) return unmeasured(null, 'no session transcript found')
@@ -181,16 +191,30 @@ export async function measureSessionStart(projectRoot: string, session?: string)
   try {
     bytes = fs.statSync(transcript).size
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-    return unmeasured(null, 'transcript vanished before it was measured')
-  }
-  if (isCopilotTranscript(transcript)) return measureCopilotSession(transcript, bytes)
-  const tail = bytes > SESSION_READ_CAP_BYTES
-  const scan = await scanClaudeTranscript(transcript, tail ? bytes - SESSION_READ_CAP_BYTES : 0).catch((err: unknown) => {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return unmeasured(null, 'transcript vanished before it was measured')
+    const refused = unreadable(err)
+    if (refused !== null) return refused
     throw err
-  })
-  if (scan === null) return unmeasured(null, 'transcript vanished before it was measured')
+  }
+  if (isCopilotTranscript(transcript)) {
+    try {
+      return measureCopilotSession(transcript, bytes)
+    } catch (err) {
+      const refused = unreadable(err)
+      if (refused !== null) return refused
+      throw err
+    }
+  }
+  const tail = bytes > SESSION_READ_CAP_BYTES
+  let scan: ClaudeScan
+  try {
+    scan = await scanClaudeTranscript(transcript, tail ? bytes - SESSION_READ_CAP_BYTES : 0)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return unmeasured(null, 'transcript vanished before it was measured')
+    const refused = unreadable(err)
+    if (refused !== null) return refused
+    throw err
+  }
   // Past the cap, a window start read from before the tail is unknown: only a compaction in the tail fixes it.
   const windowStartKnown = !tail || scan.boundarySeen
   const firstRequest = windowStartKnown ? scan.firstRequest : null
