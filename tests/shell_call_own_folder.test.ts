@@ -1,6 +1,5 @@
 /** A shell call's own folder field is the folder its relative paths resolve in, on Gemini, Qwen, Kimi and Hermes (normalizePayload) and on OpenClaw (its plugin). Fixture provenance: FORMAT-DERIVED from the field names the report check 57 of 60 read in each host's own source on 2026-12-28 (Gemini run_shell_command `dir_path`, Qwen run_shell_command `directory`, Kimi Bash `cwd`, Hermes terminal `workdir`, OpenClaw exec `workdir`); not captured from a running host. The head -n output is HAND-DERIVED. */
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -15,6 +14,7 @@ import { buildEvent } from '../src/relay.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { getFileLineRanges } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -87,7 +87,7 @@ describe('a read made in another folder is booked for that folder\'s file', () =
   for (const row of ROWS) {
     it(`${row.harness}: head -n 30 README.md in packages/a books packages/a/README.md, not the root one`, async () => {
       clearModuleCaches()
-      const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-own-folder-')))
+      const root = normalizePath(fs.mkdtempSync(nonTempPrefix('tg-own-folder-')))
       dirs.push(root)
       const sub = `${root}/packages/a`
       fs.mkdirSync(sub, { recursive: true })
@@ -115,7 +115,7 @@ describe('the OpenClaw plugin sends the folder an exec call runs in', () => {
   type Call = { event: string; payload: Record<string, unknown> }
 
   async function cwdsSent(params: Record<string, unknown>): Promise<{ pre: unknown; post: unknown; workspace: string }> {
-    const dir = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-openclaw-folder-')))
+    const dir = normalizePath(fs.mkdtempSync(nonTempPrefix('tg-openclaw-folder-')))
     dirs.push(dir)
     const key = `__ownFolder_${Math.random().toString(36).slice(2)}`
     const calls: Call[] = []

@@ -2,7 +2,6 @@
 
 import { storedBashOutputSync } from './helpers/canned_git.js'
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +23,7 @@ import type { HookEvent } from '../src/hook_registry.js'
 import type * as UtilModule from '../src/util.js'
 import { KILLED_GIT, cannedFingerprintAnswer, cannedGit } from './helpers/canned_git.js'
 import type { CannedGit } from './helpers/canned_git.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 // Seam over the two git fingerprint calls: `canned` answers them from a known repository state, else killed.
 const seam = vi.hoisted(() => ({ canned: null as CannedGit | null }))
@@ -172,7 +172,7 @@ describe('the range-read hint records the files its priced gate declined on', ()
   let dir: string
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-undisplayed-'))
+    dir = fs.mkdtempSync(nonTempPrefix('tg-undisplayed-'))
   })
 
   afterEach(() => {
@@ -225,7 +225,7 @@ describe('the other net-benefit gates record their declines too', () => {
   let git: CannedGit
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-decline-'))
+    dir = fs.mkdtempSync(nonTempPrefix('tg-decline-'))
     git = cannedGit()
     seam.canned = git
   })

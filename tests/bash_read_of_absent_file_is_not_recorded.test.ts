@@ -2,7 +2,6 @@
 
 import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -17,6 +16,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { getFileLineRanges, wasFileReadThisSession, wasFileTruncatedThisSession } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import type { HookOutput } from '../src/types.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const LINES = Array.from({ length: 300 }, (_, i) => `export const value${i} = ${i} * 2`)
 const BODY = LINES.join('\n')
@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 function project(): string {
-  const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-absent-read-')))
+  const root = normalizePath(fs.mkdtempSync(nonTempPrefix('tg-absent-read-')))
   dirs.push(root)
   return root
 }

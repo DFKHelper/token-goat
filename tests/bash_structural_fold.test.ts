@@ -2,7 +2,6 @@
 import './helpers/load_tree_sitter_fold.js'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,6 +12,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { wasFileFullyReadThisSession } from '../src/session.js'
 import { BUNDLE } from './helpers/bundle.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** The marker both structural notices open with. The discriminator is this line and never the byte count: a piped or redirected command is separately eligible for the generic output filter, which shrinks it without this fold being involved at all. */
@@ -32,7 +32,7 @@ const PARITY_REL = 'parity.md'
 let PARITY_DOC = ''
 
 beforeAll(() => {
-  TMP = mkdtempSync(path.join(tmpdir(), 'tg-structural-'))
+  TMP = mkdtempSync(nonTempPrefix('tg-structural-'))
   mkdirSync(TMP, { recursive: true })
   SRC = readFileSync(path.join(REPO, 'src', 'read_commands.ts'), 'utf-8')
   DOC = readFileSync(path.join(REPO, 'CLAUDE.arch.md'), 'utf-8')

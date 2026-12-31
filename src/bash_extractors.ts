@@ -1,5 +1,7 @@
 /** Command line extractors, classification, and surgical hint builders for bash hook handlers. */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { statSync, openSync, readSync, closeSync } from 'node:fs'
+import * as path from 'node:path'
 
 import { isUnderSystemTemp } from './project.js'
 import { commandPathIsTouchable } from './vscode_path_gate.js'
@@ -215,9 +217,24 @@ function shellWordValues(body: string): string[] {
   return words
 }
 
+const callFolder = new AsyncLocalStorage<{ dir: string | null }>()
+
+/** Runs one hook call with room to record the folder the command ran in, which isTempPath resolves a relative path against; outside such a call it keeps judging a relative path by the process folder. */
+export function withCallFolder<T>(call: () => T): T {
+  return callFolder.run({ dir: null }, call)
+}
+
+/** Records the folder the command ran in (the event's working folder joined with a leading `cd`) for the call in progress; a call outside withCallFolder records nothing. */
+export function setCallFolder(dir: string | null): void {
+  const slot = callFolder.getStore()
+  if (slot !== undefined) slot.dir = dir
+}
 
 /** True when the path is a temp file (not indexed by token-goat). The literal patterns cover shapes `os.tmpdir()` does not report: the unix `/tmp`, macOS `/var/folders`, and the Git-Bash/MSYS `/c/Users/...` spelling of a Windows path, none of which a plain prefix test against `os.tmpdir()` would catch. `isUnderSystemTemp` then covers the actual system temp directory, whatever it happens to be on this machine -- which the pattern list alone does not: it assumes the per-user `AppData\Local\Temp` shape, so on a machine (or a service account) whose temp is `C:\WINDOWS\TEMP`, every temp-path gate here silently stopped firing. Reusing the canonical helper rather than adding another pattern keeps the two definitions of "temp" from drifting apart again. */
-export function isTempPath(fp: string): boolean {
+export function isTempPath(written: string): boolean {
+  const dir = callFolder.getStore()?.dir
+  const asRan = dir === null || dir === undefined || written === '' || written.startsWith('~') || path.isAbsolute(written)
+  const fp = asRan ? written : path.resolve(dir, written)
   const norm = fp.replace(/\\/g, '/')
   return (
     /^\/tmp\//i.test(norm) ||

@@ -1,6 +1,5 @@
 // A counted Get-Content shows lines 1..N only when nothing follows the count: `Get-Content f -TotalCount 260 | Select-Object -Skip 200` shows lines 201..260, so booking 1..260 as served made a later Read of lines 1-100 refuse as already read. Commands are HAND-DERIVED from PowerShell's documented Get-Content -TotalCount and Select-Object -First/-Skip semantics; the Claude Code envelope is the CAPTURE shape tests/bash_read_of_absent_file_is_not_recorded.test.ts documents, and the Copilot CLI payload is FORMAT-DERIVED from src/hook_adapters.ts (toolName, toolArgs, toolResult.textResultForLlm, sessionId), not a captured Copilot payload.
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -15,6 +14,7 @@ import { relayInProcess } from '../src/relay.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { getFileLineRanges } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const LINES = Array.from({ length: 300 }, (_, i) => `export const value${i} = ${i} * 2`)
 const BODY = LINES.join('\n')
@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 function project(): string {
-  const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-counted-read-')))
+  const root = normalizePath(fs.mkdtempSync(nonTempPrefix('tg-counted-read-')))
   dirs.push(root)
   fs.writeFileSync(path.join(root, 'x.ts'), BODY)
   return root

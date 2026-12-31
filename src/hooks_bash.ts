@@ -99,6 +99,8 @@ import {
   compressionOptedOut,
   hasShellStateStatement,
   hasDirectoryChange,
+  withCallFolder,
+  setCallFolder,
 } from './bash_extractors.js'
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
 import { findShellSafetyViolation, mentionRetryPasses } from './shell_guards.js'
@@ -338,6 +340,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const hintCwd = preHookCwd ?? process.cwd()
   // The directory the command runs in, which a cached output is recorded against and checked for staleness in, and which a `token-goat read` path resolves against: the post hook derives the same one from the same command and cwd.
   const runDir = commandRunDir(rawCmd, preHookCwd, isPwshHarness(event))
+  setCallFolder(runDir)
   // Every hint below that names a file returns through this instead of a bare contextOutput, so the efficacy ledger is handed the path the hint was built from rather than regex-scraping one back out of the rendered sentence (see extractPathCorrelator's doc comment for what that scrape actually recorded). Measurement only -- relay.ts drops the field before the harness sees the output, so the hint text is byte-identical either way. The `token-goat bash-output <id>` recall branches near the end deliberately do NOT use this: their correlator is a cache id, which classifyBashHint already reads straight out of the command it printed, not a path.
   const pathHint = (paths: string | readonly string[], text: string): HookOutput =>
     adviceOutput(text, typeof paths === 'string' ? [paths] : paths)
@@ -947,7 +950,7 @@ function waitAdvice(command: string): string | null {
 
 /** Public wrapper: intercepts every `context` (hint) output from {@link preBashHandlerInner} for efficacy tracking/suppression — see hint_stats.ts's module doc comment for the category list and honesty design. */
 export function preBashHandler(event: HookEvent): HookOutput {
-  const output = withRequestGitState(() => preBashHandlerInner(event))
+  const output = withCallFolder(() => withRequestGitState(() => preBashHandlerInner(event)))
   const command = event.toolInput['command']
   if (output.hookType === 'pass' && typeof command === 'string') {
     const advice = waitAdvice(command)

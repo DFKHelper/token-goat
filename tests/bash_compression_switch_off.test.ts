@@ -1,6 +1,5 @@
 /** The off switch for Bash output compression (`bash_compress.enabled` and `TOKEN_GOAT_BASH_COMPRESS`) is obeyed by the post hook on every host, whichever spelling of false the user chose; a secret in the output is still masked and the setting on still shortens. */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,6 +11,7 @@ import { configPath } from '../src/constants.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PARTIAL_VIEW = 'Partial view: this '
@@ -29,7 +29,7 @@ let DOC = ''
 let seq = 0
 
 beforeAll(() => {
-  TMP = mkdtempSync(path.join(tmpdir(), 'tg-compress-off-'))
+  TMP = mkdtempSync(nonTempPrefix('tg-compress-off-'))
   DOC = readFileSync(path.join(REPO, 'CLAUDE.arch.md'), 'utf-8')
   writeFileSync(path.join(TMP, DOC_REL), DOC, 'utf-8')
 })

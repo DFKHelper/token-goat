@@ -1,7 +1,6 @@
 // `type` and `gc` read a file only in PowerShell and cmd; in a posix shell `type` is a builtin that names a command and `gc` is some other program. HAND-DERIVED from each shell's documented command set (bash builtin `type`, PowerShell alias `gc` for Get-Content, cmd `type`); the PowerShell-tool and Bash-tool names are the CAPTURE tool names tests/bash_cd_prefixed_read_session_key.test.ts already uses.
 
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -12,6 +11,7 @@ import { normalizePath, resolveIndexPath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { wasFileFullyReadThisSession } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const BODY = Array.from({ length: 80 }, (_, i) => `export const value${i} = ${i} * 2`).join('\n')
 const dirs: string[] = []
@@ -23,7 +23,7 @@ afterEach(() => {
 /** Whether the post hook booked x.ts as fully read after `command` ran under `tool` (and `harness`, when given). */
 async function booksRead(command: string, tool: 'Bash' | 'PowerShell', harness?: string): Promise<boolean> {
   clearModuleCaches()
-  const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-type-gc-')))
+  const root = normalizePath(fs.mkdtempSync(nonTempPrefix('tg-type-gc-')))
   dirs.push(root)
   fs.writeFileSync(path.join(root, 'x.ts'), BODY)
   const sid = `s-type-gc-${process.pid}-${Math.random().toString(36).slice(2)}`

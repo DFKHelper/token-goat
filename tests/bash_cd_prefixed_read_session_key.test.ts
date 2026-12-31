@@ -2,8 +2,8 @@
 
 import './helpers/load_tree_sitter_fold.js'
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -28,7 +28,10 @@ afterEach(() => {
 
 /** A root holding x.ts and y.ts, and a `sub` directory holding its own x.ts and y.ts: the file a cd-prefixed command shows and the same-named file in the hook's cwd that the old key named instead. */
 function layout(): { root: string; sub: string } {
-  const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-cd-read-key-')))
+  // Under the repo's ignored `.tmp`, not the system temp folder: a relative path of a command that ran under system temp is a temp file, and the read extractors skip those.
+  const base = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.tmp')
+  fs.mkdirSync(base, { recursive: true })
+  const root = normalizePath(fs.mkdtempSync(path.join(base, 'tg-cd-read-key-')))
   dirs.push(root)
   const sub = normalizePath(path.join(root, 'sub'))
   fs.mkdirSync(sub)

@@ -11,6 +11,7 @@ import { preBashHandler } from '../../src/hooks_bash.js'
 import { postBashHandler } from '../../src/hooks_bash_post.js'
 import { preReadHandler } from '../../src/hooks_read.js'
 import { postReadHandler } from '../../src/hooks_read_post.js'
+import { nonTempPrefix } from '../helpers/non_temp_dir.js'
 import { loadTreeSitterFold } from '../../src/tree_sitter_fold.js'
 import { normalizePath } from '../../src/paths.js'
 import { clearModuleCaches } from '../../src/reset.js'
@@ -288,7 +289,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
     const block = ['/**', ...Array.from({ length: 28 }, (_, i) => ` * comment line ${i} padded with a little extra text to reach the fold floor`), ' */']
     const code = Array.from({ length: 40 }, (_, i) => `export const padVar${i} = ${i}`)
     const lines = [...block, ...code]
-    const file = normalizePath(path.join(os.tmpdir(), `tg-guard-comment-ptr-shell-${process.pid}-${Math.random().toString(36).slice(2)}.ts`))
+    const file = normalizePath(path.join(fs.mkdtempSync(nonTempPrefix('tg-guard-comment-ptr-shell-')), `f-${process.pid}-${Math.random().toString(36).slice(2)}.ts`))
     fs.writeFileSync(file, lines.join('\n'))
     tmpFiles.push(file)
     const dir = path.dirname(file)

@@ -1,6 +1,5 @@
 /** hint_target.ts: the real name a deny or read hint's command carries, the one command-first shape every site prints, and the shorter second copy of a repeated deny. FIXTURE PROVENANCE: every file body below is HAND-DERIVED, and each expected name is read off that body by hand (the first usable heading, key, table or symbol in file order), never off the resolver. The deny wording asserted through the relay is the handlers' own output, so it is checked for shape (command first, reason kept) rather than restated. */
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -21,6 +20,7 @@ import { extractMarkdownHeadings } from '../src/hints/markdown_hints.js'
 import { recordFileRead } from '../src/session.js'
 import { normalizePath } from '../src/paths.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 let dir: string
 let seq = 0
@@ -62,7 +62,7 @@ beforeEach(() => {
   // No clearModuleCaches: it empties the hook registry relay.ts filled at import, and the relay-driven cases below would silently run no handler at all.
   for (const key of ['TOKEN_GOAT_HARNESS_OVERRIDE', 'CLAUDE_CODE_SESSION_ID', 'TOKEN_GOAT_OUTLINE_LARGE_DOCUMENTS']) savedEnv[key] = process.env[key]
   process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hint-target-'))
+  dir = fs.mkdtempSync(nonTempPrefix('tg-hint-target-'))
 })
 
 afterEach(() => {

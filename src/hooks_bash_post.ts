@@ -95,6 +95,8 @@ import {
   curlFailsOnHttpError,
   isCompressibleSingleCommand,
   compressionOptedOut,
+  withCallFolder,
+  setCallFolder,
 } from './bash_extractors.js'
 
 /** The stretches of a shell file read this session already served, withheld in place. The containment collapse this sits inside is all-or-nothing: it fires only when the whole output appears verbatim inside one earlier body. Measured over 201 session transcripts, that caught 0.49 MB across 211 of 3,848 shell range reads, while another 1.96 MB of already-served lines shipped again inside reads that merely overlapped rather than nested -- `sed -n '100,140p'` after `sed -n '120,160p'` is not contained in anything, yet half of it has been seen. This applies the per-stretch search the Read hook already uses, over the same per-file served store, differing only in that shell output carries no line-number gutter so a row's rendered form is the line itself. `unknownLineNumbers` is for a caller that has no file to pin rows to at all (a generic command's stdout): it skips `deliveredLineNumbers` and numbers every row null, which `servedRunNotice` already renders as a line count instead of a range -- the same fallback the compound-read case below relies on. Returns null when the numbering is unknowable, when nothing overlaps, or when no cut pays for the notice replacing it. */
@@ -885,7 +887,7 @@ function runStartedAt(raw: Record<string, unknown>): number | undefined {
 export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
   // Loads the parse code a whole-file source dump is folded with, before the sync fold below can ask for it.
   await warmTreeSitterForShellRead(event).catch(() => undefined)
-  return withRequestGitState(async () => {
+  return withCallFolder(() => withRequestGitState(async () => {
   try {
     // A script the pre hook wrote for a call that never reached a shell stays until a sweep removes it, and this runs after every Bash call.
     if (process.platform === 'win32') sweepStaleRepairScripts()
@@ -905,6 +907,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const startCwd = heldStartCwd ?? cwd
     // The command the pre hook saw, recovered from a `token-goat compress` wrapper it rewrote the call into, and the directory the command ran in: every cached output below is keyed, stored and fingerprinted against them, so the pre hook, which derives the same directory from the same command and its own cwd, recalls a run only where it happened.
     const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd, postCallShell(event) === 'ps')
+    setCallFolder(runDir)
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
       const background = isBackgroundCall(event.toolInput) || movedToBackground(event.raw)
@@ -1228,7 +1231,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null, runStartedAt(event.raw))
+  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null, runStartedAt(event.raw)))
 }
 
 /** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */
