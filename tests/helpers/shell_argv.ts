@@ -127,6 +127,7 @@ export const SH_LIVE = 'tg_live() { tg_proc=${TG_PROC_ROOT:-/proc}; if [ -r /pro
 const KIN_SH = 'tg_seeds=" $tg_found $tg_all "; tg_lead=" $tg_leaders "; while read -r tg_a tg_b tg_c tg_d tg_r; do case $tg_a in "" | *[!0-9]*) continue ;; esac; case "$tg_d $tg_r" in *defunct* | Z*) continue ;; esac; case $tg_seeds in *" $tg_a "*) [ "$tg_c" = "$tg_a" ] && tg_leaders="$tg_leaders $tg_a" ;; *) tg_kn=; case $tg_seeds in *" $tg_b "*) tg_kn=1 ;; esac; case $tg_lead in *" $tg_c "*) tg_kn=1 ;; esac; [ -n "$tg_kn" ] || continue; case " $tg_found " in *" $tg_a "*) ;; *) tg_found="$tg_found $tg_a" ;; esac ;; esac; done <<EOF\n$tg_tbl\nEOF'
 
 /** Stops then kills every process whose environment carries `${OWNER_VAR}=$TG_REAP_TOKEN`, rescanning so a child forked between scan and stop is caught, and exits 1 naming any it killed that are still alive ten seconds later, each with its process state and Windows pid and with what `kill -f` printed, so a failure explains itself (a zombie awaiting its reaper counts as gone, so does a pid with no /proc entry where /proc exists, and the report lists only pids still alive when it is written, since under load a killed process can finish exiting just after the deadline). A survivor at two seconds is killed again, under MSYS through the Win32 interface (`kill -f`), since a loaded Windows machine left a signalled Git Bash process running past five seconds; the CONT after the KILL wakes a stopped process that would otherwise sit on its pending signal. Matching the token instead of a recorded pid finds the chunk subshell a timeout orphaned and everything it started, reparented or not, and cannot hit an unrelated process that reused a dead one's pid. One `grep -z` pass over every /proc/<pid>/environ on Linux and under MSYS (a pass that grep did not finish, killed by a signal, is repeated and never read as finding nothing, since an earlier report had it die with SIGHUP and the empty answer ended the reap with the run still alive, a signal this round could not reproduce; the failure message now lists each attempt's exit status), since bash's `read` pulls a /proc file a byte at a time and that took a loaded Windows machine past a minute; `ps -E` on macOS. Once everything found is dead the scan runs once more and exits 0 only when it finds no live owned process outside the killed set, since a process forked after the last scan (a stop signal can land after a fork already began, and a loaded machine stretches the gap between scan and kill) would otherwise outlive the reap unseen; a process that scan finds is killed and the check repeats. Every scan, with or without /proc, also adds the kin found by KIN_SH, because the token scan alone cannot see an MSYS child in the seconds between its parent starting it and its environment becoming readable (a child started just before its parent was killed outlived the reap that way); the reap exits 0 only after two consecutive scans find nothing live outside the killed set, survivors are sent KILL again every second, and a run that keeps producing new processes fails after 20 rounds instead of looping. The kill's own argument list also stops the seeds and lists their descendants once more (tg_kids), because on Linux and macOS a child a seed forked after the last listing is handed to init or a subreaper the moment the seed dies, so a listing taken after the KILL cannot name it by parentage. The scan runs only after a failed run, so its cost never lands on a passing one. */
+// The owned-token scan is one grep over every environ; only a scan that is killed on every try narrows by halves, each read in a subshell so a process whose environ read ends its reader costs that subshell, never this shell. A path no reader survives is judged by its start time against TG_REAP_SINCE and by its parent chain, and a live one that is neither proven foreign nor proven ours is named in the failure with its command line, so the reap never says all clean while one may be ours. The script travels in TG_REAP_BODY because MSYS cuts a -c argument at about 8 KB.
 export const REAP_SCRIPT = [
   // A hangup must not end the cleanup, so it is ignored here and by every scan command the reap starts (an ignored signal is inherited across exec); SIGKILL stays unrefusable and is still named by the caller.
   "trap '' HUP",
@@ -134,6 +135,7 @@ export const REAP_SCRIPT = [
   // The step the reap is on is written to the file the caller names in TG_REAP_STEP, so a reap that is ended for silence reports where it stood; unset, it writes nothing.
   'tg_at() { [ -z "$TG_REAP_STEP" ] || printf "%s\\n" "$1" >"$TG_REAP_STEP"; }',
   'tg_at start',
+  'tg_skip=; tg_susp=',
   // The kin listing is taken by a command substitution whose only command is the listing (bash runs it in place, one fork) and read by builtins from a here-document, so a scan forks only the listing itself and leaves no file to remove at exit (a pipe, an awk and an exit-time rm each cost a fork, and a fork took seconds on a loaded Git Bash).
   'tg_leaders=; tg_listed=; tg_lastsig=',
   SH_LIVE,
@@ -162,27 +164,80 @@ export const REAP_SCRIPT = [
   '  [ -z "$tg_ko" ] || kill -STOP $tg_ko 2>/dev/null',
   '  echo "$tg_ko"',
   '}',
+  // Runs the owned-token grep over the paths given inside a command substitution that also prints the status, so the substitution's own subshell is the grep's parent and a reader that ends its parent ends only that subshell, never this shell; a missing status marker means the reader was killed and reads as 137.
+  'tg_gscan() {',
+  'tg_raw=$(grep -lzxF -e "$tg_needle" "$@" 2>/dev/null; echo "@$?")',
+  'case $tg_raw in',
+  '*@[0-9]*) tg_rc=${tg_raw##*@}; tg_out=${tg_raw%@*} ;;',
+  '*) tg_rc=137; tg_out= ;;',
+  'esac',
+  '}',
+  // Reads one environ with cat in a subshell of its own and matches the token in memory, so this shell never opens it; a missing status marker means the reader was killed and the path is unreadable. After three such reads cat is used for every path, since grep itself is broken.
+  'tg_leaf() {',
+  'tg_ce=$(cat "$1" 2>/dev/null; echo "@$?")',
+  'case $tg_ce in',
+  '*@0) tg_nok=$((tg_nok + 1)); tg_leafok=$((tg_leafok + 1)); [ "$tg_leafok" -lt 3 ] || tg_catmode=1; case ${tg_ce%@*} in *"$tg_needle"*) tg_out_all="$tg_out_all $1" ;; esac ;;',
+  '*) tg_x=${1#/proc/}; tg_skip="$tg_skip ${tg_x%/environ}"; tg_nbad=$((tg_nbad + 1)); [ "$tg_nbad" -lt 16 ] || tg_giveup=1 ;;',
+  'esac',
+  '}',
+  // The list is already known to kill its reader: it is read as two halves, and a single path or catmode reads each path by cat.
+  'tg_killed() {',
+  'local h=$(($# / 2))',
+  'if [ "$#" -le 1 ] || [ -n "$tg_catmode" ]; then for tg_y; do [ -z "$tg_giveup" ] || break; tg_leaf "$tg_y"; done; return 0; fi',
+  'tg_bisect "${@:1:h}"; tg_bisect "${@:h+1}"',
+  '}',
+  'tg_bisect() {',
+  '[ "$#" -gt 0 ] && [ -z "$tg_giveup" ] || return 0',
+  'tg_gscan "$@"',
+  'if [ "$tg_rc" -lt 128 ]; then tg_nok=$((tg_nok + 1)); tg_out_all="$tg_out_all $tg_out"; else tg_killed "$@"; fi',
+  '}',
+  'tg_parent() { tg_pp=; tg_pst=; read -r tg_pst 2>/dev/null < "/proc/$1/stat" || :; set -- ${tg_pst##*) }; tg_pp=$2; }',
+  // Sorts the unreadable processes: one gone is dropped, one that started before the run began cannot carry its token, one whose parent chain reaches an owned or killed pid is ours and is added to the found set, and every other is a suspect that the verdict must name.
+  'tg_judge() {',
+  'tg_susp=',
+  'for tg_p in $tg_skip; do',
+  'tg_live "$tg_p" || continue',
+  'tg_ts=$(stat -c %Y "/proc/$tg_p" 2>/dev/null); [ "${tg_ts:-9999999999}" -ge $((${TG_REAP_SINCE:-0} - 2)) ] || continue',
+  'tg_q=$tg_p; tg_hops=0; tg_ours=',
+  'while [ "$tg_hops" -lt 64 ]; do',
+  'tg_parent "$tg_q"; tg_q=$tg_pp',
+  'case $tg_q in "" | 0 | 1 | *[!0-9]*) break ;; esac',
+  'case " $tg_all $tg_found " in *" $tg_q "*) tg_ours=1; break ;; esac',
+  'tg_hops=$((tg_hops + 1))',
+  'done',
+  'if [ -n "$tg_ours" ]; then tg_found="$tg_found $tg_p"; else tg_susp="$tg_susp $tg_p"; fi',
+  'done',
+  '}',
+  // The only exit 0: a process whose environ could not be read and that may be ours is named with its command line and the reap fails.
+  'tg_verdict() {',
+  'tg_report=',
+  'for tg_p in $tg_susp; do tg_live "$tg_p" || continue; tg_cmd=$(tr "\\0" " " < "/proc/$tg_p/cmdline" 2>/dev/null); tg_report="$tg_report $tg_p (${tg_cmd:-command line unreadable})"; done',
+  '[ -n "$tg_report" ] || exit 0',
+  'echo "the reap could not read the environment of a process that may be of this run, so it cannot say none is left:$tg_report" >&2',
+  'exit 1',
+  '}',
   'tg_kidset=',
   'tg_owned() {',
   '  tg_at owned-scan',
   '  echo scan',
   '  tg_found=',
   '  if [ -r /proc/self/environ ]; then',
-  '    if [ "$tg_light" != 1 ]; then',
-  '      tg_try=0; tg_rc=128; tg_rcs=',
-  '      while [ "$tg_rc" -ge 128 ] && [ "$tg_try" -lt 10 ]; do tg_out=$(grep -lzxF -e "$tg_needle" /proc/[0-9]*/environ 2>/dev/null); tg_rc=$?; tg_rcs="$tg_rcs $tg_rc"; tg_try=$((tg_try + 1)); done',
-  // When grep is killed on every attempt, the scan reads each /proc environ itself: `$(< file)` is a builtin read with no fork, so a signal aimed at each grep as it starts (w143: ten 129s in a row, before any kill, with the reap shell alive) cannot reach it. A listing that reads no /proc entry at all is still an error.
-  '      if [ "$tg_rc" -ge 128 ]; then',
-  '        tg_out=; tg_nproc=0',
-  '        for tg_d in /proc/[0-9]*; do',
-  '          tg_e=$(< "$tg_d/environ") 2>/dev/null || continue',
-  '          tg_nproc=$((tg_nproc + 1))',
-  '          case $tg_e in *"$tg_needle"*) tg_out="$tg_out $tg_d/environ" ;; esac',
-  '        done 2>/dev/null',
-  '        [ "$tg_nproc" -gt 0 ] || { echo "the owned-process scan was killed ten times in a row and no /proc environ could be read (exit statuses:$tg_rcs)" >&2; exit 1; }',
-  '      fi',
-  '      for tg_f in $tg_out; do tg_f=${tg_f#/proc/}; tg_found="$tg_found ${tg_f%/environ}"; done',
-  '    fi',
+  'if [ "$tg_light" != 1 ]; then',
+  'set -- /proc/[0-9]*/environ',
+  'if [ -n "$tg_skip" ]; then tg_n=$#; while [ "$tg_n" -gt 0 ]; do tg_n=$((tg_n - 1)); tg_x=${1#/proc/}; case " $tg_skip " in *" ${tg_x%/environ} "*) ;; *) set -- "$@" "$1" ;; esac; shift; done; fi',
+  'tg_try=0; tg_rc=128; tg_rcs=',
+  'while [ "$tg_rc" -ge 128 ] && [ "$tg_try" -lt 10 ]; do tg_out=$(grep -lzxF -e "$tg_needle" "$@" 2>/dev/null); tg_rc=$?; tg_rcs="$tg_rcs $tg_rc"; tg_try=$((tg_try + 1)); done',
+  // When the one grep over everything is killed on every attempt, the list is narrowed by halves, each half read by a grep in a short-lived subshell, so a process whose environ read ends its reader costs that reader only and this shell never reads an environ. A path whose grep is still killed is read once by cat in its own subshell, and one that cat cannot read either is unreadable: it is named in tg_skip, left out of later scans, and judged by tg_judge.
+  'if [ "$tg_rc" -ge 128 ]; then',
+  'tg_out_all=; tg_nok=0; tg_nbad=0; tg_giveup=; tg_leafok=0; tg_catmode=',
+  'tg_killed "$@"',
+  '[ -z "$tg_giveup" ] || { echo "the owned-process scan lost its reader on $tg_nbad processes" >&2; exit 1; }',
+  '[ "$tg_nok" -gt 0 ] || { echo "the owned-process scan was killed ten times in a row and no /proc environ could be read (exit statuses:$tg_rcs)" >&2; exit 1; }',
+  'tg_out=$tg_out_all',
+  'fi',
+  'for tg_f in $tg_out; do tg_f=${tg_f#/proc/}; tg_found="$tg_found ${tg_f%/environ}"; done',
+  'fi',
+  '[ -z "$tg_skip" ] || tg_judge',
   '  else',
   '    tg_found="$tg_found $(tg_ps_env)"',
   '  fi',
@@ -229,7 +284,7 @@ export const REAP_SCRIPT = [
   '    tg_light=; [ "$tg_clean" -eq 0 ] && tg_light=1',
   '    tg_owned; tg_late=',
   '    for tg_p in $tg_found; do case " $tg_all " in *" $tg_p "*) ;; *) tg_live "$tg_p" && tg_late="$tg_late $tg_p" ;; esac; done',
-  '    if [ -z "$tg_late" ]; then tg_clean=$((tg_clean + 1)); [ "$tg_clean" -ge 2 ] && exit 0; continue; fi',
+  '    if [ -z "$tg_late" ]; then tg_clean=$((tg_clean + 1)); [ "$tg_clean" -ge 2 ] && tg_verdict; continue; fi',
   '    tg_clean=0; tg_rounds=$((tg_rounds + 1)); tg_start=$tg_t; tg_forced=',
   '    [ "$tg_rounds" -le 20 ] || { echo "owned processes kept appearing after SIGKILL:$tg_late" >&2; exit 1; }',
   '    kill -STOP $tg_late 2>/dev/null; kill -KILL $tg_late 2>/dev/null; kill -CONT $tg_late 2>/dev/null',
@@ -247,7 +302,7 @@ export const REAP_SCRIPT = [
   'done',
   'tg_why=',
   'for tg_p in $tg_left; do tg_live "$tg_p" || continue; tg_st=; read -r tg_st 2>/dev/null < "/proc/$tg_p/stat"; tg_st=${tg_st##*) }; tg_w=; read -r tg_w 2>/dev/null < "/proc/$tg_p/winpid"; tg_why="$tg_why $tg_p (state ${tg_st%% *}, winpid ${tg_w:-none})"; done',
-  '[ -z "$tg_why" ] && exit 0',
+  '[ -z "$tg_why" ] && tg_verdict',
   'echo "still running after SIGKILL:$tg_why${tg_fout:+; kill -f said: $tg_fout}" >&2',
   'exit 1',
 ].join('\n')
@@ -344,12 +399,20 @@ export function probeAlive(sh: string, script: string): boolean {
   throw new Error(`liveness probe gave no answer: status ${String(res.status)}, signal ${String(res.signal)}${res.error ? `, ${res.error.message}` : ''}`)
 }
 
+const runStarts = new Map<string, number>()
+
+/** Records when the run owning `token` began (epoch ms), so a reap can tell a process that started before it, which cannot carry the token, from one it could not read. Without a note the reap uses the start of this process, which no run of it predates. */
+export function noteRunStart(token: string, startedMs: number = Date.now()): void {
+  runStarts.set(token, startedMs)
+}
+
 /** Kill whatever a failed run left behind, returning why that failed or null when nothing of the run survives. A reap that prints nothing for sixty seconds has stopped advancing and is ended. */
 export function reapOwned(sh: string, token: string, script: string = REAP_SCRIPT, quietTicks: number = 60_000 / RUN_TICK_MS): string | null {
-  // The script names its step in this file, so a reap that fails, or is ended for silence, says where it stood.
+  // The script travels in the environment, not in the -c argument, which MSYS cuts at about 8 KB. It names its step in this file, so a reap that fails, or is ended for silence, says where it stood.
   const stepFile = path.join(os.tmpdir(), `tg-reap-step-${token}`)
+  const since = Math.floor((runStarts.get(token) ?? Date.now() - process.uptime() * 1000) / 1000)
   const runOnce = (): { res: WorkerRun; step: string } => {
-    const res = runInWorker(sh, ['-c', script], { ...process.env, TG_REAP_TOKEN: token, TG_REAP_STEP: stepFile.replace(/\\/g, '/') }, { quietTicks })
+    const res = runInWorker(sh, ['-c', 'eval "$TG_REAP_BODY"'], { ...process.env, TG_REAP_BODY: script, TG_REAP_TOKEN: token, TG_REAP_SINCE: String(since), TG_REAP_STEP: stepFile.replace(/\\/g, '/') }, { quietTicks })
     let step: string
     try {
       step = fs.readFileSync(stepFile, 'utf8').trim()
@@ -384,6 +447,7 @@ export function shRunAll(sh: string, commands: readonly string[], opts: { timeou
     pending.forEach((ci, j) => {
       env[`TG_CMD_${j}`] = commands[ci]
     })
+    noteRunStart(token)
     const res = opts.killWhen === undefined ? spawnSync(sh, ['-c', SH_SCRIPT], { encoding: 'utf8', env, windowsHide: true, timeout: opts.timeoutMs ?? 120_000 }) : runInWorker(sh, ['-c', SH_SCRIPT], env, { killWhen: opts.killWhen, quietTicks: 60_000 / RUN_TICK_MS, deadlineMs: Date.now() + (opts.timeoutMs ?? 120_000) })
     // A timeout kills the outer shell only, orphaning the chunk subshell and anything a command started under it.
     const held = 'held' in res && res.held === true
