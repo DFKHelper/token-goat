@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The native hook client now stops waiting for the server's reply, or for a stdin that stays open, 150 ms before the host's time limit (half the time left when the limit is nearer than that), so the answer for a lost call (the "busy, run it again" refusal for a write) has time to be printed instead of the client exiting with no output on a busy PC; a request that was not fully sent is still run by the fallback route, and a pipe nobody reads still ends the client at the limit.
 - A file that `index` handed to the background worker now embeds in the order of its file time, so a file edited after an earlier batch was handed over embeds ahead of the older files of that batch instead of waiting behind all of them.
 - `semantic` now says "Left out 2 matches" instead of "2 matchs" when several hits no longer match the file on disk.
 - `section "file::Heading"` on a source file that is not in the index and has no headings now ends with `token-goat outline` for that file, which indexes it on the way; a Markdown, text or rst file with no headings ends with `token-goat read` for its first 80 lines (its last line when it is shorter) instead, and an empty one keeps the same text. An indexed source file, a data file and a missing file print the same text as before.

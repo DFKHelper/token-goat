@@ -130,6 +130,8 @@ type Answer = Result<(serde_json::Value, Vec<u8>), String>;
 #[cfg_attr(not(windows), allow(dead_code))]
 fn pump(answers: &std::sync::mpsc::Receiver<Answer>, woke: &std::sync::mpsc::Receiver<()>, deadline: Instant, emit: impl FnOnce(&str), note: impl FnOnce(&str), stamp: impl FnOnce()) -> Pump {
     use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+    // The `{}` the caller prints at expiry is written after this wait, so the wait ends a reserve early.
+    let give_up = crate::out::answer_wait_end(deadline, Instant::now());
     loop {
         match answers.try_recv() {
             Ok(Ok((candidate, diagnostics))) => {
@@ -150,7 +152,7 @@ fn pump(answers: &std::sync::mpsc::Receiver<Answer>, woke: &std::sync::mpsc::Rec
             Err(TryRecvError::Disconnected) => return Pump::Stopped,
             Err(TryRecvError::Empty) => {}
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= give_up {
             stamp();
             return Pump::Expired;
         }

@@ -55,6 +55,15 @@ static WRITING: AtomicUsize = AtomicUsize::new(0);
 // limit: a pipe nobody reads ends the process this long after the deadline at the latest; revisit-when: never
 const WRITE_GRACE: Duration = Duration::from_millis(20);
 
+/// What a wait that is followed by writing an answer leaves for that write; five write graces and a margin, 5% of the shortest host limit (3000 ms), so nearly all of it still goes to the wait.
+pub(crate) const ANSWER_RESERVE: Duration = Duration::from_millis(WRITE_GRACE.as_millis() as u64 * 5 + 50);
+
+/// Where a wait for an input of the call ends when an answer is written after it: the `deadline` less [`ANSWER_RESERVE`], or less half the time left when that is under twice the reserve, so a near deadline still gets a wait; `deadline` itself once it has passed.
+pub(crate) fn answer_wait_end(deadline: Instant, now: Instant) -> Instant {
+    let left = deadline.saturating_duration_since(now);
+    deadline - ANSWER_RESERVE.min(left / 2)
+}
+
 /// Records the deadline that bounds every write of an answer; `None` leaves writes unbounded (the self-tests).
 pub fn set_deadline(deadline: Option<Instant>) {
     if let Ok(mut slot) = DEADLINE.lock() {
@@ -392,6 +401,19 @@ pub fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_before_an_answer_ends_a_reserve_before_the_deadline_and_halves_a_near_one() {
+        let now = Instant::now();
+        let far = now + Duration::from_secs(3);
+        assert_eq!(answer_wait_end(far, now), far - ANSWER_RESERVE, "a far deadline must leave the whole reserve for the write");
+        assert!(ANSWER_RESERVE > WRITE_GRACE, "the reserve must exceed the grace the write gets after the deadline");
+        assert!(ANSWER_RESERVE * 20 <= Duration::from_secs(3), "the shortest host limit must keep nearly all its time for the wait");
+        let near = now + Duration::from_millis(40);
+        assert_eq!(answer_wait_end(near, now), now + Duration::from_millis(20), "a deadline nearer than the reserve must still get a wait, half of it");
+        assert_eq!(answer_wait_end(now, now), now, "a spent deadline ends the wait at once");
+        assert_eq!(answer_wait_end(now, now + Duration::from_secs(1)), now, "a passed deadline stays the end");
+    }
 
     #[test]
     fn grok_pre_tool_use_is_told_to_allow_and_every_other_pair_gets_its_harness_no_op() {

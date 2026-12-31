@@ -769,7 +769,7 @@ describe('prints the no-op, and never runs the call again, once the request was 
       const runs = fallbackRuns()
       const args = hookArgs(fbTail(2), { event: opts.event, extra: opts.extra })
       run = await runNative(args, '{}', {}, { killAfterMs: opts.killAfterMs })
-      expect(run.stdout.toString('utf8')).toBe((opts.prefix ?? '') + (opts.noop ?? NOOP))
+      expect(run.stdout.toString('utf8'), `exit ${String(run.exit)}, signal ${String(run.signal)}, ${run.exitMs} ms to exit, stderr: ${JSON.stringify(run.stderr)}`).toBe((opts.prefix ?? '') + (opts.noop ?? NOOP))
       expect(run.exit, run.stderr).toBe(0)
       expect(fallbackRuns()).toBe(runs)
       expect(f?.requests.length).toBe(1)

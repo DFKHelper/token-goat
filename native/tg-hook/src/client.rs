@@ -150,6 +150,13 @@ fn challenge_noops(msg: &Map<String, Value>) -> Option<(String, Vec<(String, Str
     Some((noop, noops))
 }
 
+/// Where the send of a request and the wait for its reply end: `timeout` from `now`, and no later than the call's deadline less the reserve an answer needs; a lost reply is answered after this.
+fn response_end(now: Instant, timeout: Duration, call_deadline: Option<Instant>) -> Instant {
+    // An absurd response timeout (u64::MAX ms) overflows Instant; a day is past every host limit.
+    let waited_to = now.checked_add(timeout).unwrap_or_else(|| now + Duration::from_secs(86_400));
+    call_deadline.map_or(waited_to, |d| waited_to.min(crate::out::answer_wait_end(d, now)))
+}
+
 /// One attempt against `slot`: connect (by `connect_by`), hello, verified challenge, request, then the `out` frames and the `done` frame.
 fn attempt(endpoint: &str, key: &[u8], call: &Call, make_body: &dyn Fn() -> String, connect_by: Option<Instant>, limit: Option<Instant>) -> Outcome {
     let started = Instant::now();
@@ -195,9 +202,7 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, make_body: &dyn Fn() -> Stri
     if !protocol::frame_fits(&request) {
         return Outcome::NoSlotWill;
     }
-    // An absurd response timeout (u64::MAX ms) overflows Instant; a day is past every host limit.
-    let waited_to = Instant::now().checked_add(call.response_timeout);
-    let response_deadline = cap(waited_to.unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400)));
+    let response_deadline = response_end(Instant::now(), call.response_timeout, call.deadline);
     // A request not written whole never reached the server's handler, which reads the complete frame before it acts, so running it here instead cannot run it twice.
     if conn.send(&request, response_deadline).is_err() {
         return Outcome::Refused;
@@ -502,6 +507,21 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn the_reply_wait_ends_a_reserve_before_the_call_deadline_so_a_lost_answer_has_time_to_be_written() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(8);
+        let end = response_end(now, Duration::from_secs(60), Some(deadline));
+        assert_eq!(end, crate::out::answer_wait_end(deadline, now), "a response timeout past the deadline must end where the answer reserve starts");
+        assert!(deadline - end >= crate::out::ANSWER_RESERVE, "the write of a lost answer must keep the whole reserve");
+        let sooner = response_end(now, Duration::from_secs(2), Some(deadline));
+        assert_eq!(sooner, now + Duration::from_secs(2), "a response timeout inside the reserve edge must still rule");
+        assert_eq!(response_end(now, Duration::from_secs(2), None), now + Duration::from_secs(2), "a call with no deadline keeps its response timeout");
+        assert!(response_end(now, Duration::from_millis(u64::MAX), None) > now, "an absurd response timeout must not overflow");
+        let spent = response_end(now, Duration::from_secs(60), Some(now));
+        assert_eq!(spent, now, "a spent deadline leaves no wait, so the request is not sent and the fallback route runs it");
+    }
 
     /// A find deadline a slow machine cannot reach during these tests; the production FIND_BUDGET stays as it is.
     const ROOMY_FIND_BUDGET: Duration = Duration::from_secs(600);

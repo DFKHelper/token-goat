@@ -128,7 +128,12 @@ fn read_stdin_by(mut bytes: Vec<u8>, cap: u64, deadline: Option<Instant>) -> Opt
     std::thread::spawn(move || {
         let _ = tx.send(read());
     });
-    rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()
+    rx.recv_timeout(stdin_wait(end, Instant::now())).ok()
+}
+
+/// How long a stdin read may be waited for: to the deadline less the reserve the safe answer written after a timed-out read needs.
+fn stdin_wait(deadline: Instant, now: Instant) -> Duration {
+    out::answer_wait_end(deadline, now).saturating_duration_since(now)
 }
 
 fn read_rest(first: Vec<u8>, deadline: Option<Instant>) -> Option<Vec<u8>> {
@@ -374,6 +379,16 @@ pub fn read_stdin(limit: usize, deadline: Option<Instant>) -> Input {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stdin_still_open_is_given_up_on_a_reserve_before_the_deadline_so_the_safe_answer_has_time() {
+        let now = Instant::now();
+        let wait = stdin_wait(now + Duration::from_secs(3), now);
+        assert_eq!(wait, Duration::from_secs(3) - out::ANSWER_RESERVE, "the wait must leave the answer reserve unspent");
+        assert!(wait > Duration::from_millis(2_800), "the shortest host limit must keep nearly all its time for stdin");
+        assert_eq!(stdin_wait(now + Duration::from_millis(40), now), Duration::from_millis(20), "a deadline nearer than the reserve still gets half its time");
+        assert_eq!(stdin_wait(now, now), Duration::ZERO, "a spent deadline waits no time");
+    }
+
     use super::*;
 
     fn slashed(path: &std::path::Path) -> String {
