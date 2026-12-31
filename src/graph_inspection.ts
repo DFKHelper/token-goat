@@ -254,7 +254,8 @@ export function runDead(opts: DeadOptions): number {
   // Without --top the text lists DEAD_TEXT_DEFAULT_ROWS rows and then says how many there are; the JSON stays whole.
   const shown = opts.top === undefined ? sliced.slice(0, DEAD_TEXT_DEFAULT_ROWS) : sliced
   for (const r of shown) {
-    emit(redactReadText(`${displaySafeText(r.name)}\t${displaySafeText(toDisplayPath(rootDir, r.file))}:${r.line}`))
+    const path = displaySafeText(toDisplayPath(rootDir, r.file))
+    emit(redactReadText(`${displaySafeText(r.name)}\t${path}:${r.line}`, [path]))
   }
   if (shown.length < sliced.length) emit(`Showing ${shown.length} of ${sliced.length} dead symbols; pass --top ${sliced.length} to list them all.`)
   return 0
@@ -564,7 +565,8 @@ export function runTypes(opts: TypesOptions): number {
   }
 
   for (const r of filtered) {
-    emit(redactReadText(`${displaySafeText(r.name)}\t${displaySafeText(r.kind)}\t${formatSymbolLocation(displaySafeText(toDisplayPath(rootDir, r.filePath)), r.lineStart)}`))
+    const path = toDisplayPath(rootDir, r.filePath)
+    emit(redactReadText(`${displaySafeText(r.name)}\t${displaySafeText(r.kind)}\t${formatSymbolLocation(displaySafeText(path), r.lineStart)}`, [displaySafeText(path)]))
   }
   if (cappedOut > 0) {
     emitErr(`Showing ${filtered.length} of ${eligibleCount} type declarations (--limit is per kind; raise it to see the rest).`)
@@ -646,7 +648,8 @@ export function runScope(opts: ScopeOptions): number {
   }
 
   for (const s of enclosing) {
-    emit(redactReadText(`${displaySafeText(s.name)}\t${displaySafeText(s.kind)}\t${formatSymbolLocation(displaySafeText(toDisplayPath(scopeDisplayRoot, s.filePath)), s.lineStart, s.lineEnd)}`))
+    const path = toDisplayPath(scopeDisplayRoot, s.filePath)
+    emit(redactReadText(`${displaySafeText(s.name)}\t${displaySafeText(s.kind)}\t${formatSymbolLocation(displaySafeText(path), s.lineStart, s.lineEnd)}`, [displaySafeText(path)]))
   }
   return 0
 }

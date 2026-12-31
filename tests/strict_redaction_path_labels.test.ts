@@ -11,9 +11,14 @@ import { defaultConfig } from '../src/config_defaults.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runCallers } from '../src/graph_commands.js'
+import { buildProjectMap, formatProjectMap } from '../src/baseline.js'
+import { runBlame } from '../src/graph_analysis.js'
+import { runImpact } from '../src/graph_commands.js'
 import { runBriefCore } from '../src/read_brief.js'
 import { runGrep, runRead } from '../src/read_commands.js'
 import { runOutline, runSkeleton } from '../src/read_outline.js'
+import { runParallelSearch } from '../src/search/search_cli.js'
+import type { SearchOptions } from '../src/search/types.js'
 import { runRefs } from '../src/read_refs.js'
 import { runSection } from '../src/read_section.js'
 import { runSymbol } from '../src/read_symbol.js'
@@ -95,7 +100,7 @@ const FILE_ABS = join(project, REL_DIR, 'copilot_waste.ts')
 const NOTES_ABS = join(project, REL_DIR, 'NOTES.md')
 
 /** Each surface prints the label it must keep readable, exactly as a reader would copy it. */
-const surfaces: Array<{ name: string; run: () => string; label: string }> = [
+const surfaces: Array<{ name: string; run: () => string | Promise<string>; label: string }> = [
   {
     name: 'symbol',
     run: () => (runSymbol({ name: 'findProjectSession', projectRoot: project }) as { text: string }).text,
@@ -127,6 +132,31 @@ const surfaces: Array<{ name: string; run: () => string; label: string }> = [
     label: FILE_REL,
   },
   {
+    name: 'brief callers',
+    run: () => (runBriefCore({ spec: `${FILE_REL}::findProjectSession`, projectRoot: project }) as { text: string }).text,
+    label: `${FILE_REL}:6`,
+  },
+  {
+    name: 'search',
+    run: async () => (await runParallelSearch({ query: 'findProjectSession', projectRoot: project, limit: 5 } as SearchOptions)).text,
+    label: FILE_REL,
+  },
+  {
+    name: 'map --compact',
+    run: () => formatProjectMap(buildProjectMap(project, { compact: true }), true),
+    label: `${FILE_REL}:1-4`,
+  },
+  {
+    name: 'blame',
+    run: () => printed(() => runBlame({ spec: `${FILE_ABS}::findProjectSession`, cwd: project })),
+    label: `${FILE_REL}:1-4`,
+  },
+  {
+    name: 'impact',
+    run: () => printed(() => runImpact({ symbol: `${FILE_ABS}::findProjectSession` })),
+    label: FILE_REL,
+  },
+  {
     name: 'grep',
     run: () => printed(() => runGrep({ pattern: 'findProjectSession', path: FILE_ABS })),
     label: FILE_ABS,
@@ -145,9 +175,9 @@ const surfaces: Array<{ name: string; run: () => string; label: string }> = [
 
 describe('strict redaction keeps the path label of a command that names a file', () => {
   for (const s of surfaces) {
-    it(`${s.name}: the label stays readable and the body run stays withheld`, () => {
+    it(`${s.name}: the label stays readable and the body run stays withheld`, async () => {
       setStrict(true)
-      const out = s.run()
+      const out = await s.run()
       expect(out).toContain(s.label)
       expect(out).not.toContain(BODY_RUN)
     })
@@ -179,9 +209,9 @@ describe('strict redaction: the exemption is decided per candidate at the guard'
 
 describe('strict off: the label is printed, and the body run is printed where strict is off', () => {
   for (const s of surfaces) {
-    it(`${s.name}: the label is printed`, () => {
+    it(`${s.name}: the label is printed`, async () => {
       setStrict(false)
-      expect(s.run()).toContain(s.label)
+      expect(await s.run()).toContain(s.label)
     })
   }
   it('symbol: the body run is printed when strict is off', () => {

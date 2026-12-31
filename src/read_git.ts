@@ -691,7 +691,8 @@ export function runChanged(opts: ChangedOptions = {}): number {
     const symbolText = allSymbols.map((s) => `${s.name} (${s.kind}) — ${formatSymbolLocation(toDisplayPath(projectRoot, s.filePath), s.lineStart)}`).join('\n')
     for (const s of allSymbols) {
       // A symbol's name is file text (a TOML table or a JSON key can be a credential), so the line is redacted like the --json rows above.
-      emit(redactReadText(`${displaySafeText(s.name)} (${displaySafeText(s.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(projectRoot, s.filePath)), s.lineStart)}`))
+      const path = toDisplayPath(projectRoot, s.filePath)
+      emit(redactReadText(`${displaySafeText(s.name)} (${displaySafeText(s.kind)}) — ${formatSymbolLocation(displaySafeText(path), s.lineStart)}`, [displaySafeText(path)]))
     }
     recordReadStat('changed_lookup', symbolFullBytes, symbolText, ref)
     return 0

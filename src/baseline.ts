@@ -461,8 +461,8 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
     if (map.indexCoverage !== undefined) lines.push(map.indexCoverage)
     // Name the file in BOTH modes. Compact used to omit it entirely, and since repomap.compact_file_threshold defaults to 50, compact is what every real project actually renders -- so in practice a top symbol was never addressable without a follow-up `symbol` call, which is worst for exactly the generic names this list surfaces (`out`, `file`, `matches`). Full mode named only path.basename(), which is ambiguous across directories (every project has several index.ts) and is not a resolvable spec. A root-relative display path is, so `- normalizePath (function) — src/paths.ts:12-23` can be fed straight back in as `read "src/paths.ts::normalizePath"`. Costs ~10 tokens a line and saves a round trip each.
     for (const s of map.topSymbols) {
-      const loc = formatSymbolLocation(displaySafeText(toDisplayPath(map.rootDir, s.filePath)), s.lineStart, s.lineEnd)
-      lines.push(redactReadText(`- ${displaySafeText(s.name)} (${displaySafeText(s.kind)}) — ${loc}`))
+      const path = toDisplayPath(map.rootDir, s.filePath)
+      lines.push(redactReadText(`- ${displaySafeText(s.name)} (${displaySafeText(s.kind)}) — ${formatSymbolLocation(displaySafeText(path), s.lineStart, s.lineEnd)}`, [displaySafeText(path)]))
     }
   } else if (map.topSymbolsFailed === true) {
     // A failed read says nothing about the index, so it must not send the reader off to reindex.

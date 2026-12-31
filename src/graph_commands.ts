@@ -658,10 +658,12 @@ export function runImpact(opts: ImpactOptions): number {
 
   for (const [symbol, h, callerFile] of sorted) {
     if (symbol.startsWith(MODULE_SCOPE_PREFIX)) {
-      emit(redactReadText(`${MODULE_SCOPE_PREFIX}${displaySafeText(toDisplayPath(rootDir, symbol.slice(MODULE_SCOPE_PREFIX.length)))}\t(hops: ${h})`))
+      const path = displaySafeText(toDisplayPath(rootDir, symbol.slice(MODULE_SCOPE_PREFIX.length)))
+      emit(redactReadText(`${MODULE_SCOPE_PREFIX}${path}\t(hops: ${h})`, [path]))
       continue
     }
-    emit(redactReadText(`${displaySafeText(symbol)}\t(hops: ${h})\t${displaySafeText(toDisplayPath(rootDir, callerFile))}`))
+    const path = displaySafeText(toDisplayPath(rootDir, callerFile))
+    emit(redactReadText(`${displaySafeText(symbol)}\t(hops: ${h})\t${path}`, [path]))
   }
   return 0
 }
@@ -786,7 +788,10 @@ export async function runAsk(opts: AskOptions): Promise<number> {
     }
     emit(`[degraded mode - ${reason}]`)
     if (extraNote !== undefined) emit(extraNote)
-    for (const e of entries) emit(redactReadText(`token-goat read ${quotedArg(`${displaySafeText(toDisplayPath(rootDir, e.file))}::${displaySafeText(e.symbol)}@${e.line}`)}`))
+    for (const e of entries) {
+      const path = displaySafeText(toDisplayPath(rootDir, e.file))
+      emit(redactReadText(`token-goat read ${quotedArg(`${path}::${displaySafeText(e.symbol)}@${e.line}`)}`, [path]))
+    }
     return 0
   }
 

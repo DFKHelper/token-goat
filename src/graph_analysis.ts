@@ -96,7 +96,10 @@ export function runSimilar(opts: SimilarOptions): number {
     emit(redactReadJson(results.map((h) => ({ name: h.name, kind: h.kind, file: h.filePath, line: h.lineStart }))))
     return 0
   }
-  for (const h of results) emit(redactReadText(`${displaySafeText(h.name)}\t${displaySafeText(h.kind)}\t${formatSymbolLocation(displaySafeText(toDisplayPath(rootDir, h.filePath)), h.lineStart)}`))
+  for (const h of results) {
+    const path = toDisplayPath(rootDir, h.filePath)
+    emit(redactReadText(`${displaySafeText(h.name)}\t${displaySafeText(h.kind)}\t${formatSymbolLocation(displaySafeText(path), h.lineStart)}`, [displaySafeText(path)]))
+  }
   return 0
 }
 
@@ -160,7 +163,10 @@ export function runContextFor(opts: ContextForOptions): number {
     emit(redactReadJson(entries))
     return 0
   }
-  for (const e of entries) emit(redactReadText(`token-goat read ${quotedArg(`${displaySafeText(toDisplayPath(rootDir, e.file))}::${displaySafeText(e.symbol)}@${e.line}`)}`))
+  for (const e of entries) {
+    const path = displaySafeText(toDisplayPath(rootDir, e.file))
+    emit(redactReadText(`token-goat read ${quotedArg(`${path}::${displaySafeText(e.symbol)}@${e.line}`)}`, [path]))
+  }
   return 0
 }
 
@@ -407,7 +413,10 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
     if (isIndexEmptyForProject(globalDbPath(), rootDir)) emit(emptyIndexMessage(rootDir))
     return 0
   }
-  for (const g of sliced) emit(redactReadText(`${displaySafeText(g.name)}\t${displaySafeText(g.kind)}\t${displaySafeText(toDisplayPath(rootDir, g.file))}:${g.line}`))
+  for (const g of sliced) {
+    const path = displaySafeText(toDisplayPath(rootDir, g.file))
+    emit(redactReadText(`${displaySafeText(g.name)}\t${displaySafeText(g.kind)}\t${path}:${g.line}`, [path]))
+  }
   return 0
 }
 
@@ -537,7 +546,8 @@ export function runBlame(opts: BlameOptions): number {
     return 0
   }
 
-  emit(redactReadText(`${displaySafeText(sym.name)}\t${displaySafeText(toDisplayPath(getDisplayRoot(opts.cwd), filePath))}:${start}-${end}`))
+  const path = displaySafeText(toDisplayPath(getDisplayRoot(opts.cwd), filePath))
+  emit(redactReadText(`${displaySafeText(sym.name)}\t${path}:${start}-${end}`, [path]))
   emit(fenceUntrusted(redactReadText(raw.trim()), UNTRUSTED_FILE_TAG))
   return 0
 }
