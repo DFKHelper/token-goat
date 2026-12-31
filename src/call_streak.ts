@@ -130,8 +130,8 @@ interface CallKind {
   readonly search: boolean
   /** A `token-goat answer` or `token-goat semantic` call: what the brake asks for. */
   readonly meaningSearch: boolean
-  /** The file a lone read-only stage polls (see pollTargetOf), or null. */
-  readonly pollTarget: string | null
+  /** The log-like file a lone read-only stage polls, with its grep text (see pollTargetOf), or null. */
+  readonly pollTarget: PollLook | null
 }
 
 const MUTATING: CallKind = { readOnly: false, search: false, meaningSearch: false, pollTarget: null }
@@ -212,44 +212,57 @@ function trackedLine(event: HookEvent, category: HintCategory, text: string): st
 }
 
 const PLAIN_WORD_RE = /^[\w./:@+-]+$/
-const GREP_LOOK_RE = /^grep\s+(?:-[ivncxwEFH]+\s+)*(\S+)\s+(\S+)$/
+const GREP_LOOK_RE = /^grep\s+((?:-[ivncxwEFH]+\s+)*)(\S+)\s+(\S+)$/
 const WC_LOOK_RE = /^wc\s+(?:-[lwcm]+\s+)*(\S+)$/
-const LOG_NAME_RE = /[.](?:log|out|output)$/i
-const TXT_NAME_RE = /[.]txt$/i
-const TASK_DIR_RE = /(?:^|\/)(?:tmp|temp|tasks?)\//i
+const LOG_NAME_RE = /[.](?:log|out|err|output)$/i
+const TXT_NAME_RE = /[.](?:txt|jsonl)$/i
+const TASK_DIR_RE = /(?:^|\/)(?:tmp|temp|tasks?|logs?)\//i
+/** Text that `wait --for` matches the way grep matches it: plain word characters, no leading dash. */
+const LITERAL_TEXT_RE = /^[\w/:@][\w/:@-]*$/
 
-/** A log-like file: a `.log`, `.out` or `.output` file, or a `.txt` file under a temp or task folder. */
+/** A log-like file: .log, .out, .err or .output anywhere; .txt or .jsonl under a temp, task or logs folder. */
 function isLogLikePath(path: string): boolean {
   const normal = path.replace(/\\/g, '/')
   return LOG_NAME_RE.test(normal) || (TXT_NAME_RE.test(normal) && TASK_DIR_RE.test(normal))
 }
 
+/** A file one look reads, with the grep text that `wait --for` matches the same way, or null. */
+interface PollLook {
+  file: string
+  text: string | null
+}
+
 /** The file a plain `grep PATTERN FILE` or `wc FILE` stage reads; null for any other shape. */
-function plainLookFile(stage: string): string | null {
+function plainLookOf(stage: string): PollLook | null {
   const grep = GREP_LOOK_RE.exec(stage)
-  const file = grep !== null ? grep[2] : WC_LOOK_RE.exec(stage)?.[1]
-  if (file === undefined || !PLAIN_WORD_RE.test(file)) return null
-  return grep === null || PLAIN_WORD_RE.test(grep[1] ?? '') ? file : null
+  if (grep !== null) {
+    const [, flags = '', pattern = '', file = ''] = grep
+    if (!PLAIN_WORD_RE.test(pattern) || !PLAIN_WORD_RE.test(file)) return null
+    return { file, text: LITERAL_TEXT_RE.test(pattern) && !/[ivxw]/.test(flags) ? pattern : null }
+  }
+  const file = WC_LOOK_RE.exec(stage)?.[1]
+  return file !== undefined && PLAIN_WORD_RE.test(file) ? { file, text: null } : null
 }
 
 const PLAIN_READ_LOOK_RE = /^(tail|head|cat|sed)(?:\s+-n\s*\d+|\s+-\d+|\s+-n\s+'?\d+(?:,\d+)?p'?)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+2>(?:&1|\/dev\/null))?$/
 
 /** The file a plain `tail`, `head`, `cat` or `sed -n` stage reads; null for any other shape. */
-function plainReadLookFile(stage: string): string | null {
+function plainReadLookOf(stage: string): PollLook | null {
   const m = PLAIN_READ_LOOK_RE.exec(stage)
-  return m === null ? null : (m[2] ?? m[3] ?? m[4] ?? null)
+  const file = m === null ? null : (m[2] ?? m[3] ?? m[4] ?? null)
+  return file === null ? null : { file, text: null }
 }
 
-/** The file a lone stage polls: `tail` on any file, or a log-like file read by cat, sed, head, grep or wc. */
-function pollTargetOf(stage: string): string | null {
+/** The log-like file a lone stage polls, with its grep text when it has one; null otherwise. */
+function pollTargetOf(stage: string): PollLook | null {
   const verb = stage.split(/\s/, 1)[0] ?? ''
-  const file = verb === 'grep' || verb === 'wc' ? plainLookFile(stage) : plainReadLookFile(stage)
-  if (file === null) return null
-  return verb === 'tail' || isLogLikePath(file) ? file : null
+  const look = verb === 'grep' || verb === 'wc' ? plainLookOf(stage) : plainReadLookOf(stage)
+  return look !== null && isLogLikePath(look.file) ? look : null
 }
 
 /** Counts looks at one file in a row; the second gets the wait hint, up to the session cap. */
-function pollLook(event: HookEvent, state: StreakState, target: string | null, canSpeak: boolean): string | null {
+function pollLook(event: HookEvent, state: StreakState, look: PollLook | null, canSpeak: boolean): string | null {
+  const target = look?.file ?? null
   if (target === null) {
     state.pollTarget = ''
     state.pollRun = 0
@@ -257,8 +270,13 @@ function pollLook(event: HookEvent, state: StreakState, target: string | null, c
   }
   state.pollRun = target === state.pollTarget ? state.pollRun + 1 : 1
   state.pollTarget = target
+  const text = look?.text ?? null
   if (state.pollRun !== 2 || state.pollShown >= MAX_POLL_HINTS_PER_SESSION || !canSpeak || !canQuoteArg(target)) return null
-  const line = trackedLine(event, 'wait_poll', `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead: token-goat wait ${quotedArg(target)} --for "<text>" --max 110`)
+  if (text !== null && !canQuoteArg(text)) return null
+  // Without the look's own grep text, wait with no --for: it settles once the file stops changing.
+  const line = trackedLine(event, 'wait_poll', text === null
+    ? `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead: token-goat wait ${quotedArg(target)} --max 110`
+    : `[token-goat] Second look at ${displaySafePath(target)}. Wait once instead: token-goat wait ${quotedArg(target)} --for ${quotedArg(text)} --max 110`)
   if (line !== null) state.pollShown += 1
   return line
 }

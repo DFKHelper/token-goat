@@ -718,7 +718,7 @@ describe('a second look at one log file', () => {
     const ctx = newSession()
     expect(await look(ctx, T0, 'tail -n 5 build.log')).not.toContain('Second look')
     const second = await look(ctx, T0 + 10, 'tail -n 5 build.log')
-    expect(second).toContain('[token-goat] Second look at build.log. Wait once instead: token-goat wait "build.log" --for "<text>" --max 110')
+    expect(second).toContain('[token-goat] Second look at build.log. Wait once instead: token-goat wait "build.log" --max 110')
     expect(second).toContain(`--max ${DEFAULT_MAX_SECONDS}`)
   })
 
@@ -751,7 +751,7 @@ describe('a second look at one log file', () => {
   it('quotes a path with a space in the wait command', async () => {
     const ctx = newSession()
     await look(ctx, T0, 'tail -n 5 "my build.log"')
-    expect(await look(ctx, T0 + 10, 'tail -n 5 "my build.log"')).toContain('Second look at my build.log. Wait once instead: token-goat wait "my build.log" --for')
+    expect(await look(ctx, T0 + 10, 'tail -n 5 "my build.log"')).toContain('Second look at my build.log. Wait once instead: token-goat wait "my build.log" --max 110')
   })
 
   it('a source file read twice with sed is not a poll', async () => {
@@ -779,6 +779,53 @@ describe('a second look at one log file', () => {
     const source = newSession()
     await look(source, T0, 'grep -c ERROR src/a.ts')
     expect(await look(source, T0 + 10, 'grep -c ERROR src/a.ts')).not.toContain('Second look')
+  })
+
+  it('a tail of a source file twice is not a poll', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'tail -n 5 src/a.ts')
+    expect(await look(ctx, T0 + 10, 'tail -n 5 src/a.ts')).not.toContain('Second look')
+  })
+
+  // HAND-DERIVED: .err and .output count anywhere; .txt and .jsonl only under a task or logs folder.
+  it.each([
+    ['tail -n 5 build.err', true],
+    ['tail -n 5 tasks/run/output.txt', true],
+    ['tail -n 5 logs/stream.jsonl', true],
+    ['tail -n 5 notes.txt', false],
+    ['tail -n 5 src/data.jsonl', false],
+  ])('%s twice: the second look hints %s', async (command, hinted) => {
+    const ctx = newSession()
+    await look(ctx, T0, command)
+    expect((await look(ctx, T0 + 10, command)).includes('Second look')).toBe(hinted)
+  })
+
+  // HAND-DERIVED: an edit or a write is a mutating call, so the run starts over whatever file it touches.
+  it.each([
+    ['an edit', (ctx: Ctx): Record<string, unknown> => editPre(ctx)],
+    ['a write', (ctx: Ctx): Record<string, unknown> => ({ ...base(ctx, 'PreToolUse', 'Write', 'toolu_write'), tool_input: { file_path: join(project, 'build.log'), content: 'ready\n' } })],
+  ])('%s between two looks starts the run over', async (_kind, payload) => {
+    const ctx = newSession()
+    await look(ctx, T0, 'tail -n 5 build.log')
+    await at(T0 + 5, 'pre_tool_use', payload(ctx))
+    expect(await look(ctx, T0 + 10, 'tail -n 5 build.log')).not.toContain('Second look')
+    expect(await look(ctx, T0 + 20, 'tail -n 5 build.log')).toContain('Second look at build.log.')
+  })
+
+  // HAND-DERIVED: the text in the hint is the grep's own pattern, quoted as the wait command needs it.
+  it('the second grep of a log names its own pattern as the wait text', async () => {
+    const ctx = newSession()
+    await look(ctx, T0, 'grep -c ERROR build.log')
+    expect(await look(ctx, T0 + 10, 'grep -c ERROR build.log')).toContain('Second look at build.log. Wait once instead: token-goat wait "build.log" --for "ERROR" --max 110')
+  })
+
+  // HAND-DERIVED: a grep flag or a regex character changes the matches, so the hint names no text.
+  it.each([['grep -i ERROR build.log'], ['grep ERROR.x build.log']])('%s: the wait hint names no --for text', async (command) => {
+    const ctx = newSession()
+    await look(ctx, T0, command)
+    const second = await look(ctx, T0 + 10, command)
+    expect(second).toContain('Wait once instead: token-goat wait "build.log" --max 110')
+    expect(second).not.toContain('--for')
   })
 
   // HAND-DERIVED: Copilot CLI sends the same command as toolArgs, which translateCopilotPayload maps to Bash.
