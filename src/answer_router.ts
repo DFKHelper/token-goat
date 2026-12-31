@@ -279,13 +279,16 @@ const FILE_INTENT_PHRASE: Readonly<Partial<Record<AnswerIntent, string>>> = { te
 
 /** Refuses a symbol question whose subject has several definitions, naming each as the `file::Parent.name` (or `@line`) spelling that re-asks it for exactly that definition. */
 function refuseAmbiguousDefs(subject: string, picks: DefinitionPick[], rootDir: string, command: 'brief' | 'callers' | 'impact'): number {
-  const specs = picks.map((p) => `${toDisplayPath(rootDir, p.file)}::${p.qualifier}`)
-  // A container's name is stored file text and can be a credential: it is redacted where it is listed, and the command offered is the first pick that needed no redaction, else an outline of the first pick's file, since a spec naming a placeholder resolves to nothing.
-  const runnable = specs.find((spec) => redactReadText(spec) === spec)
-  const shown = specs.slice(0, 5).map((spec) => redactReadText(spec))
-  const more = specs.length - shown.length
+  // The file is a label built from the indexed path, so under strict it stays readable; a container's name is stored file text and can be a credential, so it is redacted where it is listed. The command offered is the first pick that needed no redaction, else an outline of the first pick's file, since a spec naming a placeholder resolves to nothing.
+  const pairs = picks.map((p) => {
+    const file = toDisplayPath(rootDir, p.file)
+    return { file, spec: `${file}::${p.qualifier}` }
+  })
+  const runnable = pairs.find((p) => redactReadText(p.spec, [p.file]) === p.spec)?.spec
+  const shown = pairs.slice(0, 5).map((p) => redactReadText(p.spec, [p.file]))
+  const more = pairs.length - shown.length
   const outline = `token-goat outline ${viaArg(toDisplayPath(rootDir, picks[0]?.file ?? ''))}`
-  return refuse('ambiguous', `${echoedValue(subject)} has ${specs.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, runnable !== undefined ? `token-goat ${command} ${quotedArg(runnable)}` : outline, runnable !== undefined ? outline : `token-goat search ${quotedArg(subject)} -p`)
+  return refuse('ambiguous', `${echoedValue(subject)} has ${pairs.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, runnable !== undefined ? `token-goat ${command} ${quotedArg(runnable)}` : outline, runnable !== undefined ? outline : `token-goat search ${quotedArg(subject)} -p`)
 }
 
 /** Refuses a tests question on a bare name defined in several non-test files, naming each file with the question that asks for it alone. */
