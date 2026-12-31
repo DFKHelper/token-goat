@@ -126,7 +126,7 @@ enum Pump {
 
 type Answer = Result<(serde_json::Value, Vec<u8>), String>;
 
-/// Delivers the answer the moment it is waiting, even at an expired deadline, then waits for the worker wake until the deadline. With no answer by the deadline it stamps the start begun; the caller prints `{}`.
+/// Delivers the answer the moment it is waiting, even at an expired deadline, then waits for the worker wake until the deadline. With no answer by [`crate::out::answer_wait_end`] of the deadline it stamps the start begun; the caller prints `{}`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn pump(answers: &std::sync::mpsc::Receiver<Answer>, woke: &std::sync::mpsc::Receiver<()>, deadline: Instant, emit: impl FnOnce(&str), note: impl FnOnce(&str), stamp: impl FnOnce()) -> Pump {
     use std::sync::mpsc::{RecvTimeoutError, TryRecvError};

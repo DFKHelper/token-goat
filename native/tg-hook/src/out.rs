@@ -55,8 +55,8 @@ static WRITING: AtomicUsize = AtomicUsize::new(0);
 // limit: a pipe nobody reads ends the process this long after the deadline at the latest; revisit-when: never
 const WRITE_GRACE: Duration = Duration::from_millis(20);
 
-/// What a wait that is followed by writing an answer leaves for that write; five write graces and a margin, 5% of the shortest host limit (3000 ms), so nearly all of it still goes to the wait.
-pub(crate) const ANSWER_RESERVE: Duration = Duration::from_millis(WRITE_GRACE.as_millis() as u64 * 5 + 50);
+/// What a wait that is followed by writing an answer leaves for that write; as long as a record gets, since a busy PC was seen to hold a new thread back for over 100 ms, and 10% of the shortest host limit (3000 ms), so nearly all of it still goes to the wait.
+pub(crate) const ANSWER_RESERVE: Duration = RECORD_GRACE;
 
 /// Where a wait for an input of the call ends when an answer is written after it: the `deadline` less [`ANSWER_RESERVE`], or less half the time left when that is under twice the reserve, so a near deadline still gets a wait; `deadline` itself once it has passed.
 pub(crate) fn answer_wait_end(deadline: Instant, now: Instant) -> Instant {
@@ -408,7 +408,7 @@ mod tests {
         let far = now + Duration::from_secs(3);
         assert_eq!(answer_wait_end(far, now), far - ANSWER_RESERVE, "a far deadline must leave the whole reserve for the write");
         assert!(ANSWER_RESERVE > WRITE_GRACE, "the reserve must exceed the grace the write gets after the deadline");
-        assert!(ANSWER_RESERVE * 20 <= Duration::from_secs(3), "the shortest host limit must keep nearly all its time for the wait");
+        assert!(ANSWER_RESERVE * 10 <= Duration::from_secs(3), "the shortest host limit must keep nearly all its time for the wait");
         let near = now + Duration::from_millis(40);
         assert_eq!(answer_wait_end(near, now), now + Duration::from_millis(20), "a deadline nearer than the reserve must still get a wait, half of it");
         assert_eq!(answer_wait_end(now, now), now, "a spent deadline ends the wait at once");

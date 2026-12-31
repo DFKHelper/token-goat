@@ -384,7 +384,7 @@ mod tests {
         let now = Instant::now();
         let wait = stdin_wait(now + Duration::from_secs(3), now);
         assert_eq!(wait, Duration::from_secs(3) - out::ANSWER_RESERVE, "the wait must leave the answer reserve unspent");
-        assert!(wait > Duration::from_millis(2_800), "the shortest host limit must keep nearly all its time for stdin");
+        assert!(wait > Duration::from_millis(2_600), "the shortest host limit must keep nearly all its time for stdin");
         assert_eq!(stdin_wait(now + Duration::from_millis(40), now), Duration::from_millis(20), "a deadline nearer than the reserve still gets half its time");
         assert_eq!(stdin_wait(now, now), Duration::ZERO, "a spent deadline waits no time");
     }
