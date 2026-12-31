@@ -128,8 +128,8 @@ describe('a PowerShell log look gets the wait hint on the second look, through t
     return res.stdout
   }
 
-  const copilotLook = (sid: string, command: string): string =>
-    JSON.stringify(runShim(pollHooks, { sessionId: sid, cwd: pollProj, toolName: 'powershell', toolArgs: JSON.stringify({ command, description: 'read the log' }) }, pollProj))
+  const copilotLook = (sid: string, toolName: string, command: string): string =>
+    JSON.stringify(runShim(pollHooks, { sessionId: sid, cwd: pollProj, toolName, toolArgs: JSON.stringify({ command, description: 'read the log' }) }, pollProj))
 
   it('Claude Code: the first look is silent and the second names token-goat wait', () => {
     const sid = `ps-poll-claude-${Math.random().toString(36).slice(2)}`
@@ -146,8 +146,9 @@ describe('a PowerShell log look gets the wait hint on the second look, through t
 
   it('Copilot CLI: the first look is silent and the second names token-goat wait', () => {
     const sid = `ps-poll-copilot-${Math.random().toString(36).slice(2)}`
-    const command = `Get-Content "${log}" -Tail 5`
-    expect(copilotLook(sid, command)).not.toContain('token-goat wait')
-    expect(copilotLook(sid, command)).toContain('token-goat wait')
+    // Copilot CLI sends its host's shell tool: powershell on Windows, bash elsewhere (read as posix).
+    const [toolName, command] = process.platform === 'win32' ? ['powershell', `Get-Content "${log}" -Tail 5`] : ['bash', `tail -n 5 "${log}"`]
+    expect(copilotLook(sid, toolName, command)).not.toContain('token-goat wait')
+    expect(copilotLook(sid, toolName, command)).toContain('token-goat wait')
   })
 })
