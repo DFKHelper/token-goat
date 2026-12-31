@@ -50,7 +50,7 @@ interface ListingState {
   injectedBytes: number
 }
 
-function newState(): ListingState {
+export function newState(): ListingState {
   return { current: new Map(), injections: 0, injectedBytes: 0 }
 }
 
@@ -86,7 +86,7 @@ export function applyListingAttachment(attachment: Record<string, unknown>, skil
   }
 }
 
-function summarize(state: ListingState): ListingSummary {
+export function summarize(state: ListingState): ListingSummary {
   const entries = [...state.current].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
   return { entries, bytes: entries.reduce((n, e) => n + e.bytes, 0), injections: state.injections, injectedBytes: state.injectedBytes }
 }

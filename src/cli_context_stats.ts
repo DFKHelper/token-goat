@@ -150,6 +150,8 @@ export interface ContextStatsOptions {
   project?: string
   /** Apply --fix without prompting (non-interactive / scripted use), matching `memory --fix`'s --yes. */
   yes?: boolean
+  /** Transcript path or session id to measure in place of this project's current session (tests pass a fixture here; the CLI has no flag). */
+  session?: string
 }
 
 /** What `--fix` did to MEMORY.md; the counts are set only when it pruned. */
@@ -211,7 +213,8 @@ export async function runContextStats(opts: ContextStatsOptions = {}): Promise<v
   if (opts.json === true) {
     const fix = opts.fix === true ? await applyFix(result.memory_md_path, opts) : null
     if (fix !== null) result = buildStats(projectRoot)
-    process.stdout.write(displaySafeJson(fix === null ? result : { ...result, fix }) + '\n')
+    const session_start = await sessionStartFor(projectRoot, result, opts.session)
+    process.stdout.write(displaySafeJson(fix === null ? { ...result, session_start } : { ...result, session_start, fix }) + '\n')
     return
   }
 
@@ -241,5 +244,16 @@ export async function runContextStats(opts: ContextStatsOptions = {}): Promise<v
   process.stdout.write(`## Total estimated context overhead\n`)
   process.stdout.write(`  ${result.total_tokens.toString().padStart(6)} tok\n\n`)
 
+  const { renderSessionStart } = await import('./session_start_size.js')
+  process.stdout.write(`${renderSessionStart(await sessionStartFor(projectRoot, result, opts.session))}\n\n`)
+
   if (opts.fix === true) printFixReport(await applyFix(result.memory_md_path, opts))
+}
+
+/** The session's start (listings, host-measured prompt sizes) with the part not itemised by name: the measured start less CLAUDE.md, MEMORY.md and the listings. */
+async function sessionStartFor(projectRoot: string, result: ContextStatsResult, session: string | undefined) {
+  // Loaded late: a static import would close a dependency cycle through the session readers.
+  const { measureSessionStart, notItemisedTokens } = await import('./session_start_size.js')
+  const start = await measureSessionStart(projectRoot, session)
+  return { ...start, not_itemised_tokens: notItemisedTokens(start, result.claude_md_total + result.memory_md_tokens) }
 }

@@ -804,6 +804,11 @@
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
+  "session_start_size.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "count only: the session transcript is read after assertReadAllowed in measureSessionStart, and only sizes, counts and host token numbers are printed"
+  },
   "session_store.ts": {
     "reads": 4,
     "accessors": 0,

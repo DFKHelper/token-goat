@@ -138,6 +138,7 @@
     ["src/session_read.ts","Session, Compaction, and Audit"],
     ["src/session_reminder.ts","Session, Compaction, and Audit"],
     ["src/session_start_owed.ts","Session, Compaction, and Audit"],
+    ["src/session_start_size.ts","Session, Compaction, and Audit"],
     ["src/session_store.ts","Session, Compaction, and Audit"],
     ["src/session_store_schema.ts","Session, Compaction, and Audit"],
     ["src/shared_memory_db.ts","Session, Compaction, and Audit"],
