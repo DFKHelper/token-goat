@@ -94,6 +94,7 @@ beforeAll(async () => {
 
 describe('a folded delivery pointer, followed literally, returns the bytes it withheld', () => {
   const tmpFiles: string[] = []
+  const tmpDirs: string[] = []
 
   afterEach(() => {
     for (const f of tmpFiles.splice(0)) {
@@ -103,6 +104,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
         // best effort
       }
     }
+    for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   it('finds a real population of pointer-constructing functions, per shape, rather than passing on an empty scan', () => {
@@ -289,7 +291,9 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
     const block = ['/**', ...Array.from({ length: 28 }, (_, i) => ` * comment line ${i} padded with a little extra text to reach the fold floor`), ' */']
     const code = Array.from({ length: 40 }, (_, i) => `export const padVar${i} = ${i}`)
     const lines = [...block, ...code]
-    const file = normalizePath(path.join(fs.mkdtempSync(nonTempPrefix('tg-guard-comment-ptr-shell-')), `f-${process.pid}-${Math.random().toString(36).slice(2)}.ts`))
+    const ownDir = fs.mkdtempSync(nonTempPrefix('tg-guard-comment-ptr-shell-'))
+    tmpDirs.push(ownDir)
+    const file = normalizePath(path.join(ownDir, `f-${process.pid}-${Math.random().toString(36).slice(2)}.ts`))
     fs.writeFileSync(file, lines.join('\n'))
     tmpFiles.push(file)
     const dir = path.dirname(file)
