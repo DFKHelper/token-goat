@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A Read with `allow_large: true` of a large text file saved as UTF-16 LE with its byte order mark is now let through, because Claude Code shows such a file as text; a file with NUL bytes and no mark, UTF-16 BE, UTF-32 and any file with a binary extension are still refused, and a binary file that merely starts with the two mark bytes cannot be told apart.
 - The shell read hints, refusals and read records now judge a relative path by the folder the command ran in (the call's working folder joined with a leading `cd`) instead of the folder of the hook process, so a project file named relatively is no longer skipped as a temp file, and a temp file named relatively is no longer treated as project text; an absolute path and a call with no folder are judged as before.
 - `xlsx-range` now reads the workbook once when the range does not start at row 1 (the column names come from the same read), where it read it twice; the output is the same, and because the xlsx reader source changed, upgrading re-embeds `.xlsx` files once.
 - A JSON path filter now compares a long decimal read from YAML or TOML by its exact digits, so `[v=1234567890123456789.25]` no longer matches `1234567890123456789.5`, and `!=`, `<`, `<=`, `>` and `>=` agree with `=`; an exponent past 400 is still compared as a double.

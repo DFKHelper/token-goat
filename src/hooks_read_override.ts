@@ -6,6 +6,7 @@ import { detectHarness, hasClaudeCodeEnvSignal } from './bridges/registry.js'
 import { ENV_KEYS } from './constants.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { TXT_WINDOW_LINES, PDF_PAGES_MAX, redactedLineView, textLineBounds, textLineStarts, type FileTypeHost } from './hints/file_type_handler.js'
+import { detectSourceEncoding } from './encoding.js'
 import { fenceUntrustedFileContent } from './injection_scan.js'
 import type { HookEvent } from './hook_registry.js'
 import { readRequestedSliceWindow } from './hooks_read_slice.js'
@@ -26,14 +27,15 @@ function isClaudeRead(event: HookEvent): boolean {
   return event.toolName === 'Read' && event.raw['_tg_harness'] === 'claude' && detectHarness() === 'claudecode' && ((process.env[ENV_KEYS.HARNESS_OVERRIDE] ?? '').toLowerCase().trim() === 'claudecode' || hasClaudeCodeEnvSignal())
 }
 
-/** True when the first LARGE_FILE_PROBE_BYTES of the file hold no NUL byte; an unreadable file counts as binary so its deny stays. */
+/** True when the first LARGE_FILE_PROBE_BYTES of the file hold no NUL byte, or open with the UTF-16 LE mark (Claude Code's Read shows that as text; UTF-16 BE and UTF-32 show garbled, so they stay refused); an unreadable file counts as binary so its deny stays. */
 function leadingBytesHaveNoNul(filePath: string): boolean {
   let fd: number | null = null
   try {
     fd = fs.openSync(filePath, 'r')
     const buf = Buffer.alloc(LARGE_FILE_PROBE_BYTES)
     const n = fs.readSync(fd, buf, 0, LARGE_FILE_PROBE_BYTES, 0)
-    return !buf.subarray(0, n).includes(0)
+    const head = buf.subarray(0, n)
+    return !head.includes(0) || detectSourceEncoding(head) === 'utf16le'
   } catch {
     return false
   } finally {
