@@ -14,12 +14,15 @@ import { runCallers } from '../src/graph_commands.js'
 import { buildProjectMap, formatProjectMap } from '../src/baseline.js'
 import { runBlame } from '../src/graph_analysis.js'
 import { runImpact } from '../src/graph_commands.js'
+import { headingTreeParts } from '../src/hint_target.js'
+import { extractMarkdownHeadings } from '../src/hints/markdown_hints.js'
 import { runBriefCore } from '../src/read_brief.js'
 import { runSemantic } from '../src/read_semantic.js'
 import { buildManifest } from '../src/manifest.js'
 import { findProject } from '../src/project.js'
 import { setEntry } from '../src/project_memory.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { cmdResume } from '../src/cache_session_commands.js'
 import { buildResumePacket } from '../src/resume.js'
 import { recordFileEdit } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
@@ -71,6 +74,22 @@ function printed(fn: () => unknown): string {
   try {
     const r = fn()
     if (typeof r === 'object' && r !== null && 'text' in r) out += String((r as { text: unknown }).text)
+  } finally {
+    process.stdout.write = origOut
+  }
+  return out
+}
+
+/** The stdout a command writes while an async `fn` runs, for commands that print rather than return. */
+async function printedAsync(fn: () => Promise<unknown>): Promise<string> {
+  let out = ''
+  const origOut = process.stdout.write.bind(process.stdout)
+  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+    out += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    return true
+  }) as typeof process.stdout.write
+  try {
+    await fn()
   } finally {
     process.stdout.write = origOut
   }
@@ -258,6 +277,25 @@ describe('strict redaction keeps the edited path readable in the manifest and th
       expect(out).not.toContain(BODY_RUN)
     })
   }
+  it('resume <session-id>: the path stays readable and the note body stays withheld', async () => {
+    setStrict(true)
+    const out = await printedAsync(() => cmdResume({ sessionId: STATE_SESSION }))
+    expect(out).toContain(FILE_REL)
+    expect(out).not.toContain(BODY_RUN)
+  })
+})
+
+/** The heading tree prints headings, which are file content: a heading holding a credential is withheld, and no path is a label here. */
+describe('strict redaction: the heading tree withholds a heading that holds a credential', () => {
+  const NOTES_REL = `${REL_DIR}/NOTES.md`
+  const HEADINGS = `# Overview\n\n## Keys ${BODY_RUN}\n`
+  it('the heading body run is withheld from the section list and the other headings stay readable', () => {
+    setStrict(true)
+    const { guidance, sectionsList } = headingTreeParts(extractMarkdownHeadings(HEADINGS, Infinity), NOTES_REL, HEADINGS)
+    expect(sectionsList).toContain('Overview')
+    expect(sectionsList).not.toContain(BODY_RUN)
+    expect(guidance).not.toContain(BODY_RUN)
+  })
 })
 
 describe('strict off: the label is printed, and the body run is printed where strict is off', () => {
