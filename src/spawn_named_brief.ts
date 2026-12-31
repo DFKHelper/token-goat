@@ -26,8 +26,11 @@ const DEFANGED_END_MARK = '&lt;&lt;&lt;token-goat file end&gt;&gt;&gt;'
 /** A prompt names a file only as `read|open|follow <absolute path>`, optionally after `the <word>` (with an `at`/`from` before the path) or `file:`, and with quotes or backticks around the path. */
 const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?(?:(?:at|from)\s+)?|(?:this\s+)?file:\s*)?[`'"]?((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"]?(?:[\s).,;:!?]|$))/gi
 
-/** A negation word in the clause of a named path, before the verb (`do not, under any circumstance, read <path>`) or after the path (`open <path>, it must not be read`), means the prompt does not ask for the file. */
-const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of)\b|n't\b/gi
+/** A negation word in the clause of a named path, before the verb (`do not, under any circumstance, read <path>`) means the prompt does not ask for the file. */
+const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of|dont|cannot|can\s+not|refrain\s+from|no\s+reading\s+of|skip|ignore)\b|n't\b/gi
+
+/** After the path, a negation counts only when it is about reading the file (`open <path>, it must not be read`, `never read this`, `skip it`), so `do not edit it` or `do not commit it` leaves the read in place. */
+const NEGATED_READ_AFTER_RE = /(?:\b(?:not|never|avoid|without|instead\s+of|dont|cannot|can\s+not|refrain\s+from)\b|n't\b)(?:\s+(?:be|been|being|to|it|this|that|the|file|at|all|them|any)\b){0,3}\s+(?:read|reading|open|opening|view|viewing|load|loading|fetch|fetching|look\s+at|consult)\b|\b(?:skip|ignore)\s+(?:it|this|that|them|the\s+file)\b|\bno\s+reading\s+of\b/i
 
 /** Where a clause breaks: after a full stop (not after `e.g.`, `i.e.`, `etc.`, `vs.` or `cf.`) followed by a space, after `!` or `?` followed by a space, after `;`, or after a blank line. A single line break inside a sentence does not end it. */
 const CLAUSE_START_RE = /(?<!\b(?:e\.g|i\.e|etc|vs|cf))\.(?=\s)|[!?](?=\s)|;|\n[ \t]*\n/gi
@@ -48,11 +51,13 @@ export interface NamedBriefContext {
 /** The paths the prompt asks the agent to read, in order, without duplicates. The clause breaks and the negation words are located once for the whole prompt, so each path is judged by a search of those positions rather than a rescan of the text. */
 function namedPaths(prompt: string): string[] {
   const out: string[] = []
-  const breaks = [...prompt.matchAll(CLAUSE_START_RE)].map((b) => ({ start: b.index ?? 0, end: (b.index ?? 0) + b[0].length }))
-  const negations = [...prompt.matchAll(NEGATION_RE)].map((m) => m.index ?? 0)
+  const paths = [...prompt.matchAll(NAMED_PATH_RE)]
+  const text = maskedPrompt(prompt, paths)
+  const breaks = [...text.matchAll(CLAUSE_START_RE)].map((b) => ({ start: b.index ?? 0, end: (b.index ?? 0) + b[0].length }))
+  const negations = [...text.matchAll(NEGATION_RE)].map((m) => m.index ?? 0)
   let breaksBeforeVerb = 0
   let breaksBeforePathEnd = 0
-  for (const m of prompt.matchAll(NAMED_PATH_RE)) {
+  for (const [i, m] of paths.entries()) {
     const given = m[2] ?? ''
     const at = m.index ?? 0
     const verb = at + (/^[\s(:]/.test(m[0]) ? 1 : 0)
@@ -60,9 +65,22 @@ function namedPaths(prompt: string): string[] {
     while (breaksBeforeVerb < breaks.length && (breaks[breaksBeforeVerb]?.end ?? 0) <= verb) breaksBeforeVerb++
     while (breaksBeforePathEnd < breaks.length && (breaks[breaksBeforePathEnd]?.start ?? 0) < pathEnd) breaksBeforePathEnd++
     const clauseStart = breaksBeforeVerb > 0 ? (breaks[breaksBeforeVerb - 1]?.end ?? 0) : 0
-    const clauseEnd = breaksBeforePathEnd < breaks.length ? (breaks[breaksBeforePathEnd]?.start ?? prompt.length) : prompt.length
-    if (anyBetween(negations, clauseStart, verb) || anyBetween(negations, pathEnd, clauseEnd)) continue
+    const clauseEnd = breaksBeforePathEnd < breaks.length ? (breaks[breaksBeforePathEnd]?.start ?? text.length) : text.length
+    const nextPath = paths[i + 1]?.index ?? text.length
+    const afterWindow = text.slice(pathEnd, Math.min(clauseEnd, nextPath))
+    if (anyBetween(negations, clauseStart, verb) || NEGATED_READ_AFTER_RE.test(afterWindow)) continue
     if (!out.includes(given)) out.push(given)
+  }
+  return out
+}
+
+/** The prompt with curly apostrophes straightened and every named path blanked, so a word inside a file name (`do-not-edit.md`) reads as no negation. Same length as the prompt, so positions carry over. */
+function maskedPrompt(prompt: string, paths: readonly RegExpMatchArray[]): string {
+  let out = prompt.replace(/[\u2018\u2019\u201b]/g, "'")
+  for (const m of paths) {
+    const end = (m.index ?? 0) + m[0].length
+    const start = end - (m[2] ?? '').length
+    out = out.slice(0, start) + ' '.repeat(end - start) + out.slice(end)
   }
   return out
 }

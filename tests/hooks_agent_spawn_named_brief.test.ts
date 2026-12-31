@@ -297,6 +297,32 @@ describe('named file brief under Claude Code', () => {
     expect(await rewrittenPrompt(`Do not read ${file}; the summary below is enough.`)).not.toContain(BEGIN)
   })
 
+  it('adds nothing for a read negated with a curly apostrophe, dont, cannot or refrain from', async () => {
+    const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    for (const prompt of [`Don\u2019t read ${file} yet.`, `Dont read ${file} yet.`, `You cannot read ${file} here.`, `Refrain from reading ${file} here.`]) {
+      expect(await rewrittenPrompt(prompt)).not.toContain(BEGIN)
+    }
+  })
+
+  it('adds a named file whose name holds a negation word, and the file after it', async () => {
+    const edit = writeFile(cwdBox, 'notes/do-not-edit.md', 'Edit notes.\n')
+    const plan = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    const out = await rewrittenPrompt(`Read ${edit} and read ${plan}, then do the task.`)
+    expect(out.split(BEGIN).length - 1).toBe(2)
+    expect(out).toContain(`${BEGIN}\n${fenced(NOTE_BODY)}\n${END}`)
+  })
+
+  it('adds a file whose only negation concerns editing or committing it, not reading it', async () => {
+    const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    expect(await rewrittenPrompt(`Read ${file}, do not edit it, and do the task.`)).toContain(BEGIN)
+  })
+
+  it('adds nothing when a negation after the path forbids reading it, including a curly apostrophe', async () => {
+    const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    expect(await rewrittenPrompt(`Open ${file}, it must not be read by the agent.`)).not.toContain(BEGIN)
+    expect(await rewrittenPrompt(`Open ${file}, it mustn\u2019t be read by the agent.`)).not.toContain(BEGIN)
+  })
+
   it('adds nothing when the setting is switched off', async () => {
     process.env['TOKEN_GOAT_SPAWN_NAMED_BRIEF'] = 'false'
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
@@ -369,7 +395,6 @@ describe('named file brief: paths, negation and reads', () => {
     ['a line break inside the negated sentence', 'Do not\nread {f} and then do the task.'],
     ['an abbreviation between the negation and the read', 'Do not edit e.g. read {f} and then do the task.'],
     ['a negation after the path in the same clause', 'Open {f}, it must not be read.'],
-    ['a negation after the path, joined by and', 'Read {f} and do not edit it.'],
   ])('adds nothing when the prompt negates the read (%s)', async (_row, template) => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(template.replace('{f}', file))).not.toContain(BEGIN)
