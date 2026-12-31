@@ -113,8 +113,8 @@ describe('an offered MCP result id keeps its own text', () => {
     const b = storeMcpOutput('mcp-offered-4', READ_TOOL, input, 'same text', true)
     expect(b).toBe(a)
     const dir = path.join(tmpHome, 'bash_outputs')
-    const bodies = fs.readdirSync(dir).filter((f) => f.startsWith('mcp_'))
-    // One body file plus the redirect at the call's own key.
+    const bodies = fs.readdirSync(dir).filter((f) => f.startsWith('mcp_') || f.startsWith('ptr_mcp_'))
+    // One body file plus the redirect at the call's own key, which carries the bash pointer prefix.
     expect(bodies.length).toBe(2)
   })
 })

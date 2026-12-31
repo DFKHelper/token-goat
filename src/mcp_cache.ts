@@ -2,7 +2,7 @@
 
 import { shortFingerprint } from './fingerprint.js'
 import { storeBlob } from './disk_cache.js'
-import { BASH_OUTPUT_SUBDIR, MCP_WRITE_MARKER_COMMAND, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, MCP_WRITE_MARKER_COMMAND, bashPointerId, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { indexRecallEntry } from './recall_index.js'
 import { redactSecrets, redactSerializedJson } from './secret_redact.js'
 
@@ -115,8 +115,8 @@ export function storeMcpOutput(
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
   }
   if (!storeBlob(BASH_OUTPUT_SUBDIR, id, entry)) return null
-  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash. A result that held a picture is stored for recall only: the text copy lacks the picture, so a repeat of the call must not be refused on its strength.
-  if (repeatable && id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, callKey, { latestId: id })
+  // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash. A result that held a picture is stored for recall only: the text copy lacks the picture, so a repeat of the call must not be refused on its strength. The pointer uses the bash pointer name and skips the output prune: it counts against the pointer budget.
+  if (repeatable && id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, bashPointerId(callKey), { latestId: id }, { skipPrune: true })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('mcp', id, label, `${label}\n${redactedOutput}`, entry.storedAt)
   return id
