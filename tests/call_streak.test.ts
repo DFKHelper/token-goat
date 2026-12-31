@@ -203,6 +203,7 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     ['grep with flags and stderr to the null device', 'grep -rn alpha src 2>/dev/null | head -n 20'],
     ['rg with stderr merged into a pipe into wc', 'rg alpha src 2>&1 | wc -l'],
     ['cd prefix then a read', 'cd src && rg alpha .'],
+    ['cd prefix then a grep and a sed window', "cd src && grep -n alpha a.ts; sed -n '1,40p' b.ts"],
     ['a token-goat read in the chain', 'token-goat read src/a.ts alpha; rg beta src'],
     ['git show piped into head', 'git show HEAD:src/a.ts | head -n 5'],
     ['ls piped into head', 'ls src | head -n 3'],
@@ -222,6 +223,7 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     ['a tee of a pipeline', 'rg alpha src | tee found.txt'],
     ['sed in place', "sed -i 's/alpha/beta/' src/a.ts"],
     ['a cat piped into tee', 'cat src/a.ts | tee copy.ts'],
+    ['a cd prefix then a sed in place', "cd src && sed -i 's/alpha/beta/' a.ts; sed -n '1,40p' b.ts"],
   ])('a chain with %s is never read-only and never hints', async (_shape, command) => {
     const ctx = newSession()
     const first = await serialBash(ctx, T0, command)
@@ -235,6 +237,16 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     const ctx = newSession()
     const first = await serialBash(ctx, T0, 'rg alpha src')
     const second = await serialBash(ctx, first.next, 'rg alpha src && npm test')
+    const third = await serialBash(ctx, second.next, 'rg beta src')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  // HAND-DERIVED: xargs runs the command its input names, which the classifier cannot read: not a read.
+  it('a pipe into xargs is not a read: it breaks the run and never hints', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, 'rg -l foo src | xargs sed -n 1,5p')
     const third = await serialBash(ctx, second.next, 'rg beta src')
     const fourth = await serialBash(ctx, third.next, 'ls src')
     expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
