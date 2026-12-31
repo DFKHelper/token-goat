@@ -159,6 +159,28 @@ describe('token-goat wait: the loop', () => {
     expect(sleeps).toBe(2)
   })
 
+  // HAND-DERIVED: the bytes are written by this test; the head matches the first look and the needle sits before the old offset.
+  it('reads a file rewritten with the same head and grown past the old offset from its start again', () => {
+    const file = join(dir, 'reshaped.log')
+    writeFileSync(file, `${'h'.repeat(64)}${'p'.repeat(80)}\n`)
+    const { result, sleeps } = waitOn(file, { for: 'READY', max: '5' }, (n) => {
+      if (n === 1) writeFileSync(file, `${'h'.repeat(64)}READY\n${'x'.repeat(120)}`)
+    }, 4)
+    expect(result.outcome).toBe('met')
+    expect(sleeps).toBe(1)
+  })
+
+  // HAND-DERIVED: a regression guard for appending; the outcome alone cannot show whether the look restarted.
+  it('keeps reading from the offset when the file only grows', () => {
+    const file = join(dir, 'grows.log')
+    writeFileSync(file, `${'h'.repeat(64)}${'p'.repeat(80)}\n`)
+    const { result, sleeps } = waitOn(file, { for: 'READY', max: '5' }, (n) => {
+      if (n === 1) appendFileSync(file, 'READY\n')
+    }, 4)
+    expect(result.outcome).toBe('met')
+    expect(sleeps).toBe(1)
+  })
+
   it('restarts the idle span when the file changes', () => {
     const file = join(dir, 'busy.log')
     writeFileSync(file, 'a\n')

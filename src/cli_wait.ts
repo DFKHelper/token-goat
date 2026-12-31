@@ -22,8 +22,8 @@ const TAIL_LINES_TOP = 200
 const READ_CHUNK_BYTES = 64 * 1024
 // limit: the tail comes from the last 64 KiB of the file revisit-when: a wanted line is longer than that window
 const TAIL_WINDOW_BYTES = 64 * 1024
-// limit: a rewrite that keeps the first 64 bytes is not seen revisit-when: a target is rewritten in place
-/** The file's first bytes, compared between looks to see a file truncated and regrown in place. */
+// limit: a rewrite keeping the head and the bytes before the offset is unseen revisit-when: in-place target rewrites
+/** The first bytes and the bytes before the offset, compared between looks to spot a file regrown in place. */
 const HEAD_BYTES = 64
 const POLL_MS = 1000
 /** Exit status when --max passes without the text appearing: the coreutils timeout(1) convention. */
@@ -78,6 +78,8 @@ interface Watch {
   quietSince: number
   /** The first bytes the last look read, so a file rewritten under the same identity is seen as new. */
   head: Buffer
+  /** The HEAD_BYTES bytes just before the offset as the last look left them. */
+  tail: Buffer
 }
 
 export function waitRequest(file: string, opts: WaitOptions): WaitRequest {
@@ -119,7 +121,7 @@ export function runWait(req: WaitRequest, deps: WaitDeps): WaitResult {
 }
 
 function freshWatch(): Watch {
-  return { id: '', offset: 0, carry: '', heldCr: false, decoder: new StringDecoder('utf8'), quietSig: '', quietSince: 0, head: Buffer.alloc(0) }
+  return { id: '', offset: 0, carry: '', heldCr: false, decoder: new StringDecoder('utf8'), quietSig: '', quietSince: 0, head: Buffer.alloc(0), tail: Buffer.alloc(0) }
 }
 
 /** The file's stat, or undefined while it does not exist; a path that is not a regular file is refused. */
@@ -136,6 +138,7 @@ function restart(watch: Watch, id: string): void {
   watch.heldCr = false
   watch.decoder = new StringDecoder('utf8')
   watch.head = Buffer.alloc(0)
+  watch.tail = Buffer.alloc(0)
 }
 
 /** One look for the needle: reads only bytes added since the last look; a new or shrunken file starts over. */
@@ -147,18 +150,22 @@ function lookForText(file: string, needle: string, watch: Watch, buf: Buffer): b
   const fd = fs.openSync(file, 'r')
   try {
     const head = readHead(fd, Math.min(HEAD_BYTES, st.size))
-    if (id !== watch.id || st.size < watch.offset || !head.subarray(0, watch.head.length).equals(watch.head)) {
+    const tailLen = Math.min(HEAD_BYTES, watch.offset)
+    if (id !== watch.id || st.size < watch.offset || !head.subarray(0, watch.head.length).equals(watch.head)
+      || !readRange(fd, watch.offset - tailLen, tailLen).equals(watch.tail)) {
       restart(watch, id)
     }
     watch.head = head
     let remaining = st.size - watch.offset
     while (remaining > 0) {
       const n = readAt(fd, buf, Math.min(buf.length, remaining), watch.offset)
-      if (n === 0) return false
+      if (n === 0) break
       watch.offset += n
       remaining -= n
       if (scanChunk(watch, buf.subarray(0, n), needle)) return true
     }
+    const keep = Math.min(HEAD_BYTES, watch.offset)
+    watch.tail = readRange(fd, watch.offset - keep, keep)
     return false
   } finally {
     fs.closeSync(fd)
@@ -167,8 +174,13 @@ function lookForText(file: string, needle: string, watch: Watch, buf: Buffer): b
 
 /** The file's first `len` bytes, read from its start whatever offset the watch holds. */
 function readHead(fd: number, len: number): Buffer {
-  const head = Buffer.alloc(len)
-  return head.subarray(0, readAt(fd, head, len, 0))
+  return readRange(fd, 0, len)
+}
+
+/** The `len` bytes at file position `pos`, shorter when the file ends first: the head and the bytes before the offset. */
+function readRange(fd: number, pos: number, len: number): Buffer {
+  const dst = Buffer.alloc(len)
+  return dst.subarray(0, readAt(fd, dst, len, pos))
 }
 
 /** Reads up to `len` bytes into `dst` at file position `pos`: the head and the poll share this read. */
