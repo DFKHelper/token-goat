@@ -5,14 +5,16 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isTempPath, withCallFolder, setCallFolder } from '../src/bash_extractors.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
+import { warmTreeSitterForShellRead } from '../src/hooks_tree_sitter_warm.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
+import * as treeSitterFold from '../src/tree_sitter_fold.js'
 
 const REPO = normalizePath(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'))
 const BODY = Array.from({ length: 400 }, (_, i) => `line ${i}: ${'x'.repeat(60)}`).join('\n')
@@ -24,6 +26,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   process.chdir(processFolder)
   for (const d of scratch.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
@@ -93,6 +96,13 @@ describe.each<Harness>(['claude_code', 'copilot_cli'])('relative path judged by 
     await postBashHandler(bashEvent(harness, tmp, cmd, 'post_tool_use', sid))
     const second = await postBashHandler(bashEvent(harness, tmp, cmd, 'post_tool_use', sid))
     expect(second.hookType).not.toBe('rewriteOutput')
+  })
+
+  it('post hook: the parser is loaded for a relative project source file though the process folder is temp', async () => {
+    const load = vi.spyOn(treeSitterFold, 'loadTreeSitterFold').mockResolvedValue(undefined)
+    process.chdir(tempFolder())
+    await warmTreeSitterForShellRead(bashEvent(harness, REPO, 'cat src/util.ts', 'post_tool_use', sessionId()))
+    expect(load).toHaveBeenCalledTimes(1)
   })
 })
 

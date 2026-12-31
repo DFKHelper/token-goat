@@ -1,6 +1,5 @@
 /** The hook folds a source read through tree-sitter, whose parse code a hook start does not load (tree_sitter_fold.ts). A fold that meets the unloaded code must end with the answer the eager import gave: the Read side loads and runs again, the shell side is warmed by postBashHandler through hooks_tree_sitter_warm.ts. Every row runs the registered handlers through runHook with the slot reset, as a fresh hook process has it. */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,6 +11,7 @@ import '../src/relay.js'
 import { readsTreeSitterSource } from '../src/hooks_tree_sitter_warm.js'
 import { isTreeSitterAvailable, loadTreeSitterFold, resetTreeSitterFoldForTesting, throwIfTreeSitterNeeded, TreeSitterNeeded } from '../src/tree_sitter_fold.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** A fresh copy per run: served lines are remembered per file, so a second run on one file would be elided, not folded. */
@@ -29,7 +29,7 @@ let TMP = ''
 let SRC = ''
 
 beforeAll(() => {
-  TMP = mkdtempSync(path.join(tmpdir(), 'tg-lazy-fold-'))
+  TMP = mkdtempSync(nonTempPrefix('tg-lazy-fold-'))
   // HAND-DERIVED: any large source file with many declarations folds to a skeleton; this repo's own Read hook is one.
   SRC = readFileSync(path.join(REPO, 'src', 'read_commands.ts'), 'utf-8')
 })
