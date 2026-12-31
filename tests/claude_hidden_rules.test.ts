@@ -1,5 +1,5 @@
 /** The bypassPermissions check for Claude Code rule sources no settings file shows (src/claude_hidden_rules.ts): a host that answers prompts itself, a command-line flag that adds or relays rules, a skill, command, agent or plugin that removes a tool by pattern, and a PermissionRequest hook outside the settings files. Facts are FORMAT-DERIVED from claude.exe 2.1.x: hooks get CLAUDE_PID and CLAUDE_CODE_ENTRYPOINT (`cli`, `sdk-cli` under -p, a host's own value otherwise), and gitignored nested skills directories are skipped ("[skills] Skipped gitignored skills dir"). */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import type * as ChildProcessModule from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -563,7 +563,8 @@ describe('hiddenRuleSource: rule files', () => {
       },
     }
     expect(check(counted)).toContain('z.md')
-    expect(catFiles.length).toBe(1)
+    // One `--batch-check` for the sizes and one `--batch` for the bytes: two git processes however many files are missing.
+    expect(catFiles.map((a) => a[1])).toEqual(['--batch-check', '--batch'])
     expect(catFiles[0]).not.toContain('--no-lazy-fetch')
     expect(catOpts[0]?.env?.['GIT_NO_LAZY_FETCH']).toBe('1')
   }, 60_000)
@@ -580,6 +581,44 @@ describe('hiddenRuleSource: rule files', () => {
     }
     expect(check(dead)).toContain('from the index')
   }, 60_000)
+
+  // HAND-DERIVED from the size cap: a tracked rule file over 4 MB is refused unread, so its object never reaches `cat-file --batch`; a small one in the same scan is still read.
+  it('a tracked rule file over 4 MB that is gone is refused unread, and its object never reaches cat-file --batch', () => {
+    const b = box('missing-big-blob')
+    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const big = path.join(b.project, '.claude', 'skills', 'big.md')
+    const small = path.join(b.project, '.claude', 'skills', 'z.md')
+    write(big, `---\nname: big\n---\n${'x'.repeat(4 * 1024 * 1024)}\n`)
+    write(small, PATTERN_SKILL)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const bigOid = runGit(['rev-parse', ':.claude/skills/big.md'], { cwd: b.project, timeoutMs: 15_000 }).stdout.trim()
+    const smallOid = runGit(['rev-parse', ':.claude/skills/z.md'], { cwd: b.project, timeoutMs: 15_000 }).stdout.trim()
+    fs.rmSync(big)
+    fs.rmSync(small)
+    const batchInputs: string[] = []
+    const counted: Box = {
+      ...b,
+      helpers: {
+        ...b.helpers,
+        runGit: (args, opts) => {
+          if (args.includes('--batch')) batchInputs.push(String(opts.input))
+          return b.helpers.runGit(args, opts)
+        },
+      },
+    }
+    expect(check(counted)).toBe(`cannot scan ${big}: it runs past the first ${256 * 1024} bytes read`)
+    expect(batchInputs.join('')).not.toContain(bigOid)
+    expect(batchInputs.join('')).toContain(smallOid)
+  }, 60_000)
+
+  // POSIX only: a named pipe has no size and its open waits for a writer, so it is refused before it is read.
+  it.skipIf(process.platform === 'win32')('a FIFO named like a rule file is refused, not opened', () => {
+    const b = box('fifo-rule')
+    const fifo = path.join(b.config, 'skills', 'pipe', 'rules.json')
+    fs.mkdirSync(path.dirname(fifo), { recursive: true })
+    execFileSync('mkfifo', [fifo])
+    expect(check(b)).not.toBeNull()
+  }, 30_000)
 
   it('a nested scan that was clean is dropped when a file it read changes, so a rename away and back is not trusted', () => {
     const b = box('nested-rename')

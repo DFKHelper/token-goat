@@ -328,7 +328,7 @@ interface Scan {
   /** JSON bytes this scan may still read; a file past zero ends the scan as cannot scan. */
   jsonBytesLeft: number
   /** Set inside a git checkout: the text of a tracked file as the index holds it, undefined for a path git does not track, null when git could not print it. */
-  indexedText?: (file: string) => string | null | undefined
+  indexedText?: (file: string) => string | null | typeof OVERSIZED_BLOB | undefined
 }
 
 /** Where a directory or file sits: how deep below its scan root, inside an agents directory, and inside the plugin cache. */
@@ -387,7 +387,9 @@ function headOfBytes(buf: Buffer, limit: number): Head {
 function head(file: string, limit: number): Head | { readonly failure: 'missing' | 'unreadable' } {
   let fd: number | undefined
   try {
-    fd = fs.openSync(file, 'r')
+    // A FIFO or socket has no size and its open waits for a writer, so a non-regular path is refused first, and O_NONBLOCK keeps an open that races that check from waiting.
+    if (!fs.statSync(file).isFile()) return { failure: 'unreadable' }
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
     const st = fs.fstatSync(fd)
     if (!st.isFile()) return { failure: 'unreadable' }
     const want = Math.min(st.size, limit)
@@ -426,6 +428,10 @@ function checkFile(file: string, scan: Scan, place: Place): void {
     if (indexed === undefined) return
     if (indexed === null) {
       scan.reason = `cannot read ${file} from the index`
+      return
+    }
+    if (indexed === OVERSIZED_BLOB) {
+      scan.reason = `cannot scan ${file}: it runs past the first ${limit} bytes read`
       return
     }
     part = headOfBytes(Buffer.from(indexed, 'utf8'), limit)
@@ -547,15 +553,44 @@ function walkForClaudeDirs(dir: string, scan: Scan, depth = 0): void {
 
 const INDEXED_BLOB_CAP = 256
 
-/** One `git cat-file --batch` for every tracked rule file that is gone from disk; a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). GIT_NO_LAZY_FETCH=1 keeps git off the network; it is an environment variable because git before 2.45 rejects the `--no-lazy-fetch` option and an older git ignores the variable, so a missing file still reads from the index there. */
-function readIndexedBlobs(project: string, objects: Map<string, string>, scan: Scan): Map<string, string | null> {
-  const out = new Map<string, string | null>()
+/** limit: 4 MB per tracked rule file read from the index; a larger one is refused unread. revisit-when: a real rule file is refused by this size first. */
+const INDEXED_BLOB_BYTES = 4 * 1024 * 1024
+/** Marks an indexed rule file over INDEXED_BLOB_BYTES, which is never read: the scan reports it as cut, as a file on disk past the head would be. */
+const OVERSIZED_BLOB: unique symbol = Symbol('oversized indexed blob')
+
+/** The size of each object from one `git cat-file --batch-check`, which reads object headers only; null when git does not answer, so nothing is read. */
+function readBlobSizes(project: string, oids: string[], scan: Scan): Map<string, number> | null {
+  const res = scan.helpers.runGit(['cat-file', '--batch-check'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input: `${oids.join('\n')}\n` })
+  if (res.exitCode !== 0) return null
+  const sizes = new Map<string, number>()
+  for (const line of res.stdout.split('\n')) {
+    const [oid, , size] = line.split(' ')
+    if (oid !== undefined && size !== undefined && /^\d+$/.test(size)) sizes.set(oid, Number(size))
+  }
+  return sizes
+}
+
+/** The sizes first (`git cat-file --batch-check`), then one `--batch` for the rule files at most INDEXED_BLOB_BYTES; a larger file, a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). GIT_NO_LAZY_FETCH=1 keeps git off the network; it is an environment variable because git before 2.45 rejects the `--no-lazy-fetch` option and an older git ignores the variable, so a missing file still reads from the index there. */
+function readIndexedBlobs(project: string, objects: Map<string, string>, scan: Scan): Map<string, string | null | typeof OVERSIZED_BLOB> {
+  const out = new Map<string, string | null | typeof OVERSIZED_BLOB>()
   const files = [...objects.keys()].filter((file) => !fs.existsSync(file)).slice(0, INDEXED_BLOB_CAP)
   if (files.length === 0) return out
   const oids = files.map((f) => objects.get(f) as string)
-  const byOid = readCatFileBatch(oids, (input) => scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input }))
+  const sizes = readBlobSizes(project, oids, scan)
+  if (sizes === null) return out
+  const small = oids.filter((oid) => {
+    const size = sizes.get(oid)
+    return size !== undefined && size <= INDEXED_BLOB_BYTES
+  })
+  const byOid = readCatFileBatch(small, (input) => scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input }))
   files.forEach((file, i) => {
-    const text = byOid.get(oids[i] as string)
+    const oid = oids[i] as string
+    const size = sizes.get(oid)
+    if (size !== undefined && size > INDEXED_BLOB_BYTES) {
+      out.set(file, OVERSIZED_BLOB)
+      return
+    }
+    const text = byOid.get(oid)
     if (text !== undefined) out.set(file, text)
   })
   return out
@@ -641,7 +676,7 @@ function scanGitCheckout(project: string, scan: Scan): void {
     if (RULE_PATH.test(rel)) objects.set(path.join(project, rel), record.slice(0, tab).split(' ')[1] as string)
   }
   // The first file found missing asks git once for every tracked rule file that is missing, so the number of git processes does not grow with the number of files.
-  let blobs: Map<string, string | null> | undefined
+  let blobs: Map<string, string | null | typeof OVERSIZED_BLOB> | undefined
   scan.indexedText = (file) => {
     const object = objects.get(file)
     if (object === undefined) return undefined
