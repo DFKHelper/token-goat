@@ -140,7 +140,7 @@ describe('gate text when CLAUDE.md and AGENTS.md are one file, and when an old b
     expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain(SIZE_CHECK_BULLET)
   })
 
-  it.skipIf(!SYMLINKS_WORK)('an install of a CLAUDE.md symlinked to AGENTS.md writes the full text', () => {
+  it.skipIf(!SYMLINKS_WORK)('an install of a CLAUDE.md symlinked to AGENTS.md writes the full text (skipped where symlinks cannot be made)', () => {
     fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Notes\n')
     fs.symlinkSync(path.join(dir, 'AGENTS.md'), path.join(dir, 'CLAUDE.md'))
     installClaudeMd('project')

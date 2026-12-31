@@ -137,11 +137,17 @@ describe('savings floor through the hook: post-read and post-shell', () => {
   })
 
   describe('Copilot CLI shape: the bash tool translated by the bridge', () => {
-    // Provenance: FORMAT-DERIVED. The preToolUse payload is the shape translateCopilotPayload reads in src/bridges/copilot_cli.ts (tool_name `bash`, tool_input.command). The post-shell output uses the Claude Code field the hook reads; the Copilot CLI post field is not captured here.
+    // Provenance: FORMAT-DERIVED from copilot_cli.ts: toolResult textResultForLlm is copied into tool_response.
     function copilotShell(command: string, text: string, sessionId: string) {
       const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'bash', tool_input: { command } })
       expect(translated.tool_name).toBe('Bash')
-      return shellEvent(translated.tool_name, command, text, sessionId)
+      return makeHookEvent({
+        eventName: 'post_tool_use',
+        toolName: translated.tool_name,
+        toolInput: { command },
+        sessionId,
+        raw: { cwd: dir, tool_name: translated.tool_name, tool_input: { command }, tool_response: text },
+      })
     }
 
     it('delivers the overlap whole under the floor and books no elision', async () => {
