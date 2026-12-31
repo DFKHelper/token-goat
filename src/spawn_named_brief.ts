@@ -67,22 +67,42 @@ function isPlainLocalPath(p: string): boolean {
   return /^\/(?![\\/])/.test(p) && !/[\\/]{2}/.test(p)
 }
 
-/** Whether every hop of a symbolic-link chain from `given` is a plain local path, read by readlink and never by opening a target. */
+/** The non-empty, non-`.` components of a path tail, split on either separator. */
+function pathParts(tail: string): string[] {
+  return tail.split(/[\\/]+/).filter((part) => part !== '' && part !== '.')
+}
+
+/** Whether `given` names only plain local paths once every symbolic link on the way is followed: each component is lstat-ed from the root down, and a link's target is checked (readlink, never an open) before any deeper component is touched. A link's target replaces the link, so a chained link is followed too, up to LINK_HOP_LIMIT links. */
 function linkChainIsPlain(given: string): boolean {
-  let cur = given
-  for (let hop = 0; hop < LINK_HOP_LIMIT; hop++) {
+  const root = path.parse(given).root
+  let parts = pathParts(given.slice(root.length))
+  let cur = root
+  let links = 0
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i] as string
+    // A `..` after a link resolves through the link's target, which a lexical walk cannot see; refuse it.
+    if (part === '..') return false
+    const at = path.join(cur, part)
     let isLink: boolean
     try {
-      isLink = fs.lstatSync(cur).isSymbolicLink()
+      isLink = fs.lstatSync(at).isSymbolicLink()
     } catch {
       return false
     }
-    if (!isLink) return true
-    const target = path.resolve(path.dirname(cur), fs.readlinkSync(cur))
+    if (!isLink) {
+      cur = at
+      continue
+    }
+    links++
+    if (links > LINK_HOP_LIMIT) return false
+    const target = path.resolve(cur, fs.readlinkSync(at))
     if (!isPlainLocalPath(target)) return false
-    cur = target
+    const targetRoot = path.parse(target).root
+    parts = [...pathParts(target.slice(targetRoot.length)), ...parts.slice(i + 1)]
+    cur = targetRoot
+    i = -1
   }
-  return false
+  return true
 }
 
 /** The text appended to a spawn prompt for each named file that passes every check, in order, within the cap. Empty when none does. */

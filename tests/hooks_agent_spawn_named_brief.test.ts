@@ -11,11 +11,11 @@ import { invalidateConfigCache } from '../src/config.js'
 import { loadHiddenRuleCheck, resetPermissionSourceCache } from '../src/rewrite_permission.js'
 import { removeOutstandingAgentSpawn } from '../src/session.js'
 import { NAMED_BRIEF_CAP_BYTES } from '../src/spawn_named_brief.js'
-import { CAN_SYMLINK } from './helpers/can-symlink.js'
+import { CAN_JUNCTION, CAN_SYMLINK } from './helpers/can-symlink.js'
 import { rmInSandbox } from './helpers/sandbox-rm.js'
 
 // Records every path the named-brief reader hands to the file system, and can make one named file vanish between its stat and its open.
-const fsProbe = vi.hoisted(() => ({ refuseStat: new Set<string>(), refuseOpen: new Set<string>(), seen: [] as string[] }))
+const fsProbe = vi.hoisted(() => ({ refuseStat: new Set<string>(), refuseOpen: new Set<string>(), seen: [] as string[], lstatSeen: [] as string[] }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>()
   const vanish = (p: unknown, refused: Set<string>): void => {
@@ -30,6 +30,10 @@ vi.mock('node:fs', async (importOriginal) => {
         return actual.realpathSync.native(p)
       },
     }),
+    lstatSync: (p: string, ...rest: unknown[]) => {
+      fsProbe.lstatSeen.push(String(p))
+      return (actual.lstatSync as (...a: unknown[]) => unknown)(p, ...rest)
+    },
     statSync: (p: string, ...rest: unknown[]) => {
       vanish(p, fsProbe.refuseStat)
       return (actual.statSync as (...a: unknown[]) => unknown)(p, ...rest)
@@ -278,6 +282,7 @@ describe('named file brief under Claude Code', () => {
 describe('named file brief: paths, negation and reads', () => {
   beforeEach(() => {
     fsProbe.seen.length = 0
+    fsProbe.lstatSeen.length = 0
     fsProbe.refuseStat.clear()
     fsProbe.refuseOpen.clear()
   })
@@ -293,6 +298,39 @@ describe('named file brief: paths, negation and reads', () => {
     fs.symlinkSync('\\\\probe-host\\share\\plan.md', link, 'file')
     expect(await rewrittenPrompt(`Read ${link} and then do the task.`)).not.toContain(BEGIN)
     expect(fsProbe.seen.filter((p) => p.includes('net-link.md'))).toEqual([])
+  })
+
+  // A directory link is the case a file-only check misses: the link is an ancestor of the named file, so no call may resolve any path beneath it.
+  it.skipIf(!CAN_SYMLINK)('refuses a file under a directory link to a network-shaped path, touching nothing beneath the link', async () => {
+    const link = path.join(cwdBox, 'notes', 'net-dir')
+    fs.symlinkSync('\\\\probe-host\\share\\notes', link, 'dir')
+    expect(await rewrittenPrompt(`Read ${path.join(link, 'plan.md')} and then do the task.`)).not.toContain(BEGIN)
+    expect([...fsProbe.seen, ...fsProbe.lstatSeen].filter((p) => p.startsWith(`${link}${path.sep}`))).toEqual([])
+  })
+
+  it.skipIf(!CAN_SYMLINK)('refuses a file under a link chain that ends at a network-shaped path', async () => {
+    const link = path.join(cwdBox, 'notes', 'net-dir')
+    fs.symlinkSync('\\\\probe-host\\share\\notes', link, 'dir')
+    const hop = path.join(cwdBox, 'notes', 'hop-dir')
+    fs.symlinkSync(link, hop, 'dir')
+    expect(await rewrittenPrompt(`Read ${path.join(hop, 'plan.md')} and then do the task.`)).not.toContain(BEGIN)
+    expect([...fsProbe.seen, ...fsProbe.lstatSeen].filter((p) => p.startsWith(`${hop}${path.sep}`))).toEqual([])
+  })
+
+  it.skipIf(!CAN_JUNCTION)('keeps the brief for a file under a junction to a local folder', async () => {
+    const alias = path.join(cwdBox, 'alias')
+    fs.symlinkSync(path.join(cwdBox, 'notes'), alias, 'junction')
+    writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    expect(await rewrittenPrompt(`Read ${path.join(alias, 'plan.md')} and then do the task.`)).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
+  })
+
+  // Two junctions that name each other: the walk must stop at its hop bound and refuse, not loop.
+  it.skipIf(!CAN_JUNCTION)('refuses a file under a link loop without following it forever', async () => {
+    const loopA = path.join(cwdBox, 'notes', 'loop-a')
+    const loopB = path.join(cwdBox, 'notes', 'loop-b')
+    fs.symlinkSync(loopB, loopA, 'junction')
+    fs.symlinkSync(loopA, loopB, 'junction')
+    expect(await rewrittenPrompt(`Read ${path.join(loopA, 'plan.md')} and then do the task.`)).not.toContain(BEGIN)
   })
 
   // Each row is a prompt that negates the read, so the file must not be appended.
