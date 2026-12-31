@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import * as fs from 'node:fs'
+import type * as NodeFs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +13,33 @@ import { removeOutstandingAgentSpawn } from '../src/session.js'
 import { NAMED_BRIEF_CAP_BYTES } from '../src/spawn_named_brief.js'
 import { CAN_SYMLINK } from './helpers/can-symlink.js'
 import { rmInSandbox } from './helpers/sandbox-rm.js'
+
+// Records every path the named-brief reader hands to the file system, and can make one named file vanish between its stat and its open.
+const fsProbe = vi.hoisted(() => ({ refuseStat: new Set<string>(), refuseOpen: new Set<string>(), seen: [] as string[] }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFs>()
+  const vanish = (p: unknown, refused: Set<string>): void => {
+    fsProbe.seen.push(String(p))
+    if (refused.has(String(p))) throw Object.assign(new Error(`ENOENT: ${String(p)}`), { code: 'ENOENT' })
+  }
+  return {
+    ...actual,
+    realpathSync: Object.assign((p: string) => actual.realpathSync(p), {
+      native: (p: string) => {
+        fsProbe.seen.push(p)
+        return actual.realpathSync.native(p)
+      },
+    }),
+    statSync: (p: string, ...rest: unknown[]) => {
+      vanish(p, fsProbe.refuseStat)
+      return (actual.statSync as (...a: unknown[]) => unknown)(p, ...rest)
+    },
+    openSync: (p: string, ...rest: unknown[]) => {
+      vanish(p, fsProbe.refuseOpen)
+      return (actual.openSync as (...a: unknown[]) => number)(p, ...rest)
+    },
+  }
+})
 
 // FORMAT-DERIVED: the Claude Code Agent payload (tool_name 'Agent', tool_input {prompt, description, subagent_type}, plus cwd and permission_mode on the raw event) as tests/hooks_agent_spawn.test.ts builds it. The named-file block itself is produced by src/spawn_named_brief.ts, so the expected marks below are copied from that module's constants, not from a captured host run. HAND-DERIVED: every file body and path in this file is written here by hand; none is copied from the implementation's output.
 
@@ -244,5 +272,76 @@ describe('named file brief under Claude Code', () => {
     process.env['TOKEN_GOAT_SPAWN_NAMED_BRIEF'] = 'false'
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(`Read ${file} and then do the task.`)).not.toContain(BEGIN)
+  })
+})
+
+describe('named file brief: paths, negation and reads', () => {
+  beforeEach(() => {
+    fsProbe.seen.length = 0
+    fsProbe.refuseStat.clear()
+    fsProbe.refuseOpen.clear()
+  })
+
+  // Provenance: HAND-DERIVED. Network-shaped spellings (a UNC path, a POSIX //host path, and the backslash form) are written here by hand; no share is contacted, because the reader must refuse each before any file-system call.
+  it.each(['Read //probe-host/share/plan.md and then do the task.', 'Read \\\\probe-host\\share\\plan.md and then do the task.', 'Read //probe-host/tmp/plan.md and then do the task.'])('refuses a network-shaped path before any file-system call: %s', async (prompt) => {
+    expect(await rewrittenPrompt(prompt)).not.toContain(BEGIN)
+    expect(fsProbe.seen.filter((p) => p.includes('probe-host'))).toEqual([])
+  })
+
+  it.skipIf(!CAN_SYMLINK)('refuses a link whose target is a network-shaped path without touching the target', async () => {
+    const link = path.join(cwdBox, 'notes', 'net-link.md')
+    fs.symlinkSync('\\\\probe-host\\share\\plan.md', link, 'file')
+    expect(await rewrittenPrompt(`Read ${link} and then do the task.`)).not.toContain(BEGIN)
+    expect(fsProbe.seen.filter((p) => p.includes('probe-host'))).toEqual([])
+  })
+
+  // Each row is a prompt that negates the read, so the file must not be appended.
+  it.each([
+    ['never', 'Never read {f} for this task.'],
+    ['don\'t', 'Don\'t read {f} at all.'],
+    ['do not, with a clause between', 'Do not, under any circumstance, read {f} and then do the task.'],
+    ['avoid', 'Avoid read {f} and do the task.'],
+    ['without reading', 'Do the task without reading {f}.'],
+    ['instead of reading', 'Do the task instead of read {f}.'],
+    ['a line break inside the negated sentence', 'Do not\nread {f} and then do the task.'],
+  ])('adds nothing when the prompt negates the read (%s)', async (_row, template) => {
+    const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    expect(await rewrittenPrompt(template.replace('{f}', file))).not.toContain(BEGIN)
+  })
+
+  // Each row ends the negated clause, so the read it names is still asked for.
+  it.each([
+    ['a full stop and a space', 'Do not edit anything. Read {f} and then do the task.'],
+    ['a line break after a full stop', 'Do not edit anything.\nRead {f} and then do the task.'],
+    ['a semicolon', 'Do not edit anything; read {f} and then do the task.'],
+    ['a blank line', 'Do not edit anything\n\nRead {f} and then do the task.'],
+  ])('still appends the file after a clause break (%s)', async (_row, template) => {
+    const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
+    expect(await rewrittenPrompt(template.replace('{f}', file))).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
+  })
+
+  // Provenance: HAND-DERIVED. A byte order mark written by hand as the three UTF-8 bytes EF BB BF before the text.
+  it('drops a leading UTF-8 byte order mark, so the agent sees the text from its first character', async () => {
+    const file = writeFile(cwdBox, 'notes/bom.md', `\uFEFF${NOTE_BODY}`)
+    const out = await rewrittenPrompt(`Read ${file} and then do the task.`)
+    expect(out).toContain(`${BEGIN}\n${NOTE_BODY}${END}`)
+    expect(out).not.toContain('\uFEFF')
+  })
+
+  // A named file that vanishes or cannot be opened drops only its own block: the rest of the briefing still goes out.
+  it('keeps the session briefing when the named file vanishes before its stat', async () => {
+    const file = writeFile(cwdBox, 'notes/gone.md', NOTE_BODY)
+    fsProbe.refuseStat.add(file)
+    const out = await rewrittenPrompt(`Read ${file} and then do the task.`)
+    expect(out).toContain('## Session briefing')
+    expect(out).not.toContain(BEGIN)
+  })
+
+  it('keeps the session briefing when the named file cannot be opened', async () => {
+    const file = writeFile(cwdBox, 'notes/locked.md', NOTE_BODY)
+    fsProbe.refuseOpen.add(file)
+    const out = await rewrittenPrompt(`Read ${file} and then do the task.`)
+    expect(out).toContain('## Session briefing')
+    expect(out).not.toContain(BEGIN)
   })
 })

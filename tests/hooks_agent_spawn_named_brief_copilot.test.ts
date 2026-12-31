@@ -1,13 +1,27 @@
 import * as fs from 'node:fs'
+import type * as NodeFs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // Importing relay registers every hook module (including hooks_agent_spawn) for its side effects, so runHook dispatches through the real production registry. The harness is memoized per process, so this file owns its own override.
 import { buildEvent } from '../src/relay.js'
 import { runHook } from '../src/hook_registry.js'
 import { invalidateConfigCache } from '../src/config.js'
 import { removeOutstandingAgentSpawn } from '../src/session.js'
 import { rmInSandbox } from './helpers/sandbox-rm.js'
+
+// Makes one named file vanish between its stat and its open; every other call passes through unchanged.
+const refusedStat = vi.hoisted(() => ({ paths: new Set<string>() }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFs>()
+  return {
+    ...actual,
+    statSync: (p: string, ...rest: unknown[]) => {
+      if (refusedStat.paths.has(String(p))) throw Object.assign(new Error(`ENOENT: ${String(p)}`), { code: 'ENOENT' })
+      return (actual.statSync as (...a: unknown[]) => unknown)(p, ...rest)
+    },
+  }
+})
 
 // CAPTURE: Copilot CLI's task call carries toolArgs {description, prompt, agent_type, name}, as tests/hooks_agent_spawn_copilot.test.ts records it from a real run; buildEvent maps Copilot's toolName 'task' onto the canonical spawn tool. Copilot's payload has no permission_mode, so the host's own answer is not read here.
 const BEGIN = '<<<token-goat file begin>>>'
@@ -96,5 +110,18 @@ describe('named file brief under Copilot CLI', () => {
   it('leaves a Copilot task with no named file unchanged by the named brief', async () => {
     const out = await rewrittenPrompt('Summarize the open lint warnings.')
     expect(out).not.toContain(BEGIN)
+  })
+
+  // Provenance: HAND-DERIVED. The vanished file is a plain .md written by this test; the mock above removes it from the stat call only.
+  it('keeps the session briefing when the named file vanishes before its stat', async () => {
+    const file = writeFile(cwdBox, 'notes/gone.md', 'Gone soon.\n')
+    refusedStat.paths.add(file)
+    try {
+      const out = await rewrittenPrompt(`Read ${file} and then do the task.`)
+      expect(out).toContain('## Session briefing')
+      expect(out).not.toContain(BEGIN)
+    } finally {
+      refusedStat.paths.clear()
+    }
   })
 })
