@@ -110,6 +110,7 @@ describe('isHintCategory', () => {
       'recovery_pair',
       'repeat_failure',
       'search_brake',
+      'wait_poll',
     ])
   })
 })
