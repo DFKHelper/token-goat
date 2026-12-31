@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { expectHookType } from './helpers/hook-output.js'
 import { gitRepoWithCommit } from './helpers/git-repo.js'
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
 import type * as UtilModule from '../src/util.js'
 import { KILLED_GIT, SECOND_HEAD, STATUS_A_MODIFIED, cannedFingerprintAnswer, cannedGit, cannedNoRepository, cannedSkillListing } from './helpers/canned_git.js'
 import type { CannedGit } from './helpers/canned_git.js'
@@ -2432,7 +2433,7 @@ describe('preBashHandler — task output file interception', () => {
   describe('a path relative to the event cwd', () => {
     // PROVENANCE: the transcript head is CAPTURED_TRANSCRIPT_HEAD (CAPTURE, above); the plain stdout is HAND-DERIVED vitest summary text, the same the python plain-stdout case above uses.
     const inTasksDir = (head: string, run: (projectDir: string) => void): void => {
-      const projectDir = mkdtempSync(join(tmpdir(), 'tg-tasks-rel-'))
+      const projectDir = mkdtempSync(nonTempPrefix('tg-tasks-rel-'))
       mkdirSync(join(projectDir, 'tasks'))
       writeFileSync(join(projectDir, 'tasks', 'b0gc3pltn.output'), head)
       try {

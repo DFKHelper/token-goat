@@ -5,6 +5,8 @@ import * as path from 'node:path'
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { nonTempPrefix } from './helpers/non_temp_dir.js'
+
 vi.mock('../src/stats.js', async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>()
   return { ...original, recordStat: vi.fn(() => undefined) }
@@ -30,7 +32,7 @@ let root: string
 beforeEach(() => {
   clearModuleCaches()
   clearDirtyQueue()
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-codex-unknown-'))
+  root = fs.mkdtempSync(nonTempPrefix('tg-codex-unknown-'))
 })
 
 afterEach(() => {
