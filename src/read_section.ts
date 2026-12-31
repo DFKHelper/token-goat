@@ -39,6 +39,18 @@ function isDirectoryOrUnexaminable(p: string): boolean {
   }
 }
 
+/** Extensions of text files with no outline to show: their hint names a read of their first lines instead. */
+const PROSE_TEXT_FILE_RE = /\.(?:md|txt|rst)$/i
+/** Lines a no-heading text file's read hint covers; a shorter file is named to its real last line. */
+const TEXT_HINT_LINES = 80
+
+/** The `token-goat read` line for a text file with no headings, or null when the file has no text. */
+function textReadHint(specFilePath: string, text: string): string | null {
+  if (text.length === 0) return null
+  const lineCount = text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+  return `Try: token-goat read ${quotedArg(specFilePath)} ${quotedArg(`1-${Math.min(TEXT_HINT_LINES, lineCount)}`)}`
+}
+
 export const AMBIGUOUS_HEADING_LIMIT = 10
 
 /** Masked text and raw-byte fingerprint of each file, read once for a whole call that names several headings. */
@@ -185,6 +197,11 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
       // An unindexed source file gets the outline command, which indexes it on the way; an indexed file and a data or prose file keep their text.
       if (!unreadable && getFileEntry(filePath) === null && languageHasFlag(detectLanguage(filePath), 'sourceHints')) {
         messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
+      }
+      // A text, Markdown or rst file has no outline, so the hint names a read of its first lines.
+      else if (!unreadable && PROSE_TEXT_FILE_RE.test(filePath)) {
+        const hint = textReadHint(specFilePath, baseReader(filePath) ?? '')
+        if (hint !== null) messages.push(hint)
       }
     }
     else messages.push(`Try: token-goat outline ${quotedArg(specFilePath)}`)
