@@ -12,6 +12,8 @@ import { foldPath, runGitAsyncLazy, safeSlice } from './util.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { listSkills, listRefusedSkills, extractChecklistSection } from './skill_cache.js'
 import { redactSecrets } from './secret_redact.js'
+import { loadConfig } from './config.js'
+import type { Config } from './config_types.js'
 import { closeCutFence, renderWebFetchRows } from './manifest.js'
 import { fenceFileText, injectionFencingEnabled } from './untrusted_fence.js'
 import { readCompactDroppedPaths } from './compact_dropped.js'
@@ -49,6 +51,8 @@ const MAX_RESUME_DROPPED = 16
 
 /** limit: 12 reopen files, newest read first. revisit-when: a real packet needs a file past the twelfth. */
 const MAX_RESUME_REOPEN_FILES = 12
+/** A redaction placeholder in a stored symbol: the save-time redactor replaced a secret, so the symbol names nothing that can be reopened. */
+const SYMBOL_PLACEHOLDER_RE = /\[REDACTED:[a-z_]+\]/
 
 /** limit: 1,200 characters of reopen specs. revisit-when: a real reopen line is cut by this length first. */
 const MAX_RESUME_REOPEN_CHARS = 1_200
@@ -142,6 +146,8 @@ async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: Rea
   const candidates = files
     .filter((f) => f['wasEdited'] !== true && typeof f['path'] === 'string' && f['path'] !== '' && !skip.has(foldPath(f['path'])))
     .sort((a, b) => readAt(b) - readAt(a))
+  const config = loadConfig()
+  const pathConfig: Config = { ...config, redaction: { ...config.redaction, strict: false } }
   const values: string[] = []
   for (const f of candidates) {
     if (values.length >= MAX_RESUME_REOPEN_FILES) break
@@ -154,6 +160,10 @@ async function reopenSpecs(raw: Record<string, unknown>, root: string, skip: Rea
     const display = pathFromSessionCwd(sessionCwd, absolute)
     const symbols = Array.isArray(f['symbols_read']) ? (f['symbols_read'] as unknown[]) : []
     const symbol: unknown = symbols.at(-1)
+    // A saved placeholder, or a symbol the redactor changes, drops the entry: its reopen cannot run as printed.
+    if (typeof symbol === 'string' && symbol !== '' && (SYMBOL_PLACEHOLDER_RE.test(symbol) || redactSecrets(symbol, config).text !== symbol)) continue
+    // The path part gets the known-shape pass only (strict off): a random directory name is not a secret, but a secret shape in the path still drops the entry.
+    if (redactSecrets(display, pathConfig).text !== display) continue
     const range = ranges.get(foldPath(normalizePath(file)))
     const value =
       typeof symbol === 'string' && symbol !== '' ? `${display}::${symbol}` : range !== undefined ? `${display}@${range[0]}-${range[1]}` : display

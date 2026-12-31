@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { invalidateConfigCache, saveConfig } from '../src/config.js'
+import { defaultConfig } from '../src/config_defaults.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { buildResumePacket } from '../src/resume.js'
 import { importSessionState, recordFileLineRange, type FileEntry, type SerializedSession } from '../src/session.js'
@@ -205,5 +207,51 @@ describe('buildResumePacket reopen line', () => {
   it('lists a file with no read time (0) after the dated ones', async () => {
     save(SID, [entry(repoFile('src/paths.ts'), 0), entry(repoFile('src/resume.ts'), 1000)])
     expect(reopenLine(await buildResumePacket(SID))).toBe('You last looked at 2 files. Reopen what you need in one call: token-goat read "src/resume.ts" "src/paths.ts"')
+  })
+})
+
+// Synthetic identifiers: the random-looking symbol is built for this test, not copied from any real source.
+const RANDOM_SYMBOL = 'Ab3xYz9Qr7Lm2Pk8Vw1Nd4Ts'
+const SHAPED_SYMBOL = 'AKIAQ7XW3PLM9ZTR2NVD'
+
+function setStrictForReopen(strict: boolean): void {
+  const cfg = defaultConfig()
+  cfg.redaction.strict = strict
+  saveConfig(cfg)
+  invalidateConfigCache()
+}
+
+describe('buildResumePacket reopen line: a symbol that the redactor changes is left out', () => {
+  afterEach(() => {
+    setStrictForReopen(false)
+  })
+
+  const savedWithSymbol = (symbol: string): void => {
+    save(SID, [
+      { ...entry(repoFile('src/resume.ts'), 2000), symbols_read: [symbol] },
+      { ...entry(repoFile('src/paths.ts'), 1000), symbols_read: ['buildResumePacket'] },
+    ])
+  }
+
+  it('under strict, a random-looking symbol drops its file and an ordinary symbol is kept', async () => {
+    setStrictForReopen(true)
+    savedWithSymbol(RANDOM_SYMBOL)
+    const line = reopenLine(await buildResumePacket(SID))
+    expect(line).not.toContain('resume.ts')
+    expect(line).toContain('"src/paths.ts::buildResumePacket"')
+  })
+
+  it('under strict off, the same random-looking symbol is kept as stored', async () => {
+    setStrictForReopen(false)
+    savedWithSymbol(RANDOM_SYMBOL)
+    expect(reopenLine(await buildResumePacket(SID))).toContain(`src/resume.ts::${RANDOM_SYMBOL}`)
+  })
+
+  it.each([true, false])('a known secret shape as a symbol drops its file (strict %s)', async (strict) => {
+    setStrictForReopen(strict)
+    savedWithSymbol(SHAPED_SYMBOL)
+    const line = reopenLine(await buildResumePacket(SID))
+    expect(line).not.toContain('resume.ts')
+    expect(line).not.toContain(SHAPED_SYMBOL)
   })
 })
