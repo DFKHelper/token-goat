@@ -9,8 +9,10 @@ import { storeBashOutputSync } from '../src/bash_output_cache.js'
 import { cmdBashOutput } from '../src/cli_cached_output.js'
 import { indexServedBody, planServedElisions, servedRunNotice, type NumberedRow } from '../src/served_lines.js'
 
-const stored = Array.from({ length: 20 }, (_, i) => `${i + 1}\tstored line ${i + 1}: compiled module-${i + 1}.ts with a long enough text`)
-const later = [...stored.slice(10), ...Array.from({ length: 10 }, (_, i) => `${i + 21}\tnew line ${i + 21}: compiled module-${i + 21}.ts with a long enough text`)]
+// Each line is wide enough that a run of ten clears hints.min_session_hint_savings_bytes (512) once its notice is counted.
+const PAD = ' with a long enough text to clear the savings floor, padded out a little further still'.repeat(2)
+const stored = Array.from({ length: 20 }, (_, i) => `${i + 1}\tstored line ${i + 1}: compiled module-${i + 1}.ts${PAD}`)
+const later = [...stored.slice(10), ...Array.from({ length: 10 }, (_, i) => `${i + 21}\tnew line ${i + 21}: compiled module-${i + 21}.ts${PAD}`)]
 const rowsOf = (lines: string[], firstNo: number): NumberedRow[] => lines.map((raw, i) => ({ no: firstNo + i, text: raw, raw }))
 
 let tmp = ''

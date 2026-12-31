@@ -16,7 +16,8 @@ const tmpFiles: string[] = []
 
 const FILLER = 'It then continues for a good while longer, restating the point in more detail than a reader scanning the document has any use for, which is exactly the text this fold exists to remove from the delivered output. '
 const WITHHELD_TAIL_MARKER = 'the sentence that must survive the round trip verbatim and unique to this fixture'
-const LONG_PARAGRAPH = `This opening sentence stays visible. ${FILLER.repeat(3)}${WITHHELD_TAIL_MARKER}.`
+// Long enough that the fold's net saving, its notice counted, clears hints.min_session_hint_savings_bytes (512).
+const LONG_PARAGRAPH = `This opening sentence stays visible. ${FILLER.repeat(6)}${WITHHELD_TAIL_MARKER}.`
 
 function makeMarkdownFixture(): string {
   // Padded well past MARKDOWN_SIZE_THRESHOLD (8000 B) so the markdown large-file intercept engages on the first read, but with only 3 headings so OUTLINE_MIN_HEADINGS (6) never triggers the coarser heading-tree replacement -- the granular prose fold is what fires. The padding lives inside a fenced code block, which planProseFolds never touches, so only LONG_PARAGRAPH itself is eligible to fold.

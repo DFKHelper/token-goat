@@ -21,8 +21,8 @@ const BUNDLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 
 const NOTICE = 'were already served verbatim in this session'
 
 const LINE_COUNT = 40
-/** Wide enough that twenty lines clear bash_compress.cache_min_bytes (512) and a twenty-line run clears min_net_savings_bytes (100) even after the ~150-byte notice replacing it. */
-const LINE_WIDTH = 70
+/** Wide enough that a four-line run clears hints.min_session_hint_savings_bytes (512) after the ~150-byte notice replacing it, and that twenty lines clear bash_compress.cache_min_bytes (512). */
+const LINE_WIDTH = 200
 
 let dir: string
 let target: string
@@ -272,8 +272,8 @@ describe('postReadHandler withholds already-served stretches of a Read', () => {
   })
 
   it('declines when the whole rewrite clears the per-cut bar but not the net floor', () => {
-    // The two gates are different bars and this is the band between them. One cut of eight medium-width lines removes ~224 bytes and its notice costs ~145, so the cut pays for itself and is made -- but ~79 bytes of net saving is under the 100-byte floor a rewrite has to clear to be worth handing the model a different result at all. Only the whole-rewrite gate declines here, and without it token-goat would spend a rewrite to save less than it charges for one.
-    const lines = Array.from({ length: 200 }, (_, i) => 'm' + (i + 1) + ':' + 'x'.repeat(20))
+    // The two gates are different bars and this is the band between them. One cut of eight medium-width lines removes ~224 bytes and its notice costs ~145, so the cut pays for itself and is made -- but ~400 bytes of net saving is under the 512-byte session floor (hints.min_session_hint_savings_bytes) a rewrite has to clear to be worth handing the model a different result at all. Only the whole-rewrite gate declines here, and without it token-goat would spend a rewrite to save less than it charges for one.
+    const lines = Array.from({ length: 200 }, (_, i) => 'm' + (i + 1) + ':' + 'x'.repeat(60))
     fs.writeFileSync(target, lines.join('\n') + '\n', 'utf8')
     expect(Buffer.byteLength(lines.slice(0, 60).join('\n'), 'utf-8')).toBeGreaterThan(512)
 

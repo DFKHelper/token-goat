@@ -67,7 +67,7 @@ function rows(): string[] {
 
 // HAND-DERIVED: the fixture tests/fold_pointer_round_trip.test.ts folds for real: past the 8000-byte markdown threshold, three headings (under the six-heading outline floor), and one long paragraph built from a repeated sentence, so the prose fold is the rewrite that fires.
 const FILLER = 'It then continues for a good while longer, restating the point in more detail than a reader scanning the document has any use for, which is exactly the text this fold exists to remove from the delivered output. '
-const FOLDABLE_MD = ['# Fixture Document', '', '```\n' + 'filler line to push the file size past the markdown size threshold\n'.repeat(160) + '```', '', '## First Section', '', `This opening sentence stays visible. ${FILLER.repeat(3)}and the tail that folds away.`, '', '## Second Section', '', 'Short tail content.', ''].join('\n')
+const FOLDABLE_MD = ['# Fixture Document', '', '```\n' + 'filler line to push the file size past the markdown size threshold\n'.repeat(160) + '```', '', '## First Section', '', `This opening sentence stays visible. ${FILLER.repeat(6)}and the tail that folds away.`, '', '## Second Section', '', 'Short tail content.', ''].join('\n')
 
 // HAND-DERIVED: forty numbered lines, so a ten-line window is plainly short of the file.
 const FORTY_LINES = Array.from({ length: 40 }, (_, i) => `export const v${i} = ${i}`).join('\n') + '\n'

@@ -23,7 +23,8 @@ const COLON_MARKER = 'the withheld sentence that only a section with `::` in its
 const SENTENCE = /to read (\d+) sections with folded paragraphs in one call/
 
 function paragraph(marker: string): string {
-  return `This opening sentence stays visible. ${FILLER.repeat(3)}${marker}.`
+  // Long enough that the fold's net saving, its notice counted, clears hints.min_session_hint_savings_bytes (512).
+  return `This opening sentence stays visible. ${FILLER.repeat(6)}${marker}.`
 }
 
 /** A markdown file holding `sections` as `## heading` / body pairs after a padding block, returned as its normalized path. */
