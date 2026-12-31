@@ -227,6 +227,15 @@ function readSpawnBrief(toolName: string | undefined, toolInput: Record<string, 
   return { text: joined, withSuffix: (suffix) => ({ ...toolInput, items: [...items, { type: 'text', text: suffix }] }) }
 }
 
+// The named-file block is an extra: when its check throws, it adds nothing and the session briefing still goes out.
+async function namedBriefFor(event: HookEvent, prompt: string): Promise<string> {
+  try {
+    return await (await loadSpawnNamedBrief()).namedBriefSuffix({ prompt, cwd: getCwd(event) ?? process.cwd(), harness: getHarnessName(), mode: event.raw['permission_mode'], agentType: agentTypeOf(event.raw), now: Date.now() })
+  } catch {
+    return ''
+  }
+}
+
 export async function preAgentHandler(event: HookEvent): Promise<HookOutput> {
   // Only fire on a subagent spawn tool
   if (!isAgentTool(event.toolName)) return passOutput()
@@ -255,7 +264,7 @@ export async function preAgentHandler(event: HookEvent): Promise<HookOutput> {
 
     // The named file is looked for only where the rewrite can carry it: an encrypted brief and a context-only answer never take one.
     const answersWithContext = advisory !== '' && !PRE_TOOL_CONTEXT_DROPPED.has(getHarnessName())
-    const named = event.toolName === 'collaborationspawn_agent' || answersWithContext || !loadConfig().hints.spawn_named_brief ? '' : await (await loadSpawnNamedBrief()).namedBriefSuffix({ prompt, cwd: getCwd(event) ?? process.cwd(), harness: getHarnessName(), mode: event.raw['permission_mode'], agentType: agentTypeOf(event.raw), now: Date.now() })
+    const named = event.toolName === 'collaborationspawn_agent' || answersWithContext || !loadConfig().hints.spawn_named_brief ? '' : await namedBriefFor(event, prompt)
 
     // If there is nothing to add (briefing failed to build and no duplicate warning), pass through unchanged
     if (!briefing && !advisory && !named) return passOutput()

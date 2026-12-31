@@ -5,7 +5,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // Importing relay registers every hook module (including hooks_agent_spawn) for its side effects, so runHook dispatches through the real production registry -- same pattern as tests/hooks_agent_spawn.test.ts.
-import { buildEvent } from '../src/relay.js'
+import { buildEvent, relayInProcess } from '../src/relay.js'
+import { runAdapter } from '../src/hook_adapters.js'
 import { runHook } from '../src/hook_registry.js'
 import { invalidateConfigCache } from '../src/config.js'
 import { loadHiddenRuleCheck, resetPermissionSourceCache } from '../src/rewrite_permission.js'
@@ -15,7 +16,7 @@ import { CAN_JUNCTION, CAN_SYMLINK } from './helpers/can-symlink.js'
 import { rmInSandbox } from './helpers/sandbox-rm.js'
 
 // Records every path the named-brief reader hands to the file system, and can make one named file vanish between its stat and its open.
-const fsProbe = vi.hoisted(() => ({ refuseStat: new Set<string>(), refuseOpen: new Set<string>(), seen: [] as string[], lstatSeen: [] as string[] }))
+const fsProbe = vi.hoisted(() => ({ refuseStat: new Set<string>(), refuseOpen: new Set<string>(), refuseReadlink: new Set<string>(), seen: [] as string[], lstatSeen: [] as string[] }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>()
   const vanish = (p: unknown, refused: Set<string>): void => {
@@ -41,6 +42,10 @@ vi.mock('node:fs', async (importOriginal) => {
     openSync: (p: string, ...rest: unknown[]) => {
       vanish(p, fsProbe.refuseOpen)
       return (actual.openSync as (...a: unknown[]) => number)(p, ...rest)
+    },
+    readlinkSync: (p: string, ...rest: unknown[]) => {
+      if (fsProbe.refuseReadlink.has(String(p))) throw Object.assign(new Error(`EACCES: ${String(p)}`), { code: 'EACCES' })
+      return (actual.readlinkSync as (...a: unknown[]) => unknown)(p, ...rest)
     },
   }
 })
@@ -355,6 +360,7 @@ describe('named file brief: paths, negation and reads', () => {
     fsProbe.lstatSeen.length = 0
     fsProbe.refuseStat.clear()
     fsProbe.refuseOpen.clear()
+    fsProbe.refuseReadlink.clear()
   })
 
   // Provenance: HAND-DERIVED. Network-shaped spellings (a UNC path, a POSIX //host path, and the backslash form) are written here by hand; no share is contacted, because the reader must refuse each before any file-system call.
@@ -501,5 +507,33 @@ describe('named file brief: paths, negation and reads', () => {
     const out = await rewrittenPrompt(`Read ${file} and then do the task.`)
     expect(out).toContain('## Session briefing')
     expect(out).not.toContain(BEGIN)
+  })
+
+  // A link whose target cannot be read throws out of the link walk; the briefing still goes out and only the named block is dropped.
+  it.skipIf(!CAN_SYMLINK)('keeps the session briefing when reading a named link target throws (Claude Code payload)', async () => {
+    const file = writeFile(cwdBox, 'notes/target.md', NOTE_BODY)
+    const link = path.join(cwdBox, 'notes', 'alias.md')
+    fs.symlinkSync(file, link, 'file')
+    fsProbe.refuseReadlink.add(link)
+    const out = await rewrittenPrompt(`Read ${link} and then do the task.`)
+    expect(out).toContain(`Read ${link} and then do the task.`)
+    expect(out).toContain('## Session briefing')
+    expect(out).not.toContain(BEGIN)
+  })
+
+  // Provenance: FORMAT-DERIVED from the Copilot CLI preToolUse payload used in tests/hooks_agent_spawn.test.ts ('task' tool, toolArgs as a JSON string, answered as modifiedArgs).
+  it.skipIf(!CAN_SYMLINK)('keeps the session briefing when reading a named link target throws (Copilot CLI payload)', async () => {
+    const file = writeFile(cwdBox, 'notes/target.md', NOTE_BODY)
+    const link = path.join(cwdBox, 'notes', 'alias-copilot.md')
+    fs.symlinkSync(file, link, 'file')
+    fsProbe.refuseReadlink.add(link)
+    const prompt = `Read ${link} and then do the task.`
+    const input = JSON.stringify({ sessionId: sid, workingDirectory: cwdBox, toolName: 'task', toolArgs: JSON.stringify({ prompt }) })
+    const result = await runAdapter('copilot_cli', { event: 'preToolUse', input }, { early: () => 0, relay: (event, payload, wait) => relayInProcess(event, payload, wait) })
+    expect(result.exit).toBe(0)
+    const modified = (JSON.parse(result.stdout) as { modifiedArgs?: { prompt?: string } }).modifiedArgs?.prompt ?? ''
+    expect(modified).toContain(prompt)
+    expect(modified).toContain('## Session briefing')
+    expect(modified).not.toContain(BEGIN)
   })
 })
