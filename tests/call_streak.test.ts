@@ -335,6 +335,65 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect(third.pre).toContain('[token-goat] 3 reads/searches in a row each waited a full turn.')
   })
 
+  // HAND-DERIVED: Claude Code's PowerShell tool sends toolName `PowerShell` with `command` in tool_input; a lone log look in it polls like a Bash one.
+  it('a Claude Code PowerShell grep of a Windows log path gets the wait hint on the second look', async () => {
+    const ctx = newSession()
+    const pwsh = async (t: number, command: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', 'PowerShell', 'toolu_pwsh'), tool_input: { command } }))
+    const first = await pwsh(T0, 'grep -i ERROR C:\\logs\\build.log')
+    const second = await pwsh(T0 + SERIAL_STEP, 'grep -i ERROR C:\\logs\\build.log')
+    expect(first).not.toContain('Second look')
+    expect(second).toContain('Second look at')
+  })
+
+  // HAND-DERIVED: a PowerShell call that is not a lone log look stays mutating, so a repeated Get-ChildItem never reaches the poll hint.
+  it('a Claude Code PowerShell listing repeated twice gets no wait hint', async () => {
+    const ctx = newSession()
+    const pwsh = async (t: number, command: string): Promise<string> => contextOf(await at(t, 'pre_tool_use', { ...base(ctx, 'PreToolUse', 'PowerShell', 'toolu_pwsh'), tool_input: { command } }))
+    await pwsh(T0, 'Get-ChildItem C:\\logs')
+    const second = await pwsh(T0 + SERIAL_STEP, 'Get-ChildItem C:\\logs')
+    expect(second).not.toContain('Second look')
+  })
+
+  // HAND-DERIVED: a Windows backslash path is a plain word in PowerShell, so a Copilot CLI call run there polls it; the platform stub makes shellOfEvent answer PowerShell.
+  it('a Copilot CLI grep on a Windows backslash path waits on Windows, where PowerShell reads it plainly', async () => {
+    const ctx = newSession()
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      const first = await copilotBash(ctx, T0, 'grep -i ERROR C:\\logs\\build.log')
+      const second = await copilotBash(ctx, first.next, 'grep -i ERROR C:\\logs\\build.log')
+      expect(second.pre).toContain('Second look at')
+    } finally {
+      if (realPlatform !== undefined) Object.defineProperty(process, 'platform', realPlatform)
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    }
+  })
+
+  // HAND-DERIVED: a POSIX shell reads a backslash as an escape, so the same text is not a plain path there and does not poll.
+  it('a Copilot CLI grep on a backslash path does not poll on a POSIX host', async () => {
+    const ctx = newSession()
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    try {
+      const first = await copilotBash(ctx, T0, 'grep -i ERROR C:\\logs\\build.log')
+      const second = await copilotBash(ctx, first.next, 'grep -i ERROR C:\\logs\\build.log')
+      expect(second.pre).not.toContain('Second look')
+    } finally {
+      if (realPlatform !== undefined) Object.defineProperty(process, 'platform', realPlatform)
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    }
+  })
+
+  // HAND-DERIVED: Claude Code's Bash tool runs the command in a POSIX shell, so a backslash path is never a plain look there.
+  it('a Claude Code grep on a backslash path does not poll', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'grep -i ERROR C:\\logs\\build.log')
+    const second = await serialBash(ctx, first.next, 'grep -i ERROR C:\\logs\\build.log')
+    expect(second.pre).not.toContain('Second look')
+  })
+
   // HAND-DERIVED: a cd prefix before a read-only stage is neutral, so the chain is one serial read, as on Claude Code.
   it('a Copilot CLI case-insensitive grep look waits without --for', async () => {
     const ctx = newSession()

@@ -7,7 +7,7 @@ import { splitShellSegments, stripLeadingAssignments } from './bash_extractors.j
 import { applyHintTracking, settleSelfScoredHints, uncorrelatedHint, type HintCategory } from './hint_stats.js'
 import { canQuoteArg, quotedArg } from './hint_suggestion_guard.js'
 import { sessionStateKey, type HookEvent } from './hook_registry.js'
-import { extractCommand, PIPELINE_PASSTHROUGH_HEADS, pureFileReadPath, stripCommandPrefix, unwrapCompressCommand } from './hooks_bash_commands.js'
+import { extractCommand, PIPELINE_PASSTHROUGH_HEADS, pureFileReadPath, shellOfEvent, stripCommandPrefix, unwrapCompressCommand } from './hooks_bash_commands.js'
 import { adviceOutput, contextOutput, estimateResultCount, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, structuredResultCount } from './hooks_common.js'
 import { displaySafePath } from './paths.js'
 import { sessionSidecarPath } from './session_store.js'
@@ -157,8 +157,8 @@ function isReadOnlyStage(stage: string): boolean {
   return SEARCH_COMMAND_RE.test(stage) || TG_SEARCH_RE.test(stage) || TG_READ_RE.test(stage) || isPassThroughStage(stage) || isListingStage(stage) || SED_PRINT_STAGE_RE.test(stage) || (GIT_READ_STAGE_RE.test(stage) && !GIT_OUTPUT_OPTION_RE.test(stage))
 }
 
-/** Read-only: a read, a search, a token-goat read, ls/wc/fd, git show/log/diff/status, or a chain of those. */
-function bashCallKind(event: HookEvent): CallKind {
+/** Read-only: a read, a search, a token-goat read, ls/wc/fd, git show/log/diff/status, or a chain of those. A `poll_only` scope (the PowerShell tool) counts just a lone log look as read-only; every other command stays mutating. */
+function bashCallKind(event: HookEvent, scope: 'any' | 'poll_only'): CallKind {
   const raw = extractCommand(event)
   if (raw === undefined) return MUTATING
   const cmd = stripCommandPrefix(unwrapCompressCommand(raw) ?? raw)
@@ -168,7 +168,8 @@ function bashCallKind(event: HookEvent): CallKind {
   const reads = stages.filter((s) => !NEUTRAL_STAGE_RE.test(s))
   const readOnly = pureFileReadPath(cmd) !== null || (reads.length > 0 && reads.every(isReadOnlyStage))
   if (!readOnly) return MUTATING
-  const pollTarget = stages.length === 1 ? pollTargetOf(stages[0] ?? '') : null
+  const pollTarget = stages.length === 1 ? pollTargetOf(stages[0] ?? '', shellOfEvent(event)) : null
+  if (scope === 'poll_only' && pollTarget === null) return MUTATING
   return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? ''), pollTarget }
 }
 
@@ -180,7 +181,9 @@ function callKind(event: HookEvent): CallKind {
     case 'Glob':
       return { readOnly: true, search: true, meaningSearch: false, pollTarget: null }
     case 'Bash':
-      return bashCallKind(event)
+      return bashCallKind(event, 'any')
+    case 'PowerShell':
+      return bashCallKind(event, 'poll_only')
     default:
       return MUTATING
   }
@@ -211,7 +214,9 @@ function trackedLine(event: HookEvent, category: HintCategory, text: string): st
   return out.context
 }
 
+// A backslash is an escape in a POSIX shell, so only a PowerShell word may carry one (a Windows path is a plain character there).
 const PLAIN_WORD_RE = /^[\w./:@+-]+$/
+const PLAIN_POWERSHELL_WORD_RE = /^[\w./:@+\\-]+$/
 const GREP_LOOK_RE = /^grep\s+((?:-[ivncxwEFH]+\s+)*)(\S+)\s+(\S+)$/
 const WC_LOOK_RE = /^wc\s+(?:-[lwcm]+\s+)*(\S+)$/
 const LOG_NAME_RE = /[.](?:log|out|err|output)$/i
@@ -233,15 +238,16 @@ interface PollLook {
 }
 
 /** The file a plain `grep PATTERN FILE` or `wc FILE` stage reads; null for any other shape. */
-function plainLookOf(stage: string): PollLook | null {
+function plainLookOf(stage: string, shell: 'posix' | 'powershell'): PollLook | null {
+  const word = shell === 'powershell' ? PLAIN_POWERSHELL_WORD_RE : PLAIN_WORD_RE
   const grep = GREP_LOOK_RE.exec(stage)
   if (grep !== null) {
     const [, flags = '', pattern = '', file = ''] = grep
-    if (!PLAIN_WORD_RE.test(pattern) || !PLAIN_WORD_RE.test(file)) return null
+    if (!word.test(pattern) || !word.test(file)) return null
     return { file, text: LITERAL_TEXT_RE.test(pattern) && !/[ivxw]/.test(flags) ? pattern : null }
   }
   const file = WC_LOOK_RE.exec(stage)?.[1]
-  return file !== undefined && PLAIN_WORD_RE.test(file) ? { file, text: null } : null
+  return file !== undefined && word.test(file) ? { file, text: null } : null
 }
 
 const PLAIN_READ_LOOK_RE = /^(tail|head|cat|sed)(?:\s+-n\s*\d+|\s+-\d+|\s+-n\s+'?\d+(?:,\d+)?p'?)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+2>(?:&1|\/dev\/null))?$/
@@ -254,9 +260,9 @@ function plainReadLookOf(stage: string): PollLook | null {
 }
 
 /** The log-like file a lone stage polls, with its grep text when it has one; null otherwise. */
-function pollTargetOf(stage: string): PollLook | null {
+function pollTargetOf(stage: string, shell: 'posix' | 'powershell'): PollLook | null {
   const verb = stage.split(/\s/, 1)[0] ?? ''
-  const look = verb === 'grep' || verb === 'wc' ? plainLookOf(stage) : plainReadLookOf(stage)
+  const look = verb === 'grep' || verb === 'wc' ? plainLookOf(stage, shell) : plainReadLookOf(stage)
   return look !== null && isLogLikePath(look.file) ? look : null
 }
 
