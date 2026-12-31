@@ -1,7 +1,7 @@
 /** MCP tool result cache — dedup repeated read-only MCP calls across hook processes. Read-only `mcp__*` tool results are persisted into the shared bash-output blob store (`~/.token-goat/bash_outputs/<id>.json`) so a result captured by the post_tool_use hook process can be recalled — by a later pre_tool_use process firing on an identical call, and by the session-less `token-goat bash-output <id>` CLI. Reusing that proven cross-process store (rather than a parallel MCP-specific one) keeps recall on a single working path and adds no new CLI surface. The previous in-memory-only implementation could never hit across the fresh-process-per-hook boundary. */
 
 import { shortFingerprint } from './fingerprint.js'
-import { storeBlob } from './disk_cache.js'
+import { RECORD_STRUCTURAL, storeBlob } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, MCP_WRITE_MARKER_COMMAND, bashPointerId, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { indexRecallEntry } from './recall_index.js'
 import { redactSecrets, redactSerializedJson } from './secret_redact.js'
@@ -114,9 +114,9 @@ export function storeMcpOutput(
     // Sized off the redacted output, not the raw pre-redaction resultText (rawSizeBytes is only the cache-eligibility gate above) -- mirrors bash_output_cache.ts's storeBashOutput, whose sizeBytes is likewise computed from redactedOutput. Sizing off the raw text here left mcp-audit's per-call token estimate and `mcp-history`'s byte column reporting a stale byte count for any entry a secret was actually stripped from, out of sync with the stored/served (redacted, shorter) output.
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
   }
-  if (!storeBlob(BASH_OUTPUT_SUBDIR, id, entry)) return null
+  if (!storeBlob(BASH_OUTPUT_SUBDIR, id, entry, { structural: RECORD_STRUCTURAL })) return null
   // A read-only repeat check knows only the call, so the call's own key becomes a few-byte pointer at the newest answer, as storeBashOutputSync leaves at the command hash. A result that held a picture is stored for recall only: the text copy lacks the picture, so a repeat of the call must not be refused on its strength. The pointer uses the bash pointer name and skips the output prune: it counts against the pointer budget.
-  if (repeatable && id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, bashPointerId(callKey), { latestId: id }, { skipPrune: true })
+  if (repeatable && id !== callKey && isMcpReadOnly(toolName, toolInput)) storeBlob(BASH_OUTPUT_SUBDIR, bashPointerId(callKey), { latestId: id }, { skipPrune: true, structural: RECORD_STRUCTURAL })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('mcp', id, label, `${label}\n${redactedOutput}`, entry.storedAt)
   return id
@@ -165,7 +165,7 @@ function writeSessionMarker(sessionId: string, key: string): void {
   if (!sessionId) return
   const id = mcpOutputId(sessionId, key)
   const entry: BashOutputEntry = { id, command: MCP_WRITE_MARKER_COMMAND, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 }
-  storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+  storeBlob(BASH_OUTPUT_SUBDIR, id, entry, { structural: RECORD_STRUCTURAL })
 }
 
 /** True when {@link noteMcpResultHeld} ran for this session. */

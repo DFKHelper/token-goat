@@ -10,7 +10,7 @@ import { shortFingerprint } from './fingerprint.js'
 import { parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
 import { registerReset } from './reset.js'
 import { runGit } from './util.js'
-import { storeBlob, loadBlob, isBlobStale, POINTER_FILE_PREFIX } from './disk_cache.js'
+import { storeBlob, loadBlob, isBlobStale, POINTER_FILE_PREFIX, RECORD_STRUCTURAL } from './disk_cache.js'
 import { isBuildCommand, isDevServerCommand, isTestRunnerCommand } from './hints/lang_patterns.js'
 import { indexRecallEntry } from './recall_index.js'
 import { maskCredentialFlagValues, redactSecrets } from './secret_redact.js'
@@ -668,12 +668,12 @@ export function storeBashOutputResultSync(command: string, output: string, exitC
     ...(requestExitUnknown.getStore() === true ? { exitUnknown: true } : {}),
   }
   // Persist first, as storeWebOutput does: a refused write leaves no in-memory or recall-index entry behind.
-  const persisted = storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+  const persisted = storeBlob(BASH_OUTPUT_SUBDIR, id, entry, { structural: RECORD_STRUCTURAL })
   if (!persisted) return { id, persisted }
   _byId.set(id, entry)
   _byId.set(commandKey, entry)
   // The redirect carries no body of its own, so refreshing it costs a few dozen bytes and never displaces a cached output under the subdir's byte budget; it skips its own prune because the output's store just pruned the folder.
-  if (commandKey !== id) storeBlob(BASH_OUTPUT_SUBDIR, bashPointerId(commandKey), { latestId: id } satisfies BashOutputRedirect, { skipPrune: true })
+  if (commandKey !== id) storeBlob(BASH_OUTPUT_SUBDIR, bashPointerId(commandKey), { latestId: id } satisfies BashOutputRedirect, { skipPrune: true, structural: RECORD_STRUCTURAL })
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('bash', id, redactedCommand, `${redactedCommand}\n${redactedOutput}`, entry.storedAt)
   return { id, persisted }

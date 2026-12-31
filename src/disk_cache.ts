@@ -1,13 +1,13 @@
 /** Cross-process disk persistence for id-keyed content caches. token-goat hooks run as a fresh `token-goat hook <event>` process per tool call, so any state kept only in module-level Maps dies when the process exits. This module backs the bash-output and web-output content caches with small JSON blobs on disk, keyed by a content id, so a value stored by one hook process is readable by a later, separate process and by the session-less CLI (`token-goat bash-output <id>` / `web-output <id>`). The storage root mirrors {@link file://./snapshots.ts} (`~/.token-goat/...`), resolved lazily per call so tests can redirect it. Every operation is fail-soft: a disk error never throws into a hook. Blobs are content-addressed, so two processes that store the same id write identical bytes — concurrent writers cannot corrupt each other. `storeBlob()` also runs every value through {@link file://./secret_redact.ts}'s `redactSerializedJson()` before it touches disk, so a credential accidentally echoed into cached tool output never gets persisted in plaintext. */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { loadConfig } from './config.js'
+import { loadConfig, loadConfigOrDefaults, type Config } from './config.js'
 import { tokenGoatHome } from './constants.js'
 import { ensureDirSync, atomicWriteText, sanitizeIdForFilename } from './util.js'
-import { redactSerializedJson } from './secret_redact.js'
+import { redactSecrets, redactSerializedJson, type RedactResult } from './secret_redact.js'
 import { recordStat } from './stats.js'
 
 /** Default cap on blobs kept per subdir before the oldest are evicted. */
@@ -77,12 +77,49 @@ function subdirCacheDefaults(subdir: string): { maxCount: number; maxBytes: numb
   return { maxCount: DEFAULT_MAX_COUNT, maxBytes: Number.POSITIVE_INFINITY, maxBytesPerItem: Number.POSITIVE_INFINITY }
 }
 
-/** Atomically write `value` as JSON to `<home>/<subdir>/<id>.json`, then prune. Fail-soft: returns false on any error (never throws). A prune failure never undoes the store. The parent dir is created on demand. */
+/** Structural fields of the bash-output family (entries, command pointers, background-run records): their id and pointer are lookup keys of this shape. */
+export const RECORD_STRUCTURAL: StructuralFields = { id: /^(?:bgrun_|mcp_)?[0-9a-f]{16}$/, latestId: /^(?:mcp_)?[0-9a-f]{16}$/ }
+
+/** Shape each structural field's value must match (no `g` flag) to skip the high-entropy pass. */
+export type StructuralFields = Readonly<Record<string, RegExp>>
+
+/** Redact a stored record as {@link redactSerializedJson} redacts its JSON, except that a structural field whose value matches its shape keeps the value out of the high-entropy pass: it is swapped for a marker no entropy test can match, the record is redacted, and the value is written back through the ordinary patterns. A value that fails its shape is redacted like any other field, so an exemption covers only what the record's writer produces. Returns null when a marker does not come back exactly once, and the caller refuses the write. */
+export function redactStoredRecord(
+  record: Readonly<Record<string, unknown>>,
+  structural: StructuralFields,
+  config: Config = loadConfigOrDefaults(loadConfig),
+): RedactResult | null {
+  const nonce = randomBytes(12).toString('hex')
+  const kept = new Map<string, string>()
+  const copy: Record<string, unknown> = { ...record }
+  for (const [field, shape] of Object.entries(structural)) {
+    const value = record[field]
+    if (typeof value !== 'string' || !shape.test(value)) continue
+    const marker = `tgkeep${nonce}n${kept.size}`
+    kept.set(marker, value)
+    copy[field] = marker
+  }
+  const redacted = redactSerializedJson(JSON.stringify(copy), config)
+  if (kept.size === 0) return redacted
+  const ordinary: Config = { ...config, redaction: { ...config.redaction, strict: false } }
+  let text = redacted.text
+  let count = redacted.count
+  for (const [marker, value] of kept) {
+    const quoted = JSON.stringify(marker)
+    if (text.split(quoted).length !== 2) return null
+    const restored = redactSecrets(value, ordinary).text
+    if (restored !== value) count++
+    text = text.replace(quoted, () => JSON.stringify(restored))
+  }
+  return { text, count }
+}
+
+/** Atomically write `value` as JSON to `<home>/<subdir>/<id>.json`, then prune. Fail-soft: returns false on any error (never throws). A prune failure never undoes the store. The parent dir is created on demand. `structural` names the fields that are lookup keys (see {@link redactStoredRecord}). */
 export function storeBlob(
   subdir: string,
   id: string,
   value: unknown,
-  opts: { maxCount?: number; maxAgeMs?: number; maxBytes?: number; maxBytesPerItem?: number; skipPrune?: boolean } = {},
+  opts: { maxCount?: number; maxAgeMs?: number; maxBytes?: number; maxBytesPerItem?: number; skipPrune?: boolean; structural?: StructuralFields } = {},
 ): boolean {
   const p = blobPath(subdir, id)
   if (!p) return false
@@ -98,7 +135,11 @@ export function storeBlob(
   // Defense-in-depth: scan every blob for high-confidence secret patterns (API keys, tokens, private-key blocks) before it ever reaches disk, so a credential accidentally echoed into cached tool output isn't persisted in plaintext. This is the single funnel every blob-persisting caller (bash-output, web-output, mcp-output) goes through. Fail-safe, not fail-open: if the redaction pass itself throws, skip caching this blob entirely rather than risk writing unredacted content — consistent with every other failure path in this function (oversized blob, mkdir failure, write failure all return false without persisting).
   let json: string
   try {
-    const result = redactSerializedJson(rawJson)
+    const isRecord = typeof value === 'object' && value !== null && !Array.isArray(value)
+    const result = opts.structural !== undefined && isRecord
+      ? redactStoredRecord(value as Record<string, unknown>, opts.structural)
+      : redactSerializedJson(rawJson)
+    if (result === null) return false
     json = result.text
     if (result.count > 0) recordStat('secret_redacted', 0, result.count, undefined, subdir)
   } catch {

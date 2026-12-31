@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import { deflateRawSync } from 'node:zlib'
 import * as path from 'node:path'
 
-import { DEFAULT_MAX_AGE_MS, blobMtimeMs, isBlobStale, listBlobIdsWithPrefix, loadBlob, readBlob, storeBlob } from './disk_cache.js'
+import { DEFAULT_MAX_AGE_MS, blobMtimeMs, isBlobStale, listBlobIdsWithPrefix, loadBlob, readBlob, storeBlob, type StructuralFields } from './disk_cache.js'
 import { shortFingerprint } from './fingerprint.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { canonicalize, foldPathForContainment } from './path_containment.js'
@@ -35,9 +35,22 @@ interface StoredHandoff {
   id: string
   name: string
   projectRoot: string
+  // Hashes of the name, the lexical root key and the root identity. Strict redaction can replace a credential-shaped name or path with a marker, so lookups compare these instead; records written before them compare the readable fields.
+  nameKey?: string
+  rootKey?: string
+  rootIdentityKey?: string
   contentId: string
   text: string
   createdAt: number
+}
+
+const CONTENT_STRUCTURAL: StructuralFields = { id: CONTENT_ID_PATTERN }
+const HANDOFF_STRUCTURAL: StructuralFields = {
+  id: /^tg_handoff_[0-9a-f]{16}$/,
+  nameKey: /^[0-9a-f]{16}$/,
+  rootKey: /^[0-9a-f]{16}$/,
+  rootIdentityKey: /^[0-9a-f]{16}$/,
+  contentId: CONTENT_ID_PATTERN,
 }
 
 // The measurement behind these two numbers, and why they must stay apart, is in token_estimate.ts. Re-exported rather than restated: this module measured them, and a second copy of a ratio is how the two drift into disagreeing about the same bytes. Deflate roughly halves the bytes but nearly triples tokens-per-byte, so it usually loses in the unit the product actually bills in -- which is only visible if both sides of that subtraction are priced on their own class.
@@ -182,6 +195,7 @@ function storeContent(text: string): string {
     maxCount: CONTENT_MAX_ITEMS,
     maxBytes: CONTENT_MAX_BYTES,
     maxBytesPerItem: CONTENT_MAX_ITEM_BYTES,
+    structural: CONTENT_STRUCTURAL,
   })
   if (!ok) throw new Error('unable to persist compressed content within the local cache bounds')
   return id
@@ -255,6 +269,9 @@ export function createHandoff(name: string, text: string, projectRoot?: string):
     id,
     name,
     projectRoot: root,
+    nameKey: shortFingerprint(name),
+    rootKey: shortFingerprint(handoffRootKey(root)),
+    rootIdentityKey: shortFingerprint(handoffRootIdentity(root)),
     contentId: contentIdValue,
     // Keep the handoff independently resolvable if the generic content entry is later evicted from the shared bounded cache.
     text: safeText,
@@ -264,6 +281,7 @@ export function createHandoff(name: string, text: string, projectRoot?: string):
     maxCount: CONTENT_MAX_ITEMS,
     maxBytes: CONTENT_MAX_BYTES,
     maxBytesPerItem: CONTENT_MAX_ITEM_BYTES,
+    structural: HANDOFF_STRUCTURAL,
   })
   if (!ok) throw new Error('unable to persist handoff within the local cache bounds')
   recordStat('handoff_create')
@@ -324,7 +342,7 @@ export function describeContentNamedByHandoff(id: string, projectRoot?: string):
   for (const entry of liveHandoffEntries()) {
     if (typeof entry.text !== 'string' || typeof entry.name !== 'string' || typeof entry.projectRoot !== 'string') continue
     if (!entry.text.includes(id) || !contentIdsNamedIn(entry.text).includes(id)) continue
-    if (handoffRootKey(entry.projectRoot) !== key) continue
+    if (!handoffRecordHasRootKey(entry, key)) continue
     naming.push({ name: entry.name, createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : 0 })
   }
   if (naming.length === 0) return null
@@ -340,6 +358,25 @@ interface FoundHandoff {
   createdAt: number
 }
 
+// Strict redaction replaces a credential-shaped name or path with a marker. A value still readable is compared as written; a replaced one is compared by its hash.
+function isRedactedValue(value: string): boolean {
+  return value.includes('[REDACTED:')
+}
+
+function handoffRecordMatches(entry: Partial<StoredHandoff>, name: string, identity: string): boolean {
+  if (typeof entry.name !== 'string' || typeof entry.projectRoot !== 'string') return false
+  const nameMatches = isRedactedValue(entry.name) ? entry.nameKey === shortFingerprint(name) : entry.name === name
+  const rootMatches = isRedactedValue(entry.projectRoot)
+    ? entry.rootIdentityKey === shortFingerprint(identity)
+    : handoffRootIdentity(entry.projectRoot) === identity
+  return nameMatches && rootMatches
+}
+
+function handoffRecordHasRootKey(entry: Partial<StoredHandoff>, key: string): boolean {
+  if (typeof entry.projectRoot !== 'string') return false
+  return isRedactedValue(entry.projectRoot) ? entry.rootKey === shortFingerprint(key) : handoffRootKey(entry.projectRoot) === key
+}
+
 // The record stored under `id` if it is a well-formed handoff of this name and project, whatever its age; the callers decide what age means.
 function readHandoffRecord(id: string, name: string, identity: string): FoundHandoff | null {
   const value = loadBlob(CONTENT_SUBDIR, id)
@@ -347,9 +384,7 @@ function readHandoffRecord(id: string, name: string, identity: string): FoundHan
   const entry = value as Partial<StoredHandoff>
   if (
     entry.kind !== 'handoff' ||
-    entry.name !== name ||
-    typeof entry.projectRoot !== 'string' ||
-    handoffRootIdentity(entry.projectRoot) !== identity ||
+    !handoffRecordMatches(entry, name, identity) ||
     typeof entry.contentId !== 'string' ||
     !CONTENT_ID_PATTERN.test(entry.contentId) ||
     typeof entry.text !== 'string' ||

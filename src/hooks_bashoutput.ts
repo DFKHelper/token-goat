@@ -5,7 +5,7 @@ import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, extractToolResultText, emitRewrite } from './hooks_common.js'
 import { shortFingerprint } from './fingerprint.js'
 import { getCompactedAt } from './session.js'
-import { loadBlob, storeBlob } from './disk_cache.js'
+import { RECORD_STRUCTURAL, loadBlob, storeBlob } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, BGRUN_RECORD_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { loadConfig } from './config.js'
 import { redactSecrets } from './secret_redact.js'
@@ -41,7 +41,7 @@ function storePollSnapshot(tool: PollTool, id: string, pollId: string, output: s
     storedAt: Date.now(),
     sizeBytes: Buffer.byteLength(output, 'utf-8'),
   }
-  storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+  storeBlob(BASH_OUTPUT_SUBDIR, id, entry, { structural: RECORD_STRUCTURAL })
 }
 
 /** Rewrite one poll of `tool` against the snapshot the previous poll of `pollId` left. A first poll passes through (TaskOutput compacts it first), an unchanged repeat becomes a one-line marker, and a repeat that extends the snapshot is cut to the part it added; anything else passes through. Every poll becomes the next one's snapshot. */
@@ -120,7 +120,7 @@ function runRecordId(sessionKey: string, id: string): string {
 /** Remember the folder a background command that may write files runs in, under the id a later poll names, so the poll that shows it ended can ask for the reconcile the launch could not (the files were not written yet then). */
 export function noteBackgroundRun(sessionKey: string, id: string, runDir: string): void {
   const recordId = runRecordId(sessionKey, id)
-  storeBlob(BGRUN_RECORD_SUBDIR, recordId, { id: recordId, command: `bgrun:${runDir}`, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 } satisfies BashOutputEntry)
+  storeBlob(BGRUN_RECORD_SUBDIR, recordId, { id: recordId, command: `bgrun:${runDir}`, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 } satisfies BashOutputEntry, { structural: RECORD_STRUCTURAL })
 }
 
 /** True when a poll's answer says the command ended: Claude Code's BashOutput carries `status` and its TaskOutput carries `task.status`. An allowlist of the ended values, so a poll with no status (Copilot CLI's read_bash and read_powershell send none) or an unknown one counts as still running. */
@@ -140,7 +140,7 @@ export function reconcileEndedRun(sessionKey: string, id: string, raw: Record<st
   const noted = loadBlob(BGRUN_RECORD_SUBDIR, recordId)
   const command = noted !== null && typeof noted === 'object' ? (noted as Record<string, unknown>)['command'] : undefined
   if (typeof command !== 'string' || !command.startsWith('bgrun:')) return
-  storeBlob(BGRUN_RECORD_SUBDIR, recordId, { ...(noted as BashOutputEntry), command: 'bgrun-done' } satisfies BashOutputEntry)
+  storeBlob(BGRUN_RECORD_SUBDIR, recordId, { ...(noted as BashOutputEntry), command: 'bgrun-done' } satisfies BashOutputEntry, { structural: RECORD_STRUCTURAL })
   requestReconcileSafe(command.slice('bgrun:'.length))
 }
 
