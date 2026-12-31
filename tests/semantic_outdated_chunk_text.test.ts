@@ -20,8 +20,8 @@ vi.mock('../src/semantic_query.js', async (importOriginal) => {
 
 const { run } = await import('../src/cli.js')
 
-async function runSemanticCli(file: string, chunk: { startLine: number; endLine: number; text: string }): Promise<{ stdout: string; warnings: string }> {
-  searchSemanticMock.mockResolvedValue([{ filePath: file, kind: 'window', distance: 0.1, ...chunk } satisfies SearchHit])
+async function runSemanticCli(file: string, ...chunks: { startLine: number; endLine: number; text: string }[]): Promise<{ stdout: string; warnings: string }> {
+  searchSemanticMock.mockResolvedValue(chunks.map((chunk) => ({ filePath: file, kind: 'window', distance: 0.1, ...chunk }) satisfies SearchHit))
   const out: string[] = []
   const warned: string[] = []
   const prev = process.exitCode
@@ -74,7 +74,15 @@ describe('semantic: a stored chunk that no longer matches the file', () => {
     const { stdout, warnings } = await runSemanticCli(file, { startLine: 1, endLine: 2, text: 'alpha one\nbeta two' })
     expect(stdout).not.toContain('alpha one')
     expect(warnings).toMatch(/outdated/i)
+    expect(warnings).toContain('Left out 1 match whose')
     expect(warnings.split('\n')).toHaveLength(1)
+  })
+
+  it('counts two dropped hits as matches', async () => {
+    const file = path.join(dir, 'gone2.txt')
+    fs.writeFileSync(file, 'something else entirely\nnothing alike\n')
+    const { warnings } = await runSemanticCli(file, { startLine: 1, endLine: 1, text: 'alpha one' }, { startLine: 2, endLine: 2, text: 'beta two' })
+    expect(warnings).toContain('Left out 2 matches whose')
   })
 
   it('keeps a chunk of an unchanged file that holds a secret-shaped value', async () => {

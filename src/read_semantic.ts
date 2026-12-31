@@ -367,7 +367,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     return [current === h ? h : { ...h, startLine: current.startLine, endLine: current.endLine }]
   })
   if (outdatedChunks > 0) {
-    warn(`Left out ${countNoun(outdatedChunks, 'match')} whose indexed text no longer matches the file on disk (outdated until the worker reindexes it).`)
+    warn(`Left out ${countNoun(outdatedChunks, 'match', 'matches')} whose indexed text no longer matches the file on disk (outdated until the worker reindexes it).`)
   }
   // The silent filter above already removed every denied hit; this is the checked backstop before a stored chunk can become a preview.
   const mergedHits = keepAllowedRows(mergeNearbyHits(currentHits), (h) => h.filePath)
