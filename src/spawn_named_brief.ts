@@ -27,7 +27,9 @@ const DEFANGED_BEGIN_MARK = '&lt;&lt;&lt;token-goat file begin&gt;&gt;&gt;'
 const DEFANGED_END_MARK = '&lt;&lt;&lt;token-goat file end&gt;&gt;&gt;'
 
 /** A prompt names a file only as `read|open|follow <absolute path>`, optionally after `the <word>` (with an `at`/`from` before the path) or `file:`, and with quotes or backticks around the path. */
-const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?(?:(?:at|from)\s+)?|(?:this\s+)?file:\s*)?[`'"]?((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"]?(?:[\s).,;:!?]|$))/gi
+const NAMED_PATH_RE = /(?:^|[\s(:])(read|open|follow)\s+(?:(?:the|this)\s+(?:\w+\s+)?(?:(?:at|from)\s+)?|(?:this\s+)?file:\s*)?[`'"[*]{0,2}((?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|]{1,500}?\.(?:md|txt))(?=[`'"\])*]{0,3}(?:[\s).,;:!?]|$))/gi
+// The wrapper run after a named path (closing backtick, quote, bracket or bold), which a sentence break may follow.
+const CLOSING_WRAP_RE = /^[`'"\])*]{0,3}/
 
 /** A negation word in the clause of a named path, before the verb (`do not, under any circumstance, read <path>`) means the prompt does not ask for the file. */
 const NEGATION_RE = /\b(?:not|never|avoid|without|instead\s+of|dont|cannot|can\s+not|refrain\s+from|no\s+reading\s+of|no\s+(?:circumstances?|need)|skip|ignore)\b|n't\b/gi
@@ -71,13 +73,14 @@ function namedPaths(prompt: string): string[] {
     const at = m.index ?? 0
     const verb = at + (/^[\s(:]/.test(m[0]) ? 1 : 0)
     const pathEnd = at + m[0].length
+    const wrapEnd = pathEnd + (CLOSING_WRAP_RE.exec(text.slice(pathEnd))?.[0].length ?? 0)
     while (breaksBeforeVerb < breaks.length && (breaks[breaksBeforeVerb]?.end ?? 0) <= verb) breaksBeforeVerb++
-    while (breaksBeforePathEnd < breaks.length && (breaks[breaksBeforePathEnd]?.start ?? 0) < pathEnd) breaksBeforePathEnd++
+    while (breaksBeforePathEnd < breaks.length && (breaks[breaksBeforePathEnd]?.start ?? 0) < wrapEnd) breaksBeforePathEnd++
     const clauseStart = breaksBeforeVerb > 0 ? (breaks[breaksBeforeVerb - 1]?.end ?? 0) : 0
     const clauseEnd = breaksBeforePathEnd < breaks.length ? (breaks[breaksBeforePathEnd]?.start ?? text.length) : text.length
     const nextPath = paths[i + 1]?.index ?? text.length
     const afterWindow = text.slice(pathEnd, Math.min(clauseEnd, nextPath))
-    const sentenceAfter = sentenceAfterPath(text, breaks, breaksBeforePathEnd, pathEnd, nextPath)
+    const sentenceAfter = sentenceAfterPath(text, breaks, breaksBeforePathEnd, wrapEnd, nextPath)
     if (anyBetween(negations, clauseStart, verb) || NEGATED_READ_AFTER_RE.test(afterWindow) || negatesThisFile(sentenceAfter, given)) continue
     if (!out.includes(given)) out.push(given)
   }

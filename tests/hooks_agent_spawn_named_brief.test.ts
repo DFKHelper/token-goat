@@ -436,6 +436,12 @@ describe('named file brief: paths, negation and reads', () => {
     ['an abbreviation between the negation and the read', 'Do not edit e.g. read {f} and then do the task.'],
     ['a negation after the path in the same clause', 'Open {f}, it must not be read.'],
     ['a negation about the file in the next sentence', 'Read {f}. Do not open it.'],
+    // HAND-DERIVED: a wrapped path ends at its closing wrapper, so the sentence break after the wrapper still opens the next sentence.
+    ['a negation after a backtick-wrapped path', 'Read `{f}`. Do not open it.'],
+    ['a negation after a double-quoted path', 'Read "{f}". Do not open it.'],
+    ['a negation after a single-quoted path', "Read '{f}'. Do not open it."],
+    ['a negation after a bracketed path', 'Read [{f}]. Do not open it.'],
+    ['a negation after a bold path', 'Read **{f}**. Do not open it.'],
     ['a negation about the file after a semicolon', 'Read {f}; it must not be read.'],
     ['a negation before the verb with no circumstances', 'Under no circumstances read {f}.'],
     ['no need to read', 'No need to read {f}.'],
@@ -458,6 +464,9 @@ describe('named file brief: paths, negation and reads', () => {
     ['a negation of other files after a semicolon', 'Read {f}; do not open other files.'],
     ['a note after the path with no negation', 'Read {f} and note any problems.'],
     ['a note label before the verb', 'Note: read {f}.'],
+    // HAND-DERIVED: the next sentence is a plain note, so the wrapped path it follows is still asked for.
+    ['a note after a backtick-wrapped path', 'Read `{f}`. Note any problems.'],
+    ['a note after a bold path', 'Read **{f}**. Note any problems.'],
   ])('still appends the file after a clause break (%s)', async (_row, template) => {
     const file = writeFile(cwdBox, 'notes/plan.md', NOTE_BODY)
     expect(await rewrittenPrompt(template.replace('{f}', file))).toContain(`${BEGIN}\n${fenced(NOTE_BODY)}\n${END}`)
