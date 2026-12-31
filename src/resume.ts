@@ -222,7 +222,8 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
   let reopen: string[] = []
   try {
     root = resolveProjectRoot()
-    reopen = await reopenSpecs(raw, root, new Set(editedPaths.map((p) => foldPath(p))), process.cwd())
+    // Every edited file is skipped, not only the ten the edited list shows; the map's keys are already folded.
+    reopen = await reopenSpecs(raw, root, new Set(newestEditByPath.keys()), process.cwd())
   } catch {
     // fail-soft: the packet is still delivered; the git section resolves the root itself
   }

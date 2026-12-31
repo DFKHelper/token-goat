@@ -208,6 +208,17 @@ describe('buildResumePacket reopen line', () => {
     save(SID, [entry(repoFile('src/paths.ts'), 0), entry(repoFile('src/resume.ts'), 1000)])
     expect(reopenLine(await buildResumePacket(SID))).toBe('You last looked at 2 files. Reopen what you need in one call: token-goat read "src/resume.ts" "src/paths.ts"')
   })
+
+  it('leaves out every edited file, not only the ten the edited list shows', async () => {
+    // The oldest edit is the one the edited list cannot show: a subagent edited it, and the session only read it.
+    const edited = fs.readdirSync(SRC_DIR).filter((n) => n.endsWith('.ts')).sort().slice(0, 11)
+    save(`${SID}${AGENT_SALT_SEPARATOR}a1`, edited.map((n, i) => entry(repoFile(`src/${n}`), 0, { wasEdited: true, lastEditedAt: 1000 + i })))
+    save(SID, [entry(repoFile(`src/${edited[0]}`), 500), entry(repoFile('src/paths.ts'), 300)])
+    const packet = await buildResumePacket(SID)
+    expect(packet).toContain(edited[10])
+    expect(packet).toContain('## Edited files')
+    expect(reopenLine(packet)).toBe('You last looked at 1 file. Reopen what you need in one call: token-goat read "src/paths.ts"')
+  })
 })
 
 // Synthetic identifiers: the random-looking symbol is built for this test, not copied from any real source.
