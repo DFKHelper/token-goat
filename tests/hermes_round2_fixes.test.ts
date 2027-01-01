@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BRIDGE_CAPABILITY_MATRIX } from '../src/bridges_status.js'
 import { HERMES_EVENT_TO_TG } from '../src/bridges/hermes_hooks.js'
-import { HERMES_PLUGIN_SOURCE } from '../src/bridges/hermes_plugin.js'
+import { hermesPluginSourceUnpinned } from '../src/bridges/hermes_plugin.js'
 import type * as SessionModule from '../src/session.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { INVISIBLE_CODE_POINTS } from '../src/injection_scan.js'
@@ -70,7 +70,7 @@ function pythonRun(driver: string, payload: unknown): { out: unknown } {
   const pluginPath = path.join(dir, 'plugin.py')
   const driverPath = path.join(dir, 'driver.py')
   const inputPath = path.join(dir, 'input.json')
-  fs.writeFileSync(pluginPath, HERMES_PLUGIN_SOURCE)
+  fs.writeFileSync(pluginPath, hermesPluginSourceUnpinned())
   fs.writeFileSync(driverPath, driver)
   fs.writeFileSync(inputPath, JSON.stringify(payload))
   return JSON.parse(execFileSync(PYTHON, ['-I', driverPath, pluginPath, inputPath], { encoding: 'utf8' })) as { out: unknown }

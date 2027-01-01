@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { HERMES_PLUGIN_SOURCE, HERMES_PLUGIN_YAML, hermesPluginSource } from '../src/bridges/hermes_plugin.js'
+import { HERMES_PLUGIN_YAML, hermesPluginSource, hermesPluginSourceUnpinned } from '../src/bridges/hermes_plugin.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
 // Provenance: the transform_tool_result kwargs (tool_name, args, result, task_id) and the first-str return are FORMAT-DERIVED from NousResearch/hermes-agent model_tools.py lines 894-912 at tag v0.23.5 (read via gh api this run); the plugin.yaml shape is FORMAT-DERIVED from the probe plugin C:/tgwt/hermes_probe/home/plugins/tgprobe/plugin.yaml (a probe, not a capture of a token-goat build).
@@ -115,7 +115,7 @@ afterEach(() => {
 })
 
 // Writes the embedded plugin with a short timeout, the driver, and a fake token-goat on a private PATH dir.
-function setup(source: string = HERMES_PLUGIN_SOURCE): { driver: string; plugin: string; binDir: string; pidFile: string } {
+function setup(source: string = hermesPluginSourceUnpinned()): { driver: string; plugin: string; binDir: string; pidFile: string } {
   const dir = mkdtempSync(join(tmpdir(), 'tg-hermes-plugin-'))
   dirs.push(dir)
   const plugin = join(dir, 'plugin.py')
@@ -256,7 +256,7 @@ function markerEntry(answer: string): string {
 describe('hermes plugin blocking fixes (herm22)', () => {
   it('a failure while setting up the job still reaps the child it started (item 2)', () => {
     // The probe records the started child's pid before it raises, so the row knows which process to check.
-    const probed = HERMES_PLUGIN_SOURCE.replace('def _job_for(proc):', 'def _job_for(proc):\n    with open(os.environ["FAKE_TG_PIDFILE"] + ".proc", "w") as handle:\n        handle.write(str(proc.pid))\n    raise OSError("probe")')
+    const probed = hermesPluginSourceUnpinned().replace('def _job_for(proc):', 'def _job_for(proc):\n    with open(os.environ["FAKE_TG_PIDFILE"] + ".proc", "w") as handle:\n        handle.write(str(proc.pid))\n    raise OSError("probe")')
     const { driver, plugin, binDir, pidFile } = setup(probed)
     try {
       expect(run(envFor(binDir, 'hang', pidFile), driver, plugin, { mode: 'call', ...READ_CASE })).toBeNull()

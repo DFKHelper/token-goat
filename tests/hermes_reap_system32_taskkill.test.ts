@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { HERMES_PLUGIN_SOURCE } from '../src/bridges/hermes_plugin.js'
+import { hermesPluginSourceUnpinned } from '../src/bridges/hermes_plugin.js'
 
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
 
@@ -38,7 +38,7 @@ const tempRoot = mkdtempSync(path.join(tmpdir(), 'tg-hermes-reap-'))
 const pluginPath = path.join(tempRoot, 'plugin.py')
 const driverPath = path.join(tempRoot, 'driver.py')
 const systemRoot = path.join(tempRoot, 'Windows')
-writeFileSync(pluginPath, HERMES_PLUGIN_SOURCE)
+writeFileSync(pluginPath, hermesPluginSourceUnpinned())
 writeFileSync(driverPath, DRIVER)
 mkdirSync(path.join(systemRoot, 'System32'), { recursive: true })
 writeFileSync(path.join(systemRoot, 'System32', 'taskkill.exe'), '')

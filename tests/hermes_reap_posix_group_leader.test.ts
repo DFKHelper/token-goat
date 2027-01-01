@@ -6,7 +6,7 @@ import * as path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { HERMES_PLUGIN_SOURCE } from '../src/bridges/hermes_plugin.js'
+import { hermesPluginSourceUnpinned } from '../src/bridges/hermes_plugin.js'
 
 // Loads the plugin, records the group leader's state when _reap signals the group, then runs one hook round trip.
 const DRIVER = `import importlib.util, json, os, sys
@@ -32,7 +32,7 @@ print(json.dumps(seen))
 const tempRoot = mkdtempSync(path.join(tmpdir(), 'tg-hermes-group-'))
 const pluginPath = path.join(tempRoot, 'plugin.py')
 const driverPath = path.join(tempRoot, 'driver.py')
-writeFileSync(pluginPath, HERMES_PLUGIN_SOURCE)
+writeFileSync(pluginPath, hermesPluginSourceUnpinned())
 writeFileSync(driverPath, DRIVER)
 
 afterAll(() => {

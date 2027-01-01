@@ -14,6 +14,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - `token-goat --version` and `-v` answer without loading the CLI: median start time fell from 142 ms to 44 ms on Windows 11 with Node 26.13.1 (15 interleaved runs each). Other commands are unchanged.
+- Commands and hooks that load the CLI start about 12 to 20 ms sooner: the text of the Hermes plugin is built only when it is needed, not on every start (`section`, `symbol` and `hook pre_tool_use` on Windows 11, medians of two interleaved passes of 32 runs each).
 
 ## [2.9.40] - 2026-12-31
 

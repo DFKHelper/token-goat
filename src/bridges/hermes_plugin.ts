@@ -337,7 +337,9 @@ def register(ctx):
 }
 
 /** Python source for the plugin with no install-time pin: it runs token-goat from PATH. Used by callers that have no entry to pin. */
-export const HERMES_PLUGIN_SOURCE = pluginSource('""', '""')
+export function hermesPluginSourceUnpinned(): string {
+  return pluginSource('""', '""')
+}
 
 /** The plugin pinned to the Node binary and token-goat entry the install resolved, so it runs the build that wrote it; PATH is only the fallback when that entry is missing. */
 export function hermesPluginSource(pin: { node: string; entry: string }): string {
@@ -349,7 +351,7 @@ export function pluginTextWithoutPins(text: string): string {
   return text.replace(/^PINNED_(?:NODE|ENTRY) = .*$/gm, '')
 }
 
-/** The plugin.yaml manifest that sits beside HERMES_PLUGIN_SOURCE; provides_hooks names the one hook the plugin registers, in the shape the probe plugin uses. */
+/** The plugin.yaml manifest beside the plugin source; provides_hooks names its hook, as the probe does. */
 export const HERMES_PLUGIN_YAML = `name: token-goat
 version: 0.1.0
 description: "token-goat: replaces a tool result with token-goat's post-tool answer (transform_tool_result)"
