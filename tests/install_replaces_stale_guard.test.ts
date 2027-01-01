@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GUARD_VERSION, parseGuardedCommand } from '../src/hook_guard.js'
 import { claudeHookScriptPath, expectedHookEntryFor, installHooks, settingsPath } from '../src/install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 interface Entry {
   type: string

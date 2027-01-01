@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { _resetDataDirCacheForTesting } from '../src/constants.js'
 import { installVscode, uninstallVscode, vscodeInstructionsPath, vscodeMcpPath } from '../src/bridges/vscode_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const USER_MCP_MARKER = 'tg-test-user-authored-server'
 const USER_NOTE = 'tg-test-hand-written-note'

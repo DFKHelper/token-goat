@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installHooks, settingsPath, uninstallHooks } from '../src/install.js'
 // Side-effect import: registers every hook handler, as cli_install.ts::cmdInstall does before installHooks.
 import '../src/relay.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 function layout(lines: string[], eol: string, trailingNewline: boolean): string {
   return lines.join(eol) + (trailingNewline ? eol : '')

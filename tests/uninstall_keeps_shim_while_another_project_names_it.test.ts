@@ -10,6 +10,9 @@ import { claudeHookScriptPath, installHooks, uninstallHooks } from '../src/insta
 
 // Side-effect import: registers every hook handler before an install narrows its matchers, as cmdInstall does.
 import '../src/relay.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = [
   'CLAUDE_CONFIG_DIR', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME',

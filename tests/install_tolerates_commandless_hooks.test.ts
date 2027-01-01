@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, settingsPath, uninstallHooks, wiredClaudeHookWords } from '../src/install.js'
 // Side-effect import: registers every hook handler, as cli_install.ts::cmdInstall does before installHooks. Without it toolMatcherFor returns null, nothing is ever narrowed, and the re-narrow test below passes against any implementation.
 import '../src/relay.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 // FORMAT-DERIVED: the handler shapes and field names come from Claude Code's hooks reference, https://code.claude.com/docs/en/hooks.md (the `mcp_tool` and `http` examples verbatim; `prompt` and `agent` built from the documented `prompt`/`model` fields), not from token-goat's own matcher.
 const PROMPT_HOOK = { type: 'prompt', prompt: 'Evaluate whether this command is safe to run: $ARGUMENTS', model: 'claude-opus-5' }

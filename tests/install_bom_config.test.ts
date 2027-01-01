@@ -19,6 +19,9 @@ import { claudeMdPath, installClaudeMd, installHooks, isInstalled, settingsPath,
 import { checkGlobalMcpConfig } from '../src/cli_doctor_platforms.js'
 import { hasManagedServer } from '../src/bridges/mcp_servers_json.js'
 import { parseJsonOrJsonc, stripBom } from '../src/jsonc_text.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const BOM = String.fromCharCode(0xfeff)
 const ENV_KEYS = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'KIMI_CODE_HOME'] as const

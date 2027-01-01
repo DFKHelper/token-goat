@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as Util from '../src/util_config.js'
 import { _resetDataDirCacheForTesting } from '../src/constants.js'
 import { installVscode, vscodeInstructionsPath, vscodeMcpPath } from '../src/bridges/vscode_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const failure = vi.hoisted(() => ({ failPath: '' }))
 

@@ -17,6 +17,9 @@ import * as os from 'node:os'
 import { parse, stringify } from 'smol-toml'
 
 import { codexConfigPath, installCodex, uninstallCodex } from '../src/bridges/codex_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 type Cfg = { hooks?: Record<string, unknown> }
 

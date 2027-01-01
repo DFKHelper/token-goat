@@ -17,6 +17,9 @@ import { copilotHooksFilePaths } from '../src/bridges/copilot_cli_install.js'
 import { cmdUninstall, leftoverIntegrations, runPurge } from '../src/cli_install.js'
 import { _resetDataDirCacheForTesting, dataDir } from '../src/constants.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'TOKEN_GOAT_HOME', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME']
 

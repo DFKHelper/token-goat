@@ -26,6 +26,9 @@ import { kimiConfigPath, kimiHookScriptPath } from '../src/bridges/kimi_install.
 import { CODEX_HOOK_SCRIPT } from '../src/bridges/codex.js'
 import { GROK_HOOK_SCRIPT } from '../src/bridges/grok.js'
 import { KIMI_HOOK_SCRIPT } from '../src/bridges/kimi.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME', 'APPDATA', 'XDG_CONFIG_HOME', 'TOKEN_GOAT_NATIVE_HOOKS'] as const
 

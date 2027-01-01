@@ -11,6 +11,9 @@ import { claudeHookScriptPath, installHooks } from '../src/install.js'
 
 // Side-effect import: registers every hook handler, mirroring the `await import('./relay.js')` cli_install.ts::cmdInstall runs before installHooks. Without this the registry is empty and every assertion below would be vacuous.
 import '../src/relay.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let TMP: string
 let origCwd: string

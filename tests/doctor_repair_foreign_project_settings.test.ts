@@ -20,6 +20,9 @@ import { recordCreatedConfig, takeCreatedConfig } from '../src/bridges/created_c
 import { copilotCliConfigPath, installCopilotCli, wiredCopilotHookWords } from '../src/bridges/copilot_cli_install.js'
 import { repairHarnessHooks } from '../src/cli_doctor_hooks.js'
 import { claudeHookScriptPath, installHooks, settingsPath } from '../src/install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME', 'APPDATA', 'XDG_CONFIG_HOME', 'TOKEN_GOAT_NATIVE_HOOKS'] as const
 

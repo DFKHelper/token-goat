@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hookEventGaps, installHooks, isInstalled, settingsPath, uninstallHooks, wiredClaudeHookWords } from '../src/install.js'
 // Side-effect import: registers every hook handler, as cli_install.ts::cmdInstall does before installHooks.
 import '../src/relay.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 // HAND-DERIVED: the two values are the shapes the finding reproduced (a bare string and an object where Claude Code's hooks reference, https://code.claude.com/docs/en/hooks.md, documents an array of matcher groups); the expected result is that they come back byte-identical, which needs no knowledge of our code.
 const STRING_VALUE = 'echo hi'

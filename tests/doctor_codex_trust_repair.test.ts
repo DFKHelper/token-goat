@@ -9,6 +9,9 @@ import { parse, stringify } from 'smol-toml'
 import '../src/relay.js'
 import { repairHarnessHooks } from '../src/cli_doctor_hooks.js'
 import { codexConfigPath, computeCodexHookHash, installCodex, isCodexInstalled } from '../src/bridges/codex_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME'] as const
 

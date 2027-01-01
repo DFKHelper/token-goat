@@ -14,6 +14,9 @@ import { copilotCliHooksDir, copilotCliScriptPath, installCopilotCli } from '../
 import { grokHookScriptPath, installGrok } from '../src/bridges/grok_install.js'
 import { leftoverIntegrations } from '../src/cli_install.js'
 import { codexConfigPath, grokHooksDir, kimiConfigPath } from '../src/purge.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['HOME', 'USERPROFILE', 'CODEX_HOME', 'TOKEN_GOAT_HOME', 'XDG_DATA_HOME', 'LOCALAPPDATA', 'APPDATA', 'XDG_CONFIG_HOME'] as const
 let saved: Record<string, string | undefined>

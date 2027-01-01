@@ -19,6 +19,9 @@ import * as os from 'node:os'
 import { parse, stringify } from 'smol-toml'
 
 import { codexAgentsPath, codexConfigPath, codexHomeDir, codexHookScriptPath, installCodex, isCodexInstalled, uninstallCodex } from '../src/bridges/codex_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let base: string
 let userHome: string

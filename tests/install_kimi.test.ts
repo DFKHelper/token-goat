@@ -31,6 +31,9 @@ import {
   uninstallKimi,
 } from '../src/bridges/kimi_install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 interface KimiHookEntry {
   event?: string

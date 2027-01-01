@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { _resetDataDirCacheForTesting } from '../src/constants.js'
 import { installVscode, vscodeHooksDir, vscodeHooksInstalled, vscodeInstructionsPath, vscodeMcpPath } from '../src/bridges/vscode_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let root: string
 let project: string

@@ -8,6 +8,9 @@ import { jetbrainsInstructionsPath, jetbrainsProjectMcpPath, jetbrainsUserMcpPat
 import { cmdInstall } from '../src/cli_install.js'
 import { IDE_HOSTS_WITHOUT_PROBE, noHeadlessProbeMessage } from '../src/doctor_probe.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const HOME_VARS = ['USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'COPILOT_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']
 

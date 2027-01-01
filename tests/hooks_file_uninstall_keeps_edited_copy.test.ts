@@ -34,6 +34,9 @@ import { installGrok, uninstallGrok } from '../src/bridges/grok_install.js'
 import { displaySafeText } from '../src/paths.js'
 import { grokConfigPath } from '../src/purge.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let TMP: string
 let restoreEntry: () => void

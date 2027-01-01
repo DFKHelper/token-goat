@@ -6,6 +6,9 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { installVscode, uninstallVscode } from '../src/bridges/vscode_install.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['APPDATA', 'HOME', 'USERPROFILE'] as const
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))

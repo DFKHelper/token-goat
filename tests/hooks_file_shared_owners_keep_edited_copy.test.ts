@@ -17,6 +17,9 @@ import { HOOKS_CONFIG_FILE } from '../src/bridges/copilot_hooks_owners.js'
 import { installVscode, uninstallVscode } from '../src/bridges/vscode_install.js'
 import { backupFile } from '../src/backup_files.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let TMP: string
 let restoreEntry: () => void

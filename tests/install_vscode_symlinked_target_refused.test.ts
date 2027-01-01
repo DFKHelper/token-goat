@@ -9,6 +9,9 @@ import { installVscode, uninstallVscode } from '../src/bridges/vscode_install.js
 import { backupFile } from '../src/backup_files.js'
 
 import { CAN_JUNCTION, CAN_SYMLINK } from './helpers/can-symlink.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const SECRET = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA-tg-test-secret\n-----END OPENSSH PRIVATE KEY-----\n'
 const SECRET_JSON = '{"auths":{"registry.example":{"auth":"dGctdGVzdC1zZWNyZXQtY3JlZA=="}}}\n'

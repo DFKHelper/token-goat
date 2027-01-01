@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dataDir } from '../src/constants.js'
 import { claudeHookScriptPath, installHooks, uninstallHooks } from '../src/install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let root: string
 let projectA: string

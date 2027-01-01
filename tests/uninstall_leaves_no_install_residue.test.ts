@@ -26,6 +26,9 @@ import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwe
 import { installZed, uninstallZed } from '../src/bridges/zed_install.js'
 import '../src/relay.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 const ENV_KEYS = ['KIMI_CODE_HOME', 'XDG_CONFIG_HOME', 'APPDATA'] as const
 

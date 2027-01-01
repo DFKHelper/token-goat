@@ -19,6 +19,9 @@ import { createdBackupsFor, recordCreatedBackup } from '../src/bridges/created_c
 import { installKimi, kimiConfigPath, uninstallKimi } from '../src/bridges/kimi_install.js'
 import { finishHookUninstall } from '../src/install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
+import { useStubbedHookSelftest } from './helpers/hook_selftest_stub.js'
+
+useStubbedHookSelftest()
 
 let TMP: string
 let unpin: (() => void) | undefined
