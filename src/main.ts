@@ -9,6 +9,7 @@ import { runCliViaServer, serverEnabled } from './hook_client.js'
 import { parseDirectHookArgv } from './direct_hook_argv.js'
 import { displaySafeText } from './paths.js'
 import { installEpipeGuard } from './process_util.js'
+import { VERSION } from './version.js'
 
 /** The Node.js range package.json allows, read on the failure path only so no hook start-up set carries it; a bundle with no package.json beside it says so plainly. */
 function requiredNodeRange(): string {
@@ -61,9 +62,17 @@ async function runHookViaServer(argv: readonly string[]): Promise<boolean> {
   }
 }
 
+/** `--version` or `-v` as the whole command line: the one line commander would print, answered without loading the CLI. Any further argument goes to commander as before. */
+function answerVersionFlag(argv: readonly string[]): boolean {
+  if (argv.length !== 3 || (argv[2] !== '--version' && argv[2] !== '-v')) return false
+  process.stdout.write(`${VERSION}\n`)
+  return true
+}
+
 void (async () => {
-  const started = performance.now()
   const argv = process.argv
+  if (answerVersionFlag(argv)) return
+  const started = performance.now()
   const served = (await runCliViaServer(argv)) || (await runHookViaServer(argv))
   const serverStalled = process.platform === 'win32' && performance.now() - started >= SERVER_STALL_THRESHOLD_MS
   let commandFailed = false

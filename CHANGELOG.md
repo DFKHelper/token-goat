@@ -11,6 +11,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - Checking a process that has already exited, such as a stopped worker or hook server, no longer starts PowerShell on Windows.
 - On Windows, the packaged tg-hook now answers process lookups (parent, start time, command line, memory use) before PowerShell does; PowerShell still answers whenever tg-hook gives no exact answer. `native = "off"` under `[hooks]` and `TOKEN_GOAT_NATIVE_HOOKS=0` stop these lookups, so tg-hook is not run for them.
 
+### Changed
+
+- `token-goat --version` and `-v` answer without loading the CLI: median start time fell from 142 ms to 44 ms on Windows 11 with Node 26.13.1 (15 interleaved runs each). Other commands are unchanged.
+
 ## [2.9.40] - 2026-12-31
 
 ### Added
