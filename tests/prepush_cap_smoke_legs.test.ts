@@ -2,7 +2,7 @@
 import path from 'node:path'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { describe, expect } from 'vitest'
-import { slash, HOOK_STOP_S, POST_STOP_S, SPAWN_SLACK_S, TAIL_BOUND_S, dir, stubs, noteLeftLegs, hookRow, watchdogState, runHook, useHookRows, useSmokeCanary } from './helpers/prepush_hook_rows.js'
+import { slash, RUN_TAG, HOOK_STOP_S, POST_STOP_S, SPAWN_SLACK_S, TAIL_BOUND_S, dir, stubs, noteLeftLegs, hookRow, watchdogState, runHook, useHookRows, useSmokeCanary } from './helpers/prepush_hook_rows.js'
 
 // The hook's own stop path, run for real: a temp copy of .lefthook-scripts and scripts, with the four leg scripts replaced by stubs that sleep for a set time and record their pid. The seam is the copy; nothing in the hook is stubbed but the legs.
 describe('the hard stop ends the legs of a real hook run', () => {
@@ -10,7 +10,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
 
   // A scan still running at the stop is never verified, so the push fails, and the line names the scan.
   hookRow('a stopped secrets scan fails the push and names the leg', () => {
-    writeFileSync(path.join(dir, '.lefthook-scripts', 'secrets-push.sh'), '#!/usr/bin/env bash\nsleep 60\n')
+    writeFileSync(path.join(dir, '.lefthook-scripts', 'secrets-push.sh'), `#!/usr/bin/env bash\nsleep 60.${RUN_TAG}\n`)
     const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TESTS_S: '60' })
     expect(r.timedOut, r.out).toBe(false)
     expect(r.tailS, r.out).not.toBeNull()
@@ -95,7 +95,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
         'for d in "$TMPDIR"/token-goat-secrets.*; do [ -e "$d" ] && basename "$d"; done > "$STUB_DIR/secrets.dirs"',
         'hard_pid="$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
         'kill -USR1 "$hard_pid"',
-        'sleep 60',
+        `sleep 60.${RUN_TAG}`,
         '',
       ].join('\n'),
     )

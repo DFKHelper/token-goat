@@ -291,6 +291,42 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expectStepsEnded()
   })
 
+  // The hard stop ends a live step whose start time cannot be read, since this shell still holds its job.
+  it.skipIf(!bashAvailable)('returns the hard stop for a live step whose start time cannot be read', () => {
+    writeFileSync(file('step.sh'), ['echo "$$" >"$D/step.pid"', `exec sleep 300.${tag}`, ''].join('\n'))
+    runDriver([
+      // Stands for a host whose /proc gives the step no start time; the cleanup process reads its own.
+      'proc_id() { ST=R; PP=1; SS=""; }',
+      'CAP_SETTLE_S=0',
+      'HARD_FLAG="$D/hard"',
+      'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS == 3 )); then : >"$HARD_FLAG"; fi; }',
+      // Without the fix nothing ends the wait; this watch kills the step after 5 s and the status below fails.
+      'mkfifo "$D/never"; exec 7<>"$D/never"',
+      '( read -r -t 5 _ <&7 || true; kill -KILL "$(<"$D/step.pid")" 2>/dev/null || true ) &',
+      'WATCH=$!',
+      'cap_run_stoppable "$D" "$D/stop.out" "$BASH" "$D/step.sh"',
+      'echo "stop: rc=$?"',
+      'kill "$WATCH" 2>/dev/null || true',
+    ])
+    expect(readFileSync(file('driver.out'), 'utf8'), 'the hard stop did not return 125 for a step whose start time could not be read').toContain('stop: rc=125')
+  })
+
+  // A reused pid is not this shell's job, so it cannot hold the wait: only a job this shell holds counts.
+  it.skipIf(!bashAvailable)('counts only jobs this shell holds as its steps', () => {
+    runDriver([
+      `sleep 300.${tag} </dev/null >/dev/null 2>&1 &`,
+      'MINE=$!',
+      'if cap_owned_is "$MINE"; then echo "mine: owned"; else echo "mine: not owned"; fi',
+      `OTHER=$("$BASH" -c 'sleep 300.${tag} </dev/null >/dev/null 2>&1 & echo $!')`,
+      'if cap_owned_is "$OTHER"; then echo "other: owned"; else echo "other: not owned"; fi',
+      'kill -KILL "$MINE" "$OTHER" 2>/dev/null || true',
+    ])
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'a job this shell holds was not counted as its own step').toContain('mine: owned')
+    expect(said, 'a live process this shell did not start was counted as its own step').toContain('other: not owned')
+    expectStepsEnded()
+  })
+
   // A step whose subshell is ended by a signal before it writes its end marker still ends the wait, with the status of the signal.
   it.skipIf(!bashAvailable)('a step killed before it writes its end marker ends the wait', () => {
     runDriver([
@@ -310,15 +346,23 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     writeFileSync(file('step.sh'), ['echo "$$" >"$D/step.pid"', `exec sleep 300.${tag}`, ''].join('\n'))
     runDriver([
       'kill -STOP "$REAP_PID"',
+      // Resumes the cleanup process when the driver exits, so a failure in the driver cannot leave it stopped.
+      'trap \'kill -CONT "$REAP_PID" 2>/dev/null\' EXIT',
+      // /proc where it exists, else ps (macOS); read right after the stop, polled by count until it reads T.
+      'reaper_state() { local l=""; if [[ -r "/proc/$REAP_PID/stat" ]] && read -r l <"/proc/$REAP_PID/stat"; then l=${l##*) }; l=${l%% *}; else l=$(ps -o state= -p "$REAP_PID" 2>/dev/null); l=${l//[[:space:]]/}; l=${l:0:1}; fi; echo "$l"; }',
+      'st=$(reaper_state); n=0; while [[ -n "$st" && "$st" != T ]] && (( n < 200 )); do sleep 0.05; n=$((n + 1)); st=$(reaper_state); done; echo "held: reaper state ${st:-unreadable}"',
       'HARD_FLAG="$D/hard-unused"',
-      'cap_tick() { until [[ -s "$D/step.pid" ]]; do sleep 0.05; done; kill -KILL "${PIDS[${#PIDS[@]}-1]}" 2>/dev/null || true; }',
+      // Bounded by count: 200 polls of 0.05 s, then the step is killed and the row names the missing pid.
+      'cap_tick() { n=0; until [[ -s "$D/step.pid" ]] || (( n >= 200 )); do sleep 0.05; n=$((n + 1)); done; if [[ ! -s "$D/step.pid" ]]; then echo "held: step.pid never appeared"; fi; kill -KILL "${PIDS[${#PIDS[@]}-1]}" 2>/dev/null || true; }',
       'cap_run_stoppable "$D" "$D/held.out" "$BASH" "$D/step.sh"',
       'echo "held: rc=$?"; if kill -0 "$(<"$D/step.pid")" 2>/dev/null; then echo "held: command alive"; fi',
       // The command's own pid, not a shell around it: a wrapper killed the same way would leave the command unregistered again.
       'while read -r p _; do if [[ "$p" == "$(<"$D/step.pid")" ]]; then echo "held: command registered"; fi; done <"$REAP_DIR/pids"; kill -CONT "$REAP_PID"',
     ])
     const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'the step never wrote its pid, so the row did not run the step it names').not.toContain('held: step.pid never appeared')
     expect(said, 'the wait did not end after the step was killed').toContain('held: rc=137')
+    expect(said, 'the cleanup process was not stopped before the step started, so the order this row holds did not happen').toContain('held: reaper state T')
     expect(said, 'the command was gone before the cleanup process ran again, so the row proves nothing').toContain('held: command alive')
     expectStepsEnded()
     expect(said, 'the process registered for the step is not the one its command runs in').toContain('held: command registered')

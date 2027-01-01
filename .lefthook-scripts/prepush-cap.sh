@@ -278,12 +278,23 @@ cap_register_step() {
   kill -0 "$$" 2>/dev/null || exit 1
 }
 
+# True while pid $1 is a running job of this shell, so the pid cannot have been reused.
+cap_job_is() {
+  case $'\n'"$(jobs -pr)"$'\n' in
+    *$'\n'"$1"$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
+# True while pid $1 is ours: cap_leg_is matches its start time, or it is a running job of this shell.
+cap_owned_is() { cap_leg_is "$1" || cap_job_is "$1"; }
+
 # Asks the cleanup process to end the trees of the given pids; "all" asks for every registered leg. It reads requests once a second.
 cap_request_kill() {
   [[ -n "$REAP_DIR" ]] || return 0
   local p
   for p in "$@"; do
-    if [[ "$p" == all ]] || cap_leg_is "$p"; then { printf 'kill %s\n' "$p" >>"$REAP_DIR/requests"; } 2>/dev/null || true; fi
+    if [[ "$p" == all ]] || cap_owned_is "$p"; then { printf 'kill %s\n' "$p" >>"$REAP_DIR/requests"; } 2>/dev/null || true; fi
   done
 }
 
@@ -439,7 +450,7 @@ cap_run_stoppable() {
   PIDS+=("$p")
   cap_register "$p"
   # Identity-checked, not a bare probe: PREPUSH_FULL=1 has no stop, so a reused pid would hold this loop without bound. A step killed before it writes $done is still ended by that check.
-  while [[ ! -e "$done" ]] && cap_leg_is "$p"; do
+  while [[ ! -e "$done" ]] && cap_owned_is "$p"; do
     if [[ -n "$HARD_FLAG" && -e "$HARD_FLAG" ]]; then
       # The trees are ended and polled for 2 s, not waited on: a hung taskkill must not hold the hook.
       cap_kill_all "$((SECONDS + 2))" "$p"
@@ -479,8 +490,8 @@ cap_kill_all() {
   while :; do
     alive=""
     for p in "$@"; do
-      # (b) the alive list takes only pids cap_leg_is proves; the elif reaps only a pid already gone, so a false alive cannot extend life past the absolute deadline.
-      if cap_leg_is "$p"; then alive+=" $p"; elif ! kill -0 "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi
+      # (b) alive only if cap_owned_is proves it; elif reaps a gone pid; no false alive outlives the deadline.
+      if cap_owned_is "$p"; then alive+=" $p"; elif ! kill -0 "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi
     done
     [[ -n "$alive" ]] || return 0
     if (( SECONDS >= until_s )); then
@@ -515,7 +526,7 @@ cap_run_by_deadline() {
   PIDS+=("$p")
   cap_register "$p"
   # Identity-checked, not a bare probe: before any stop there is no tail close, so a reused pid would hold this loop without bound.
-  while cap_leg_is "$p"; do
+  while cap_owned_is "$p"; do
     if ! cap_tail_left; then
       # The trees are ended and polled for 2 s, not waited on: a hung taskkill must not hold the hook.
       cap_kill_all "$((SECONDS + 2))" "$p"

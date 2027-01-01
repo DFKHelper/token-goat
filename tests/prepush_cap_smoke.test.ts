@@ -110,7 +110,7 @@ describe('cap_run_stoppable', () => {
         `HARD_FLAG="${flag}"`,
         'PIDS=()',
         // The stop comes once the step has said it is running (an event), never after a delay the step could outlast.
-        `(until [ -e "${slash(path.join(dir, 'step.started'))}" ]; do sleep 0.2; done; : > "${flag}") &`,
+        `(n=0; until [ -e "${slash(path.join(dir, 'step.started'))}" ] || [ "$n" -ge 300 ]; do sleep 0.2; n=$((n + 1)); done; [ -e "${slash(path.join(dir, 'step.started'))}" ] && : > "${flag}") &`,
         'WATCH=$!',
         `cap_run_stoppable "${slash(dir)}" "${slash(path.join(dir, 'out.txt'))}" ${stepArgs}`,
         'echo "rc=$?"',
