@@ -111,7 +111,7 @@
     "lefthook": "^2.1.10",
     "omggif": "^1.0.10",
     "onnxruntime-node": "^1.27.0",
-    "onnxruntime-web": "1.30.0",
+    "onnxruntime-web": "1.31.1",
     "sharp": "^0.35.3",
     "smol-toml": "^1.8.0",
     "tsx": "^4.23.12",
@@ -124,7 +124,7 @@
   "optionalDependencies": {
     "fflate": "^0.8.3",
     "pdfjs-dist": "^6.1.200",
-    "puppeteer-core": "^25.8.0",
+    "puppeteer-core": "^26.3.0",
     "sqlite-vec": "^0.1.9",
     "tesseract.js": "^7.0.0",
     "tree-sitter": "^0.25.1",
