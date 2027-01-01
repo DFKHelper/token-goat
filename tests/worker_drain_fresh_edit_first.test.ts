@@ -10,13 +10,14 @@ import { appendDirtyQueuePaths, dirtyQueuePathFor } from '../src/dirty_queue.js'
 import { getFileEntry } from '../src/index_reader.js'
 import { resolveIndexPath } from '../src/paths.js'
 import { drainOnce } from '../src/worker.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const dirs: string[] = []
 
 afterEach(() => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
-    fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    removeTree(d)
   }
 })
 

@@ -1,5 +1,5 @@
 /** `read` and `brief` on a `file::symbol` whose file does not exist name neither a near path nor a definition in a file the host's Read rules deny. Provenance: HAND-DERIVED. Rules use Claude Code's documented Read(...) syntax; the files are small TypeScript sources written here and indexed through the real parser. */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,6 +13,7 @@ import { resetReadDenyCache } from '../src/read_deny.js'
 import { runBriefCore } from '../src/read_brief.js'
 import { runRead } from '../src/read_commands.js'
 import { resetPermissionSourceCache } from '../src/rewrite_permission.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 let cfg: string
@@ -51,8 +52,8 @@ afterAll(() => {
   resetReadDenyCache()
   resetPermissionSourceCache()
   closeAllDbs()
-  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-  rmSync(cfg, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
+  removeTree(cfg)
 })
 
 describe('a missing file part names no file the Read rules deny', () => {

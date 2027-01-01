@@ -37,6 +37,7 @@ import {
 } from '../src/worker_lifecycle.js'
 import { OWNER_VAR } from './helpers/shell_argv.js'
 import { claimsToBeWorker } from './helpers/worker_identity.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const OWNER = `tg-lease-states-${process.pid}`
 const UNUSED_PID = 999_999
@@ -130,7 +131,7 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // best-effort: a Windows handle may still hold the directory
     }

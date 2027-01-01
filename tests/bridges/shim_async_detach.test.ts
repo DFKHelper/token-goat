@@ -1,6 +1,6 @@
 /** The Claude Code shim backgrounds a hook whose handler always answers pass, by printing `{"async":true}` as its first stdout line before the in-process/spawn round trip runs. The eligible population is Edit/Write/MultiEdit/NotebookEdit outside the markdown family (see postEditHandlerInner in hooks_edit.ts, which answers with real context only for md/mdx/ markdown/rst -- covered directly by tests/hooks_edit.test.ts) and every subagent_stop call (subagentStopHandler in hooks_session.ts returns passOutput() on every branch -- covered directly by tests/hooks_session.test.ts). A Bash post_tool_use call with a result under 200 bytes also qualifies: postBashHandler emits something on only 0.18% of such calls measured, and this branch backgrounds rather than skips, since resolvePendingHintsForEvent still needs to run. These tests exercise the shim's own classification, run as a real subprocess exactly as the harness invokes it, not the handlers it defers to. */
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,6 +11,7 @@ import { extractTgSurgicalRead } from '../../src/bash_extractors.js'
 import { isAsyncDetachEligible } from '../../src/hook_adapters.js'
 import { resolveBashCall } from '../../src/hooks_bash_commands.js'
 import { BUNDLE } from '../helpers/bundle.js'
+import { removeTree } from '../helpers/remove_tree.js'
 
 const tempDirs: string[] = []
 
@@ -19,7 +20,7 @@ afterEach(() => {
     const dir = tempDirs.pop()
     if (dir) {
       try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+        removeTree(dir)
       } catch {
         // Ignore transient file lock on Windows temp cleanup
       }

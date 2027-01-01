@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { BUNDLE, runBundle, tgIsolatedEnv } from './helpers/bundle.js'
 import { stopOwnedChild, trackOwnedChild } from './helpers/stop_owned_child.js'
 import { indexableDir } from './helpers/temp-config.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** Mirrors src/constants.ts's defaultDataDir() for a LOCALAPPDATA/XDG_DATA_HOME of `base`, as tests/worker_daemon_e2e.test.ts does. */
 function effectiveDataDir(base: string): string {
@@ -37,7 +38,7 @@ const bases: string[] = []
 afterEach(() => {
   for (const d of bases.splice(0)) {
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      removeTree(d)
     } catch {
       // Best effort, as in tests/worker_daemon_e2e.test.ts: on a loaded Windows runner a just-killed daemon's handles (or a scanner's) can outlive the retries, and a leftover temp directory is not what this test measures.
     }

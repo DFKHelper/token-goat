@@ -11,6 +11,7 @@ import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runExports, runImports } from '../src/read_inspect.js'
 import { captureStdout } from './helpers/capture-stdout.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 
@@ -22,7 +23,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 // HAND-DERIVED: a comma is a legal file name character on Windows, macOS and Linux; the text is plain TypeScript.

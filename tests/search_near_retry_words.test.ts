@@ -11,6 +11,7 @@ import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { nearSymbolNames } from '../src/read_suggest.js'
 import { searchWithNearRetry } from '../src/search/search_cli.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 let cwdSpy: ReturnType<typeof vi.spyOn>
@@ -30,7 +31,7 @@ function addCart(): void {
 afterEach(() => {
   closeAllDbs()
   cwdSpy.mockRestore()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 describe('a near name that is one word of a several-word query is no retry', () => {

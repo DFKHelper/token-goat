@@ -1,5 +1,5 @@
 /** Key names, symbol names and note keys are file text, so a listing that prints one masks it the way the values beside it are masked. Fixture provenance: HAND-DERIVED. The GitHub token is made at run time in the shape of a classic personal access token (ghp_ plus 36 letters and digits), so no real credential is in the tree. */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -12,6 +12,7 @@ import { formatCrossFileLead } from '../src/read_suggest.js'
 import { runJsonOutline, runXmlOutline, runYamlOutline } from '../src/read_structured_data.js'
 
 import { captureStdout } from './helpers/capture-stdout.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const TOKEN = 'ghp_' + 'a1B2'.repeat(9)
 // One character off the stored name, so the exact lookup misses and the near-name path answers.
@@ -42,7 +43,7 @@ beforeAll(() => {
   indexFileSync(normalizePath(put('src/plain.ts', 'export function plainHelperName(): number {\n  return 2\n}\n')))
 })
 
-afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }))
+afterAll(() => removeTree(base))
 
 describe('near-name suggestions', () => {
   it('mask a stored symbol name that is a credential', () => {

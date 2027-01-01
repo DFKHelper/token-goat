@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeHookTargetFile } from '../src/purge.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const ENV_KEYS = ['CLAUDE_CONFIG_DIR'] as const
 
@@ -29,7 +30,7 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k]
     else process.env[k] = saved[k]
   }
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 describe('removeHookTargetFile kept notice', () => {

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { formatSqliteSchema, getSqliteSchema, getSqliteTables } from '../src/sqlite_query.js'
 import Database from '../src/sqlite_driver.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let dir: string
 let dbPath: string
@@ -33,7 +34,7 @@ beforeAll(() => {
 })
 
 afterAll(() => {
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe('a view SQLite cannot describe does not hide the other objects', () => {

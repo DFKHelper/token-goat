@@ -10,6 +10,7 @@ import { runBlame } from '../src/graph_analysis.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runRead } from '../src/read_commands.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // HAND-DERIVED from the w408 brief: a prototype beside its one definition resolves to the definition, an ambiguous name whose bodies together fit 80 lines is answered with every body, and anything else keeps the refusal. Line numbers below are counted by hand from the strings. A made-up credential shaped like a GitHub token (ghp_ plus 36 characters), not a real one.
 const FAKE_TOKEN = 'ghp_' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2'
@@ -41,7 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 const read = (spec: string): { text: string; code: number } => runRead({ spec, projectRoot: root })

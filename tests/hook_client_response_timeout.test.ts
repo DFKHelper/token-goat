@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { responseTimeoutFor } from '../src/hook_client.js'
 import { PROTOCOL_VERSION, mac, nonce, readFrames, writeFrame } from '../src/hook_ipc.js'
 import type { ServerRequest } from '../src/hook_ipc.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Lets a case observe a slot's own socket error: the only event that says the slot is absent.
 const seam = vi.hoisted(() => ({
@@ -123,7 +124,7 @@ describe('hook client does not hold a call on a silent slot once a sibling is ab
         vi.useRealTimers()
       }
     } finally {
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+      removeTree(home)
     }
   })
 
@@ -147,7 +148,7 @@ describe('hook client does not hold a call on a silent slot once a sibling is ab
         await silent.close()
       }
     } finally {
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+      removeTree(home)
     }
   })
 })
@@ -267,6 +268,6 @@ async function claimedCall(answer: (socket: net.Socket) => void): Promise<{ sett
       await slot.close()
     }
   } finally {
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    removeTree(home)
   }
 }

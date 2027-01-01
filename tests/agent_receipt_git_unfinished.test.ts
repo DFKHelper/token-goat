@@ -16,6 +16,7 @@ import { KILLED_GIT, NOT_A_REPOSITORY } from './helpers/canned_git.js'
 import { GIT_STATUS_TIMEOUT_MS, receiptLines } from '../src/agent_receipt.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import type { VerificationState } from '../src/verification_state.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const bound = vi.hoisted(() => ({ statusCalls: 0, timeouts: [] as unknown[], passThrough: false, answer: undefined as GitResult | Promise<GitResult> | undefined, onStatus: undefined as (() => void) | undefined, unanswered: [] as string[] }))
 
@@ -98,7 +99,7 @@ afterEach(() => {
     bound.passThrough = false
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
-    if (repo !== '') fs.rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    if (repo !== '') removeTree(repo)
     repo = ''
   }
 })

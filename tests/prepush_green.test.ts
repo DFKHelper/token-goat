@@ -9,6 +9,7 @@ import { killProcessTree } from '../src/process_tree.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { waitGone } from './helpers/process_alive.js'
 import { spawnAsync } from './helpers/spawn_async.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const REPO = process.cwd()
 const TOOL = path.join(REPO, 'scripts', 'prepush-green.mjs')
@@ -174,7 +175,7 @@ describe('treeId', () => {
       writeFileSync(latch, '')
       // wait for git to exit before removing its directory; an unbounded call returns only after the latch
       await pending
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      removeTree(dir)
     }
   })
 })
@@ -230,7 +231,7 @@ describe('snapshotTree', () => {
       if (proc?.pid !== undefined && proc.exitCode === null && proc.signalCode === null) killIfCommandLine(proc.pid, (line) => line.includes(path.basename(dir)), { tree: true })
       const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0
       if (Number.isInteger(pid) && pid > 1) killIfCommandLine(pid, (line) => line.includes(path.basename(dir)))
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      removeTree(dir)
     }
   }, 45_000)
 })
@@ -675,7 +676,7 @@ describe('storePath', () => {
       expect(await waitGone(standPid)).toBe(true)
     } finally {
       if (standPid > 1) killIfCommandLine(standPid, (line) => line.includes(path.basename(dir)))
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      removeTree(dir)
     }
   }, 45_000)
 })

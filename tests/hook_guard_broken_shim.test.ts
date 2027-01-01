@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 import { buildGuardedCommand, type GuardShell } from '../src/hook_guard.js'
 import { spawnOwned } from '../src/process_tree.js'
@@ -108,7 +109,7 @@ afterAll(() => {
     const leftovers = deferredRuns.sweep()
     if (leftovers.length > 0) throw new Error(`leftover processes of runs that ended by themselves were not ended: ${leftovers.join('; ')}`)
   } finally {
-    if (root !== '') fs.rmSync(root, { recursive: true, force: true })
+    if (root !== '') removeTree(root)
   }
 })
 

@@ -10,6 +10,7 @@ import { runGate } from '../src/cli_diagnostics.js'
 import { resolveWindowsBash } from '../src/shell.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { processAlive } from './helpers/process_alive.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Ends itself when its directory is deleted or after a hard cap, so a test that dies midway cannot leave it running.
 const SLEEPER_SCRIPT = `
@@ -46,7 +47,7 @@ afterEach(() => {
   try {
     if (pid !== undefined) killIfCommandLine(pid, (cmd) => cmd.includes('sleeper.cjs'), { tree: true })
   } finally {
-    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    if (dir !== undefined) removeTree(dir)
     dir = undefined
   }
 })

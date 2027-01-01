@@ -8,6 +8,7 @@ import { checkNativeHooks } from '../src/cli_doctor_native.js'
 import { _resetDataDirCacheForTesting, globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** `doctor` is the tool a user runs when something is broken, so a damaged global.db has to reach its Database row instead of aborting the whole run on the first unguarded getDb. PROVENANCE: HAND-DERIVED. The garbage bytes are plain text that no SQLite header can match (a real header starts with "SQLite format 3"), and the expected row name and status come from checkDbExists in src/cli_doctor_index.ts. CAPTURE of the original defect, 2026-10-03, built bundle with LOCALAPPDATA pointed at a scratch dir holding this file: `doctor` printed only "token-goat: db: failed to enable WAL mode (file is not a database)" and exited 1. */
 const GARBAGE = 'this is not sqlite at all, it is just text standing where a database should be. '.repeat(2)
@@ -43,8 +44,8 @@ describe('doctor with a corrupt global.db', () => {
     process.chdir(savedCwd)
     vi.unstubAllEnvs()
     _resetDataDirCacheForTesting()
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    removeTree(home)
+    removeTree(root)
   })
 
   it('checkNativeHooks and checkSavingsReceipt degrade instead of throwing', () => {

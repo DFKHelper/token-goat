@@ -1,9 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { removeTree } from './helpers/remove_tree.js'
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const GENERATOR = 'parser-fingerprint.mjs';
@@ -58,7 +59,7 @@ function withFixture(body: (dir: string) => void): void {
   try {
     body(dir);
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    removeTree(dir);
   }
 }
 

@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 const mapBuild = vi.hoisted(() => ({ fail: true, calls: 0 }))
 
@@ -29,7 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeDb(path.join(dir, 'global.db'))
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  removeTree(dir)
 })
 
 function errorLog(): string {

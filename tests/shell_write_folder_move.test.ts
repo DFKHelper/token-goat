@@ -31,6 +31,7 @@ import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { foldPath } from '../src/util.js'
 import { extractPowerShellWriteTargets } from '../src/shell_writes.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 function reconcileRequests(): string[] {
   try {
@@ -62,7 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   clearModuleCaches()
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const dir of dirs.splice(0)) removeTree(dir)
 })
 
 const hosts: Array<'claude' | 'copilot'> = ['claude', 'copilot']

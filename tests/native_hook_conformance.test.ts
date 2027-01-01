@@ -16,6 +16,7 @@ import { COPILOT_SESSION_START_HELPERS } from '../src/bridges/copilot_session_st
 import { _resetDataDirCacheForTesting, dataDir } from '../src/constants.js'
 import { encodeFrame, endpointFor, frameFits, mac, macMatches, MAX_FRAME_BYTES, readFrames, readServerKey, resolveBundleDir, serverKeyPath } from '../src/hook_ipc.js'
 import { buildNative } from './helpers/native_bin.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const WIN = process.platform === 'win32'
@@ -784,7 +785,7 @@ describe.runIf(NATIVE_TARGET)('the registered command of every host and event', 
     process.argv[1] = realArgv1!
     if (realNativeFlag === undefined) delete process.env['TOKEN_GOAT_NATIVE_HOOKS']
     else process.env['TOKEN_GOAT_NATIVE_HOOKS'] = realNativeFlag
-    if (registered !== '') fs.rmSync(registered, { recursive: true, force: true })
+    if (registered !== '') removeTree(registered)
   })
 
   it('covers every host that runs hooks through a shell this platform can guard', () => {

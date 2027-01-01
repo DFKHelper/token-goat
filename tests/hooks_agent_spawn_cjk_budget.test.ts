@@ -12,6 +12,7 @@ import { runHook } from '../src/hook_registry.js'
 import { importSessionState } from '../src/session.js'
 import { loadSessionState } from '../src/session_store.js'
 import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const CJK = '函数名称清单查询读取输'
 const PATHS = Array.from({ length: 30 }, (_, i) => `src/模块/${CJK}${String(i).padStart(2, '0')}.ts`)
@@ -33,7 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   if (prevHome === undefined) delete process.env['TOKEN_GOAT_HOME']
   else process.env['TOKEN_GOAT_HOME'] = prevHome
-  fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  removeTree(tmpHome)
 })
 
 /** Tokens by hand: ninths of a token, CJK ideographs 10 and every other UTF-16 unit 3, over 9. */

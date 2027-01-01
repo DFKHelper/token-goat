@@ -26,6 +26,7 @@ import type * as Preflight from '../src/embed_preflight.js'
 import type * as ResidentProcess from '../src/resident_process.js'
 import { ensureInstallId } from '../src/resident_process.js'
 import { claimsToBeWorker, STAND_IN_LAUNCHER, workerCommandLine } from './helpers/worker_identity.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The identity lookup stopWorker makes before it ends a pid-file pid; a test whose stand-in is a bare pid number sets it to report a confirmed worker, the rest take the real query.
 const identity = vi.hoisted(() => ({ query: null as ((pid: number) => ResidentProcess.CommandLineQuery) | null }))
@@ -2302,8 +2303,8 @@ describe('runWorkerLoop self-terminates when its data dir is deleted (regression
       await new Promise<void>((resolve) => setTimeout(resolve, 15))
       // Both `lastSnapshotCleanupMs`/`lastKnownRootsSweepMs` start at 0, so the very first loop iteration always fires the known-roots sweep too, which opens (and caches) a SQLite connection to `${scratchDir}/global.db` -- release it first, same as this file's own afterEach does for DIR, or the still-open native handle makes the directory removal below fail with EPERM on Windows.
       closeDb(path.join(scratchDir, 'global.db'))
-      // maxRetries/retryDelay: Windows can transiently EPERM a recursive rmSync on a directory whose contents a background process (this test's own runWorkerLoop, still mid-cycle) just touched -- retry rather than flake.
-      fs.rmSync(scratchDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      // removeTree: Windows can transiently EPERM a recursive rmSync on a directory whose contents a background process (this test's own runWorkerLoop, still mid-cycle) just touched -- wait and retry rather than flake.
+      removeTree(scratchDir)
 
       const timeout = new Promise<string>((resolve) =>
         setTimeout(() => resolve('timeout'), 2000),
@@ -2313,7 +2314,7 @@ describe('runWorkerLoop self-terminates when its data dir is deleted (regression
     } finally {
       // Best-effort: the test body above already removed scratchDir; a second removal attempt can spuriously EPERM on Windows (transient AV/handle lock on an already-deleted temp dir) and must not mask the assertion result above.
       try {
-        fs.rmSync(scratchDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+        removeTree(scratchDir)
       } catch {
         // ignore
       }
@@ -2343,7 +2344,7 @@ describe('runWorkerLoop self-terminates when another daemon takes over its pid f
     } finally {
       closeDb(path.join(scratchDir, 'global.db'))
       try {
-        fs.rmSync(scratchDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+        removeTree(scratchDir)
       } catch {
         // ignore
       }
@@ -2741,7 +2742,7 @@ describe('worker RSS retirement in the shipped bundle', () => {
       if (leftoverPid !== null && Number.isSafeInteger(leftoverPid) && leftoverPid > 1 && leftoverPid !== child?.pid) {
         stopWorker(dataDir, leftoverPid)
       }
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      removeTree(root)
     }
     // A scratch root must not survive the test: nothing with this prefix may sit in the repo root.
     expect(fs.existsSync(root)).toBe(false)

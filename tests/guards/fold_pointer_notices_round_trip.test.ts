@@ -21,6 +21,7 @@ import type { HookOutput } from '../../src/types.js'
 import { functionMap, parseTopLevelFunctions, type FnInfo } from './reachability.js'
 import { reachesRaw } from './rewrite_input_channel_population_is_adjudicated.test.js'
 import { pinnedPopulation } from './population.js'
+import { removeTree } from '../helpers/remove_tree.js'
 
 /** Self-exclusion token, quoted in prose only, never as a literal that would satisfy a scan of this file itself: NOSUCH[X]TOKEN. */
 const SELF_EXCLUDE_MARKER = 'NOSUCH[X]TOKEN'
@@ -104,7 +105,7 @@ describe('a folded delivery pointer, followed literally, returns the bytes it wi
         // best effort
       }
     }
-    for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    for (const d of tmpDirs.splice(0)) removeTree(d)
   })
 
   it('finds a real population of pointer-constructing functions, per shape, rather than passing on an empty scan', () => {

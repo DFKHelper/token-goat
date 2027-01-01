@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { runBundle as sharedRunBundle, type RunResult } from './helpers/bundle.js'
 import { indexableDir } from './helpers/temp-config.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 function runBundle(args: string[], env: NodeJS.ProcessEnv, cwd: string): RunResult {
   return sharedRunBundle(args, { cwd, env, timeout: 30000 })
@@ -58,7 +59,7 @@ function mkIsolated(prefix: string): string {
 afterEach(() => {
   for (const d of tempDirs.splice(0)) {
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // best-effort cleanup
     }

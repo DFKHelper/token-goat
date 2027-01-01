@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { getHarnessStorageCandidates } from '../src/cli_doctor_harness_perf.js'
 import { auditSessionCorpus, defaultCorpusDir } from '../src/session_audit.js'
 import { formatSessionAudit } from '../src/session_audit_report.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const LABEL_ONLY = '{"parentUuid":null,"isSidechain":false,"attachment":{"type":"hook_success","hookName":"SessionStart:startup","toolUseID":"tool-use-id","hookEvent":"SessionStart","content":"hook text","stdout":"hook text","stderr":"","exitCode":0,"command":"command hook 1","durationMs":4501,"hookKinds":["SettingsHookText"]},"type":"attachment","uuid":"uuid","timestamp":"2026-01-01T00:00:00.000Z"}'
 const NAMED = LABEL_ONLY.replace('"command":"command hook 1"', '"command":"node token-goat hook session-start"')
@@ -27,7 +28,7 @@ afterEach(() => {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 async function hookRows(line: string): Promise<Array<{ origin: string; fires: number }>> {

@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { buildWasteReport, costPerCall, parseTranscript, repeatedUncompressedBashCommands } from '../src/waste.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Provenance: FORMAT-DERIVED. The key is AWS's documentation example access key id (AKIAIOSFODNN7EXAMPLE), joined at run time so no scanner sees it whole in this file; the masking being tested is src/secret_redact.ts, reached through src/redact_or_withhold.ts, the same call summarizeInput makes.
 const KEY = 'AKIA' + 'IOSFODNN7EXAMPLE'
@@ -12,7 +13,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-waste-mask-'))
 })
 afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 function transcript(commands: string[]): string {

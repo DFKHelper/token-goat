@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createMcpServer } from '../src/mcp_server.js'
 import { projectRootFallback } from '../src/spec_path.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 let sub: string
@@ -22,7 +23,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 describe('the MCP server and the subfolder fallback', () => {

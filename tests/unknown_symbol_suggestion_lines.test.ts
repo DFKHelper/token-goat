@@ -1,5 +1,5 @@
 /** A miss on a symbol name prints each `Did you mean` candidate on its own line, in `refs`, `callers`, `impact` and `call-chain`, and a name read off a file cannot forge a line. Fixture provenance: HAND-DERIVED (one small TypeScript file written here; the near name is one character from the typed one). */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,6 +10,7 @@ import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runRefs } from '../src/read_refs.js'
 import { unknownSymbolSuggestion } from '../src/read_suggest.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 let origCwd: string
@@ -26,7 +27,7 @@ beforeAll(() => {
 
 afterAll(() => {
   process.chdir(origCwd)
-  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 function stderrOf(fn: () => number): string {

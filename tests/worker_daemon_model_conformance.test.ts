@@ -26,6 +26,7 @@ import {
 } from '../src/worker_lifecycle.js'
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
 import { RULE_IDS, RULE_SOURCES, type RuleId } from './model/worker_daemon_model.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const WAKE_MARKER = '\x1eTG_WORKER_WAKE_V1\x1e\n'
 const NOW = 1_900_000_000_000
@@ -68,7 +69,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // best-effort: a Windows handle may still hold the directory
     }

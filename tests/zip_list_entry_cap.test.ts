@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listZipEntries, listZipEntriesCapped } from '../src/archive_query.js'
 import { runZipList } from '../src/read_inspect.js'
 import { MAX_ZIP_LISTED_ENTRIES } from '../src/zip_bounds.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 function buildZip(count: number): Uint8Array {
   const files: Record<string, Uint8Array> = {}
@@ -22,7 +23,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.restoreAllMocks()
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 })
+  removeTree(dir)
 })
 
 describe('zip listing entry cap', () => {

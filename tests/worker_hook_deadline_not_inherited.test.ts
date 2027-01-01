@@ -10,6 +10,7 @@ import { closeAllDbs } from '../src/db.js'
 import Database from '../src/sqlite_driver.js'
 import { BUNDLE, makeBundleProject } from './helpers/bundle.js'
 import { TEST_WORKER_IDLE_EXIT_MS } from './setup/resident-backstop.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const children: ChildProcess[] = []
 const roots: string[] = []
@@ -23,7 +24,7 @@ afterEach(() => {
       // already gone
     }
   }
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  for (const root of roots.splice(0)) removeTree(root)
 })
 
 describe('an unknown read-rule verdict in the worker is named once per project', () => {

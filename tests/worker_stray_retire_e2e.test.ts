@@ -14,6 +14,7 @@ import { ROOT } from './helpers/bundle.js'
 import { killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 import { OWNER_TIED_DECOY_SOURCE, ownedDecoyEnv } from './helpers/owner_tied_decoy.js'
 import { STRAY_TEST_TIMEOUT_MS, strayWorkerEnv } from './helpers/worker_stray_env.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** Mirrors constants.ts's defaultDataDir() platform join; see worker_daemon_e2e.test.ts for why it cannot be imported. */
 function effectiveDataDir(base: string): string {
@@ -131,7 +132,7 @@ afterEach(async () => {
     killAllIfCommandLine([...doomed], mine, { tree: true })
   } finally {
     try {
-      fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(work)
     } catch {
       // a daemon still unwinding holds a handle on Windows; the pid kill above is what matters
     }

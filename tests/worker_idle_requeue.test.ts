@@ -38,6 +38,7 @@ import { closeDb, getDb } from '../src/db.js'
 import { dirtyQueuePathFor } from '../src/dirty_queue.js'
 import { runWorkerLoop } from '../src/worker.js'
 import { workerPidPath } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const TEN_MINUTES_MS = 10 * 60_000
 const dirs: string[] = []
@@ -55,7 +56,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // best-effort
     }

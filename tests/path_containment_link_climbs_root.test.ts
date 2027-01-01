@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { isInsideRoot } from '../src/path_containment.js'
 import { CAN_SYMLINK } from './helpers/can-symlink.js'
 import { scratchPair } from './helpers/containment_matrix.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const IS_WINDOWS = process.platform === 'win32'
 
@@ -33,7 +34,7 @@ describe('a project link whose target climbs above the filesystem root', () => {
 
   afterEach(() => {
     process.chdir(savedCwd)
-    fs.rmSync(fx.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    removeTree(fx.base)
   })
 
   const name = (): string => path.basename(fx.root)

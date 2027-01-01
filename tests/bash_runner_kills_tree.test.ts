@@ -13,6 +13,7 @@ import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
 import { killIfCommandLine, type KillOptions } from './helpers/kill_if_command_line.js'
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
 import { processAlive } from './helpers/process_alive.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Every tree kill goes through spawnSync (ps on POSIX, taskkill on Windows), so counting those calls is a clock-free, immediate signal that the runner ended the tree itself rather than leaving it to the grandchild's own directory check.
 const passes = vi.hoisted(() => [] as string[])
@@ -123,7 +124,7 @@ afterEach(async () => {
   grandchildPid = undefined
   // Deleting the directory ends the parent script, which releases any pipe it still holds so a run left pending can settle.
   for (const d of [dir, isolatedBase]) {
-    if (d !== undefined) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    if (d !== undefined) removeTree(d)
   }
   dir = undefined
   isolatedBase = undefined

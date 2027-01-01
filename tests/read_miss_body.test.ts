@@ -9,6 +9,7 @@ import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runRead } from '../src/read_commands.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // HAND-DERIVED from the rule under test: a name missing from the asked file with exactly one home in the project gets that home's body under the miss line; every other shape keeps the bare miss. A made-up credential shaped like a GitHub token (ghp_ plus 36 characters), not a real one.
 const FAKE_TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
@@ -42,7 +43,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   closeAllDbs()
-  fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(base)
 })
 
 const read = (spec: string, json = false): { text: string; code: number } => runRead({ spec, projectRoot: root, ...(json ? { json: true } : {}) })

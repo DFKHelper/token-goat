@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeTree } from '../helpers/remove_tree.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -41,6 +42,6 @@ export default function setup(): void {
       process.stderr.write(`token-goat tests: embed model not seeded in ${LOCAL_CACHE_DIR} (${why}); the embed backlog rows will skip.\n`)
     }
   } finally {
-    fs.rmSync(scratchHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 })
+    removeTree(scratchHome)
   }
 }

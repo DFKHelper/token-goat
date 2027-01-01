@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 const { runGitAsyncLazy, reconcileProjectWith } = vi.hoisted(() => ({ runGitAsyncLazy: vi.fn(), reconcileProjectWith: vi.fn() }))
 vi.mock('../src/reconcile.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), reconcileProjectWith }))
@@ -36,7 +37,7 @@ beforeEach(async () => {
 afterEach(async () => {
   const { closeAllDbs } = await import('../src/db.js')
   closeAllDbs()
-  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const dir of made.splice(0)) removeTree(dir)
 })
 
 async function drain(clockMs: number): Promise<string> {

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { closeAllDbs } from '../src/db.js'
 import { runSection } from '../src/read_section.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const LONG_TEXT = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of prose`).join('\n') + '\n'
 const SHORT_RST = 'First paragraph of notes.\nSecond paragraph of notes.\n'
@@ -23,7 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAllDbs()
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe('section on a text file with no headings', () => {

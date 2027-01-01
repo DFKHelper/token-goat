@@ -15,6 +15,7 @@ import { HARNESS_HOOK_PAYLOADS, type HookPayloadCase } from './fixtures/harness_
 import { BUNDLE } from './helpers/bundle.js'
 import { HOOK_FAULT_KINDS, HOOK_FAULT_PRELOAD_SOURCE, HOOK_STALL_BACKSTOP_MS, type HookFaultKind } from './helpers/hook_fault_preload.js'
 import { seededRng } from './helpers/seeded_rng.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** Pinned so each row name can be replayed: the same seed gives the same row order. */
 const SEED = 20261130
@@ -88,7 +89,7 @@ function makeSandbox(): Sandbox {
 
 function removeSandbox(sb: Sandbox): void {
   try {
-    fs.rmSync(sb.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    removeTree(sb.root)
   } catch {
     // a Windows handle still held by the just-ended child; the OS temp cleaner takes it
   }

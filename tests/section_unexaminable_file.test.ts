@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 const deniedPath = vi.hoisted(() => ({ value: '' }))
 
@@ -31,7 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   deniedPath.value = ''
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe('a file whose status cannot be read', () => {

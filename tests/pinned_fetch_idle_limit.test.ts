@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 import { downloadPinned, idleGuard, setPinnedIdleLimitForTesting, setPinnedRetryDelayForTesting } from '../src/pinned_fetch.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 describe('idleGuard', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -61,7 +62,7 @@ describe('downloadPinned against a server that goes quiet', () => {
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    removeTree(tmp)
   })
 
   async function serve(handler: http.RequestListener): Promise<string> {

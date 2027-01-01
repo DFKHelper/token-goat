@@ -32,6 +32,7 @@ import { scratchDataEnv } from './helpers/hook_server_sandbox.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { buildNative } from './helpers/native_bin.js'
 import { waitGone } from './helpers/process_alive.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 type Env = Record<string, string>
 type Frame = Record<string, unknown>
@@ -393,8 +394,8 @@ afterAll(async () => {
   const deadline = Date.now() + 10_000
   while ((await slotStatus(endpoint, sb.key)) !== undefined && Date.now() < deadline) await sleep(100)
   // A stopped server closes its endpoint before its process is gone, and Windows refuses to remove a directory the process still holds. The retries are bounded, so a server that never exits still fails here.
-  fs.rmSync(sb.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-  fs.rmSync(sb.tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(sb.base)
+  removeTree(sb.tmp)
 }, 30_000)
 
 // ---------- the real server ----------

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ResidentProcessModule from '../src/resident_process.js'
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const spies = vi.hoisted(() => ({ terminate: vi.fn() }))
 
@@ -65,8 +66,8 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const child of decoys.splice(0)) if (isUp(child)) child.kill('SIGKILL')
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  fs.rmSync(elsewhere, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  removeTree(dir)
+  removeTree(elsewhere)
 })
 
 describe('the displaced-worker note', () => {

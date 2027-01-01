@@ -13,6 +13,7 @@ import { resolveAgainstProjectRoot, runGrep, runRead } from '../src/read_command
 import { runRefs } from '../src/read_refs.js'
 import { projectRootFallback, resolveSpecPath } from '../src/spec_path.js'
 import { captureStdout } from './helpers/capture-stdout.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 let sub: string
@@ -42,8 +43,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-  fs.rmSync(outside, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
+  removeTree(outside)
 })
 
 describe('a printed relative path read from a subfolder', () => {

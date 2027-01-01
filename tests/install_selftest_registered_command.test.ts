@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 import { installCopilotHooksFile } from '../src/bridges/copilot_cli_install.js'
 import { HOOKS_CONFIG_FILE } from '../src/bridges/copilot_hooks_owners.js'
@@ -62,7 +63,7 @@ afterEach(() => {
   else process.env['TOKEN_GOAT_NATIVE_HOOKS'] = realNativeFlag
   setHookSelftestRunnerForTesting(undefined)
   setHookSelftestResultOverrideForTesting(undefined)
-  fs.rmSync(root, { recursive: true, force: true })
+  removeTree(root)
 })
 
 interface Hook {

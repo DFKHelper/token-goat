@@ -1,10 +1,10 @@
 /** `--harness` value check on the `hook` command, through the built bundle (the shipping path): an unknown value is refused on stderr, the hook still answers `{}` on stdout with exit 0, and every value an installer writes is accepted silently. Provenance: the accepted values are read off their producers, never off the validator. `claudecode`, `codex`, `grok`, `kimi`, `copilot_cli` and `hermes` are the NativeHarness union in src/native_hook.ts (tg-hook's --harness, written through nativeHookFlags for every installer); `vscode` is written by src/bridges/copilot_cli.ts (the Copilot CLI bridge's hook line); `qwen` by src/bridges/qwen_install.ts; `antigravity` by src/bridges/antigravity_install.ts (SHIM_MARKER). All FORMAT-DERIVED. The payload is HAND-DERIVED: a PreToolUse Glob that matches nothing, so the relay answers `{}` with no diagnostic on stderr. */
 
-import * as fs from 'node:fs'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { makeBundleProject, runBundle, type BundleProject } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const INSTALLER_WRITTEN_VALUES: Array<[value: string, writer: string]> = [
   ['claudecode', 'native tg-hook, Claude Code shim (src/native_hook.ts NativeHarness)'],
@@ -22,7 +22,7 @@ describe('hook --harness value check, through the built bundle', () => {
   let box: BundleProject | undefined
 
   afterEach(() => {
-    if (box !== undefined) fs.rmSync(box.root, { recursive: true, force: true, maxRetries: 3 })
+    if (box !== undefined) removeTree(box.root)
     box = undefined
   })
 

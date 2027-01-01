@@ -1,8 +1,9 @@
 // Provenance: HAND-DERIVED: planted binary is a copy of process.execPath; not-found is runGit's exitCode -1.
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 import { runGit } from '../src/util.js'
 
@@ -33,7 +34,7 @@ describe.runIf(process.platform === 'win32')('isGhAvailable with gh absent from 
     else process.env['PATH'] = savedPath
     if (savedNoDefault === undefined) delete process.env['NoDefaultCurrentDirectoryInExePath']
     else process.env['NoDefaultCurrentDirectoryInExePath'] = savedNoDefault
-    rmSync(scratch, { recursive: true, force: true })
+    removeTree(scratch)
   })
 
   it('reports gh as absent instead of running the planted binary', async () => {
@@ -59,7 +60,7 @@ describe.runIf(process.platform === 'win32')('isGhAvailable with gh on PATH', ()
   afterEach(() => {
     if (savedPath === undefined) delete process.env['PATH']
     else process.env['PATH'] = savedPath
-    rmSync(scratch, { recursive: true, force: true })
+    removeTree(scratch)
   })
 
   it('still reports the gh found on PATH', async () => {
@@ -97,7 +98,7 @@ describe.runIf(process.platform === 'win32')('runGit with git absent from PATH a
     else process.env['PATH'] = savedPath
     if (savedNoDefault === undefined) delete process.env['NoDefaultCurrentDirectoryInExePath']
     else process.env['NoDefaultCurrentDirectoryInExePath'] = savedNoDefault
-    rmSync(scratch, { recursive: true, force: true })
+    removeTree(scratch)
   })
 
   it('reports git as not found instead of running the planted binary', () => {
@@ -121,7 +122,7 @@ describe('runGit with git on PATH and a git.exe planted in the working directory
 
   afterEach(() => {
     process.chdir(savedCwd)
-    rmSync(scratch, { recursive: true, force: true })
+    removeTree(scratch)
   })
 
   it('still runs the git found on PATH', () => {

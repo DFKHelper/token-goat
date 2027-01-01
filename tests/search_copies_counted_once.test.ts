@@ -13,6 +13,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { collapseIdenticalCopies } from '../src/search/rrf.js'
 import { runParallelSearch } from '../src/search/search_cli.js'
 import type { FusedSearchResult } from '../src/search/types.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 
@@ -32,7 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
   clearModuleCaches()
 })
 

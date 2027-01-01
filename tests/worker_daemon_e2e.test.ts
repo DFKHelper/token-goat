@@ -13,6 +13,7 @@ import { extractErrorMessage } from '../src/util.js'
 import { BUNDLE, readCoreBundleText, runBundle as sharedRunBundle, tgIsolatedEnv, type RunResult } from './helpers/bundle.js'
 import { isWorkerDaemonCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { stopOwnedChild, trackOwnedChild } from './helpers/stop_owned_child.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 function runBundle(args: string[], env: NodeJS.ProcessEnv, cwd: string): RunResult {
   return sharedRunBundle(args, { cwd, env, timeout: 30000 })
@@ -123,7 +124,7 @@ function mkIsolated(prefix: string): string {
 afterEach(() => {
   for (const d of tempDirs.splice(0)) {
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // Best-effort cleanup on Windows if daemon process still has handles
     }
@@ -437,7 +438,7 @@ function expectDirectoryReleasedBy(pid: number, dir: string): void {
     expect(fs.readlinkSync(`/proc/${pid}/cwd`)).not.toBe(fs.realpathSync(dir))
   }
   // Retries absorb a brief handle from a virus scanner or indexer; a directory pinned as a working directory stays pinned through all of them.
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  removeTree(dir)
   expect(fs.existsSync(dir)).toBe(false)
 }
 

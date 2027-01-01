@@ -13,6 +13,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { recordFileEdit, recordVerificationRun } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import { evaluateVerification } from '../src/verification_state.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 type Host = 'claudecode' | 'copilot_cli'
 const HOSTS: Host[] = ['claudecode', 'copilot_cli']
@@ -26,7 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   if (savedHarness === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
   else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = savedHarness
-  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const d of dirs.splice(0)) removeTree(d)
 })
 
 /** Runs `command` as a finished call that exited 0 after a failed `npm test`; true when that failure still stands. */

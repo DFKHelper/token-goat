@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cmdInsertSection } from '../src/cli_file_ops.js'
 import { readSection } from '../src/section_reader.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let dir: string
 let spy: WriteSpy
@@ -19,7 +20,7 @@ beforeEach(() => {
 
 afterEach(() => {
   spy.mockRestore()
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 function insertAfter(file: string, after: string, text: string): void {

@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { normalizePath } from '../src/paths.js'
 import { BUNDLE, ROOT } from './helpers/bundle.js'
 import { runBatched, stopBatchCli } from './helpers/batch-cli.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 interface RunResult {
   status: number | null
@@ -2056,7 +2057,7 @@ describe('note command', () => {
   afterAll(async () => {
     // The shared batch server holds this dir's database open: end it first, then retry while the handle closes.
     stopBatchCli()
-    fs.rmSync(noteData, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    removeTree(noteData)
   })
 
   it('set then get round-trips a value', async () => {

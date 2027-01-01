@@ -6,10 +6,11 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterAll, describe, expect, it } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 const bundle = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'dist', 'token-goat.mjs')
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-mcp-cjk-'))
-afterAll(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+afterAll(() => removeTree(scratch))
 
 // The row shape (name, kind, lineStart, lineEnd, docstring, parent) is what `outline --json` printed for this file when run by hand.
 const BUDGET_TOKENS = 1000

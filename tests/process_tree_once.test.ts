@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { killAllIfCommandLine, type KillOptions } from './helpers/kill_if_command_line.js'
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const passes = vi.hoisted(() => [] as string[])
 
@@ -41,7 +42,7 @@ afterEach(() => {
     for (const cleanup of cleanups.splice(0)) cleanup()
   } finally {
     for (const c of children.splice(0)) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL')
-    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    if (dir !== undefined) removeTree(dir)
     dir = undefined
   }
 })

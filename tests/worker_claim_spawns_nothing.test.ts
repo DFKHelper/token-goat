@@ -8,6 +8,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const spies = vi.hoisted(() => ({ names: ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'] as const, fns: new Map<string, ReturnType<typeof vi.fn>>() }))
 
@@ -41,7 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   if (decoy !== null && decoy.exitCode === null && decoy.signalCode === null) decoy.kill('SIGKILL')
   decoy = null
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe('claiming a lease-less pid-file slot', () => {

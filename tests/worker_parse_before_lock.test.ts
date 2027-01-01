@@ -9,6 +9,7 @@ import type * as UtilModule from '../src/util.js'
 import { closeAllDbs, getDb } from '../src/db.js'
 import { fingerprintContent } from '../src/fingerprint.js'
 import { readPreHashStamp } from '../src/reconcile.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const decodeCalls: boolean[] = []
 let watchedDb: string | undefined
@@ -31,7 +32,7 @@ afterEach(() => {
   watchedDb = undefined
   decodeCalls.length = 0
   closeAllDbs()
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  for (const root of roots.splice(0)) removeTree(root)
 })
 
 describe('the worker parses a file before it takes the write lock', () => {

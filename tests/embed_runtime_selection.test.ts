@@ -15,6 +15,7 @@ import { runSemantic } from '../src/read_semantic.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 import { ROOT } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** What `require('onnxruntime-node')` does in the process under test: load normally, or fail the way Node fails. */
 let nativeFailure: 'none' | 'absent' | 'unloadable' = 'none'
@@ -135,7 +136,7 @@ describe('what the WebAssembly build reports before its binary is downloaded', (
       else process.env[key] = value
     }
     _resetDataDirCacheForTesting()
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 })
+    removeTree(tmp)
   })
 
   it('says the binary is fetched on first use, rather than calling the runtime missing', async () => {

@@ -24,11 +24,12 @@ vi.mock('../src/process_tree.js', async (importOriginal) => {
 
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 import { ocrImage, resetOcrStateForTesting, setTesseractEntryForTesting } from '../src/image_ocr.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-ocr-early-exit-'))
 
 afterAll(() => {
-  fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(TMP)
 })
 
 beforeEach(() => {

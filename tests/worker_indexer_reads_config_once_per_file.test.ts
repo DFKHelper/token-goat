@@ -11,6 +11,7 @@ import { fingerprintFile } from '../src/fingerprint.js'
 import { normalizePath } from '../src/util.js'
 import { makeIndexer } from '../src/worker.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 vi.mock('../src/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof config>()
@@ -38,7 +39,7 @@ describe('makeIndexer config reads', () => {
     else process.env.TOKEN_GOAT_EMBEDDINGS_ENABLED = priorEmbeddings
     vi.mocked(config.loadConfig).mockClear()
     closeAllDbs()
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    removeTree(dir)
   })
 
   it('reads the configuration once for an unchanged file it skips', async () => {

@@ -1,6 +1,6 @@
 /** The resume packet lists staged changes, not only unstaged ones: `git diff --stat` alone compares the work tree with the index, so a file added to the index and left there was named by status and then missing from the diffstat. The packet now compares with HEAD, as the manifest does, and with the index before the first commit; a git that fails reads as unknown, never as a clean tree. Real repositories in temp folders; the git calls pass through a wrapper that only records them and, for the failure rows, answers one command. */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -25,6 +25,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
 import { saveSessionState } from '../src/session_store.js'
 import { importSessionState, recordFileEdit } from '../src/session.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const { buildResumePacket } = await import('../src/resume.js')
 
@@ -59,7 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(repo)
 })
 
 function committedPair(): void {

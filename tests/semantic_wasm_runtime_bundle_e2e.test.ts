@@ -13,6 +13,7 @@ import { ORT_WEB_VERSION, wasmBinaryPresent } from '../src/embed_runtime.js'
 import Database from '../src/sqlite_driver.js'
 
 import { ROOT } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** vec0 has to load for vectors to be stored at all; an absent sqlite-vec is a platform skip, the same gate tests/semantic_embeddings_e2e.test.ts uses. */
 function vec0Works(): boolean {
@@ -102,7 +103,7 @@ describe.skipIf(!canRun)('semantic on the bundled WebAssembly runtime, from an i
   }, 60_000)
 
   afterAll(() => {
-    if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    if (root) removeTree(root)
   })
 
   it('cannot resolve onnxruntime-node from where the copied bundle sits, so the run below cannot reach it', () => {

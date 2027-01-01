@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { checkDirtyQueueHealth } from '../src/cli_doctor_index.js'
 import { dirtyQueuePathFor } from '../src/dirty_queue.js'
 import { workerCooldownPath } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const made: string[] = []
 function tempDir(): string {
@@ -17,7 +18,7 @@ function tempDir(): string {
 }
 
 afterEach(() => {
-  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  for (const dir of made.splice(0)) removeTree(dir)
 })
 
 describe('the doctor reports indexing paused when the RSS handoff limit stopped the worker', () => {

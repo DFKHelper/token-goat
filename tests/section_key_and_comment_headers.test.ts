@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { readSection } from '../src/section_reader.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let dir: string
 
@@ -14,7 +15,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe('a quoted YAML key is a heading', () => {

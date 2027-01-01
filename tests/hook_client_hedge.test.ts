@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PROTOCOL_VERSION, mac, nonce, readFrames, writeFrame } from '../src/hook_ipc.js'
 import type { ServerReply, ServerRequest } from '../src/hook_ipc.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Lets a case see every connect the client makes, the only event that names the slot it asked.
 const seam = vi.hoisted(() => ({
@@ -256,7 +257,7 @@ describe('callServer hedge on real timers', () => {
     for (const run of runs.splice(0)) await run.close()
     vi.useRealTimers()
     vi.unstubAllEnvs()
-    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    for (const home of homes.splice(0)) removeTree(home)
   })
 
   it.each(CASES)('$name', async (row) => {
@@ -307,7 +308,7 @@ describe('callServer stamps the elapsed time of the caller when the request is s
     for (const run of runs.splice(0)) await run.close()
     vi.useRealTimers()
     vi.unstubAllEnvs()
-    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    for (const home of homes.splice(0)) removeTree(home)
   })
 
   // HAND-DERIVED: the clock counts the connects made so far, so a stamp taken at the send sees both asked slots and one taken before the search sees none.

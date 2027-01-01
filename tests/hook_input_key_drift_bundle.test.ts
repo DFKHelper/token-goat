@@ -7,12 +7,13 @@ import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { makeBundleProject, runBundle, type BundleProject } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 describe('input-key drift row from the built hook', () => {
   let box: BundleProject | undefined
 
   afterEach(() => {
-    if (box !== undefined) fs.rmSync(box.root, { recursive: true, force: true, maxRetries: 3 })
+    if (box !== undefined) removeTree(box.root)
     box = undefined
   })
 

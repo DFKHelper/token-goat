@@ -11,6 +11,7 @@ import { environCarriesToken, killTokenCarriers, type TokenCarrierLookup } from 
 import { BUNDLE } from './helpers/bundle.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { processAlive } from './helpers/process_alive.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Prints one line when it is up, holds stderr (inherited) so the gate's pipe stays open, and ends when its directory goes or after a hard cap.
 const SLEEPER_SCRIPT = `
@@ -53,7 +54,7 @@ afterEach(() => {
   try {
     if (pid !== undefined) killIfCommandLine(pid, (cmd) => cmd.includes('sleeper.cjs'), { tree: true })
   } finally {
-    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    if (dir !== undefined) removeTree(dir)
     dir = undefined
   }
 })

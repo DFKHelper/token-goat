@@ -31,6 +31,7 @@ import { clearDirtyQueue, getDirtyPaths } from '../src/hooks_index.js'
 import { normalizePath, resolveIndexPath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { foldPath } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const appends = vi.mocked(appendDirtyQueuePaths)
 
@@ -83,7 +84,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearModuleCaches()
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const dir of dirs.splice(0)) removeTree(dir)
 })
 
 const hosts: Array<'claude' | 'copilot'> = ['claude', 'copilot']

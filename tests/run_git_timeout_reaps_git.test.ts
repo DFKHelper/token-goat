@@ -9,6 +9,7 @@ import { killAllIfCommandLine, type KillOptions } from './helpers/kill_if_comman
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
 import { resolveOnPath, sleepSync } from '../src/process_util.js'
 import { runGit } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const TEST_BUDGET_MS = 120_000
 let repo = ''
@@ -96,7 +97,7 @@ afterEach(() => {
       delete savedEnv[key]
     }
     rmSync(path.join(repo, '.git', 'packed-refs.lock'), { force: true })
-    rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    removeTree(repo)
     rmSync(tracePath, { force: true })
   }
 })

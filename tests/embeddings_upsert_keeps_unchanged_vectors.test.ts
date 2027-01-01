@@ -18,6 +18,7 @@ import { DEFAULT_DIM, deleteFileEmbeddings, embeddingProvenance, ensureEmbedding
 import type { Chunk } from '../src/embeddings.js'
 import { searchSemantic } from '../src/semantic_query.js'
 import Database from '../src/sqlite_driver.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 function vec0Working(): boolean {
   const req = createRequire(import.meta.url)
@@ -63,7 +64,7 @@ afterEach(() => {
   else process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED'] = prevEmbeddingsEnv
   setPipelineFnForTesting(null)
   closeAllDbs()
-  fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(TMP)
 })
 
 const FILE = 'src/a.ts'

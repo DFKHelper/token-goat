@@ -15,6 +15,7 @@ import { runBrief } from '../src/read_brief.js'
 import { runRead } from '../src/read_commands.js'
 import { runSection } from '../src/read_section.js'
 import { captureStdout } from './helpers/capture-stdout.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const MD = [
   '# Notes',
@@ -59,7 +60,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 const HEADING = 'Founding principle: save turns, context and tokens'

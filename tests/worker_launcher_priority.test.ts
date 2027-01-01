@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { killAllIfCommandLine, tiedToHandles, type KillOptions } from './helpers/kill_if_command_line.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // tg-no-regex-preload
 
@@ -42,7 +43,7 @@ afterEach(() => {
     endStarted()
   } finally {
     spawned.length = 0
-    for (const d of tempDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    for (const d of tempDirs.splice(0)) removeTree(d)
   }
 })
 

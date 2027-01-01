@@ -18,6 +18,7 @@ import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import type * as UtilModule from '../src/util.js'
 import { KILLED_GIT, cannedFingerprintAnswer, cannedGit } from './helpers/canned_git.js'
 import type { CannedGit } from './helpers/canned_git.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Seam over the git calls that fingerprint a directory, so a loaded machine cannot make a stored build read as stale; the same seam tests/bash_cd_prefixed_output_cache_key.test.ts uses.
 const seam = vi.hoisted(() => ({ canned: null as CannedGit | null }))
@@ -113,7 +114,7 @@ afterEach(() => {
   invalidateConfigCache()
   if (priorHarness === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
   else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = priorHarness
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe.each(HOSTS)('a run with its stderr hidden, on %s', (_name, makeHost) => {

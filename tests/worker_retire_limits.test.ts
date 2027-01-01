@@ -12,6 +12,7 @@ import { appendDirtyQueuePaths, dirtyQueuePathFor, pendingDirtyPathKeys, readPen
 import { normalizePath } from '../src/paths.js'
 import { resolveMaxLifetimeMs, resolveMaxRssBytes, runWorkerLoop, type WorkerRetirePolicy } from '../src/worker.js'
 import { readPidFile, reclaimWorkerPidFile, workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The model download is held, so no embed starts and an idle point is reachable.
 const embedHold = vi.hoisted(() => ({ held: true }))
@@ -83,7 +84,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // best-effort
     }

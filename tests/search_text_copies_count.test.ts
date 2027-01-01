@@ -11,6 +11,7 @@ import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { runParallelSearch } from '../src/search/search_cli.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const SHARED = 'const sharedNeedle = loadVendorTable(7)'
 const COPIES = 30
@@ -36,7 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
   clearModuleCaches()
 })
 

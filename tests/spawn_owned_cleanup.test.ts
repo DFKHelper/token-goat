@@ -1,6 +1,6 @@
 /** What spawnSyncOwned leaves behind when a run does not end by itself: a run hook that throws, and a real timeout. */
 import { type SpawnSyncOptions, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 import { processesCarrying } from './helpers/process_listing.js'
 import { slash, bashAvailable, GIT_BASH, untilEvent, ROW_TIMEOUT_MS } from './helpers/prepush_reaper_rows.js'
 import { spawnSyncOwned } from './helpers/spawn_owned.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 describe('a run that does not end by itself leaves no process behind', { timeout: ROW_TIMEOUT_MS }, () => {
   let dir = ''
@@ -24,7 +25,7 @@ describe('a run that does not end by itself leaves no process behind', { timeout
 
   afterEach(() => {
     killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    removeTree(dir)
   })
 
   it.skipIf(!bashAvailable)('ends what a run hook started when the hook throws', () => {

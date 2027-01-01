@@ -53,6 +53,7 @@ import { closeDb, getDb } from '../src/db.js'
 import { resolveIdleExitMs, runWorkerLoop } from '../src/worker.js'
 import { stopWorker, workerPidPath } from '../src/worker_lifecycle.js'
 import { claimsToBeWorker } from './helpers/worker_identity.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -98,7 +99,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      removeTree(d)
     } catch {
       // best-effort
     }

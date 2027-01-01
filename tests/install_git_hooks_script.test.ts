@@ -9,6 +9,7 @@ import { waitGone } from './helpers/process_alive.js'
 import { processesCarrying } from './helpers/process_listing.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { environCarries } from './helpers/proc_environ_carries.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const SCRIPT_SRC = path.resolve(__dirname, '..', 'scripts', 'install-git-hooks.mjs')
 
@@ -152,7 +153,7 @@ describe('prepare / install-git-hooks.mjs', () => {
       expect(runPrepare(linked).status).toBe(0)
       expect(fs.existsSync(markerLinked)).toBe(false)
     } finally {
-      fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 })
+      removeTree(base)
     }
   })
 

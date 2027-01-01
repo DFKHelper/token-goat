@@ -13,6 +13,7 @@ import { normalizePath } from '../src/paths.js'
 import { resetReadDenyCache } from '../src/read_deny.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { runParallelSearch } from '../src/search/search_cli.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const CHANNELS = ['symbol', 'text'] as const
 
@@ -44,7 +45,7 @@ afterEach(() => {
   if (savedProjectDir === undefined) delete process.env['CLAUDE_PROJECT_DIR']
   else process.env['CLAUDE_PROJECT_DIR'] = savedProjectDir
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
   clearModuleCaches()
   resetReadDenyCache()
 })

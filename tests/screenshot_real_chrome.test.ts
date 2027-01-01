@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { resolveBrowserExecutablePath, withdrawUninterceptedEgress } from '../src/screenshot.js'
 import { ensureChromeProfileTree } from './helpers/chrome_profile_tree.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const chrome = resolveBrowserExecutablePath()
 
@@ -79,7 +80,7 @@ describe.skipIf(chrome === null)('withdrawn sockets in a real Chrome page', () =
         browser = await puppeteer.launch({ headless: true, executablePath: chrome!, args: ['--no-sandbox', '--no-first-run', '--no-default-browser-check'], userDataDir: profile, timeout: 10_000 })
       } catch (err) {
         try {
-          fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+          removeTree(profile)
         } catch {
           // The dead Chrome may still hold the profile for a moment; the run's TEMP directory is removed at the end.
         }
@@ -91,7 +92,7 @@ describe.skipIf(chrome === null)('withdrawn sockets in a real Chrome page', () =
     const started = browser
     closers.push(async () => {
       await started.close()
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+      removeTree(profile)
     })
     const page = await browser.newPage()
     await page.evaluateOnNewDocument(withdrawUninterceptedEgress)

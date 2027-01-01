@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 const QUERY = ['config', '--get', 'core.fsmonitor']
 
@@ -84,7 +85,7 @@ describe('every git a test starts runs with core.fsmonitor=false', () => {
       const out = execFileSync(fake, ['-e', script, 'a', 'b'], { encoding: 'utf8' })
       expect(JSON.parse(out)).toEqual([['a', 'b'], '1', 'core.fsmonitor', 'false'])
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     }
   })
 

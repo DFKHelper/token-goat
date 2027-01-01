@@ -14,6 +14,7 @@ import { indexableDir } from './helpers/temp-config.js'
 import { installIdArgs } from '../src/resident_process.js'
 import { stopWorker, workerPidPath } from '../src/worker_lifecycle.js'
 import { TEST_WORKER_IDLE_EXIT_MS } from './setup/resident-backstop.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** Dirty paths queued behind a running daemon: enough that one drain cycle takes longer than the startup grace. */
 const MID_DRAIN_FILES = 12000
@@ -83,7 +84,7 @@ afterEach(() => {
   } finally {
     for (const d of tempDirs.splice(0)) {
       try {
-        fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        removeTree(d)
       } catch {
         // a daemon that holds global.db open keeps the folder on Windows; the pid kill above is what matters
       }

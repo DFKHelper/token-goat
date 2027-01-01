@@ -36,6 +36,7 @@ import { EventEmitter } from 'node:events'
 import { closeAllDbs } from '../src/db.js'
 import { runWorkerLoop } from '../src/worker.js'
 import { startDetachedWorker } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** The fake child: an emitter with a pid and `unref`, the three things startDetachedWorker touches. */
 class FakeChild extends EventEmitter {
@@ -58,7 +59,7 @@ afterEach(() => {
   if (savedPoll === undefined) delete process.env['TG_WORKER_POLL_MS']
   else process.env['TG_WORKER_POLL_MS'] = savedPoll
   closeAllDbs()
-  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  for (const d of dirs.splice(0)) removeTree(d)
 })
 
 function mkDataDir(): string {

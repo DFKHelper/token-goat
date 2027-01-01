@@ -20,6 +20,7 @@ vi.mock('../src/types.js', async (importOriginal) => {
 
 import { GIT_UNBOUNDED } from '../src/types.js'
 import { gitTimeoutMs, runGit } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** How long git retries for packed-refs.lock before it exits 128 by itself (core.packedRefsTimeout, in ms; git-config(1) gives -1 as indefinitely). Three orders of magnitude above the 100 ms default the test lowers to, so the default is always what ends the call. */
 const LOCK_WAIT_MS = 120_000
@@ -36,7 +37,7 @@ afterEach(() => {
   delete process.env['TOKEN_GOAT_HOOK_DEADLINE_AT']
   // Dropping the lock lets a git that outlived its timeout finish by itself before the directory goes.
   rmSync(path.join(repo, '.git', 'packed-refs.lock'), { force: true })
-  rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  removeTree(repo)
 })
 
 describe('runGit default timeout', () => {

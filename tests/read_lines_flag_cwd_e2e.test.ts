@@ -6,10 +6,11 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterAll, describe, expect, it } from 'vitest'
+import { removeTree } from './helpers/remove_tree.js'
 
 const bundle = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'dist', 'token-goat.mjs')
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-lines-cwd-'))
-afterAll(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+afterAll(() => removeTree(scratch))
 
 const project = path.join(scratch, 'proj')
 const elsewhere = path.join(scratch, 'elsewhere')

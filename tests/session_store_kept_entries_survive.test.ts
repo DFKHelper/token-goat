@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearModuleCaches } from '../src/reset.js'
 import { recordCurlDownload, recordFileRead } from '../src/session.js'
 import { loadSessionState, saveSessionState, sessionSidecarPath } from '../src/session_store.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The held lock makes saveSessionState wait out its budget; the sleep is replaced so the wait ends at once and no real time passes.
 vi.mock('../src/process_util.js', async (importOriginal) => {
@@ -29,7 +30,7 @@ afterEach(() => {
   if (priorHome === undefined) delete process.env['TOKEN_GOAT_HOME']
   else process.env['TOKEN_GOAT_HOME'] = priorHome
   clearModuleCaches()
-  fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(home)
 })
 
 function sessionFile(id: string): string {

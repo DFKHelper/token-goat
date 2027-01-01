@@ -10,6 +10,7 @@ import { callServer, serverStatuses } from '../src/hook_client.js'
 import { envSnapshot, type ServerReply } from '../src/hook_ipc.js'
 import { buildNative } from './helpers/native_bin.js'
 import { tsxProcessArgs } from './helpers/tsx_process.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const SERVER = path.join(process.cwd(), 'tests', 'fixtures', 'held_cli_server.ts')
 
@@ -76,7 +77,7 @@ afterEach(async () => {
     }),
   )
   children = []
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  removeTree(dir)
 }, 30_000)
 
 describe('callServer with slots held in synchronous work', () => {

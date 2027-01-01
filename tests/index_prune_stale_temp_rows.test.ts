@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeAllDbs, getDb } from '../src/db.js'
 import { findStaleTempRows, sweepKnownRoots } from '../src/index_prune.js'
 import { normalizePath } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0)
 const DAY_S = 86_400
@@ -27,7 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAllDbs()
-  for (const d of [dataDir, tempProject, strayDir]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const d of [dataDir, tempProject, strayDir]) removeTree(d)
 })
 
 function addRow(file: string, indexedAtSec: number | null): string {

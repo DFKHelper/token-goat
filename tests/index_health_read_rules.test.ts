@@ -11,6 +11,7 @@ import { getFileIndexCoverage, indexCoverageLine } from '../src/index_health.js'
 import { indexFileSync } from '../src/parser.js'
 import { resetReadDenyCache } from '../src/read_deny.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const priorConfigDir = process.env['CLAUDE_CONFIG_DIR']
 let root: string
@@ -43,7 +44,7 @@ afterEach(() => {
   if (priorConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR']
   else process.env['CLAUDE_CONFIG_DIR'] = priorConfigDir
   clearModuleCaches()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 describe('coverage and host Read rules', () => {

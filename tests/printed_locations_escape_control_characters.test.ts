@@ -25,10 +25,11 @@ import { normalizePath } from '../src/paths.js'
 import { runSymbol } from '../src/read_symbol.js'
 import { collectManifestSweep } from '../src/manifest_sweep.js'
 import { cmdTrace } from '../src/text_trace.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const roots: string[] = []
 afterEach(() => {
-  for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const r of roots.splice(0)) removeTree(r)
 })
 
 function scratch(): string {

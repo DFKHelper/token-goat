@@ -12,6 +12,7 @@ import { normalizePath } from '../src/paths.js'
 import { runRefs } from '../src/read_refs.js'
 
 import { captureStdout } from './helpers/capture-stdout.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let rootA: string
 let rootB: string
@@ -53,8 +54,8 @@ beforeEach(() => {
 afterEach(() => {
   cwdSpy.mockRestore()
   closeAllDbs()
-  fs.rmSync(rootA, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-  fs.rmSync(rootB, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(rootA)
+  removeTree(rootB)
 })
 
 describe('refs <name> across projects', () => {

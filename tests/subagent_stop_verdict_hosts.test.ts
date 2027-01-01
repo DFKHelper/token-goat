@@ -14,6 +14,7 @@ import type { RunGitAsyncOptions } from '../src/util.js'
 
 import { recordFileEdit } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // A cold git on a loaded machine can outlast the product's bound, which a hook is right to read as "no evidence" and a test is wrong to depend on: the bound is dropped here, real git still runs.
 vi.mock('../src/git_async.js', async (importOriginal) => {
@@ -54,7 +55,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
-  fs.rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  removeTree(repo)
 })
 
 let sessionCounter = 0

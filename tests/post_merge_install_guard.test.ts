@@ -10,6 +10,7 @@ import { POST_MERGE_DOCTOR_DEV_ARGV } from './helpers/post_merge_argv.js'
 import { stopOwnedChild, trackOwnedChild } from './helpers/stop_owned_child.js'
 import { tempDir } from './helpers/temp-config.js'
 import { tokenGoatOnPath } from './helpers/token_goat_on_path.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const REPO_ROOT = path.resolve(__dirname, '..')
 const SCRIPTS_DIR = path.join(REPO_ROOT, 'scripts')
@@ -37,7 +38,7 @@ afterEach(async () => {
     // Stops the worker and hook server this run started, under the same scratch HOME.
     await runBundle(checkout, ['worker', 'stop'], {}, false)
     await runBundle(checkout, ['hook-server', 'stop'], {}, false)
-    fs.rmSync(checkout.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    removeTree(checkout.base)
   }
 })
 

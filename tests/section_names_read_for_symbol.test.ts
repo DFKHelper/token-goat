@@ -9,6 +9,7 @@ import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runSection } from '../src/read_section.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // HAND-DERIVED: a code file has symbols and no headings, so `section file::name` misses; when the name is a symbol of that file the miss names the `read` command that serves it, and a name that is no symbol keeps the old miss text.
 let root: string
@@ -26,7 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   closeAllDbs()
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 describe('section miss on a code symbol', () => {

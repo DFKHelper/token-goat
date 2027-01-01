@@ -8,11 +8,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { buildProjectMap } from '../src/baseline.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const roots: string[] = []
 
 afterEach(() => {
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  for (const root of roots.splice(0)) removeTree(root)
 })
 
 /** Write each file under a fresh root, index each one through the production indexer, and return the root. */

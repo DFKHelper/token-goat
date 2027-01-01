@@ -12,6 +12,7 @@ import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runDiff, runLog } from '../src/read_git.js'
 import type { runGit as RealRunGit } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Seam: read_git.ts takes runGit from util.js; each call is counted and still runs for real.
 const calls = vi.hoisted(() => ({ args: [] as string[][] }))
@@ -95,8 +96,8 @@ afterEach(() => {
     if (v === undefined) delete process.env[k]
     else process.env[k] = v
   }
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-  fs.rmSync(cfg, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
+  removeTree(cfg)
 })
 
 const commitAll = (msg: string): void => {

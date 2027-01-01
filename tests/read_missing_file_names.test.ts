@@ -1,5 +1,5 @@
 /** `read` and `brief` on a `file::symbol` whose file does not exist say so and name the near paths, with no unrelated symbol names; `brief` also names the near symbols of an existing file and shows the doc comment. Fixture provenance: HAND-DERIVED (small TypeScript files written here; names and line numbers set by hand). */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,6 +9,7 @@ import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runRead } from '../src/read_commands.js'
 import { runBriefCore } from '../src/read_brief.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 let origCwd: string
@@ -35,7 +36,7 @@ beforeAll(() => {
 
 afterAll(() => {
   process.chdir(origCwd)
-  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 describe('a missing file part is reported as a missing file', () => {

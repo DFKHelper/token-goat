@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let home: string
 const started: ChildProcess[] = []
@@ -17,7 +18,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const child of started.splice(0)) endTree(child)
-  fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  removeTree(home)
 })
 
 /** End the child and everything it started, by the pid this test recorded. */

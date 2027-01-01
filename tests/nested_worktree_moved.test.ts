@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { nestedWorktreeRoots } from '../src/nested_worktrees.js'
 import { normalizePath } from '../src/paths.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'ignore' })
@@ -25,7 +26,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(base)
 })
 
 describe('nestedWorktreeRoots after git worktree move', () => {

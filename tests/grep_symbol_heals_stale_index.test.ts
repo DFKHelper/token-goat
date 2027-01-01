@@ -1,5 +1,5 @@
 /** `grep --symbol` names the function a hit sits in from the index, so a file edited since it was indexed must be reindexed first or the wrong function is named. Fixture provenance: HAND-DERIVED (small TypeScript files written here; the expected names are read off the line numbers by hand). */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runGrep } from '../src/read_commands.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 interface Item {
   file: string
@@ -26,7 +27,7 @@ beforeAll(() => {
 
 afterAll(() => {
   process.chdir(origCwd)
-  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 function write(name: string, text: string): string {

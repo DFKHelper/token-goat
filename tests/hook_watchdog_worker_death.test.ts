@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { NATIVE_FALLBACK_ENV } from '../src/hook_watchdog.js'
 import { ROOT } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Child driver (HAND-DERIVED): stall mode blocks a sync wait; death mode injects a watchdog worker exit.
 const DRIVER = [
@@ -66,7 +67,7 @@ afterEach(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
   try {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    removeTree(root)
   } catch {
     // a Windows handle still held by the just-killed child; the OS temp cleaner takes it
   }

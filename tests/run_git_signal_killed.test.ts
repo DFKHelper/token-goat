@@ -1,6 +1,6 @@
 // Provenance: HAND-DERIVED for the rule that a git ended by a signal reads as unknown (exit -1), never as exit 1; the rule is the repo's empty-evidence-is-unknown rule in src/types.ts GitResult. The signal shape is FORMAT-DERIVED from Node's child_process contract (a child ended by a signal has a null status and a signal name), read from memory and NOT verified this run: unverified here. Measured this run on win32 (node 24.22.1, Windows 11): a child that sent itself SIGKILL reported status 1 and signal null, so the win32 row supplies the signal-ended shape at the spawnSync boundary while the real git still runs, and the POSIX rows (skipped on win32) use a real git stand-in that kills itself with SIGKILL. The POSIX rows have not been run on a POSIX host by this change: unverified until CI's Linux and macOS legs run them.
 import type * as ChildProcessModule from 'node:child_process'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readScopeDir } from '../src/inline_grep_scan.js'
 import { runGitAsync } from '../src/git_async.js'
 import { runGit } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const killing = vi.hoisted(() => ({ signal: null as string | null }))
 
@@ -40,8 +41,8 @@ afterEach(() => {
     killing.signal = null
     process.env['PATH'] = savedPath
   } finally {
-    rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-    rmSync(stand, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    removeTree(repo)
+    removeTree(stand)
   }
 })
 

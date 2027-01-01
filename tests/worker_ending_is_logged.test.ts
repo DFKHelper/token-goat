@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { closeAllDbs } from '../src/db.js'
 import { runWorkerLoop } from '../src/worker.js'
 import { workerErrorLogPath } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const made: string[] = []
 function tempDir(prefix: string): string {
@@ -18,7 +19,7 @@ function tempDir(prefix: string): string {
 
 afterEach(() => {
   closeAllDbs()
-  for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  for (const dir of made.splice(0)) removeTree(dir)
 })
 
 function endingLines(dir: string): string[] {

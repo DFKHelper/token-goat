@@ -9,6 +9,7 @@ import Reference from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import Database, { sqliteResultCodeName, suppressSqliteExperimentalWarning } from '../src/sqlite_driver.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -17,7 +18,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-driver-'))
 })
 afterEach(() => {
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 })
+  removeTree(tmp)
 })
 
 /** The two handles as one iterable, so a case can be written once and run against both. The reference is cast to the driver's type. TypeScript models the two `transaction()` overloads with mutually incompatible generic signatures, so a plain array of both widens to a union nothing can call -- but "these are interchangeable at every call site in this repository" is precisely the claim the driver makes and this file exists to check. The cast states that claim; the assertions below are what actually test it, at run time, where it matters. */

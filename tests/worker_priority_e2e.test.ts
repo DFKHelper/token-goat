@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { BUNDLE, runBundle, tgIsolatedEnv } from './helpers/bundle.js'
 import { isWorkerDaemonCommandLine, killAllIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // tg-no-regex-preload
 
@@ -54,7 +55,7 @@ afterEach(() => {
   } finally {
     for (const d of tempDirs.splice(0)) {
       try {
-        fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        removeTree(d)
       } catch {
         // a daemon that holds global.db open keeps the folder on Windows; the kill above is what matters
       }

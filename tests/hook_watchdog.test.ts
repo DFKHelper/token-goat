@@ -21,6 +21,7 @@ import { GROK_HOOK_SCRIPT } from '../src/bridges/grok.js'
 import { KIMI_HOOK_SCRIPT } from '../src/bridges/kimi.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { BUNDLE } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** Provenance CAPTURE: stall patterns, from the probe C:/tgwt/sm_out/rec1_t0/runner/fault.mjs cases a, b. */
 
@@ -125,7 +126,7 @@ afterEach(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
   try {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    removeTree(root)
   } catch {
     // a Windows handle still held by the just-ended child; the OS temp cleaner takes it
   }

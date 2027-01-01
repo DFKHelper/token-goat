@@ -15,6 +15,7 @@ import * as parserModule from '../src/parser.js'
 import { normalizePath, resolveIndexPath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { drainOnce, pendingEmbeddings, requeueStaleEmbeddings } from '../src/worker.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const canEmbed = isAvailable() && modelFilesPresent()
 
@@ -45,7 +46,7 @@ afterEach(() => {
   if (prevEnv === undefined) delete process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED']
   else process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED'] = prevEnv
   clearModuleCaches()
-  fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  removeTree(TMP)
 })
 
 /** Modification times in seconds: the newer one stands for an edit made after the older ones were written. */

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import Database from '../src/sqlite_driver.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
 import { getSqliteTables, openReadonlySqlite } from '../src/sqlite_query.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let root: string
 const open: Database[] = []
@@ -29,7 +30,7 @@ afterEach(() => {
   } catch {
     // best effort: the folder is removed below either way
   }
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(root)
 })
 
 function closedWalDb(dir: string, name = 'w.db'): string {

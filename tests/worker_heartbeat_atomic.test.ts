@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { drainHeartbeatPathFor, writeDrainHeartbeat } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The loop has no deadline of its own, so it carries its own death conditions: the stop file appears, its directory is gone, or its parent process is. Without them a test that throws before writing the stop file leaves it spinning at full CPU, since the cleanup that deletes the directory is also what removes any chance of the stop file appearing. The directory and parent checks run every 64 spins so they do not change how hard the reader contends for the file.
 const READER = `
@@ -81,7 +82,7 @@ describe('writeDrainHeartbeat', () => {
     const child = spawn(process.execPath, ['-e', READER, drainHeartbeatPathFor(dir), 'x', path.join(dir, 'stop'), path.join(dir, 'result.json'), String(process.pid)], { stdio: 'ignore' })
     children.push(child)
     const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()))
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    removeTree(dir)
     await exited
     expect(child.exitCode).toBe(0)
   })

@@ -15,6 +15,7 @@ import { downloadPinned, type PinnedFile } from '../src/pinned_file.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 import { ROOT } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const sha256 = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
 const INSTALLED_DIST = path.join(ROOT, 'node_modules', 'onnxruntime-web', 'dist')
@@ -223,7 +224,7 @@ describe('ensureWasmBinary', () => {
     }
     _resetDataDirCacheForTesting()
     clearModuleCaches()
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 })
+    removeTree(tmp)
   })
 
   function stubFetch(respond: () => Response): void {

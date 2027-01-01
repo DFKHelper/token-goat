@@ -9,6 +9,7 @@ import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { runOutline } from '../src/read_outline.js'
 import { runSection } from '../src/read_section.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const SOURCE = "export function greet(name: string): string {\n  return 'hi ' + name\n}\n"
 
@@ -21,7 +22,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAllDbs()
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  removeTree(dir)
 })
 
 describe('section on a code file that is not indexed', () => {

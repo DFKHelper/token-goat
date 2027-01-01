@@ -12,6 +12,7 @@ import { dataDirForHome } from '../src/constants.js'
 import { touchMarker, type ServerStatus } from '../src/hook_ipc.js'
 import Database from '../src/sqlite_driver.js'
 import { BUNDLE } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // HAND-DERIVED: the ServerStatus fields src/hook_ipc.ts declares, with values chosen so each rendered line is easy to read.
 function status(over: Partial<ServerStatus> = {}): ServerStatus {
@@ -86,7 +87,7 @@ afterEach(async () => {
         await exited
       }
     }
-    fs.rmSync(sb.base, { recursive: true, force: true, maxRetries: 5 })
+    removeTree(sb.base)
   }
 })
 

@@ -8,13 +8,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { closeDb } from '../src/db.js'
 import { appendDirtyQueuePaths, dirtyQueuePathFor } from '../src/dirty_queue.js'
 import { drainOnce, processDirtyBatch } from '../src/worker.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const dirs: string[] = []
 
 afterEach(() => {
   for (const d of dirs.splice(0)) {
     closeDb(path.join(d, 'global.db'))
-    fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    removeTree(d)
   }
 })
 

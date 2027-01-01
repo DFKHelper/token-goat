@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { psBinary } from '../src/process_gone.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** `status` is what the tree helper answers while set: null is a helper that could not run, a number is its exit status. */
 const forced = vi.hoisted(() => ({ status: undefined as number | null | undefined }))
@@ -37,7 +38,7 @@ afterEach(() => {
   forced.status = undefined
   vi.restoreAllMocks()
   for (const c of children.splice(0)) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL')
-  if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  if (dir !== undefined) removeTree(dir)
   dir = undefined
 })
 
