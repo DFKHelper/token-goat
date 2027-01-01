@@ -137,7 +137,7 @@ describe('PowerShell runner integration and resolution', () => {
   })
 
   // Provenance: CAPTURE, exit codes of a direct `pwsh -NoProfile -NonInteractive -Command <cmd>` spawned from node, PowerShell 7.6.4 on Windows 11, 2026-10-02. A trailing failed native command exits 1, not its own code, and a top-level `return` keeps the `$?` of the statement before it. `node -e` is the native command because it exists on every CI runner, where `cmd` does not.
-  it.each([
+  it.concurrent.each([
     ['Get-Item ./nonexistent-xyz-123', 1],
     ['Write-Output ok', 0],
     ["node -e 'process.exit(3)'", 1],
@@ -162,7 +162,7 @@ describe('PowerShell runner integration and resolution', () => {
   })
 
   // Provenance: CAPTURE, exit code and trimmed stdout lines of a direct `pwsh -NoProfile -NonInteractive -Command <cmd>` spawned from node, PowerShell 7.6.4 on Windows 11, 2026-10-02. A statement-terminating error (unknown command, .NET exception, divide by zero) does not stop the script, `return X` and a top-level break keep the `$?` of the statement before them, a finally that runs last decides the exit, a break whose label nothing catches still exits 1 whether the label is quoted, dotted or computed, a label a loop declares still reaches that loop, a named begin, process or end block reports the `$?` of its own last statement with an empty block passing its predecessor's on, a clean block's failure decides the exit while its output never reaches stdout, and a user variable named like the wrapper's own does not change the result.
-  it.each([
+  it.concurrent.each([
     ['nonexistentcmd-xyz; Write-Output after', 0, ['after']],
     ["[int]::Parse('x'); Write-Output after", 0, ['after']],
     ['$x = 1/0; Write-Output after', 0, ['after']],
