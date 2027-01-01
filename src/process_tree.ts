@@ -6,6 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { decideOutcome, type Identity, type KillOutcome } from './kill_verdict.js'
+import { nativeProcessRows, splitQueryBudget } from './native_process_query.js'
 import { HELPER_TIMEOUT_MS, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { OWNER_TOKEN_VAR } from './resident_process.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
@@ -311,13 +312,16 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = tokenL
   return notes.length === 0 ? { ok: true } : { ok: false, note: notes.join('; ') }
 }
 
-/** The Windows process table as rows of pid, parent pid and creation time in Unix ms, or null when PowerShell cannot list it. */
+/** Windows process rows (pid, ppid, creation ms): tg-hook first, then PowerShell; null when neither lists. */
 export function windowsProcessRows(): number[][] | null {
+  const budget = splitQueryBudget(HELPER_TIMEOUT_MS)
+  const native = nativeProcessRows(budget.nativeMs)
+  if (native !== null) return native.map((row) => [row.pid, row.ppid, row.createdMs])
   const script = "Get-CimInstance Win32_Process | Where-Object { $_.CreationDate } | ForEach-Object { " +
     "[string]$_.ProcessId + ' ' + $_.ParentProcessId + ' ' + " +
     "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"
   const listed = spawnSync(windowsPowerShellPath(), powerShellTextQueryArgs(script), {
-    encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    encoding: 'utf8', timeout: budget.remainingMs(), killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   })
   if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
   // Empty or garbled output is no listing: an empty table would read every pid as exited.

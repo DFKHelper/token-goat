@@ -7,6 +7,7 @@ import { KNOWN_HARNESS_NAMES } from './bridges/registry.js'
 import { configPath, projectConfigPath } from './constants.js'
 import { envBool, envInt, envStr, envStrList, TRUTHY_ENV_VALUES, FALSY_ENV_VALUES } from './env.js'
 import { shortFingerprint } from './fingerprint.js'
+import { setNativeLookupPolicy } from './native_process_query.js'
 import { SUPPORTED_OCR_LANG_CODES, isSupportedOcrLang } from './ocr_languages.js'
 import { ownGet } from './own_lookup.js'
 import { atomicWriteText, extractErrorMessage } from './util.js'
@@ -702,6 +703,8 @@ export function hookServerEnabled(): boolean {
 export function nativeHooksEnabled(): boolean {
   return (nativeHooksModeFromEnv(process.env['TOKEN_GOAT_NATIVE_HOOKS']) ?? loadPersistedConfig().hooks.native) !== 'off'
 }
+// Lets native_process_query.ts ask this setting for its lookups without importing config.ts (which would load constants.ts).
+setNativeLookupPolicy(nativeHooksEnabled)
 
 function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, unknown> = {}, keepHomeRoots = false): Config {
   // Layer the per-project override (if any) on top of the global raw data before any field is read below, so every validatedInt/validatedBool/bounds-checked field, the legacy-sentinel guards, and the cross-field clamps all see one already-merged raw tree — the exact same validation path the global-only config always went through, with no divergent logic for the project layer.

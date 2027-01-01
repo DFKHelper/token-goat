@@ -6,6 +6,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { hookBudgetMs } from './hook_budget.js'
+import { nativeProcessInfo, splitQueryBudget } from './native_process_query.js'
 import { GONE_BUDGET_MS, LEADER_TREE_END, cLocaleEnv, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
@@ -255,14 +256,19 @@ export function classifyPosixPsRun(run: PsRun, platform: NodeJS.Platform, absent
 export function queryProcessCommandLine(pid: number): CommandLineQuery {
   if (!Number.isInteger(pid) || pid <= 0) return { status: 'gone' }
   const win = process.platform === 'win32'
+  const budget = splitQueryBudget(processQueryTimeoutMs())
   // Windows: a pid the kernel no longer has is gone without starting PowerShell.
   if (win && processAbsentInKernel(pid)) return { status: 'gone' }
+  // Windows: the packaged tg-hook answers first; PowerShell is asked only when it gives no exact answer.
+  const native = win ? nativeProcessInfo(pid, budget.nativeMs) : null
+  if (native?.status === 'gone') return { status: 'gone' }
+  if (native?.status === 'found') return { status: 'found', commandLine: native.commandLine.trim() }
   const ps = win ? windowsPowerShellPath() : psBinary()
   if (ps === null) return { status: 'failed' }
   // The script's 'gone' and 'found:' are spelled out to match WINDOWS_GONE_MARK and WINDOWS_FOUND_MARK above, since the pid is the only value this template may interpolate (the hand-quoted-value guard). Windows PowerShell 5.1 writes a pipe in the console's OEM code page (437 here), where a launcher path with an accented or non-Latin character comes back as 0x82 or '?' and never matches the install's entry script; UTF-8 without a BOM is what the decode below reads.
   const script = `$ErrorActionPreference = 'Stop'; $id = ${pid}; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id); if ($null -eq $p) { 'gone' } else { 'found:' + $p.CommandLine }`
   const args = win ? powerShellTextQueryArgs(script) : ['-ww', '-o', 'args=', '-p', String(pid)]
-  const res = spawnSync(ps, args, { encoding: 'utf8', windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })
+  const res = spawnSync(ps, args, { encoding: 'utf8', windowsHide: true, timeout: win ? budget.remainingMs() : processQueryTimeoutMs(), killSignal: 'SIGKILL' })
   if (res.error !== undefined) return { status: 'failed' }
   const out = res.stdout.trim()
   if (win) {
@@ -491,11 +497,14 @@ export function hasInstallIdToken(cmd: string): boolean {
 export function queryProcessStartTime(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
   if (process.platform === 'win32') {
+    const budget = splitQueryBudget(processQueryTimeoutMs())
     if (processAbsentInKernel(pid)) return null
+    const native = nativeProcessInfo(pid, budget.nativeMs)
+    if (native !== null) return native.status === 'found' ? native.createdIso : null
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
-    return queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' }))
+    return queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: budget.remainingMs(), killSignal: 'SIGKILL' }))
   }
   const ps = psBinary()
   if (ps === null) return null
@@ -506,11 +515,14 @@ export function queryProcessStartTime(pid: number): string | null {
 export function queryProcessRssBytes(pid: number): number | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
   if (process.platform === 'win32') {
+    const budget = splitQueryBudget(processQueryTimeoutMs())
     if (processAbsentInKernel(pid)) return null
+    const native = nativeProcessInfo(pid, budget.nativeMs)
+    if (native !== null) return native.status === 'found' ? native.rssBytes : null
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p) { [string]$p.WorkingSetSize }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
-    return wholeNumber(queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })))
+    return wholeNumber(queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: budget.remainingMs(), killSignal: 'SIGKILL' })))
   }
   const ps = psBinary()
   if (ps === null) return null

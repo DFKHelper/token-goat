@@ -16,6 +16,8 @@ mod notice;
 mod out;
 mod paths;
 mod pointer;
+#[cfg(windows)]
+mod proc_query;
 mod protocol;
 mod selftest;
 mod session_begun;
@@ -153,6 +155,15 @@ fn main() {
     let code = match raw.first().and_then(|a| a.to_str()) {
         #[cfg(windows)]
         Some("--session-start-owner-v1") => startup_owner::run(&raw[1..]),
+        #[cfg(windows)]
+        Some("--process-rows-v1") => proc_query::rows_main(),
+        #[cfg(windows)]
+        Some("--process-info-v1") => proc_query::info_main(&raw[1..]),
+        #[cfg(not(windows))]
+        Some("--process-rows-v1" | "--process-info-v1") => {
+            let _ = out::stderr_diagnostic(b"tg-hook: the process queries are Windows-only\n");
+            2
+        }
         Some("--selftest") => {
             println!(
                 "{}",

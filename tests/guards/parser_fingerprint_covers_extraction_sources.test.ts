@@ -60,6 +60,7 @@ const NOT_EXTRACTION: Record<string, string> = {
   'src/doc_embed_extract.ts': 'dispatches pdf/docx/pptx/xlsx text extraction for indexFileEmbeddings only, gated by files.embed_sha',
   'src/document_refusal.ts': 'base error type for document-extraction timeouts/refusals in the embed_sha-gated pipeline',
   'src/docx_extract.ts': 'docx text extraction feeding indexFileEmbeddings only, gated by files.embed_sha',
+  'src/native_process_query.ts': 'process-table queries (tg-hook, then PowerShell) whose only importers are process_tree.ts, resident_process.ts and native_hook.ts, which run processes and wire hooks; it reads no file content, so an edit here cannot change what a parse extracts',
   'src/dotenv_redact.ts': 'redactIfDotenv is applied inside indexFileEmbeddings (parser.ts line ~1145) before chunking for embeddings, never before indexFileSync\'s symbol/ref extraction',
   'src/embed_model.ts': 'embedding model loading, part of the embed_sha-gated pipeline',
   'src/embed_tokenizer.ts': 'embedding tokenizer, part of the embed_sha-gated pipeline',

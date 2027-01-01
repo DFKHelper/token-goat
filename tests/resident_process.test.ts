@@ -11,14 +11,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parsePsProcessList } from '../src/cli_doctor_process.js'
 import { setWatchdogFiresAt } from '../src/hook_budget.js'
+import * as NativeQuery from '../src/native_process_query.js'
 import { normalizePath } from '../src/paths.js'
 import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, processQueryTimeoutMs, queryProcessCommandLine, queryProcessRssBytes, queryProcessStartTime, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
 import { WORKER_RSS_RETIRE_BYTES } from '../src/worker.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
+// The native answer is forced away in this file: the PowerShell rows prove the fallback, and a sibling row proves the native branch.
+vi.mock('../src/native_process_query.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof NativeQuery>()),
+  nativeProcessInfo: vi.fn(() => null),
+  nativeProcessRows: vi.fn(() => null),
+}))
+
 // Every spawnSync file in call order; a scripted answer replaces the next real run.
 const spawnLog = vi.hoisted(() => ({
   files: [] as string[],
+  timeouts: [] as (number | undefined)[],
   scripted: undefined as ChildProcessModule.SpawnSyncReturns<string> | undefined,
 }))
 
@@ -28,6 +37,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...real,
     spawnSync: (file: string, ...rest: unknown[]) => {
       spawnLog.files.push(file)
+      spawnLog.timeouts.push((rest[1] as { timeout?: number } | undefined)?.timeout)
       if (spawnLog.scripted !== undefined) return spawnLog.scripted
       return (real.spawnSync as (...a: unknown[]) => ChildProcessModule.SpawnSyncReturns<string>)(file, ...rest)
     },
@@ -353,6 +363,84 @@ describe('queryProcessCommandLine', () => {
   })
 })
 
+describe('the Windows lookups share one limit between tg-hook and PowerShell', () => {
+  let clockMs = 0
+  let savedPlatform: PropertyDescriptor | undefined
+
+  // A PowerShell answer as the spawn mock returns it: a zero exit with this stdout.
+  const scripted = (stdout: string): ChildProcessModule.SpawnSyncReturns<string> => ({
+    pid: 1,
+    output: [null, stdout, ''],
+    stdout,
+    stderr: '',
+    status: 0,
+    signal: null,
+  })
+
+  beforeEach(() => {
+    clockMs = 0
+    savedPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    vi.spyOn(performance, 'now').mockImplementation(() => clockMs)
+    vi.mocked(NativeQuery.nativeProcessInfo).mockClear()
+    spawnLog.files.length = 0
+    spawnLog.timeouts.length = 0
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    spawnLog.scripted = undefined
+    if (savedPlatform !== undefined) Object.defineProperty(process, 'platform', savedPlatform)
+  })
+
+  // The tg-hook ask takes 4 s on the clock and gives no answer, so PowerShell gets the 11 s left.
+  it('asks tg-hook with half the limit, and PowerShell with what its ask left', () => {
+    vi.mocked(NativeQuery.nativeProcessInfo).mockImplementationOnce(() => {
+      clockMs += 4_000
+      return null
+    })
+    spawnLog.scripted = scripted('2026-01-02T03:04:05.0000000Z')
+    expect(queryProcessStartTime(process.pid)).toBe('2026-01-02T03:04:05.0000000Z')
+    expect(vi.mocked(NativeQuery.nativeProcessInfo).mock.calls[0]?.[1]).toBe(5_000)
+    expect(spawnLog.timeouts).toEqual([11_000])
+  })
+
+  it('keeps PowerShell at 1 ms when tg-hook used up the whole limit', () => {
+    vi.mocked(NativeQuery.nativeProcessInfo).mockImplementationOnce(() => {
+      clockMs += 20_000
+      return null
+    })
+    spawnLog.scripted = scripted('2026-01-02T03:04:05.0000000Z')
+    queryProcessStartTime(process.pid)
+    expect(spawnLog.timeouts).toEqual([1])
+  })
+
+  it('the command-line and memory lookups split the limit the same way', () => {
+    vi.mocked(NativeQuery.nativeProcessInfo)
+      .mockImplementationOnce(() => {
+        clockMs += 4_000
+        return null
+      })
+      .mockImplementationOnce(() => {
+        clockMs += 4_000
+        return null
+      })
+    spawnLog.scripted = scripted('found:node --probe')
+    expect(queryProcessCommandLine(process.pid)).toEqual({ status: 'found', commandLine: 'node --probe' })
+    spawnLog.scripted = scripted('4096')
+    expect(queryProcessRssBytes(process.pid)).toBe(4096)
+    expect(spawnLog.timeouts).toEqual([11_000, 11_000])
+  })
+
+  it('zero memory in use is an answer on both paths', () => {
+    vi.mocked(NativeQuery.nativeProcessInfo).mockReturnValueOnce({ status: 'found', commandLine: '', createdIso: '2026-01-02T03:04:05.0000000Z', rssBytes: 0 })
+    expect(queryProcessRssBytes(process.pid)).toBe(0)
+    expect(spawnLog.files).toEqual([])
+    spawnLog.scripted = scripted('0')
+    expect(queryProcessRssBytes(process.pid)).toBe(0)
+  })
+})
+
 describe('processQueryTimeoutMs', () => {
   afterEach(() => {
     setWatchdogFiresAt(undefined)
@@ -425,6 +513,12 @@ describe('asks the kernel before starting PowerShell on Windows', () => {
     spawnLog.scripted = answer('found:node --probe')
     expect(queryProcessCommandLine(process.pid)).toEqual({ status: 'found', commandLine: 'node --probe' })
     expect(spawnLog.files).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform !== 'win32')('answers a live pid from the native tg-hook without starting PowerShell', () => {
+    vi.mocked(NativeQuery.nativeProcessInfo).mockReturnValueOnce({ status: 'found', commandLine: 'node --native', createdIso: '2026-01-02T03:04:05.0000000Z', rssBytes: 4096 })
+    expect(queryProcessCommandLine(process.pid)).toEqual({ status: 'found', commandLine: 'node --native' })
+    expect(spawnLog.files).toEqual([])
   })
 
   it.skipIf(process.platform !== 'win32')('still runs the start-time query for a live pid', () => {

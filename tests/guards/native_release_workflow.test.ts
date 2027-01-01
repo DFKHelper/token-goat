@@ -471,9 +471,9 @@ describe('the signing configuration check, run under bash', () => {
 
 describe('the release target list', () => {
   it('names the same four directories the installer looks in', () => {
-    const source = fs.readFileSync(path.join(ROOT, 'src', 'native_hook.ts'), 'utf8')
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'native_process_query.ts'), 'utf8')
     const literal = /const NATIVE_TARGETS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/.exec(source)
-    expect(literal, 'src/native_hook.ts no longer declares NATIVE_TARGETS as a Set literal; update this reader').not.toBeNull()
+    expect(literal, 'src/native_process_query.ts no longer declares NATIVE_TARGETS as a Set literal; update this reader').not.toBeNull()
     const installer = [...literal![1]!.matchAll(/'([^']+)'/g)].map((m) => m[1]!).sort()
     expect(installer).toHaveLength(4)
     expect(NATIVE_TARGETS.map((t) => t.platformArch).sort()).toEqual(installer)

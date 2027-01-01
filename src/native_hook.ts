@@ -14,8 +14,14 @@ import { commandForEntry } from './entry_command.js'
 import { displaySafeText } from './paths.js'
 import { installEntryPath, installNodePath, plainWindowsPath } from './process_util.js'
 import { nativeBuildAnswer, newerBuild, type BuildAnswer } from './native_build_stamp.js'
+import { exeName, packagedNativeBinary as locateNativeBinary, packagedNativePath } from './native_process_query.js'
 import { registerReset } from './reset.js'
 import { withRetryOnLock } from './util.js'
+
+/** The binary beside `entryPath`, or this install's entry by default; its locator avoids constants.ts. */
+export function packagedNativeBinary(entryPath: string | undefined = installEntryPath()): string | undefined {
+  return entryPath === undefined ? undefined : locateNativeBinary(entryPath)
+}
 
 /** The harnesses whose installers can wire the native client, spelled as tg-hook's `--harness` takes them. */
 export type NativeHarness = 'claudecode' | 'codex' | 'grok' | 'kimi' | 'copilot_cli' | 'hermes'
@@ -23,29 +29,8 @@ export type NativeHarness = 'claudecode' | 'codex' | 'grok' | 'kimi' | 'copilot_
 /** How the harness runs a hook's command string: `sh` for a POSIX shell (Git Bash for Claude Code on Windows), `powershell` for `powershell -Command`, `cmd` for `cmd.exe /d /s /c`. */
 export type HookShell = 'sh' | 'powershell' | 'cmd'
 
-/** `<platform>-<arch>` pairs whose installs wire the native client. macOS keeps the Node command: its binary must be signed and notarized before a harness may run it on every tool call. */
-const NATIVE_TARGETS: ReadonlySet<string> = new Set(['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'])
-
 /** How long the install-time self-test may take before the binary counts as unusable. A healthy one answers in milliseconds; this only bounds a hung or quarantined one. */
 const SELFTEST_TIMEOUT_MS = 5000
-
-function exeName(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? 'tg-hook.exe' : 'tg-hook'
-}
-
-/** The packaged binary path for this platform beside `entryPath`, or undefined off a native target. */
-function packagedNativePath(entryPath: string): string | undefined {
-  const target = `${process.platform}-${process.arch}`
-  if (!NATIVE_TARGETS.has(target)) return undefined
-  return path.join(path.dirname(entryPath), 'native', target, exeName())
-}
-
-/** The binary shipped beside `entryPath` (dist/token-goat.mjs) for this platform, or undefined when this platform is not a native target or the package carries no binary for it. */
-export function packagedNativeBinary(entryPath: string | undefined = installEntryPath()): string | undefined {
-  if (entryPath === undefined || entryPath === '') return undefined
-  const bin = packagedNativePath(entryPath)
-  return bin !== undefined && fs.existsSync(bin) ? bin : undefined
-}
 
 /** Windows native client copy in dataDir: a running exe can't be replaced (EBUSY), see syncNativeCopy. */
 export function nativeCopyPath(home: string = dataDir()): string {

@@ -383,6 +383,7 @@
     ["src/model_download_gate.ts","Specialized Subsystems"],
     ["src/modules.ts","Specialized Subsystems"],
     ["src/native_hook.ts","Specialized Subsystems"],
+    ["src/native_process_query.ts","Specialized Subsystems"],
     ["src/nested_worktrees.ts","Specialized Subsystems"],
     ["src/note_anchor.ts","Specialized Subsystems"],
     ["src/notebook_compact.ts","Specialized Subsystems"],
