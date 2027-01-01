@@ -37,11 +37,11 @@ afterEach(() => {
 })
 
 describe('sweepStaleRunRoots', () => {
-  it('removes an abandoned run root while leaving a live one and the shared compile cache alone', () => {
+  it('removes an abandoned run root while leaving a live one and the legacy cache folder alone', () => {
     const unique = `${process.pid}-${Date.now()}`
     const stale = makeDir(`tg-run-sweeptest-stale-${unique}`, SEVEN_HOURS_MS)
     const fresh = makeDir(`tg-run-sweeptest-fresh-${unique}`, 0)
-    // The real compile cache is deliberately shared across runs and is in active use by this very run, so it is backdated past the age gate in place and never registered for deletion: only the `tg-run-` prefix keeps it alive.
+    // Legacy cache folder: backdated past the age gate; only the `tg-run-` prefix keeps the sweep off it.
     const cache = path.join(os.tmpdir(), 'tg-test-v8-compile-cache')
     const cacheExists = fs.existsSync(cache)
     const cacheMtime = cacheExists ? fs.statSync(cache).mtime : null

@@ -41,13 +41,17 @@ export default function setup(project: TestProject): (() => void) | void {
   if (process.env['TOKEN_GOAT_TEST_SKIP_BUNDLE_BUILD'] !== '1' && shouldBuildBundle()) {
     execFileSync(process.execPath, ['esbuild.config.mjs'], { cwd: ROOT, stdio: 'ignore' })
   }
-  // Must run before createRunRoot(): enableCompileCache writes into os.tmpdir(), and if the run root were already in place the cache would land inside it and be deleted with it every run, silently discarding the spawn-startup saving it exists for.
-  enableCompileCache()
   pinRustHomes()
   buildNativeOnce()
+  // After createRunRoot(): the cache lives in this run's root, so teardown and the stale sweep remove it.
   const teardown = createRunRoot()
+  removeLegacyCompileCache(LEGACY_COMPILE_CACHE, process.env['NODE_COMPILE_CACHE'])
+  const restoreCompileCache = applyCompileCacheEnv()
   provideInstalledEntry()
-  return teardown
+  return () => {
+    restoreCompileCache()
+    if (teardown) teardown()
+  }
 }
 
 // A copy of dist outside any checkout, so a test's install bakes an entry the checkout guard accepts.
@@ -160,7 +164,7 @@ export function killDaemonsUnder(root: string, entryScript: string = DAEMON_LAUN
   }
 }
 
-// Best-effort removal of run roots abandoned by earlier interrupted runs. Only `tg-run-` prefixed directories are considered, so the deliberately shared tg-test-v8-compile-cache survives. Any failure (a permission error, a root another process holds open) is skipped: this must never fail the run.
+// Removes abandoned `tg-run-` roots, never the legacy cache folder; failures are skipped, never fatal.
 export function sweepStaleRunRoots(dir: string = os.tmpdir(), prefixes: readonly string[] = ['tg-run-']): void {
   try {
     const cutoff = Date.now() - STALE_RUN_ROOT_MS
@@ -212,16 +216,57 @@ export function createRunRoot(): (() => void) | void {
   }
 }
 
-/** Point every process in this run -- the vitest workers and, more importantly, the ~975 child processes they spawn to exercise the built bundle -- at one shared V8 compile cache. A bundle spawn costs a measured 257ms against 31ms for a bare `node -e 0`, so ~226ms of it is Node's own module machinery rather than token-goat doing work; a CPU profile of a single `--version` run attributes the bulk to compileSourceTextModule/wrapSafe on a 3.3 MB file. Caching the compiled bytecode takes a bare `--version` spawn to a measured 224ms, an ~11% dent. Do not read that 11% as the suite-level number. Measured end to end on two bundle-heavy files (cli_note + command_matrix_e2e.1), cold runs took 24.0s and 23.7s against warm runs of 23.5s, 23.3s and 23.6s -- consistently positive, but only ~1.7%. The gap is the point: `--version` is almost pure startup, while a real command spends most of its time in SQLite and indexing work that no bytecode cache touches, so a fixed ~27ms saving is a much smaller slice of it. Kept because it is free and never negative, not because it is a significant win. Deliberately NOT per-worker-scoped (unlike the temp homes in isolate-home.ts): the whole point is that the second and subsequent spawns reuse what the first one compiled, so scoping it per worker would hand each worker a cold cache and recover almost nothing. Concurrent readers and writers across workers are expected -- Node writes cache entries atomically and treats a corrupt or partial entry as a miss. Set here in globalSetup rather than in setupFiles because globalSetup completes before any worker is forked, so the workers inherit this env and pass it on to their own children; a setupFiles assignment would run once per test file, after the fork, for no added benefit. */
-function enableCompileCache(): void {
-  if (process.env['NODE_COMPILE_CACHE']) return // an explicit outer setting wins
-  const dir = path.join(os.tmpdir(), 'tg-test-v8-compile-cache')
-  try {
-    fs.mkdirSync(dir, { recursive: true })
-  } catch {
-    return // best-effort: no cache just means every spawn compiles from source, as before
+// Compile cache in the run root: ~11% off a bare start, ~1.7% end to end; free and never negative.
+type CompileCacheKey = 'NODE_COMPILE_CACHE' | 'NODE_DISABLE_COMPILE_CACHE'
+const COMPILE_CACHE_KEYS: readonly CompileCacheKey[] = ['NODE_COMPILE_CACHE', 'NODE_DISABLE_COMPILE_CACHE']
+// Fixed folder earlier runs wrote to; removed once, never when an outer cache setting overlaps it.
+const LEGACY_COMPILE_CACHE = path.join(os.tmpdir(), 'tg-test-v8-compile-cache')
+
+// Pure: the outer cache folder is never written to, so only the outer disable flag changes the result.
+export function compileCacheEnv(
+  outer: Partial<Record<CompileCacheKey, string>>,
+  runRoot: string | undefined,
+): Partial<Record<CompileCacheKey, string>> {
+  if (outer.NODE_DISABLE_COMPILE_CACHE === '1') return {}
+  if (!runRoot) return { NODE_DISABLE_COMPILE_CACHE: '1' }
+  return { NODE_COMPILE_CACHE: path.join(runRoot, 'node-compile-cache') }
+}
+
+// Sets the compile cache env for this run; the returned restore puts the outer values back.
+function applyCompileCacheEnv(): () => void {
+  const outer: Partial<Record<CompileCacheKey, string>> = {}
+  for (const key of COMPILE_CACHE_KEYS) {
+    const value = process.env[key]
+    if (value !== undefined) outer[key] = value
   }
-  process.env['NODE_COMPILE_CACHE'] = dir
+  for (const [key, value] of Object.entries(compileCacheEnv(outer, process.env['TG_TEST_RUN_ROOT']))) {
+    process.env[key] = value
+  }
+  return () => {
+    for (const key of COMPILE_CACHE_KEYS) {
+      const value = outer[key]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
+// Removes the legacy fixed folder unless the outer cache setting names it, sits inside it, or holds it.
+export function removeLegacyCompileCache(dir: string, outerCache: string | undefined): void {
+  if (outerCache && overlaps(dir, outerCache)) return
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  } catch {
+    // best-effort: a folder that is missing or held by another process is left alone
+  }
+}
+
+// True when one path is the other or contains it.
+function overlaps(a: string, b: string): boolean {
+  return [path.relative(a, b), path.relative(b, a)].some(
+    (rel) => rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)),
+  )
 }
 
 // The test files that never reach src/parser.ts, worked out once here for the whole run. tests/setup/load-regex-extractors.ts used to compile about seventy adapter modules in every one of the fork-per-file workers; under a busy machine that import alone ran into the 60 s hookTimeout. A scan that fails provides nothing, and a file then loads the adapters as before.
