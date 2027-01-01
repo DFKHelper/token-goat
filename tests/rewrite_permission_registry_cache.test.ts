@@ -417,3 +417,41 @@ describe('a registry read stops at the hook deadline before its next reg query',
     expect(reg.calls.map((c) => c.opts['timeout'])).toEqual([5000, 5000])
   })
 })
+
+// HAND-DERIVED: a hook deadline leaves 200 ms to the watchdog and 1000 ms to the reply, so +3000 ms leaves 1800.
+describe('a hook\'s budget bounds the registry query', () => {
+  const NOW = 1_700_000_000_000
+  const timeouts = (): unknown[] => reg.calls.map((c) => c.opts['timeout'])
+  const deadlineIn = (ms: number): void => {
+    process.env['TOKEN_GOAT_HOOK_DEADLINE_AT'] = String(NOW + ms)
+  }
+
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW)
+  })
+  afterEach(() => {
+    delete process.env['TOKEN_GOAT_HOOK_DEADLINE_AT']
+    vi.restoreAllMocks()
+  })
+
+  it('shrinks the query to a near deadline', () => {
+    deadlineIn(3_000)
+    held()
+    expect(timeouts()[0]).toBe(1_800)
+  })
+
+  it('keeps the 5 s wait with no deadline', () => {
+    held()
+    expect(timeouts()).toEqual([5_000, 5_000])
+  })
+
+  it('starts no query with no time left, reads as unknown, and asks again once there is time', () => {
+    deadlineIn(1_000)
+    expect(loadPermissionSnapshot('claudecode', root)).toBeNull()
+    expect(held()).toBe(true)
+    expect(reg.calls).toHaveLength(0)
+    deadlineIn(60_000)
+    expect(held()).toBe(false)
+    expect(timeouts()).toEqual([5_000, 5_000])
+  })
+})

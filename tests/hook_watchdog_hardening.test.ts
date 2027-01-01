@@ -26,6 +26,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 vi.mock('../src/stats.js', () => ({ recordStat: vi.fn() }))
 
 import { hookHarnessFlag } from '../src/cli.js'
+import { hookBudgetMs } from '../src/hook_budget.js'
 import { recordStat } from '../src/stats.js'
 import {
   WATCHDOG_SOURCE,
@@ -151,5 +152,25 @@ describe('the --harness value is never another flag', () => {
 
   it('takes no value when --harness is the last token', () => {
     expect(hookHarnessFlag(['hook', 'pre_tool_use', '--harness'])).toBeUndefined()
+  })
+})
+
+// HAND-DERIVED: caps of 20 s (claudecode) and 45 s (copilot), less the 1 s watchdog margin, 1 s uptime and 1 s reply.
+describe('an armed watchdog gives a hook its budget', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['claudecode', 17_000],
+    ['copilot', 42_000],
+  ] as const)('%s has its own budget, forgotten on reset', (harness, budget) => {
+    vi.spyOn(process, 'uptime').mockReturnValue(1)
+    // In the future, so the real worker cannot fire during the row.
+    const armAt = Date.now() + 3_600_000
+    expect(armHookWatchdog({ env: {}, harness, now: () => armAt })).toBeDefined()
+    expect(hookBudgetMs(armAt, {})).toBe(budget)
+    resetHookWatchdog()
+    expect(hookBudgetMs(armAt, {})).toBeUndefined()
   })
 })

@@ -10,6 +10,7 @@ import type { SqliteDatabase } from './sqlite_driver.js'
 
 import { dataDir, globalDbPath, isInDefaultDataFolder, MAX_FULL_SCAN_BYTES, mayRaiseDefaultIndex, runningPackageRoot, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { isDotenvPath } from './dotenv_redact.js'
+import { hookWaitsLimited, setHookWaits } from './hook_budget.js'
 import { isLockContention, withDbWriteMark } from './db_write_marks.js'
 import { mtimeProvesUnchanged } from './fingerprint.js'
 import { safeJoin } from './paths.js'
@@ -551,28 +552,27 @@ export const WAL_SIZE_LIMIT_PRAGMA = `journal_size_limit = ${WAL_SIZE_LIMIT_BYTE
 
 /** How long a connection opened by a one-shot hook process waits on another process's lock, and how long its WAL switch is retried, in milliseconds. The hook is the agent's tool call: every wait here is wall-clock the agent sits through, and every write a hook makes is a hint, a stat or a session note that is fail-soft by contract, so a lost row costs far less than the 15 s a wedged lock holder charged per write (measured 32.8-38.3 s for one Read whose hint made two ledger writes). Sized like {@link PROBE_BUSY_TIMEOUT_MS}, the other pre-tool read bound. */
 const HOOK_DB_WAIT_MS = 250
-let _hookWaits = false
 
 /** Set the hook/patient busy timeout on all cached connections and select that budget for future connections; `on = false` restores the patient budget. */
 export function limitDbWaitsForHook(on = true): void {
-  _hookWaits = on
+  setHookWaits(on)
   _connections.forEach((conn) => conn.pragma(`busy_timeout = ${connectionWaitBudgets().busyMs}`))
 }
 
 /** Runs `fn` so a connection it opens gets the hook budget, then restores the flag alone: connections already open keep the budget they were given (by the hook call that queued the rows being flushed), and the restore does not rewrite it. */
 export function withHookDbWaits<T>(fn: () => T): T {
-  if (_hookWaits) return fn()
-  _hookWaits = true
+  if (hookWaitsLimited()) return fn()
+  setHookWaits(true)
   try {
     return fn()
   } finally {
-    _hookWaits = false
+    setHookWaits(false)
   }
 }
 
 /** The busy_timeout and the WAL-switch deadline, in milliseconds, that a connection opened now gets: the patient indexing budgets, or the hook's short ones after {@link limitDbWaitsForHook}. */
 export function connectionWaitBudgets(): { busyMs: number; walSwitchMs: number } {
-  return _hookWaits ? { busyMs: HOOK_DB_WAIT_MS, walSwitchMs: HOOK_DB_WAIT_MS } : { busyMs: 15000, walSwitchMs: WAL_SWITCH_DEADLINE_MS }
+  return hookWaitsLimited() ? { busyMs: HOOK_DB_WAIT_MS, walSwitchMs: HOOK_DB_WAIT_MS } : { busyMs: 15000, walSwitchMs: WAL_SWITCH_DEADLINE_MS }
 }
 
 // A hook that was refused with SQLITE_BUSY drops its other telemetry writes for this long instead of waiting out each one.
@@ -585,12 +585,12 @@ registerReset(() => {
 
 /** True while a hook's telemetry writes (stats, hint resolution, recall rows) are being dropped after a busy refusal. Never true in the CLI or the worker, which wait the patient budget. Index writes, notes and hint state a decision reads never ask. */
 export function telemetryWritesPaused(now: number = Date.now()): boolean {
-  return _hookWaits && now < _telemetryPausedUntil
+  return hookWaitsLimited() && now < _telemetryPausedUntil
 }
 
 /** Starts the telemetry pause when `err` is a lock refusal and this process is a hook; any other failure starts none. */
 export function pauseTelemetryAfterBusy(err: unknown, now: number = Date.now()): void {
-  if (_hookWaits && isLockContention(err)) _telemetryPausedUntil = now + TELEMETRY_PAUSE_MS
+  if (hookWaitsLimited() && isLockContention(err)) _telemetryPausedUntil = now + TELEMETRY_PAUSE_MS
 }
 
 /** The refusal a telemetry write gets during the pause: the same busy code a real refusal carries, so callers count and retry it alike. */
@@ -962,11 +962,11 @@ export function getDb(dbPath: string, opts: { create?: boolean } = {}): SqliteDa
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || !fs.existsSync(dir)) throw e
   }
 
-  // A process that is not a hook marks the write lock a declared-write transaction on global.db is about to take, so a stats write that a lock refuses can name its holders; a hook never marks, and `_hookWaits` is read per transaction because the resident hook server flips it per request. See db_write_marks.ts.
+  // A process that is not a hook marks the write lock a declared-write transaction on global.db is about to take, so a stats write that a lock refuses can name its holders; a hook never marks, and `hookWaitsLimited()` is read per transaction because the resident hook server flips it per request. See db_write_marks.ts.
   const markDir = writeMarkDirFor(resolved)
   let conn: SqliteDatabase | undefined
   try {
-    conn = new Database(resolved, markDir === null ? {} : { aroundOutermostTransaction: (declaresWrite, run) => (declaresWrite && !_hookWaits ? withDbWriteMark(markDir, null, run) : run()) })
+    conn = new Database(resolved, markDir === null ? {} : { aroundOutermostTransaction: (declaresWrite, run) => (declaresWrite && !hookWaitsLimited() ? withDbWriteMark(markDir, null, run) : run()) })
     initConnection(conn, fallback !== undefined ? isWriteAccessError : undefined)
   } catch (e) {
     // A setup step (WAL pragma, schema exec, ...) failed after the handle was already opened. Close it before propagating so the failure does not leak a file descriptor.
@@ -1086,5 +1086,5 @@ registerReset(() => {
 }, { perRequest: true })
 // Per request too: the resident hook server switches to the hook waits for a hook request and must hand the patient ones back to the CLI requests it serves next.
 registerReset(() => {
-  _hookWaits = false
+  setHookWaits(false)
 }, { perRequest: true })

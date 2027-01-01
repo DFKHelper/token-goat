@@ -1,6 +1,7 @@
 /** A watchdog that ends a hook process stalled in a synchronous call. A deadline checked between steps cannot interrupt a sync fs call or a database call that blocks the main thread. A worker thread keeps its own clock; at the deadline it writes the pass-through `{}` to stdout and ends the process, so the harness gets an answer instead of waiting out its own timeout. The harness sees exit 1 (Windows) or a signal death (POSIX); that is the accepted cost over a hang. Armed only where nothing else bounds the hook: the native client's fallback (native/tg-hook/src/fallback.rs) supervises its own Node command and sets TOKEN_GOAT_NATIVE_FALLBACK. */
 import { Worker } from 'node:worker_threads'
 import { ENV_KEYS } from './constants.js'
+import { hookDeadlineAt, setWatchdogFiresAt, WATCHDOG_DEADLINE_MARGIN_MS } from './hook_budget.js'
 import { recordStat } from './stats.js'
 import { extractErrorMessage } from './util.js'
 
@@ -20,8 +21,7 @@ export const HOST_HOOK_TIMEOUT_MS = { antigravity: 30_000 } as const
 /** How far under the harness cap the watchdog fires, so its `{}` lands before the shim's own fallback or the harness gives up. */
 export const WATCHDOG_MARGIN_MS = 1_000
 
-/** The margin when the shim handed down its own deadline (TOKEN_GOAT_HOOK_DEADLINE_AT): the shim ends its spawn at that instant, so a short lead is enough. */
-export const WATCHDOG_DEADLINE_MARGIN_MS = 200
+export { WATCHDOG_DEADLINE_MARGIN_MS }
 
 /** Shared flag states: still working, answer claimed, answer flushed, or the watchdog fired. */
 const ARMED = 0
@@ -82,8 +82,8 @@ function hostTimeoutFor(harness: string | undefined): number {
 /** Milliseconds from now until the watchdog fires, or undefined when it must not arm. */
 export function watchdogDelayMs(env: NodeJS.ProcessEnv, now: number, uptimeMs: number = Math.round(process.uptime() * 1000)): number | undefined {
   if (env[NATIVE_FALLBACK_ENV] !== undefined) return undefined
-  const raw = env['TOKEN_GOAT_HOOK_DEADLINE_AT']
-  if (raw !== undefined && /^[0-9]{1,15}$/.test(raw)) return Math.min(TIMER_MAX_MS, Math.max(1, Number(raw) - now - WATCHDOG_DEADLINE_MARGIN_MS))
+  const deadline = hookDeadlineAt(env)
+  if (deadline !== undefined) return Math.min(TIMER_MAX_MS, Math.max(1, deadline - now - WATCHDOG_DEADLINE_MARGIN_MS))
   const cap = hostTimeoutFor(env[ENV_KEYS.HARNESS_OVERRIDE])
   const margin = Math.min(WATCHDOG_MARGIN_MS, Math.floor(cap / 3))
   // The cap counts from process start, which module load has already spent part of.
@@ -91,7 +91,6 @@ export function watchdogDelayMs(env: NodeJS.ProcessEnv, now: number, uptimeMs: n
 }
 
 let current: HookWatchdog | undefined
-let armedFiresAt: number | undefined
 
 /** Arms the watchdog for this process once, as early as the caller can, and returns it; undefined when not armed (native fallback, or the worker could not start). Never throws. */
 export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefined {
@@ -123,7 +122,7 @@ export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefi
         await worker.terminate().catch(() => {})
       },
     }
-    armedFiresAt = firesAt
+    setWatchdogFiresAt(firesAt)
     return current
   } catch {
     return undefined
@@ -157,14 +156,9 @@ export function currentHookWatchdog(): HookWatchdog | undefined {
   return current
 }
 
-/** Milliseconds until the armed watchdog fires and ends this process, or undefined when none is armed. */
-export function watchdogRemainingMs(now: number = Date.now()): number | undefined {
-  return current === undefined || armedFiresAt === undefined ? undefined : armedFiresAt - now
-}
-
 /** Forget the armed watchdog, for a test that arms one per case. */
 export function resetHookWatchdog(): void {
   void current?.disarm()
   current = undefined
-  armedFiresAt = undefined
+  setWatchdogFiresAt(undefined)
 }

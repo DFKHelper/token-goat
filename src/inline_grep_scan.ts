@@ -2,6 +2,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { withProbeIndex } from './db.js'
+import { HOOK_GIT_TIMEOUT_MS } from './hook_budget.js'
 import { isInsideRoot } from './path_containment.js'
 import { resolveIndexPath } from './paths.js'
 import { fileRowByIndexKey } from './sql_path.js'
@@ -28,7 +29,7 @@ export function ripgrepLines(bytes: Buffer): string[] | null {
 export const SCOPE_MAX_FILES = 200
 export const SCOPE_MAX_BYTES = 2_000_000
 /** The bound on ALL the git calls one scope decision makes, shared by them (it was the bound on each call, so six calls could cost six times as much); a call that hits it, or one that would start after it, fails the answer open. A safety stop for a huge repository, never a condition the answer relies on. */
-const SCOPE_GIT_TIMEOUT_MS = 5_000
+const SCOPE_GIT_TIMEOUT_MS = HOOK_GIT_TIMEOUT_MS
 /** The most entries read out of one git listing before the answer passes: the listing is split and held in memory, and a scope near the SCOPE_MAX_FILES allowance never lists more than a few times that once ignore rules drop their share. */
 export const SCOPE_MAX_LISTED = 5_000
 /** Config every scope git call runs under. These calls run in a directory the model chose before the harness approved the Grep, so the repo-local config is untrusted: git 2.53.0.windows.1 (docs: raw.githubusercontent.com/git/git/v2.53.0/Documentation/config/core.adoc, read this run) was probed with a canary command on every command-running key (core.fsmonitor, pager, editor, sshCommand, gitProxy, alternateRefsCommand, askPass, hooksPath hooks, filter and textconv drivers, diff.external, credential.helper, an included file), and `ls-files` and `check-ignore` ran only core.fsmonitor, which runGit already blanks, so nothing more is overridden here. core.ignorecase=false: it is true by default on Windows and macOS and would make git match case-insensitively, where ripgrep's ignore rules are case-sensitive. */

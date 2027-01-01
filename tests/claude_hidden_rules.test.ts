@@ -5,9 +5,10 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { commandLineRuleSource, frontmatterAddsRule, hiddenRuleSource, primeProcessReason, resetHiddenRuleCache, stamp, type HiddenRuleHelpers, type HiddenRuleQuery } from '../src/claude_hidden_rules.js'
+import { setWatchdogFiresAt } from '../src/hook_budget.js'
 import { selfAndAncestors } from '../src/rewrite_permission.js'
 import { runGit } from '../src/util.js'
 import { startWatchdog } from './helpers/stall_proof_watchdog.js'
@@ -368,6 +369,24 @@ describe('commandLineRuleSource: the claude command line outside bypassPermissio
       expect(received['timeout'], 'the product still bounds its own query').toEqual(expect.any(Number))
       expect(sent, 'the options the real spawnSync was called with').not.toHaveProperty('timeout')
     }
+  })
+
+  afterEach(() => {
+    setWatchdogFiresAt(undefined)
+    vi.useRealTimers()
+  })
+
+  // A watchdog 3 s away leaves 2 s for the query once the 1 s reply reserve is kept back.
+  it.runIf(process.platform === 'win32')('the command-line query is capped by the hook budget, not the 15 s bound', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse('2030-01-01T00:00:00Z'))
+    setWatchdogFiresAt(Date.now() + 3000)
+    const before = reader.realCalls.length
+    reader.real = true
+    lineRules(box('budget-capped'), { CLAUDE_PID: plainPid })
+    const calls = reader.realCalls.slice(before)
+    expect(calls.length, 'the real query ran').toBeGreaterThan(0)
+    for (const { received } of calls) expect(received['timeout']).toBe(2000)
   })
 })
 

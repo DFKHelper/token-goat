@@ -6,11 +6,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { parsePsProcessList } from '../src/cli_doctor_process.js'
+import { setWatchdogFiresAt } from '../src/hook_budget.js'
 import { normalizePath } from '../src/paths.js'
-import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, ownsInstallId,isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
+import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, ownsInstallId,isResidentOfInstall, isTokenGoatResidentProcess, PROCESS_QUERY_TIMEOUT_MS, processQueryTimeoutMs, queryProcessCommandLine, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
 import { WORKER_RSS_RETIRE_BYTES } from '../src/worker.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
@@ -330,6 +331,25 @@ describe('queryProcessCommandLine', () => {
       await exited
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('processQueryTimeoutMs', () => {
+  afterEach(() => {
+    setWatchdogFiresAt(undefined)
+    vi.useRealTimers()
+  })
+
+  // The budget is the watchdog's instant less its 1 s reply reserve: 3 s away leaves 2 s.
+  it('is the full bound outside a hook, capped by a hook budget, and 1 (never 0) once the budget is spent', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse('2030-01-01T00:00:00Z'))
+    const now = Date.now()
+    expect(processQueryTimeoutMs()).toBe(PROCESS_QUERY_TIMEOUT_MS)
+    setWatchdogFiresAt(now + 3000)
+    expect(processQueryTimeoutMs()).toBe(2000)
+    setWatchdogFiresAt(now - 1000)
+    expect(processQueryTimeoutMs()).toBe(1)
   })
 })
 

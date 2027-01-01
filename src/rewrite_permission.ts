@@ -10,6 +10,7 @@ import type { HarnessName } from './bridges/types.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { stripBom } from './encoding.js'
 import { checkoutRoots } from './nested_worktrees.js'
+import { hookBudgetMs } from './hook_budget.js'
 import { foldPathForContainment, isInsideRoot } from './path_containment.js'
 import { isUncOrDevicePath } from './paths.js'
 import type * as HiddenRules from './claude_hidden_rules.js'
@@ -533,17 +534,20 @@ const REG_SENTINEL = 'HKLM\\SOFTWARE\\TokenGoatNoSuchKey'
 const REG_OPTS = { encoding: 'utf8', windowsHide: true, timeout: 5000 } as const
 const regArgs = (key: string): string[] => ['query', key, '/v', 'Settings']
 type RegResult = { readonly status: number | null; readonly stdout: string; readonly stderr: string }
+const NOT_READ_IN_TIME = 'the permission settings were not read in time'
 /** Throws once an epoch-ms deadline has passed: the expiry every permission read reports. */
 function checkDeadlineAt(deadlineAt: number | undefined): void {
   if (deadlineAt !== undefined && Date.now() > deadlineAt) {
-    throw new Error('the permission settings were not read in time')
+    throw new Error(NOT_READ_IN_TIME)
   }
 }
-/** One reg query, refused once the deadline has passed and waiting no longer than the time it has left. */
+/** One reg query, refused once the deadline or a hook's budget is spent, and waiting no longer than the time left. */
 function regQuery(key: string, deadlineAt?: number): RegResult {
   checkDeadlineAt(deadlineAt)
+  const budget = hookBudgetMs()
+  if (budget !== undefined && budget <= 0) throw new Error(NOT_READ_IN_TIME)
   const left = deadlineAt === undefined ? REG_OPTS.timeout : Math.max(1, deadlineAt - Date.now())
-  const timeout = Math.min(REG_OPTS.timeout, left)
+  const timeout = Math.min(REG_OPTS.timeout, left, budget ?? REG_OPTS.timeout)
   return spawnSync(windowsSystem32Exe('reg.exe'), regArgs(key), { ...REG_OPTS, timeout, killSignal: 'SIGKILL' })
 }
 /** The same query without blocking the event loop, for the resident hook server's refresh: a timeout, a spawn failure or an oversized answer has no exit code, so it reads as unreadable just as the synchronous query's null status does. */

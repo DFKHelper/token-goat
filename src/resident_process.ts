@@ -5,6 +5,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
+import { hookBudgetMs } from './hook_budget.js'
 import { GONE_BUDGET_MS, LEADER_TREE_END, cLocaleEnv, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
@@ -64,6 +65,12 @@ export function restoreCallerNodeOptions(env: NodeJS.ProcessEnv = process.env): 
 
 /** How long a one-process query or a taskkill may run. */
 export const PROCESS_QUERY_TIMEOUT_MS = 15_000
+
+/** The cap on one process query now: a hook's budget lowers it, never to 0 (Node's "no limit"). */
+export function processQueryTimeoutMs(): number {
+  const budget = hookBudgetMs()
+  return budget === undefined ? PROCESS_QUERY_TIMEOUT_MS : Math.max(1, Math.min(PROCESS_QUERY_TIMEOUT_MS, budget))
+}
 
 /** Which resident token-goat process a command line starts, or null when it starts neither. */
 export function residentKindOf(cmd: string): ResidentKind | null {
@@ -253,7 +260,7 @@ export function queryProcessCommandLine(pid: number): CommandLineQuery {
   // The script's 'gone' and 'found:' are spelled out to match WINDOWS_GONE_MARK and WINDOWS_FOUND_MARK above, since the pid is the only value this template may interpolate (the hand-quoted-value guard). Windows PowerShell 5.1 writes a pipe in the console's OEM code page (437 here), where a launcher path with an accented or non-Latin character comes back as 0x82 or '?' and never matches the install's entry script; UTF-8 without a BOM is what the decode below reads.
   const script = `$ErrorActionPreference = 'Stop'; $id = ${pid}; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id); if ($null -eq $p) { 'gone' } else { 'found:' + $p.CommandLine }`
   const args = win ? powerShellTextQueryArgs(script) : ['-ww', '-o', 'args=', '-p', String(pid)]
-  const res = spawnSync(ps, args, { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  const res = spawnSync(ps, args, { encoding: 'utf8', windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })
   if (res.error !== undefined) return { status: 'failed' }
   const out = res.stdout.trim()
   if (win) {
@@ -309,7 +316,7 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
   if (cheapOnly) return []
   const ps = psBinary()
   if (ps === null) return []
-  const res = spawnSync(ps, ['-o', 'pid=,stat=', '-p', pids.join(',')], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  const res = spawnSync(ps, ['-o', 'pid=,stat=', '-p', pids.join(',')], { encoding: 'utf8', timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })
   return res.error !== undefined || typeof res.stdout !== 'string' ? [] : zombiesInPsRows(res.stdout)
 }
 
@@ -359,7 +366,7 @@ function exitWithin(child: ChildProcess, budgetMs: number): Promise<void> {
 export function terminateProcessTree(pid: number, force: boolean, outcome?: { taskkillOk?: boolean }): boolean {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false
   if (process.platform === 'win32') {
-    const taskkill = spawnSync(windowsSystem32Exe('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+    const taskkill = spawnSync(windowsSystem32Exe('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })
     if (outcome !== undefined) outcome.taskkillOk = taskkill.error === undefined && taskkill.status === 0
     return endedAfterKill(pid)
   }
@@ -485,11 +492,11 @@ export function queryProcessStartTime(pid: number): string | null {
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
-    return queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
+    return queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' }))
   }
   const ps = psBinary()
   if (ps === null) return null
-  return queryOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL', env: cLocaleEnv() }))
+  return queryOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL', env: cLocaleEnv() }))
 }
 
 /** Resident set size of `pid` in bytes, or null when gone or unreadable (POSIX ps reports KiB). */
@@ -499,11 +506,11 @@ export function queryProcessRssBytes(pid: number): number | null {
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p) { [string]$p.WorkingSetSize }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
-    return wholeNumber(queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })))
+    return wholeNumber(queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })))
   }
   const ps = psBinary()
   if (ps === null) return null
-  const kib = wholeNumber(queryOutput(spawnSync(ps, ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })))
+  const kib = wholeNumber(queryOutput(spawnSync(ps, ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8', timeout: processQueryTimeoutMs(), killSignal: 'SIGKILL' })))
   return kib === null ? null : kib * 1024
 }
 

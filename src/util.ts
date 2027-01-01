@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 
 import { displaySafePath, normalizePath } from './paths.js'
 import { compileGuardedRegex } from './regex_guard.js'
+import { hookBudgetMs } from './hook_budget.js'
 import { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED } from './types.js'
 import type { GitResult, RunGitAsyncOptions, RunGitOptions } from './types.js'
 
@@ -123,10 +124,12 @@ export function forgetGitExecutable(): void {
   gitFileCache = undefined
 }
 
-/** The limit a git call runs under, shared by runGit and runGitAsync so the two cannot disagree: undefined only for {@link GIT_UNBOUNDED}. A configured 0 reads as "no limit" to spawnSync, which is the hang the default ends, and a negative or NaN value is no bound either. */
-export function gitTimeoutMs(asked: RunGitOptions['timeoutMs']): number | undefined {
-  if (asked === GIT_UNBOUNDED) return undefined
-  return (typeof asked === 'number' && asked > 0 && Number.isFinite(asked) ? asked : undefined) ?? GIT_DEFAULT_TIMEOUT_MS
+/** The limit a git call runs under, shared by runGit and runGitAsync: a hook's remaining budget caps every call. Undefined only for {@link GIT_UNBOUNDED} with no hook budget. A configured 0 reads as "no limit" to spawnSync, which is the hang the default ends, and a negative or NaN value is no bound either. */
+export function gitTimeoutMs(asked: RunGitOptions['timeoutMs'], now: number = Date.now(), env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const own = asked === GIT_UNBOUNDED ? undefined : ((typeof asked === 'number' && asked > 0 && Number.isFinite(asked) ? asked : undefined) ?? GIT_DEFAULT_TIMEOUT_MS)
+  const budget = hookBudgetMs(now, env)
+  // At least 1: spawnSync reads 0 as no limit.
+  return budget === undefined ? own : Math.max(1, Math.min(own ?? budget, budget))
 }
 
 // git(1) switches that change how a pathspec reads; the `:(literal)` pathspecs this code builds need them off.

@@ -77,6 +77,7 @@ const NOT_EXTRACTION: Record<string, string> = {
   'src/fingerprint.ts': 'computes files.sha (content identity) via a generic SHA-256 utility, orthogonal to what the parser extracts from that content',
   'src/hint_suggestion_guard.ts': 'formats the token-goat command text in an embedding-status suggestion, reached only via embed_model.ts; it never reads file content or decides what a parse extracts',
   'src/hints/markdown_hints.ts': 'extractMarkdownHeadings is reached from parser.ts only via buildEmbeddingBoundaries, which derives embedding chunk boundaries (files.embed_sha), not symbol/ref/section extraction',
+  'src/hook_budget.ts': 'sets only how long a hook waits on git or a registry query before its watchdog ends the hook; it decides no extracted symbol, ref or section, so an edit there cannot change parse output',
   'src/index_reader.ts': 'querySymbols is used inside buildEmbeddingBoundaries to read back already-written symbol rows for embedding chunking, and elsewhere only by CLI read commands; it never decides what indexFileSync writes',
   'src/injection_scan.ts': 'untrusted-content fencing for CLI/hook output display, reached via paths.ts, never applied to stored symbol/ref/section content',
   'src/redact_or_withhold.ts': 'display-only redaction via injection_scan.ts, never applied to stored content',

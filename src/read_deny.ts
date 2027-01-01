@@ -2,6 +2,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { hookBudgetMs, hookDeadlineAt } from './hook_budget.js'
 import { normalizeDarwinSystemAlias, normalizePath } from './paths.js'
 import { CliError } from './command_error.js'
 import { loadConfig } from './config.js'
@@ -358,12 +359,7 @@ export function resetReadDenyCache(): void {
   cache = undefined
 }
 
-/** The shim's end-to-end deadline (epoch ms) for this hook call, or undefined outside a shim-run hook. */
-export function hookDeadlineAt(env: NodeJS.ProcessEnv = process.env): number | undefined {
-  const raw = env['TOKEN_GOAT_HOOK_DEADLINE_AT']
-  if (raw === undefined || !/^[0-9]{1,15}$/.test(raw)) return undefined
-  return Number(raw)
-}
+export { hookDeadlineAt }
 
 function load(
   cwd: string,
@@ -395,8 +391,8 @@ function load(
     run.error === undefined
       ? (run.value as Compiled)
       : { groups: [], failure: `could not read the host permission settings: ${(run.error as Error).message}` }
-  // A failure under the hook deadline is about this call's time, not the settings, so it is never kept.
-  const timedOut = run.error !== undefined && hookDeadlineAt() !== undefined
+  // A failure while a hook's budget runs is about this call's time, not the settings, so it is never kept.
+  const timedOut = run.error !== undefined && hookBudgetMs() !== undefined
   if (ctx.loadSnapshot === undefined && !timedOut) cache = { key, at: now, compiled, stamps: run.stamps }
   return compiled
 }

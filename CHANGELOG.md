@@ -4,6 +4,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- A hook no longer loses its answer when git or a Windows registry query stalls: those waits now end before the watchdog ends the hook.
+- Upgrading reindexes once, because the parser fingerprint covers src/util.ts and that file changed; the extraction output itself did not change.
+
 ## [2.9.40] - 2026-12-31
 
 ### Added

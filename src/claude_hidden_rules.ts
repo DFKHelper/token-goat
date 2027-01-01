@@ -4,7 +4,7 @@ import { execFile, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { watchdogRemainingMs } from './hook_watchdog.js'
+import { hookBudgetMs } from './hook_budget.js'
 import { psBinary } from './process_gone.js'
 import { absentExecutable } from './process_util.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
@@ -137,16 +137,14 @@ function untitledLine(printed: string, executable: string | null): string | null
   return real !== null && real === execReal ? line.trim() : null
 }
 
-/** The cap on one process query: 15 s, or less while a hook watchdog armed in this process fires sooner. */
+/** The cap on one process query: 15 s, or less when a hook's budget is shorter. */
 const QUERY_TIMEOUT_MS = 15_000
-/** Kept back from the watchdog's deadline, so a query ends before the watchdog kills this process. */
-const WATCHDOG_QUERY_SLACK_MS = 500
 
-/** The cap for the next query, or undefined when the watchdog leaves no time for one. */
+/** The cap for the next query, or undefined when the hook's budget leaves no time for one. */
 function queryTimeoutMs(): number | undefined {
-  const remaining = watchdogRemainingMs()
-  if (remaining === undefined) return QUERY_TIMEOUT_MS
-  const bounded = Math.min(QUERY_TIMEOUT_MS, remaining - WATCHDOG_QUERY_SLACK_MS)
+  const budget = hookBudgetMs()
+  if (budget === undefined) return QUERY_TIMEOUT_MS
+  const bounded = Math.min(QUERY_TIMEOUT_MS, budget)
   return bounded > 0 ? bounded : undefined
 }
 

@@ -3,8 +3,10 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setWatchdogFiresAt } from '../src/hook_budget.js'
+import type * as RewritePermissionModule from '../src/rewrite_permission.js'
 import { normalizePath } from '../src/paths.js'
 import {
   assertReadAllowed,
@@ -14,6 +16,22 @@ import {
 } from '../src/read_deny.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { CAN_JUNCTION } from './helpers/can-symlink.js'
+
+// Fails the next read on request: no file is stamped, so only the cache decides if the next call reads.
+const loaderFault = vi.hoisted(() => ({ failNext: 0 }))
+vi.mock('../src/rewrite_permission.js', async (importOriginal) => {
+  const real = await importOriginal<typeof RewritePermissionModule>()
+  return {
+    ...real,
+    loadPermissionSnapshotOrThrow: (...args: Parameters<typeof real.loadPermissionSnapshotOrThrow>) => {
+      if (loaderFault.failNext > 0) {
+        loaderFault.failNext--
+        throw new Error('settings read failed')
+      }
+      return real.loadPermissionSnapshotOrThrow(...args)
+    },
+  }
+})
 
 const roots: string[] = []
 let savedConfigDir: string | undefined
@@ -72,6 +90,8 @@ afterEach(() => {
   if (savedConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR']
   else process.env['CLAUDE_CONFIG_DIR'] = savedConfigDir
   delete process.env['TOKEN_GOAT_READS_HONOR_HOST_DENY']
+  setWatchdogFiresAt(undefined)
+  loaderFault.failNext = 0
   clearModuleCaches()
   resetReadDenyCache()
   for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
@@ -289,6 +309,24 @@ describe('failure policy', () => {
       },
     })
     expect(verdict({ deny: [] }, (p) => path.join(p, 'a.txt'), throwing)).toContain('boom from the loader')
+  })
+
+  it('a settings read that failed under only a hook watchdog budget is not kept: the next call reads again', () => {
+    const proj = tmp()
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(.env)'] }))
+    const ask = (): string | null => {
+      try {
+        assertReadAllowed(path.join(proj, '.env'), { cwd: proj, projectDir: proj })
+        return null
+      } catch (err) {
+        return (err as Error).message
+      }
+    }
+    resetReadDenyCache()
+    setWatchdogFiresAt(Date.now() + 60_000)
+    loaderFault.failNext = 1
+    expect(ask()).toContain('could not read the host permission settings')
+    expect(ask()).toContain('denied by')
   })
 })
 

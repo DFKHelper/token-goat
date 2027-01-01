@@ -7,14 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitResult } from '../src/types.js'
 import type * as util from '../src/util.js'
 
-const git = vi.hoisted(() => ({ answer: (_args: readonly string[]): unknown => undefined as unknown }))
+const git = vi.hoisted(() => ({ answer: (_args: readonly string[], _opts?: { timeoutMs?: unknown }): unknown => undefined as unknown }))
 vi.mock('../src/util.js', async (importOriginal) => {
   const actual = await importOriginal<typeof util>()
-  return { ...actual, runGit: (args: string[]) => git.answer(args) }
+  return { ...actual, runGit: (args: string[], opts?: { timeoutMs?: unknown }) => git.answer(args, opts) }
 })
 
 import { cmdIndex } from '../src/cli.js'
 import { formatCommandError } from '../src/command_error.js'
+import { limitDbWaitsForHook, withHookDbWaits } from '../src/db.js'
 import { buildImportGraph } from '../src/import_graph.js'
 import { isIndexedRoot } from '../src/indexed_roots.js'
 import { formatInstallIndexResult, queueInstallIndex } from '../src/install_index.js'
@@ -275,5 +276,38 @@ describe('index when no git program exists, in a folder that does', () => {
     git.answer = () => MISSING
     expect(listTrackedFiles(indexableDir())).toMatchObject({ files: [], timedOut: true })
     expect(() => buildImportGraph(indexableDir())).toThrow(/git could not be started/)
+  })
+})
+
+describe('resolveProjectRoot bounds its git call in a hook', () => {
+  afterEach(() => limitDbWaitsForHook(false))
+
+  function boundGiven(run: (resolve: () => string) => void): unknown[] {
+    const seen: unknown[] = []
+    git.answer = (_args, opts) => {
+      seen.push(opts?.timeoutMs)
+      return REFUSED
+    }
+    run(() => resolveProjectRoot({ project: indexableDir() }))
+    return seen
+  }
+
+  it('gives rev-parse 5000 ms in a hook process and in the hook server\'s per-request hook state', () => {
+    expect(boundGiven((resolve) => withHookDbWaits(resolve))).toEqual([5_000])
+    limitDbWaitsForHook()
+    expect(boundGiven((resolve) => resolve())).toEqual([5_000])
+  })
+
+  it('names no bound outside a hook', () => {
+    expect(boundGiven((resolve) => resolve())).toEqual([undefined])
+  })
+
+  it('returns the marker folder when git times out in a hook', () => {
+    const dir = indexableDir()
+    fs.writeFileSync(path.join(dir, 'package.json'), '{}')
+    fs.mkdirSync(path.join(dir, 'sub'))
+    limitDbWaitsForHook()
+    git.answer = () => KILLED
+    expect(path.basename(resolveProjectRoot({ project: path.join(dir, 'sub') }))).toBe(path.basename(dir))
   })
 })

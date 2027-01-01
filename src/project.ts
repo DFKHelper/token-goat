@@ -8,6 +8,7 @@ import { extractErrorMessage, runGit } from './util.js';
 import { canonicalize, foldPath } from './path_containment.js';
 import { displaySafeText, normalizeDarwinSystemAlias } from './paths.js';
 import { registerReset } from './reset.js';
+import { HOOK_GIT_TIMEOUT_MS, hookWaitsLimited } from './hook_budget.js';
 
 // Re-exported so every existing `import { canonicalize, isInsideRoot } from './project.js'` keeps resolving to the same live binding. The definitions moved to a leaf module because util.ts's write helpers now run isInsideRoot on every write; see path_containment.ts's header.
 export { canonicalize, isInsideRoot, escapesOntoNetworkThroughLinks } from './path_containment.js';
@@ -263,7 +264,7 @@ function noteGitRootTimeout(base: string): void {
 /** Resolve "the current project root" using one shared precedence, replacing three previously-divergent conventions that had drifted apart across the codebase: - read_commands.ts's `runChanged` used `opts.projectRoot ?? process.cwd()`, then unconditionally tried to override that with `git rev-parse --show-toplevel`. - resume.ts used `findProject(process.cwd())?.root ?? process.cwd()`, with no git step at all. - cli_context_stats.ts used a bare `path.resolve(opts.project ?? process.cwd())`, with neither a git nor a findProject step. Resolution starts from a base directory -- `opts.project` if given (resolved to an absolute path), else `process.cwd()` -- and then, from that base: 1. `git rev-parse --show-toplevel`, if the base directory is inside a git repo. This matters because callers that pass changed-file paths through (e.g. `git diff --name-only`) always get them relative to the repo top-level, regardless of which subdirectory git was invoked from; resolving to the top-level keeps those relative paths correct even when the base directory is a subdirectory of the repo. 2. Else, {@link findProject}'s marker-based project root (package.json, .git, etc.), walking up from the base directory -- this covers non-git projects. 3. Else, the base directory itself. */
 export function resolveProjectRoot(opts?: { project?: string }): string {
   const base = opts?.project !== undefined ? path.resolve(opts.project) : process.cwd();
-  const toplevel = runGit(['rev-parse', '--show-toplevel'], { cwd: base });
+  const toplevel = runGit(['rev-parse', '--show-toplevel'], { cwd: base, ...(hookWaitsLimited() ? { timeoutMs: HOOK_GIT_TIMEOUT_MS } : {}) });
   if (toplevel.unfinished) noteGitRootTimeout(base);
   if (toplevel.exitCode === 0) {
     const trimmed = toplevel.stdout.trim();

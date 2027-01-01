@@ -341,6 +341,7 @@
     ["src/hook_latency.ts","Specialized Subsystems"],
     ["src/hook_lib.ts","Specialized Subsystems"],
     ["src/hook_watchdog.ts","Specialized Subsystems"],
+    ["src/hook_budget.ts","Specialized Subsystems"],
     ["src/hook_server.ts","Specialized Subsystems"],
     ["src/html_query.ts","Specialized Subsystems"],
     ["src/default_import_refs.ts","Specialized Subsystems"],

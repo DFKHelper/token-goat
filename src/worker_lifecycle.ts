@@ -659,7 +659,7 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
   if (livePid !== null && pidAlive(livePid) && hasFreshWorkerHeartbeat(dir, livePid)) {
     // A live daemon keeps running the bundle it was spawned from, so after an upgrade or a rebuilt dist/token-goat.mjs it runs the pre-upgrade code until stopped; stop it the way `worker stop` does and spawn a fresh one.
     if (workerBundleMatches(dir) && !workerLacksOfflineMode(dir)) return
-    // The only branch of this hook that runs a process-list query and a taskkill (both inside stopWorker, each bounded by PROCESS_QUERY_TIMEOUT_MS): it needs a live daemon on a bundle that no longer matches, or one started without the offline mode this process has on, so it runs once per upgrade or per offline switch. It does not return: the spawn below follows it, as it follows a dead or missing daemon, unless the pid file now names a replacement.
+    // The only branch of this hook that runs a process-list query and a taskkill (both inside stopWorker, each bounded by resident_process.ts::processQueryTimeoutMs): it needs a live daemon on a bundle that no longer matches, or one started without the offline mode this process has on, so it runs once per upgrade or per offline switch. It does not return: the spawn below follows it, as it follows a dead or missing daemon, unless the pid file now names a replacement.
     stopWorker(dir, livePid)
     // The pid file naming anyone else now means another hook already replaced the daemon; spawning too would start a second one.
     const nowPid = readPidFile(dir)
