@@ -23,15 +23,17 @@ jobs:
     if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     permissions:
       contents: read
+      actions: read # lets the gate step list ci.yml runs; no other step in this job needs it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history, so the ancestry check below has something to check against.
           fetch-depth: 0
+          # The token stays out of .git/config: the ancestry fetch reads this public repo anonymously.
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-      - run: npm ci
       - name: Verify release tag matches package.json version
         if: github.event_name == 'release'
         run: |
@@ -52,7 +54,17 @@ jobs:
             echo "::error::Release commit $GITHUB_SHA is not an ancestor of origin/main; refusing to publish"
             exit 1
           fi
-      # The suite's globalSetup (tests/setup/build-bundle.ts) builds native/tg-hook once and the native test files fail, rather than skip, where it cannot. Run inside the crate, `rustup toolchain install` with no argument installs the toolchain native/tg-hook/rust-toolchain.toml pins; explicit, because rustup 1.28 stopped installing it implicitly on first use. The glibc binary that build leaves in dist/native is never published: the publish job deletes dist/native and rebuilds it from the native release artifacts.
+      # Skips the Test step only on a green ci.yml test job for this commit; every other outcome runs it.
+      - name: Check whether CI already passed the released commit
+        id: ci_gate
+        if: github.event_name == 'release'
+        continue-on-error: true
+        env:
+          RELEASED_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-ci-gate.mjs
+      - run: npm ci
+      # The suite's globalSetup (tests/setup/build-bundle.ts) and the native build step each build native/tg-hook, and the native test files fail, rather than skip, where the suite cannot build it. Run inside the crate, `rustup toolchain install` with no argument installs the toolchain native/tg-hook/rust-toolchain.toml pins; explicit, because rustup 1.28 stopped installing it implicitly on first use. The glibc binary that either build leaves in dist/native is never published: the publish job deletes dist/native and rebuilds it from the native release artifacts.
       - name: Install the pinned Rust toolchain
         shell: bash
         working-directory: native/tg-hook
@@ -60,9 +72,13 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
       - name: Test
+        if: steps.ci_gate.outputs.ci_green != 'true'
         run: npm test
       - name: Build
         run: npm run build
+      # Runs even when Test is skipped: the smoke test below packs and runs the binary this writes.
+      - name: Build the native hook client
+        run: node scripts/build-native.mjs
       - name: Tarball smoke test
         run: |
           set -euo pipefail
@@ -70,7 +86,7 @@ jobs:
           INSTALL_DIR="$RUNNER_TEMP/smoke-install"
           DATA_DIR="$RUNNER_TEMP/smoke-data"
           mkdir -p "$PACK_DIR" "$INSTALL_DIR" "$DATA_DIR"
-          # --ignore-scripts skips the prepack gate on purpose: the test run left its own glibc tg-hook in dist/native, which that gate refuses, and this tarball only feeds the smoke install below; the publish job assembles dist/native afresh and checks it against the recorded hashes.
+          # --ignore-scripts skips the prepack gate on purpose: the native build left its glibc tg-hook in dist/native, which that gate refuses, and this tarball only feeds the smoke install below; the publish job assembles dist/native afresh and checks it against the recorded hashes.
           TARBALL="$(npm pack --ignore-scripts --pack-destination "$PACK_DIR" | tail -1)"
           npm install -g "$PACK_DIR/$TARBALL" --prefix "$INSTALL_DIR"
           BIN="$INSTALL_DIR/bin/token-goat"
@@ -403,7 +419,7 @@ jobs:
         with:
           name: native-windows-signed
           path: ${{ runner.temp }}/native-signed/
-      # dist/native is rebuilt from the release artifacts alone. The bundle's copy is deleted first, because the build job's test run builds a glibc binary into dist/native/linux-x64 for its own tests, and that one must never ship. Artifact downloads do not keep the executable bit, so the Linux binaries get it back here. The Windows binaries are copied only when sign-windows signed them; otherwise the package carries none and Windows installs use the Node hook.
+      # dist/native is rebuilt from the release artifacts alone. The bundle's copy is deleted first, because the build job's native build step (and its test run) writes a glibc binary into dist/native/linux-x64, and that one must never ship. Artifact downloads do not keep the executable bit, so the Linux binaries get it back here. The Windows binaries are copied only when sign-windows signed them; otherwise the package carries none and Windows installs use the Node hook.
       - name: Assemble dist/native from the release artifacts
         env:
           WINDOWS_SIGNED: ${{ needs.sign-windows.outputs.signed }}
