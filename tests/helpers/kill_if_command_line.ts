@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 
-import { processesCarrying } from './process_listing.js'
+import { pidOfListingLine, processLinesCarrying } from './process_listing.js'
 import { type CommandLineQuery, commandLineOf, queryProcessCommandLine, terminateOwnedTree, terminateProcessTree } from '../../src/resident_process.js'
 
 /** The command line of a token-goat worker daemon: `node <launcher> --worker-daemon`, the flag as its own argument. Looser than isResidentOfInstall on purpose, so a daemon whose launcher is spelled another way (realpath, 8.3 name) is still found; no vitest worker or test child carries the flag. */
@@ -90,13 +90,15 @@ export function endRowProcesses(sweep: RowSweep): number {
   let signalled = 0
   let failure: unknown
   for (let pass = 0; pass < passes; pass++) {
-    const shells = processesCarrying(sweep.dirNeedle)
+    // An empty needle matches every process. One listing serves both lists unless a shell was found: a shell can start its tagged child between the listing and its own end, so the tagged list is then read again.
+    const table = processLinesCarrying('')
+    const shells = listedPids(table, sweep.dirNeedle)
     try {
       signalled += killAllIfCommandLine(shells, (c) => c.includes(sweep.dirNeedle), { tree: true })
     } catch (err) {
       failure ??= err
     }
-    const tagged = processesCarrying(sweep.tagNeedle)
+    const tagged = listedPids(shells.length === 0 ? table : processLinesCarrying(''), sweep.tagNeedle)
     sweep.afterRead?.(pass)
     try {
       signalled += killAllIfCommandLine(tagged, (c) => c.includes(sweep.tagNeedle), { tree: true })
@@ -108,10 +110,16 @@ export function endRowProcesses(sweep: RowSweep): number {
       return signalled
     }
   }
-  const left = [...processesCarrying(sweep.dirNeedle), ...processesCarrying(sweep.tagNeedle)]
+  const listing = processLinesCarrying('')
+  const left = [...listedPids(listing, sweep.dirNeedle), ...listedPids(listing, sweep.tagNeedle)]
   if (failure !== undefined) throw failure
   if (left.length > 0) throw new Error(`the row sweep left processes running after ${passes} passes: ${left.join(', ')}`)
   return signalled
+}
+
+/** The pids in one listing whose command line contains `needle`, as processesCarrying filters them. */
+function listedPids(table: readonly string[], needle: string): number[] {
+  return table.filter((line) => line.includes(needle)).map(pidOfListingLine)
 }
 
 /** True only when the OS says no such process; EPERM and anything else mean it is alive or undecidable. */

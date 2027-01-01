@@ -1,19 +1,38 @@
 /** Matching rules for token-goat's resident processes: a stray is recognised by its command line and its launcher script, never by a process name. Fixtures: the daemon argv is FORMAT-DERIVED from src/worker_lifecycle.ts::startDetachedWorker (`[daemonEntryScript(), '--worker-daemon']`) and the hook server's from src/hook_client.ts::startServer (`[launcher, 'hook-server', 'run', '--slot', n]`); the quoted Windows interpreter path is the shape src/cli_doctor_process.ts documents for a real Windows command line; the ps rows are FORMAT-DERIVED from procps `ps -o pid=,ppid=,args=` (right-aligned pid and ppid, then the command line, no header). The must-not-match command lines are HAND-DERIVED from each shape a process list can show that merely contains the launcher path and the flag (a grep, a `sh -c` wrapper, a script argument, a path with the launcher as its tail, a longer flag), computed from the matching rule and not from the matcher; the two /proc/PID/stat lines and the ps row for a zombie are CAPTURE, taken on WSL Ubuntu (procps-ng 4.0.4) from `sh -c 'sleep 0 & exec sleep 4'` (the unreaped `sleep 0`) and from `cat` reading its own stat. */
 
+import type * as ChildProcessModule from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parsePsProcessList } from '../src/cli_doctor_process.js'
 import { setWatchdogFiresAt } from '../src/hook_budget.js'
 import { normalizePath } from '../src/paths.js'
-import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, ownsInstallId,isResidentOfInstall, isTokenGoatResidentProcess, PROCESS_QUERY_TIMEOUT_MS, processQueryTimeoutMs, queryProcessCommandLine, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
+import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, processQueryTimeoutMs, queryProcessCommandLine, queryProcessRssBytes, queryProcessStartTime, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
 import { WORKER_RSS_RETIRE_BYTES } from '../src/worker.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+
+// Every spawnSync file in call order; a scripted answer replaces the next real run.
+const spawnLog = vi.hoisted(() => ({
+  files: [] as string[],
+  scripted: undefined as ChildProcessModule.SpawnSyncReturns<string> | undefined,
+}))
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof ChildProcessModule>()
+  return {
+    ...real,
+    spawnSync: (file: string, ...rest: unknown[]) => {
+      spawnLog.files.push(file)
+      if (spawnLog.scripted !== undefined) return spawnLog.scripted
+      return (real.spawnSync as (...a: unknown[]) => ChildProcessModule.SpawnSyncReturns<string>)(file, ...rest)
+    },
+  }
+})
 
 const ENTRY = process.platform === 'win32' ? 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\token-goat\\dist\\token-goat.mjs' : '/usr/lib/node_modules/token-goat/dist/token-goat.mjs'
 const NODE = process.platform === 'win32' ? '"C:\\Program Files\\nodejs\\node.exe"' : '/usr/bin/node'
@@ -350,6 +369,107 @@ describe('processQueryTimeoutMs', () => {
     expect(processQueryTimeoutMs()).toBe(2000)
     setWatchdogFiresAt(now - 1000)
     expect(processQueryTimeoutMs()).toBe(1)
+  })
+})
+
+describe('asks the kernel before starting PowerShell on Windows', () => {
+  beforeEach(() => {
+    spawnLog.files.length = 0
+    spawnLog.scripted = undefined
+  })
+
+  // Provenance: HAND-DERIVED. pid 4 stands in for a process the probe may not open (EPERM stubbed).
+  const PERMISSION_PID = 4
+  // Provenance: HAND-DERIVED stand-ins; these rows prove the query runs, not the PowerShell output format.
+  const answer = (stdout: string): ChildProcessModule.SpawnSyncReturns<string> => ({
+    pid: 1,
+    output: [null, stdout, ''],
+    stdout,
+    stderr: '',
+    status: 0,
+    signal: null,
+  })
+  afterEach(() => {
+    spawnLog.scripted = undefined
+    spawnLog.files.length = 0
+  })
+  // Spawns a child that has exited and been reaped, then forgets that spawn from the log.
+  const exitedPid = (): number => {
+    const done = spawnSync(process.execPath, ['-e', '0'])
+    spawnLog.files.length = 0
+    expect(done.pid).toBeGreaterThan(0)
+    return done.pid
+  }
+  // Stands in for every signal, so no real process can be signalled; the rows probe only this pid.
+  const refuseProbe = (pid: number) => vi.spyOn(process, 'kill').mockImplementation((target) => {
+    expect(target).toBe(pid)
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+
+  it.skipIf(process.platform !== 'win32')('reads an exited pid as gone without starting PowerShell', () => {
+    expect(queryProcessCommandLine(exitedPid())).toEqual({ status: 'gone' })
+    expect(spawnLog.files).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32')('reads an exited pid as no start time without starting PowerShell', () => {
+    expect(queryProcessStartTime(exitedPid())).toBeNull()
+    expect(spawnLog.files).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32')('reads an exited pid as no RSS without starting PowerShell', () => {
+    expect(queryProcessRssBytes(exitedPid())).toBeNull()
+    expect(spawnLog.files).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32')('still runs the command-line query for a live pid', () => {
+    spawnLog.scripted = answer('found:node --probe')
+    expect(queryProcessCommandLine(process.pid)).toEqual({ status: 'found', commandLine: 'node --probe' })
+    expect(spawnLog.files).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform !== 'win32')('still runs the start-time query for a live pid', () => {
+    spawnLog.scripted = answer('2026-01-02T03:04:05.0000000Z')
+    expect(queryProcessStartTime(process.pid)).toBe('2026-01-02T03:04:05.0000000Z')
+    expect(spawnLog.files).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform !== 'win32')('still runs the RSS query for a live pid', () => {
+    spawnLog.scripted = answer('4096')
+    expect(queryProcessRssBytes(process.pid)).toBe(4096)
+    expect(spawnLog.files).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform !== 'win32')('goes on to the command-line query on EPERM, never reads the pid as gone', () => {
+    const spy = refuseProbe(PERMISSION_PID)
+    spawnLog.scripted = answer('found:node --probe')
+    try {
+      expect(queryProcessCommandLine(PERMISSION_PID)).toEqual({ status: 'found', commandLine: 'node --probe' })
+      expect(spawnLog.files).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')('goes on to the start-time query on EPERM, never reads the pid as gone', () => {
+    const spy = refuseProbe(PERMISSION_PID)
+    spawnLog.scripted = answer('2026-01-02T03:04:05.0000000Z')
+    try {
+      expect(queryProcessStartTime(PERMISSION_PID)).toBe('2026-01-02T03:04:05.0000000Z')
+      expect(spawnLog.files).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')('goes on to the RSS query on EPERM, never reads the pid as gone', () => {
+    const spy = refuseProbe(PERMISSION_PID)
+    spawnLog.scripted = answer('4096')
+    try {
+      expect(queryProcessRssBytes(PERMISSION_PID)).toBe(4096)
+      expect(spawnLog.files).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

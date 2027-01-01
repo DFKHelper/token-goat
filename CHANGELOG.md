@@ -8,6 +8,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - A hook no longer loses its answer when git or a Windows registry query stalls: those waits now end before the watchdog ends the hook.
 - Upgrading reindexes once, because the parser fingerprint covers src/util.ts and that file changed; the extraction output itself did not change.
+- Checking a process that has already exited, such as a stopped worker or hook server, no longer starts PowerShell on Windows.
 
 ## [2.9.40] - 2026-12-31
 

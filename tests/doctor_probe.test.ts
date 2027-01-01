@@ -440,6 +440,7 @@ describe('runProbe end to end through the built bundle', () => {
       `if (${hangs}) setInterval(() => {}, 1000)`, // ender: the probe ends this tree on its time limit
 
       'else setTimeout(() => process.exit(0), 500)',
+      'setTimeout(() => process.exit(0), 120000)', // self-ending backstop if the probe never ends it
     ].join('\n')
     writeFileSync(join(dir, 'tree.mjs'), script)
     let harness = join(dir, 'claude')

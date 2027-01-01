@@ -14,8 +14,11 @@ export const processLinesCarrying = (needle: string): string[] => {
     .filter((line) => line.includes(needle) && Number.isInteger(Number(line.split(/\s+/)[0])) && Number(line.split(/\s+/)[0]) > 1)
 }
 
+/** The pid a "pid command line" listing line starts with. */
+export const pidOfListingLine = (line: string): number => Number(line.split(/\s+/)[0])
+
 /** Every process on this host whose command line contains `needle`, as pids: the only way to find a child whose owner died before it recorded the child's pid. */
-export const processesCarrying = (needle: string): number[] => processLinesCarrying(needle).map((line) => Number(line.split(/\s+/)[0]))
+export const processesCarrying = (needle: string): number[] => processLinesCarrying(needle).map(pidOfListingLine)
 
 /** Blocks the calling thread for `ms` milliseconds. */
 export const pause = (ms: number): void => {

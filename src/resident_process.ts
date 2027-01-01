@@ -255,6 +255,8 @@ export function classifyPosixPsRun(run: PsRun, platform: NodeJS.Platform, absent
 export function queryProcessCommandLine(pid: number): CommandLineQuery {
   if (!Number.isInteger(pid) || pid <= 0) return { status: 'gone' }
   const win = process.platform === 'win32'
+  // Windows: a pid the kernel no longer has is gone without starting PowerShell.
+  if (win && processAbsentInKernel(pid)) return { status: 'gone' }
   const ps = win ? windowsPowerShellPath() : psBinary()
   if (ps === null) return { status: 'failed' }
   // The script's 'gone' and 'found:' are spelled out to match WINDOWS_GONE_MARK and WINDOWS_FOUND_MARK above, since the pid is the only value this template may interpolate (the hand-quoted-value guard). Windows PowerShell 5.1 writes a pipe in the console's OEM code page (437 here), where a launcher path with an accented or non-Latin character comes back as 0x82 or '?' and never matches the install's entry script; UTF-8 without a BOM is what the decode below reads.
@@ -489,6 +491,7 @@ export function hasInstallIdToken(cmd: string): boolean {
 export function queryProcessStartTime(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
   if (process.platform === 'win32') {
+    if (processAbsentInKernel(pid)) return null
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
@@ -503,6 +506,7 @@ export function queryProcessStartTime(pid: number): string | null {
 export function queryProcessRssBytes(pid: number): number | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
   if (process.platform === 'win32') {
+    if (processAbsentInKernel(pid)) return null
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p) { [string]$p.WorkingSetSize }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
