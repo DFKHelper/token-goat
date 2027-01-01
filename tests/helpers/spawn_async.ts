@@ -5,7 +5,14 @@ import { killProcessTree } from '../../src/process_tree.js'
 import { resolveMaxWorkers, WORKER_CEILING_WIN32 } from '../setup/max-workers.js'
 
 export interface AsyncRun {
+  /** Null when the child ended by a signal, so no exit code exists: a crash or a timer kill, never a clean exit. */
   readonly status: number | null
+  /** The signal that ended the child, or null after an exit it made itself. */
+  readonly signal: NodeJS.Signals | null
+  /** True when this helper's timer ended the child, so the kill is not read as a crash. */
+  readonly timedOut: boolean
+  /** Milliseconds from spawn to close, so a shell that ends early reports how early. */
+  readonly durationMs: number
   readonly stdout: string
   readonly stderr: string
 }
@@ -50,13 +57,20 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
       windowsVerbatimArguments: opts.verbatim === true,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    const startedAt = Date.now()
     const out: Buffer[] = []
     const err: Buffer[] = []
     let timer: NodeJS.Timeout | undefined
+    let timedOut = false
     // Replaces any pending timer; undefined leaves the child untimed.
     const arm = (ms: number | undefined): void => {
       clearTimeout(timer)
-      timer = ms === undefined ? undefined : setTimeout(() => endTree(child), ms)
+      timer = ms === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true
+            endTree(child)
+          }, ms)
     }
     const startsOn = opts.timeoutStartsOn
     // Until stdout holds timeoutStartsOn the child gets the startup bound, so a stalled child is still ended.
@@ -88,9 +102,16 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
       clearTimeout(timer)
       reject(e)
     })
-    child.on('close', (status) => {
+    child.on('close', (status, signal) => {
       clearTimeout(timer)
-      resolve({ status, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') })
+      resolve({
+        status,
+        signal,
+        timedOut,
+        durationMs: Date.now() - startedAt,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+      })
     })
   })
 }

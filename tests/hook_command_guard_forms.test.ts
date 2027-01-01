@@ -185,6 +185,11 @@ async function run(row: Row, layout: Layout): Promise<Outcome> {
     input: '{}',
     verbatim: prog.verbatim === true,
   })
+  // A shell that ended by a signal, or was ended by the timer, has no route to read: fail with its signal and stderr, never as 'safe'.
+  if (r.status === null)
+    throw new Error(
+      `${row.shell} shell for exe ${layout.exe} ended with no exit status (signal ${String(r.signal)}, timedOut ${String(r.timedOut)}, after ${String(r.durationMs)} ms); stdout ${JSON.stringify(r.stdout)}; stderr ${JSON.stringify(r.stderr)}`,
+    )
   const out = r.stdout
   const route: Route = out.includes('"route":"exe"') ? 'exe' : out.includes('"route":"node"') ? 'node' : 'safe'
   return {
