@@ -1,12 +1,22 @@
 /** The sweep a pre-push test row runs after itself (endRowProcesses): it must end a tagged process a tagless shell starts after the first list was read, and it must signal nothing that carries another tag or another row's directory. Fixture provenance: HAND-DERIVED, node child processes written for this file; the macOS CI log of the failing job shows the symptom ("processes started by this run are still running: 3980"). */
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { endRowProcesses, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 import { processAlive } from './helpers/process_alive.js'
 import { pause, processesCarrying } from './helpers/process_listing.js'
+
+// Every sleep of two seconds or more that a row file writes and the sweep cannot match: the sweep and the leftover check find a process by `300.<tag>` alone, so any other long sleep outlives its row unseen, or is listed with nothing able to end it. Comment lines are skipped, and a backslash is dropped so a matcher's escaped dot reads as the sleep it matches.
+const unsweepableSleeps = (text: string): string[] =>
+  text
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .flatMap((l) => [...l.matchAll(/\bsleep (\d[^\s'"`;&)]*)/g)].map((m) => (m[1] as string).replaceAll('\\', '')))
+    .filter((arg) => arg !== '300.${tag}' && !(Number(arg) < 2))
+    .map((arg) => `sleep ${arg}`)
 
 // A failure bound only: every wait below ends on an event, this ends a wait that never completes.
 const EVENT_LIMIT_MS = 90_000
@@ -95,6 +105,16 @@ describe('the sweep a pre-push test row runs after itself', { timeout: 300_000 }
     expect(late, 'the hook never started the late process').toBeDefined()
     expect(waitFor(() => !alive(first)), 'the sweep left the process its first read listed').toBe(true)
     expect(waitFor(() => late !== undefined && !alive(late)), 'the sweep left the process that appeared after its first read').toBe(true)
+  })
+
+  it('can match every long sleep the reaper row files start', () => {
+    // Non-vacuity: the two shapes that leaked, a short poll and the swept form.
+    expect(unsweepableSleeps(["'x sleep 20.${tag}'", "'sleep 120'", "'sleep 0.05; sleep 1'", '`sleep 300.${tag} 9<&- &`'].join('\n'))).toEqual(['sleep 20.${tag}', 'sleep 120'])
+    const here = fileURLToPath(new URL('.', import.meta.url))
+    const rowFiles = readdirSync(here).filter((n) => /^prepush_reaper.*\.test\.ts$/.test(n) && readFileSync(path.join(here, n), 'utf8').includes('helpers/prepush_reaper_rows.js'))
+    expect(rowFiles, 'the row files were not found, so nothing was checked').toContain('prepush_reaper_stall.test.ts')
+    const found = [...rowFiles, 'helpers/prepush_reaper_rows.ts'].flatMap((n) => unsweepableSleeps(readFileSync(path.join(here, n), 'utf8')).map((s) => `${n}: ${s}`))
+    expect(found, 'write a long sleep as `sleep 300.${tag}`, so the row sweep and the leftover check can match it').toEqual([])
   })
 
   it('signals nothing that carries another tag or another row directory', () => {

@@ -262,6 +262,22 @@ cap_register() {
   { printf '%s\n' "$1" >>"$REAP_DIR/pids"; } 2>/dev/null || true
 }
 
+# Registers the process a step's command runs in, from that process and before the command starts, as "<pid> <pid of the step's shell>": a step shell killed before the cleanup process reads the process table takes the parent link with it, and nothing else names what it leaves. Starts nothing once the hook is gone, since the cleanup process may have read its last registration. It delays the command, and a step that misses the wait's first check costs a whole tick, so Git Bash reads its pid off the directory /proc/self leads to and its parent's from ppid (0.2 ms; a stat read there takes about 14 ms). Linux reads both from one stat line, where the command name is bash, so no space shifts the fields. macOS forks ps.
+cap_register_step() {
+  local self="" top="" from=$PWD
+  if [[ -r /proc/self/ppid ]] && cd -P /proc/self; then
+    self=${PWD##*/}
+    read -r top <ppid 2>/dev/null || top=""
+    cd "$from" || exit 1
+  elif [[ -r "${PROC_ROOT:-/proc}/self/stat" ]]; then
+    read -r self _ _ top _ <"${PROC_ROOT:-/proc}/self/stat" 2>/dev/null || self=""
+  else
+    read -r self top <<<"$(exec sh -c 'exec ps -o pid= -o ppid= -p "$PPID"' 2>/dev/null)" || self=""
+  fi
+  if [[ -n "$self" ]]; then { printf '%s %s\n' "$self" "$top" >>"$REAP_DIR/pids"; } 2>/dev/null || true; fi
+  kill -0 "$$" 2>/dev/null || exit 1
+}
+
 # Asks the cleanup process to end the trees of the given pids; "all" asks for every registered leg. It reads requests once a second.
 cap_request_kill() {
   [[ -n "$REAP_DIR" ]] || return 0
@@ -275,7 +291,7 @@ cap_request_kill() {
 cap_reaper_notice() {
   [[ -n "$REAP_DIR" && -r "$REAP_DIR/pids" ]] || return 0
   local p list="" up_p="" up_w=""
-  while IFS= read -r p; do
+  while read -r p _; do
     [[ -n "$p" ]] || continue
     if cap_leg_is "$p"; then list+=" $p"; fi
   done <"$REAP_DIR/pids"
@@ -416,7 +432,9 @@ cap_run_stoppable() {
   # A marker an earlier call left for this out file would end the wait before the step starts, so it is cleared first.
   rm -f -- "$done"
   # The subshell writes $done when the step exits, so the wait ends on that event. A pid left behind by the exited step can be reused, and an identity check alone then reads the reuser as the step still running until the hard stop.
-  ( s=0; (cd "$dir" && "$@") >"$out" 2>/dev/null || s=$?; : >"$done"; exit "$s" ) 9<&- &
+  # Started before the fork, so the step's own registration has a directory to go to. Joined by && throughout: bash then execs the command in the registered process, where a ; makes it fork an unregistered child.
+  cap_reaper_start
+  ( s=0; (cap_register_step && cd "$dir" && "$@") >"$out" 2>/dev/null || s=$?; : >"$done"; exit "$s" ) 9<&- &
   p=$!
   PIDS+=("$p")
   cap_register "$p"

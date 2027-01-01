@@ -10,6 +10,13 @@ import { ownedListingCount, spawnSyncOwned } from './helpers/spawn_owned.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
 import { GIT_BASH, CAP_SCRIPT, REAPER_SCRIPT, PROC_SCRIPT, REPO, slash, bashAvailable, SPAWN_TIMEOUT_MS, REAP_GRACE_S, alive, untilEvent, untilGone, ROW_TIMEOUT_MS, dir, tag, tracked, noteSpawned, file, num, record, runDriver, runLib, runWatched, writeStalledMkfifo, runTicks, useReaperRows, useReaperCanary } from './helpers/prepush_reaper_rows.js'
 
+// The row's own sweep ends the cleanup process as soon as the row returns, so a row about a step first waits for that process to finish, then reads what it left: no sleep here ends by itself in time, so one still listed was not ended by the stop.
+const expectStepsEnded = (): void => {
+  expect(untilGone(num('reaper.winpid')), 'the cleanup process did not exit').toBe(true)
+  expect(record(), 'the cleanup process was ended before it finished').toContain('exit: ')
+  expect(processesCarrying(`sleep 300.${tag}`), `a process the row started outlived the cleanup process\n${record()}`).toEqual([])
+}
+
 // A run hook that ends the run as a timeout only once `line` is in `trace`: two Git Bash starts take an unbounded time on a loaded host, so no window counts them.
 const endOnceTraced = (trace: string, line: string) => (shell: string, args: readonly string[], options: SpawnSyncOptions): SpawnSyncReturns<Buffer> => {
   const child = spawn(shell, args, options)
@@ -276,11 +283,12 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'TICKS=0',
       // The count is taken when the stop is raised: after it the kill's own poll ticks through this override with no sleep, so a total would depend on how long that poll ran.
       'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS == 3 )); then STOP_AT=$TICKS; : >"$HARD_FLAG"; fi; }',
-      `cap_run_stoppable "$D" "$D/second.out" sleep 20.${tag}`,
+      `cap_run_stoppable "$D" "$D/second.out" sleep 300.${tag}`,
       'echo "second: rc=$? stopped_at=$STOP_AT"',
     ])
     const said = readFileSync(file('driver.out'), 'utf8')
     expect(said, 'the second step ran to its own end, so the first call\'s end marker ended the wait').toContain('second: rc=125 stopped_at=3')
+    expectStepsEnded()
   })
 
   // A step whose subshell is ended by a signal before it writes its end marker still ends the wait, with the status of the signal.
@@ -289,11 +297,32 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'HARD_FLAG="$D/hard-unused"',
       'TICKS=0',
       'cap_tick() { TICKS=$((TICKS + 1)); kill -KILL "${PIDS[${#PIDS[@]}-1]}" 2>/dev/null || true; }',
-      `cap_run_stoppable "$D" "$D/signalled.out" sleep 20.${tag}`,
+      `cap_run_stoppable "$D" "$D/signalled.out" sleep 300.${tag}`,
       'echo "signalled: rc=$? ticks=$TICKS"',
     ])
     const said = readFileSync(file('driver.out'), 'utf8')
     expect(said, 'the wait did not end after the step was killed').toContain('signalled: rc=137')
+    expectStepsEnded()
+  })
+
+  // The same death with the order held by hand: the cleanup process is stopped before the step starts and continued only once the step's shell is dead, so it never sees the command under its parent, and only the command's own registration names it.
+  it.skipIf(!bashAvailable)('ends the command of a step whose shell was killed before the cleanup process saw it', () => {
+    writeFileSync(file('step.sh'), ['echo "$$" >"$D/step.pid"', `exec sleep 300.${tag}`, ''].join('\n'))
+    runDriver([
+      'kill -STOP "$REAP_PID"',
+      'HARD_FLAG="$D/hard-unused"',
+      'cap_tick() { until [[ -s "$D/step.pid" ]]; do sleep 0.05; done; kill -KILL "${PIDS[${#PIDS[@]}-1]}" 2>/dev/null || true; }',
+      'cap_run_stoppable "$D" "$D/held.out" "$BASH" "$D/step.sh"',
+      'echo "held: rc=$?"; if kill -0 "$(<"$D/step.pid")" 2>/dev/null; then echo "held: command alive"; fi',
+      // The command's own pid, not a shell around it: a wrapper killed the same way would leave the command unregistered again.
+      'while read -r p _; do if [[ "$p" == "$(<"$D/step.pid")" ]]; then echo "held: command registered"; fi; done <"$REAP_DIR/pids"; kill -CONT "$REAP_PID"',
+    ])
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'the wait did not end after the step was killed').toContain('held: rc=137')
+    expect(said, 'the command was gone before the cleanup process ran again, so the row proves nothing').toContain('held: command alive')
+    expectStepsEnded()
+    expect(said, 'the process registered for the step is not the one its command runs in').toContain('held: command registered')
+    expect(record(), 'the cleanup process did not end the command itself').toContain(`ended: ${num('step.pid')}`)
   })
 
   // Each bounded call replays its own output file: a shared file let a call that ran nothing replay the previous call's output.
@@ -331,7 +360,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // A timed-out run ends every process it started, not only the shell it spawned: the second bash runs a script of its own, so a leftover is named by that script's path.
   it.skipIf(!bashAvailable)('ends a second bash that a timed-out run left alive', () => {
-    writeFileSync(file('second.sh'), [`echo "second: started" >>"${slash(file('second.trace'))}"`, 'sleep 120', ''].join('\n'))
+    writeFileSync(file('second.sh'), [`echo "second: started" >>"${slash(file('second.trace'))}"`, `sleep 300.${tag}`, ''].join('\n'))
     writeFileSync(file('hang.sh'), [`bash "${slash(file('second.sh'))}"`, ''].join('\n'))
     const needle = slash(file('second.sh'))
     let failure: string
@@ -352,7 +381,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // With returnOnTimeout the timed-out run comes back as a result, not a throw, and only once the grandchild it started is ended. The grandchild's trace line proves it started, so a pass cannot come from a run that never spawned it.
   it.skipIf(!bashAvailable)('returns a timed-out result with its grandchild ended when returnOnTimeout is set', () => {
-    writeFileSync(file('grand.sh'), [`echo "grand: started" >>"${slash(file('grand.trace'))}"`, 'sleep 120', ''].join('\n'))
+    writeFileSync(file('grand.sh'), [`echo "grand: started" >>"${slash(file('grand.trace'))}"`, `sleep 300.${tag}`, ''].join('\n'))
     writeFileSync(file('parent.sh'), [`bash "${slash(file('grand.sh'))}"`, ''].join('\n'))
     const needle = slash(file('grand.sh'))
     try {

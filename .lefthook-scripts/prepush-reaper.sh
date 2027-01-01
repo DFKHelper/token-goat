@@ -214,16 +214,17 @@ root_alive() {
   return 1
 }
 
-# Reads the legs the hook registered since the last tick. A pid is a number above 1; a line still being written has no newline yet and is read on the next tick.
+# Reads the legs the hook registered since the last tick. A line is "<pid>" for a leg, or "<pid> <leg pid>" for the process a step's command runs in (cap_register_step): it is ended with that leg, and is known even when the leg died before a scan saw its children. A pid is a number above 1; a line still being written has no newline yet and is read on the next tick.
 sync_pids() {
-  local n=0 l
+  local n=0 l top
   [[ -r "$DIR/pids" ]] || return 0
-  while IFS= read -r l; do
+  while read -r l top; do
     n=$((n + 1))
     (( n > PIDS_SEEN )) || continue
     case "$l" in '' | *[!0-9]*) continue ;; esac
     (( l > 1 )) || continue
-    add_known "$l" "$l"
+    case "$top" in '' | 1 | *[!0-9]*) top=$l ;; esac
+    add_known "$l" "$top"
   done <"$DIR/pids"
   PIDS_SEEN=$n
 }
