@@ -45,7 +45,7 @@ describe('a test that copies a committed scratch repository switches git mainten
       what: 'test files that commit in a scratch repository and copy a tree with cpSync',
       items: candidates.map(rel),
       floor: 3,
-      mustInclude: ['prepush_cap_smoke.test.ts', 'prepush_focus.test.ts', 'prepush_green.test.ts'],
+      mustInclude: ['helpers/prepush_hook_rows.ts', 'prepush_focus.test.ts', 'prepush_green.test.ts'],
     })
   })
 

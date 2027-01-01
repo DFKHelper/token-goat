@@ -3,6 +3,9 @@
 
 OWNER=${1:-}
 DIR=${2:-}
+# The start-up step now entered, for the hook to name if this process never comes up. Builtins only, since a fork is the suspected stall; a failed write is ignored.
+trace_step() { [[ -z "$DIR" ]] || { printf '%s\n' "$1" >>"$DIR/steps"; } 2>/dev/null || true; }
+trace_step start
 RECORD=${3:-}
 LIFE=${4:-0}
 GRACE=${5:-30}
@@ -12,10 +15,13 @@ case "$OWNER$LIFE$GRACE$WIN" in '' | *[!0-9]*) exit 2 ;; esac
 # The shared identity helpers sit beside this file; the directory is read before the cd below moves away from it.
 REAP_SELF_DIR=.
 [[ "${BASH_SOURCE[0]}" == */* ]] && REAP_SELF_DIR=${BASH_SOURCE[0]%/*}
+trace_step source
 source "$REAP_SELF_DIR/prepush-proc.sh"
 # Ruling 47: with neither /proc nor ps no pid can be proven, so this process refuses to start and signals nothing.
+trace_step identity
 proc_identity_source || { echo "prepush-reaper: neither /proc nor ps is available, so no process identity can be proven; refusing to start" >&2; exit 1; }
 # The hook's directory may be removed under a test or a push; nothing here holds one as its working directory.
+trace_step cd
 cd / || exit 2
 trap '' INT HUP
 
@@ -508,21 +514,28 @@ finish() {
 }
 # A test sources the functions without running the loop.
 [[ -z "${REAP_SOURCE_ONLY:-}" ]] || return 0
+trace_step trap
 trap finish EXIT
 trap 'exit 143' TERM
 
 proc_id "$OWNER"
 OWNER_START=$SS
+trace_step owner
 owner_alive || exit 1
+trace_step watchdog
 # The watchdog starts before the first step that can stall (tick_open, winpid_of, the up file), so a stall there ends through its turn bound.
 watchdog "$$" </dev/null >/dev/null 2>&1 9<&- &
 WD_PID=$!
+trace_step wdstart
 # The watchdog's start time is recorded here, so finish ends it only while that identity holds.
 proc_id "$WD_PID"
 WD_START=$SS
 
+trace_step tick
 tick_open || exit 1
+trace_step winpid
 winpid_of "$$"
+trace_step up
 printf '%s %s\n' "$$" "$W" >"$DIR/up" || exit 1
 rec "reaper: pid=$$ winpid=$W owner=$OWNER life=$LIFE grace=$GRACE"
 while :; do

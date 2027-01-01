@@ -16,6 +16,8 @@ export interface OwnedRunOptions {
   expectSignal?: NodeJS.Signals
   /** Start the run without the owner token, so no sweep or reap can end its processes; the caller then checks each process's end itself, for a run whose cleanup process must end by its own rule. */
   untagged?: boolean
+  /** Runs the command in place of spawnSync, for a row whose timeout must count from an event in the run rather than from its start. */
+  run?: (shell: string, args: readonly string[], options: SpawnSyncOptions) => SpawnSyncReturns<string | Buffer>
 }
 
 const LISTING_TIMEOUT_MS = 30_000
@@ -122,17 +124,44 @@ function sweepRunDir(traceDir: string | undefined): { ended: string[]; left: num
   return { ended, left: processesCarrying(needle) }
 }
 
+/** Ends every process of a run whose hook threw, and returns what went wrong while doing it. */
+function endThrownRun(shell: string, token: string, traceDir: string | undefined): string[] {
+  const failed: string[] = []
+  try {
+    const { left } = sweepRunDir(traceDir)
+    if (left.length > 0) failed.push(`run-directory processes left after the sweep: ${left.join(', ')}`)
+  } catch (err) {
+    failed.push(`the run-directory sweep failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  try {
+    const reaped = reapOwned(shell, token)
+    if (reaped !== null) failed.push(`reap: ${reaped}`)
+  } catch (err) {
+    failed.push(`the reap threw: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  return failed
+}
+
 /** Runs `shell args...` and returns its result unchanged when it ends by itself. On a timeout or a signal it lists the owned survivors with their evidence, ends them all, and throws naming the command, what survived, and the last lines of the run's files; with `returnOnTimeout`, a timeout whose tree is verified ended returns its result instead. */
 export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding & OwnedRunOptions): SpawnSyncReturns<string>
 export function spawnSyncOwned(shell: string, args: readonly string[], options?: SpawnSyncOptions & OwnedRunOptions): SpawnSyncReturns<Buffer>
 export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptions & OwnedRunOptions = {}): SpawnSyncReturns<string | Buffer> {
   const token = randomBytes(16).toString('hex')
-  const { traceDir, returnOnTimeout, expectSignal, untagged, ...spawnOptions } = options
+  const { traceDir, returnOnTimeout, expectSignal, untagged, run = spawnSync, ...spawnOptions } = options
   const env: NodeJS.ProcessEnv = { ...(spawnOptions.env ?? process.env) }
   if (untagged === true) delete env[OWNER_VAR]
   else env[OWNER_VAR] = token
   noteRunStart(token)
-  const r = spawnSync(shell, args, { ...spawnOptions, env })
+  let r: SpawnSyncReturns<string | Buffer>
+  try {
+    r = run(shell, args, { ...spawnOptions, env })
+  } catch (err) {
+    // A run hook that throws may already have started processes, so they are ended before the error goes on.
+    listings += 1
+    const failed = endThrownRun(shell, token, traceDir)
+    if (failed.length > 0 && err instanceof Error) err.message += `\ncleanup after the run threw: ${failed.join('; ')}`
+    throw err
+  }
   if (errnoCode(r.error) !== 'ETIMEDOUT' && r.signal === null) return r
   listings += 1
   const ended = describeEnd(r, spawnOptions.timeout)

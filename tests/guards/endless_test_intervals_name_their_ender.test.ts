@@ -31,7 +31,7 @@ const JUDGED: Record<string, { count: number; why: string }> = {
   'native_hook_client.test.ts': { count: 5, why: 'onTestFinished and afterAll reap the recorded pids; finally kills the child' },
   'owner_tied_decoy.test.ts': { count: 2, why: 'afterEach kills every started child' },
   'post_merge_worktree.test.ts': { count: 2, why: 'finally kills the child; the spawned tree ends with its owner' },
-  'prepush_cap_smoke.test.ts': { count: 1, why: 'run inside a try/finally that ends the run (line 181)' },
+  'prepush_cap_smoke.test.ts': { count: 1, why: 'run inside a try/finally that ends the run (line 141)' },
   'prepush_green.test.ts': { count: 1, why: 'finally kills the driver tree and reads the recorded pid' },
   'prepush_jobrun.test.ts': { count: 2, why: 'afterEach kills the owners; the tagged reaper ends the rest' },
   'rewrite_permission_e2e.test.ts': { count: 2, why: 'afterAll kills the session and idle children' },
