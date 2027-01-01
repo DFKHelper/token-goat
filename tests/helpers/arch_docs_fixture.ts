@@ -9,6 +9,7 @@ import { afterAll, afterEach, expect } from 'vitest'
 import { runCli } from '../../scripts/sync-arch-docs.mjs'
 import { scrubRepoLocalGitEnv } from './git-env.js'
 import { indexableDir } from './temp-config.js'
+import { removeTree } from './remove_tree.js'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const ENGINE = path.join(ROOT, 'scripts', 'sync-arch-docs.mjs')
@@ -135,11 +136,11 @@ export const scratchDirs: string[] = []
 /** Registers the removal of every scratch repo after each row and of the templates after the file. Called once at the top of each guard file. */
 export function useArchDocFixtures(): void {
   afterEach(() => {
-    for (const dir of scratchDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+    for (const dir of scratchDirs.splice(0)) removeTree(dir)
   })
 
   afterAll(() => {
-    for (const dir of templateDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+    for (const dir of templateDirs.splice(0)) removeTree(dir)
     templates.clear()
   })
 }

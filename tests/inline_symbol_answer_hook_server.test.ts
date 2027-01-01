@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ServerStatus } from '../src/hook_ipc.js'
 import { BUNDLE, bundleTg, makeBundleProject, runBundle } from './helpers/bundle.js'
 import { isHookServerCommandLine, killAllIfCommandLine } from './helpers/kill_if_command_line.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The inlined-symbol Grep deny through the resident hook server against the built bundle: the same payload goes once through the cold CLI hook (TOKEN_GOAT_HOOK_SERVER=0) and once through the real hook client to a real `hook-server run` process, and the two outputs must be byte for byte the same. No handler is injected on either side. The server handles one hook at a time in a long-lived process, so state a cold process builds fresh (the config cache, the module caches, the once-per-session marker) is the thing this compares.
 
@@ -45,7 +46,7 @@ afterEach(() => {
   server = undefined
   killAllIfCommandLine(serverPids, isHookServerCommandLine, { signal: 'SIGTERM' })
   serverPids.clear()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeTree(root)
 })
 
 function status(): ServerStatus[] {

@@ -8,6 +8,7 @@ import { ensureInstallId } from '../src/resident_process.js'
 import type * as ResidentProcess from '../src/resident_process.js'
 import { daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, workerPidPath, workerStampPath } from '../src/worker_lifecycle.js'
 import { workerCommandLine } from './helpers/worker_identity.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Provenance: HAND-DERIVED. EBUSY stands for a busy or unreadable disk, a read failure that is not ENOENT; only a definite "not there" may replace a healthy worker whose stamp names another install's script. node:fs's statSync alone is made to fail, for the one path the stamp names; the identity query answers as a confirmed worker so a wrongful stop would reach process.kill.
 const busy = vi.hoisted(() => ({ target: null as string | null, dir: '', hits: 0 }))
@@ -45,7 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   busy.target = null
   vi.restoreAllMocks()
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
   if (savedNoSpawn === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
   else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = savedNoSpawn
   if (savedHome === undefined) delete process.env['TOKEN_GOAT_HOME']

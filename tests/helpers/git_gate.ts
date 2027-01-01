@@ -6,6 +6,7 @@ import type { FileHandle } from 'node:fs/promises'
 import * as net from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { removeTree } from './remove_tree.js'
 
 export interface GitGate {
   /** Environment variables that make every git started with them read the gate as a config include, and so block on it until {@link release}. */
@@ -184,7 +185,7 @@ async function fifoGate(passFirst: number): Promise<GitGate> {
       }
       await serving
       if (reader !== null) fs.closeSync(reader)
-      fs.rmSync(root, { recursive: true, force: true })
+      removeTree(root)
     },
   }
 }

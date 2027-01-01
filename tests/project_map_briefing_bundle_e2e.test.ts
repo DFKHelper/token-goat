@@ -3,6 +3,7 @@ import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { makeBundleProject, runBundle } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // Provenance: the hook payload is the Agent shape the spawn tests use, and the commands are the shipped CLI verbs (`hook`, `worker start|stop`), read from src/cli.ts; no value is copied from the harness.
 const SESSION = 'projmap-e2e-session'
@@ -67,7 +68,7 @@ describe('saved project map through the shipped bundle', () => {
       expect(next.stdout).toContain('Files:')
       expect(next.stdout).not.toContain('No saved project map')
     } finally {
-      fs.rmSync(root, { recursive: true, force: true })
+      removeTree(root)
     }
   })
 })

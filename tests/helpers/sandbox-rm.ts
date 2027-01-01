@@ -1,6 +1,6 @@
 /** Recursive delete for a path a test derived from `os.homedir()`. Those deletes are safe only because tests/setup/isolate-home.ts points HOME/USERPROFILE at a per-file directory under the run root, and nothing at the call site says so: run the same file without that setup (another vitest config, a bare `node --test`, a setup that threw half way) and `rmSync(path.join(os.homedir(), '.claude'))` removes the developer's real Claude Code home -- hooks, credentials and every transcript. The real `~/.claude` on the maintainer's machine was deleted during a full-suite run on 2026-09-28 by a cause that was never reproduced, so this refuses rather than trusts: the target must sit strictly inside TG_TEST_RUN_ROOT (set by globalSetup, never by a developer's shell), and must not be, or contain, the real home isolate-home stashed under TG_REAL_*. */
-import * as fs from 'node:fs'
 import { isInsideRoot } from '../../src/path_containment.js'
+import { removeTree } from './remove_tree.js'
 
 // Strictly inside, compared on real paths: links, junctions and 8.3 names do not change the answer; equal paths are not inside.
 function isInside(child: string, parent: string): boolean {
@@ -23,5 +23,5 @@ export function sandboxRmRefusal(target: string, env: NodeJS.ProcessEnv = proces
 export function rmInSandbox(target: string): void {
   const refusal = sandboxRmRefusal(target)
   if (refusal) throw new Error(refusal)
-  fs.rmSync(target, { recursive: true, force: true })
+  removeTree(target)
 }

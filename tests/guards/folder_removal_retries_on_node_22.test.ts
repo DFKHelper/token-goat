@@ -120,6 +120,142 @@ function scanAll(): Scan {
   return scanned
 }
 
+/** Removal functions of fs and fs/promises: a recursive call to one of them is the removal this guard checks. */
+const REMOVAL_NAMES = new Set(['rm', 'rmSync', 'rmdir', 'rmdirSync'])
+const FS_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises'])
+/** A test file that imports the sandbox or calls one of these starts a hook server or worker daemon that can hold a folder. */
+const RESIDENT_CALLS = new Set(['startServer', 'startDetachedWorker', 'ensureWorkerAlive'])
+const RESIDENT_ARGS = new Set(['hook-server', 'worker'])
+const RESIDENT_IMPORT = /(^|\/)hook_server_sandbox(\.[cm]?[jt]s)?$/
+/** Text every shape startsResident matches contains: a cheap filter before the syntax tree is built. */
+const RESIDENT_TEXT = /hook_server_sandbox|startServer|startDetachedWorker|ensureWorkerAlive|['"`](hook-server|worker)['"`]/
+const HELPER_SCOPE = /^tests\/(helpers|setup)\//
+/** The one file that may remove a tree recursively: removeTree itself. */
+const REMOVE_TREE_FILE = 'tests/helpers/remove_tree.ts'
+/** Recursive removals that stay bare, keyed like ALLOW, each with the reason it must not wait 20 s. */
+const RECURSIVE_ALLOW = new Map<string, string>([
+  ['tests/setup/build-bundle.ts|full', 'best-effort sweep of old run roots: a root a live process holds is skipped, not waited on'],
+  ['tests/setup/build-bundle.ts|root', 'maxRetries 3: sweeps an old run folder, which must not wait 20 s'],
+  ['tests/setup/build-bundle.ts|dir', 'maxRetries 3: sweeps an old run folder, which must not wait 20 s'],
+  ['tests/install_id.test.ts|target', 'mock wrapper: forwards the caller options unchanged to actual.rmSync; the caller owns the flag'],
+])
+
+function isRemovalCallee(expr: ts.Expression, aliases: ReadonlySet<string>): boolean {
+  if (ts.isIdentifier(expr)) return REMOVAL_NAMES.has(expr.text) || aliases.has(expr.text)
+  return ts.isPropertyAccessExpression(expr) && REMOVAL_NAMES.has(expr.name.text)
+}
+
+function calleeName(expr: ts.Expression): string {
+  if (ts.isIdentifier(expr)) return expr.text
+  return ts.isPropertyAccessExpression(expr) ? expr.name.text : ''
+}
+
+/** Local names a file gives a removal function: `import { rmSync as wipe }` and `const wipe = fs.rmSync`. */
+function removalAliases(sf: ts.SourceFile): Set<string> {
+  const names = new Set<string>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && FS_MODULES.has(node.moduleSpecifier.text)) {
+      const bindings = node.importClause?.namedBindings
+      if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) if (REMOVAL_NAMES.has((el.propertyName ?? el.name).text)) names.add(el.name.text)
+      }
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      if (ts.isPropertyAccessExpression(node.initializer) && REMOVAL_NAMES.has(node.initializer.name.text)) names.add(node.name.text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return names
+}
+
+/** Why a removal call may remove a tree: a `recursive` that is not literal false, or arguments this guard cannot read. */
+function recursiveReason(args: ts.NodeArray<ts.Expression>): string | null {
+  if (args.some((arg) => ts.isSpreadElement(arg))) return 'arguments spread in: may set recursive'
+  const options = args[1]
+  if (options === undefined) return null
+  if (!ts.isObjectLiteralExpression(options)) return `options are not an object literal: ${options.getText()}`
+  let reason: string | null = null
+  for (const p of options.properties) {
+    if (ts.isSpreadAssignment(p)) return 'options spread in: may set recursive'
+    if (p.name === undefined || ts.isComputedPropertyName(p.name)) return 'computed option key: may set recursive'
+    const key = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : ''
+    if (key === 'recursive' && !(ts.isPropertyAssignment(p) && p.initializer.kind === ts.SyntaxKind.FalseKeyword)) {
+      reason = 'recursive is not literal false'
+    }
+  }
+  return reason
+}
+
+/** Recursive removal calls in one parsed file, keyed like ALLOW; removeTree is never matched. */
+function scanRecursive(sf: ts.SourceFile, file: string): Hit[] {
+  const aliases = removalAliases(sf)
+  const hits: Hit[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && isRemovalCallee(node.expression, aliases)) {
+      const reason = recursiveReason(node.arguments)
+      if (reason !== null) {
+        const [first] = node.arguments
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+        hits.push({ key: `${file}|${first ? first.getText(sf) : ''}`, line, text: node.getText(sf).split('\n')[0] ?? '', reason })
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return hits
+}
+
+/** Whether a parsed file imports the sandbox, or calls a starter of a hook server or worker daemon. */
+function startsResident(sf: ts.SourceFile): boolean {
+  let found = false
+  const visit = (node: ts.Node): void => {
+    if (found) return
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) found = RESIDENT_IMPORT.test(node.moduleSpecifier.text)
+    else if (ts.isCallExpression(node)) found = RESIDENT_CALLS.has(calleeName(node.expression))
+    else if (ts.isArrayLiteralExpression(node)) found = node.elements.some((e) => ts.isStringLiteral(e) && RESIDENT_ARGS.has(e.text))
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return found
+}
+
+/** Whether a file is in scope: the helpers and setup, or a file that starts a resident process. */
+function inRecursiveScope(rel: string, source: string): boolean {
+  if (rel === REMOVE_TREE_FILE) return false
+  if (HELPER_SCOPE.test(rel)) return true
+  if (!RESIDENT_TEXT.test(source)) return false
+  return startsResident(ts.createSourceFile(rel, source, ts.ScriptTarget.Latest, true))
+}
+
+type Recursive = { violations: string[]; used: Set<string>; helpers: readonly string[]; residents: readonly string[] }
+let recursive: Recursive | undefined
+
+/** Scans the scope once: every bare recursive removal, and the floors that keep the scope from going empty. */
+function scanRecursiveAll(): Recursive {
+  if (recursive !== undefined) return recursive
+  const violations: string[] = []
+  const used = new Set<string>()
+  const helperFiles: string[] = []
+  const residentFiles: string[] = []
+  for (const rel of testFiles()) {
+    const source = readFileSync(path.join(ROOT, rel), 'utf8')
+    if (!inRecursiveScope(rel, source)) continue
+    if (HELPER_SCOPE.test(rel)) helperFiles.push(rel)
+    else residentFiles.push(rel)
+    for (const hit of scanRecursive(ts.createSourceFile(rel, source, ts.ScriptTarget.Latest, true), rel)) {
+      if (RECURSIVE_ALLOW.has(hit.key)) used.add(hit.key)
+      else violations.push(`${rel}:${hit.line} ${hit.reason}: ${hit.text}  [key ${hit.key}]`)
+    }
+  }
+  recursive = {
+    violations,
+    used,
+    helpers: pinnedPopulation({ what: 'tests/helpers and tests/setup files', items: helperFiles, floor: 15, mustInclude: ['tests/helpers/hook_server_sandbox.ts', 'tests/setup/build-bundle.ts'] }),
+    residents: pinnedPopulation({ what: 'test files that start a hook server or worker daemon', items: residentFiles, floor: 20, mustInclude: ['tests/hook_server.serving.test.ts'] }),
+  }
+  return recursive
+}
+
 describe('folder removal under tests/ never depends on maxRetries', () => {
   it('finds no rmSync call with a retry option outside the allow list, and no stale allow entry', () => {
     const { violations, used } = scanAll()
@@ -154,5 +290,63 @@ describe('folder removal under tests/ never depends on maxRetries', () => {
   it('does not flag a retry option that only appears in a string or a comment', () => {
     const src = '// rmSync(d, { maxRetries: 9 })\nconst program = "rmSync(d, { maxRetries: 9 })"'
     expect(scanRmSync(src, 'tests/x.test.ts').hits).toEqual([])
+  })
+})
+
+/** Recursive removal in tests/helpers, tests/setup and hook-server tests goes through removeTree, or a named exception. */
+describe('recursive removal in a helper or a hook-server test goes through removeTree', () => {
+  const recursiveHitsIn = (src: string): Hit[] => scanRecursive(ts.createSourceFile('tests/helpers/x.ts', src, ts.ScriptTarget.Latest, true), 'tests/helpers/x.ts')
+
+  it('finds no bare recursive removal in scope, and no stale allow entry', () => {
+    const { violations, used } = scanRecursiveAll()
+    expect(violations).toEqual([])
+    expect([...RECURSIVE_ALLOW.keys()].filter((key) => !used.has(key))).toEqual([])
+  })
+
+  it('keeps the scope populated: the sandbox and a hook-server test are in it', () => {
+    const scope = scanRecursiveAll()
+    expect(scope.helpers).toContain('tests/helpers/hook_server_sandbox.ts')
+    expect(scope.residents).toContain('tests/hook_server.serving.test.ts')
+  })
+
+  it('flags a bare recursive call on each shape: multi-line, fs.promises, aliased import, variable alias', () => {
+    const multi = ['fs.rmSync(dir, {', '  recursive: true,', '  force: true,', '})'].join('\n')
+    expect(recursiveHitsIn(multi).map((h) => h.line)).toEqual([1])
+    expect(recursiveHitsIn('await fs.promises.rm(dir, { recursive: true, force: true })')).toHaveLength(1)
+    expect(recursiveHitsIn("import { rmSync as wipe } from 'node:fs'\nwipe(dir, { recursive: true })")).toHaveLength(1)
+    expect(recursiveHitsIn('const wipe = fs.rmSync\nwipe(dir, { recursive: true })')).toHaveLength(1)
+  })
+
+  it('fails closed on options it cannot read: variable, spread, computed key, shorthand, non-literal flag, spread args', () => {
+    const src = [
+      'rmSync(dir, opts)',
+      'rmSync(dir, { ...base })',
+      "rmSync(dir, { ['recur' + 'sive']: true })",
+      'rmSync(dir, { recursive })',
+      'rmSync(dir, { recursive: flag })',
+      'rmSync(...args)',
+    ].join('\n')
+    expect(recursiveHitsIn(src)).toHaveLength(6)
+  })
+
+  it('does not flag removeTree, a file removal, recursive: false, or text in a string or a comment', () => {
+    const src = [
+      'removeTree(dir)',
+      'fs.rmSync(file, { force: true })',
+      'fs.rmSync(dir, { recursive: false })',
+      '// rmSync(d, { recursive: true })',
+      'const s = "rm(d, { recursive: true })"',
+    ].join('\n')
+    expect(recursiveHitsIn(src)).toEqual([])
+  })
+
+  it('decides scope by path and by shape: helpers and setup yes, remove_tree no, a plain test no, a resident test yes', () => {
+    expect(inRecursiveScope('tests/helpers/x.ts', 'x')).toBe(true)
+    expect(inRecursiveScope('tests/setup/x.ts', 'x')).toBe(true)
+    expect(inRecursiveScope('tests/helpers/remove_tree.ts', 'rmSync(d, { recursive: true })')).toBe(false)
+    expect(inRecursiveScope('tests/plain.test.ts', "import { x } from './y.js'\nrmSync(d, { recursive: true })")).toBe(false)
+    expect(inRecursiveScope('tests/a.test.ts', "import { makeSandbox } from './helpers/hook_server_sandbox.js'")).toBe(true)
+    expect(inRecursiveScope('tests/b.test.ts', 'await startServer(sb)')).toBe(true)
+    expect(inRecursiveScope('tests/c.test.ts', "cli(sb, ['hook-server', 'run'])")).toBe(true)
   })
 })

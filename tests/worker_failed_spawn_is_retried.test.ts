@@ -28,6 +28,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = '0'
 
 import { ensureWorkerAlive, stopWorker } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let dir = ''
 
@@ -39,7 +40,7 @@ beforeEach(() => {
 
 afterEach(() => {
   if (!spawnCalls.failing) stopWorker(dir)
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 describe('ensureWorkerAlive after a spawn that failed', () => {

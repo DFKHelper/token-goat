@@ -10,10 +10,12 @@ import * as path from 'node:path'
 import { afterEach, expect } from 'vitest'
 
 import { _resetDataDirCacheForTesting, dataDirForHome } from '../../src/constants.js'
-import { mac, macMatches, nonce, PROTOCOL_VERSION, readFrames, touchMarker, writeFrame, type ServerReply, type ServerRequest, type ServerStatus } from '../../src/hook_ipc.js'
+import { mac, macMatches, nonce, PROTOCOL_VERSION, readFrames, serverKeyPath, touchMarker, writeFrame, type ServerReply, type ServerRequest, type ServerStatus } from '../../src/hook_ipc.js'
+import { workerPidPath } from '../../src/worker_lifecycle.js'
 
 import { BUNDLE, ROOT } from './bundle.js'
 import { isHookServerCommandLine, killAllIfCommandLine, tiedToHandles } from './kill_if_command_line.js'
+import { removeTree } from './remove_tree.js'
 
 export type Env = Record<string, string>
 
@@ -399,7 +401,7 @@ export function sandboxOnDistCopy(): { sb: Sandbox; copy: string } {
   // Registered after the sandbox's own cleanup would run, so the junction is unlinked on its own before anything recursive touches the copy.
   sb.cleanup.push(() => {
     fs.unlinkSync(link)
-    fs.rmSync(copy, { recursive: true, force: true })
+    removeTree(copy)
   })
   return { sb, copy }
 }
@@ -413,6 +415,14 @@ export function registerHookServerCleanup(): void {
     for (const socket of clientSockets) socket.destroy()
     clientSockets.clear()
   })
+}
+
+/** Polls each pid until it exits or the limit passes; a survivor is left for the caller to report. */
+async function waitForPids(pids: Iterable<number>, limitMs: number): Promise<void> {
+  const deadline = Date.now() + limitMs
+  for (const pid of pids) {
+    while (pidAlive(pid) && Date.now() < deadline) await sleep(50)
+  }
 }
 
 /** Tears down every sandbox this file created; registerHookServerCleanup runs it after each test. */
@@ -441,15 +451,25 @@ export async function cleanupSandboxes(): Promise<void> {
     } catch {
       // the stop below by pid still runs
     }
-    const deadline = Date.now() + 5000
-    for (const pid of sb.pids) {
-      while (pidAlive(pid) && Date.now() < deadline) await sleep(50)
+    // A server writes the key before it listens, and the stop keeps it: no key means none has listened here.
+    if (fs.existsSync(serverKeyPath(sb.dataDir))) {
+      // A server that survived the stop, or started after the first poll, is named here for the kill.
+      try {
+        for (const s of statuses(sb)) answering.add(s.pid)
+      } catch {
+        // nothing answers: the kill below still runs
+      }
     }
+    // A worker a served request started holds global.db too, and no hook-server stop reaches it.
+    if (fs.existsSync(workerPidPath(sb.dataDir))) attempt(() => cli(sb, ['worker', 'stop']))
+    await waitForPids(sb.pids, 5000)
     try {
       killAllIfCommandLine(sb.pids, isHookServerCommandLine, { signal: 'SIGTERM', tied: (pid) => answering.has(pid) || tiedToHandles(sb.children)(pid) })
     } catch (err) {
       failures.push(err)
     }
+    // A killed server still holds its files until it exits; a survivor is left for removeTree to report.
+    await waitForPids(sb.pids, 5000)
     for (const child of sb.children) if (child.exitCode === null && child.signalCode === null) attempt(() => child.kill())
     // A process still holding the sandbox as its working directory makes rmSync fail with EPERM on Windows, so wait for each kill to land.
     for (const child of sb.children) {
@@ -458,7 +478,7 @@ export async function cleanupSandboxes(): Promise<void> {
       await once(child, 'exit', { signal: AbortSignal.timeout(5000) }).catch((err: unknown) => failures.push(err))
     }
     for (const fn of sb.cleanup) attempt(fn)
-    attempt(() => fs.rmSync(sb.base, { recursive: true, force: true }))
+    attempt(() => removeTree(sb.base))
   }
   if (failures.length === 1) throw failures[0]
   if (failures.length > 1) throw new AggregateError(failures, 'hook server sandbox cleanup failed')

@@ -33,6 +33,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { spawn } from 'node:child_process'
 import { WorkerDataDirUnwritableError, ensureWorkerAlive, startDetachedWorker, workerPidPath } from '../src/worker_lifecycle.js'
 import { checkWorker } from '../src/cli_doctor.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let dir: string
 let savedNoSpawn: string | undefined
@@ -50,7 +51,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   if (savedNoSpawn === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
   else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = savedNoSpawn
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 /** Refuse every write into `dir`, the way a directory mode 0555 or an ACL denying the user does. */

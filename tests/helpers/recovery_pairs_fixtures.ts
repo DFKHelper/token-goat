@@ -1,6 +1,6 @@
 /** Shared fixtures and helpers of tests/recovery_pairs*.test.ts. CAPTURED_FAILURE is FORMAT-DERIVED from tests/fixtures/claude_code_2_1_281/bash_failure.json (PROVENANCE.tsv); the other constants are HAND-DERIVED. */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { HookEvent } from '../../src/hook_registry.js'
@@ -10,6 +10,7 @@ import { postToolUseFailureWithExtras } from '../../src/hooks_tool_failure.js'
 import { loadRecoveryPairs, recoveryProjectKey, recoveryStorePath } from '../../src/recovery_pairs.js'
 import { sessionSidecarPath } from '../../src/session_store.js'
 import type { HookOutput } from '../../src/types.js'
+import { removeTree } from './remove_tree.js'
 
 export const CAPTURED_FAILURE = JSON.parse(readFileSync(join(__dirname, '..', 'fixtures', 'claude_code_2_1_281', 'bash_failure.json'), 'utf8')) as Record<string, unknown>
 
@@ -120,6 +121,6 @@ export function canSymlink(): boolean {
   } catch {
     return false
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   }
 }

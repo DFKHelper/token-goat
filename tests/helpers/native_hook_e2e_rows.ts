@@ -47,6 +47,7 @@ import {
   type Env,
   type Sandbox,
 } from './native_hook_e2e_support.js'
+import { removeTree } from './remove_tree.js'
 
 /** The rows of one harness: `serve` runs the install and every served, fallback and Node-form count; `switch` switches the forms and back (and the project scope for Claude Code and Copilot); `doctor` reads doctor. */
 /** One kill bound for the switch row; the serve row keeps its own. */
@@ -99,7 +100,7 @@ export function registerSandboxLifecycle(): void {
       // The link first, on its own: removing the tree through it would reach the repository.
       if (WIN) fs.rmdirSync(sb.link)
       else fs.unlinkSync(sb.link)
-      fs.rmSync(sb.root, { recursive: true, force: true })
+      removeTree(sb.root)
     }
     if (unreadable !== undefined) throw unreadable
     expect(fs.existsSync(path.join(ROOT, 'package.json'))).toBe(true)

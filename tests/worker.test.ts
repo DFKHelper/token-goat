@@ -154,7 +154,7 @@ afterEach(() => {
   // The retry-count DB helpers (bumpRetryCount/clearRetryCount in worker.ts) open a connection to `${DIR}/global.db` as a side effect of any transient-read-failure requeue or successful read, even for tests that inject a fake in-memory index callback and never otherwise touch the DB. Close it before removing DIR, or the still-open WAL handle makes rmSync fail with EPERM on Windows -- same pattern as the explicit closeDb(projectDb) calls elsewhere in this file, just applied unconditionally here since any test may now trigger it indirectly.
   closeDb(path.join(DIR, 'global.db'))
   try {
-    fs.rmSync(DIR, { recursive: true, force: true })
+    removeTree(DIR)
   } finally {
     if (savedTokenGoatHome === undefined) delete process.env['TOKEN_GOAT_HOME']
     else process.env['TOKEN_GOAT_HOME'] = savedTokenGoatHome

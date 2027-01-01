@@ -17,6 +17,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { ensureWorkerAlive, workerPidPath } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** What `spawn` returns for a process that never started: no pid, and the cause still to come as an 'error' event. */
 class FailedChild extends EventEmitter {
@@ -41,7 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   if (savedNoSpawn === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
   else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = savedNoSpawn
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 describe('a worker spawn that fails after returning', () => {

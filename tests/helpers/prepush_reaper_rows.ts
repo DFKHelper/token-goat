@@ -1,7 +1,7 @@
 /** The driver and stubs the prepush_reaper*.test.ts files share: the state directory, the per-row hooks and the leftover check. */
 import path from 'node:path'
 import { type SpawnSyncReturns, spawn } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeEach, expect } from 'vitest'
@@ -10,6 +10,7 @@ import { endRowsProcesses, killIfCommandLine, type RowSweep } from './kill_if_co
 import { pause, processLinesCarrying, processesCarrying } from './process_listing.js'
 import { spawnSyncOwned } from './spawn_owned.js'
 import { slash } from './hook-bash.js'
+import { removeTree } from './remove_tree.js'
 
 export const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 export const CAP_SCRIPT = fileURLToPath(new URL('../../.lefthook-scripts/prepush-cap.sh', import.meta.url))
@@ -412,7 +413,7 @@ export function useReaperRows(): void {
         if (spawned) deferredRows.push({ sweep: { tagNeedle: `300.${tag}`, dirNeedle: path.basename(dir) }, dir, tag })
       }
     } finally {
-      if (!spawned) rmSync(dir, { recursive: true, force: true })
+      if (!spawned) removeTree(dir)
     }
     // A row whose cleanup ended the runner shows up as a vitest run that exits 0 with no summary; this names the row instead, while the worker still lives to say so.
     expect(alive(process.ppid), `the vitest runner (pid ${process.ppid}) was ended during this row`).toBe(true)
@@ -429,7 +430,7 @@ export function sweepDeferredRows(): void {
     const listed = rows.filter((row) => table.some((line) => line.includes(row.sweep.tagNeedle) || line.includes(row.sweep.dirNeedle)))
     throw new Error(`the row sweep failed; rows still listed: ${listed.map((row) => row.tag).join(', ') || 'none'}`, { cause: err })
   } finally {
-    for (const row of rows) rmSync(row.dir, { recursive: true, force: true })
+    for (const row of rows) removeTree(row.dir)
   }
 }
 

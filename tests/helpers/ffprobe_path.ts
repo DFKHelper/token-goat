@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { removeTree } from './remove_tree.js'
 
 /** PATH gets a scratch dir: `found` adds an empty ffprobe to it, `missing` none; returns the restore. */
 export function pointPathAtFfprobe(state: 'found' | 'missing'): () => void {
@@ -16,6 +17,6 @@ export function pointPathAtFfprobe(state: 'found' | 'missing'): () => void {
   return () => {
     if (saved === undefined) delete process.env['PATH']
     else process.env['PATH'] = saved
-    rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   }
 }

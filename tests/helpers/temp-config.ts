@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeTree } from './remove_tree.js'
 
 const ROOT_PREFIX = 'tg-test-cfg-'
 const OWNER_FILE = '.owner'
@@ -29,7 +30,7 @@ export function sweepStaleRoots(base: string, clockRoot: string): void {
     const full = path.join(base, name)
     if (full === clockRoot || ownerIsAlive(full)) continue
     try {
-      if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true })
+      if (fs.statSync(full).mtimeMs < cutoff) removeTree(full)
     } catch {
       /* another run may be using or removing it */
     }
@@ -84,7 +85,7 @@ function dirUnder(base: string): string {
 process.on('exit', () => {
   for (const root of roots.values()) {
     try {
-      fs.rmSync(root, { recursive: true, force: true })
+      removeTree(root)
     } catch {
       /* best effort: a locked sqlite file must not fail the run */
     }

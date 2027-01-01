@@ -22,6 +22,7 @@ import { processAlive } from './helpers/process_alive.js'
 import { runTeardown } from './helpers/strict_teardown.js'
 import { indexableDir } from './helpers/temp-config.js'
 import { claimsToBeWorker } from './helpers/worker_identity.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const roots: string[] = []
 const gates: GitGate[] = []
@@ -226,7 +227,7 @@ afterEach(async (ctx) => {
     const skip: ReadonlySet<number> = ctx.signal.aborted ? new Set() : pipeHeld
     const left = await untilNothingLeft(() => stillRunning(skip), ctx.signal)
     if (left.length > 0) failures.push(new Error(`still running after the teardown ended them: ${JSON.stringify(left)}`))
-    run(roots.splice(0).map((root) => () => fs.rmSync(root, { recursive: true, force: true })))
+    run(roots.splice(0).map((root) => () => removeTree(root)))
   } finally {
     recorded.clear()
     pipeHeld.clear()

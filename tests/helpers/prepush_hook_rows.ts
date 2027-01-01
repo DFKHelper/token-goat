@@ -12,6 +12,7 @@ import { reaperRecordPid } from './reaper_record.js'
 import { pause, processLinesCarrying, processesCarrying } from './process_listing.js'
 import { slash } from './hook-bash.js'
 import { processAlive } from './process_alive.js'
+import { removeTree } from './remove_tree.js'
 
 // Bound on every spawned hook or bash run in this file; a run that reaches it is killed and fails the row.
 export const SPAWN_TIMEOUT_MS = 60_000
@@ -69,7 +70,7 @@ export const hookGitTemplate = (): string => {
     expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
   } catch (e) {
     // A failed init or commit leaves hookGitDir unset, so the afterAll below would never remove this directory.
-    rmSync(tpl, { recursive: true, force: true })
+    removeTree(tpl)
     throw e
   }
   hookGitDir = path.join(tpl, '.git')
@@ -361,7 +362,7 @@ export function useHookRows(): void {
     const gone = reaperStamp('hook gone')
     const exited = reaperStamp('exit')
     const recorded = reaperRecord()
-    rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
     expect(reaperGone, `the cleanup process ${reaper} never exited`).toBe(true)
     if (reaper > 1 && reaperGone) {
       expect(gone, `the cleanup process ${reaper} wrote no "hook gone" stamp\n${recorded}`).not.toBeNull()
@@ -378,7 +379,7 @@ export function useHookRows(): void {
 export function useSmokeCanary(): void {
   // Non-vacuity first: a canary carrying this run's tag must show in the listing, or the check for leftovers below passes for nothing; then no process carrying the tag may remain.
   afterAll(() => {
-    if (hookGitDir !== '') rmSync(path.dirname(hookGitDir), { recursive: true, force: true })
+    if (hookGitDir !== '') removeTree(path.dirname(hookGitDir))
     const canary = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', RUN_TAG], { stdio: 'ignore', windowsHide: true })
     const canaryPid = canary.pid ?? 0
     try {

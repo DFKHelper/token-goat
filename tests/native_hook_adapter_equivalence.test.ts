@@ -20,6 +20,7 @@ import { slotStatus, waitIdle } from './helpers/hook_server_probe.js'
 import { callV2, verifyResponseFrames, type Frame, type V2Served } from './helpers/hook_v2_client.js'
 import { isHookServerCommandLine, killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 import { buildNative } from './helpers/native_bin.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 type Env = Record<string, string>
 
@@ -184,7 +185,7 @@ afterAll(async () => {
   try {
     killAllIfCommandLine(sb.pids, isHookServerCommandLine, { signal: 'SIGTERM' })
   } finally {
-    fs.rmSync(sb.base, { recursive: true, force: true })
+    removeTree(sb.base)
   }
 }, 30_000)
 

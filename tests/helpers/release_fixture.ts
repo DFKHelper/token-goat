@@ -1,7 +1,7 @@
 /** Teardown for a test fixture that cached db handles and made temp directories. Every step runs in its own try, so one that throws does not skip the rest, and the failures are reported together as one AggregateError. A handle whose close throws is reported with the rest (closeAllDbsCollect), where closeAllDbs would have swallowed it and left it to show only as a failed removal (EBUSY or EPERM), and only on Windows. A failed removal is a defect to find, not to retry. */
-import { rmSync } from 'node:fs'
 
 import { closeAllDbsCollect } from '../../src/db.js'
+import { removeTree } from './remove_tree.js'
 
 function release(failures: unknown[], dirs: string[]): void {
   const step = (fn: () => void): void => {
@@ -15,7 +15,7 @@ function release(failures: unknown[], dirs: string[]): void {
   step(() => {
     failures.push(...closeAllDbsCollect())
   })
-  for (const dir of dirs) if (dir !== '') step(() => rmSync(dir, { recursive: true, force: true }))
+  for (const dir of dirs) if (dir !== '') step(() => removeTree(dir))
 }
 
 /** Closes every db handle this process cached, then removes each directory. Empty strings are skipped, so a fixture that never got its directory can be passed as it stands. */

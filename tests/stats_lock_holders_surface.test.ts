@@ -12,6 +12,7 @@ import { LOCK_HOLDER_LOG_NAME, readLockHolderSummary } from '../src/db_write_mar
 import { renderHookLatencyStats } from '../src/hook_latency.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { getGlobalDb, recordStat, summarize } from '../src/stats.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 type NodeFs = typeof fs
 
@@ -96,7 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAllDbs()
-  fs.rmSync(home, { recursive: true, force: true })
+  removeTree(home)
 })
 
 describe('the stats surfaces and lock-holders.log', () => {

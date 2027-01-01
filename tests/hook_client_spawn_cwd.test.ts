@@ -30,6 +30,7 @@ import { EventEmitter } from 'node:events'
 import { callServer } from '../src/hook_client.js'
 import { markerPath } from '../src/hook_ipc.js'
 import { INSTALL_ID_FILE } from '../src/resident_process.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 /** The fake child: an emitter, so a test can deliver the 'error' event a real failed spawn emits after `spawn` returns. */
 class FakeChild extends EventEmitter {
@@ -65,11 +66,11 @@ afterEach(() => {
   process.chdir(originalCwd)
   if (savedServerEnv === undefined) delete process.env['TOKEN_GOAT_HOOK_SERVER']
   else process.env['TOKEN_GOAT_HOOK_SERVER'] = savedServerEnv
-  fs.rmSync(trigger, { recursive: true, force: true })
+  removeTree(trigger)
   if (savedDataDirEnv === undefined) delete process.env['TOKEN_GOAT_DATA_DIR']
   else process.env['TOKEN_GOAT_DATA_DIR'] = savedDataDirEnv
   _resetDataDirCacheForTesting()
-  fs.rmSync(scratchData, { recursive: true, force: true })
+  removeTree(scratchData)
 })
 
 describe('hook server autostart working directory', () => {

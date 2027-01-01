@@ -16,6 +16,7 @@ import { normalizePath } from '../src/paths.js'
 import { classifyPosixPsRun, commandLineOf, hasInstallIdToken, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, processQueryTimeoutMs, queryProcessCommandLine, queryProcessRssBytes, queryProcessStartTime, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
 import { WORKER_RSS_RETIRE_BYTES } from '../src/worker.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The native answer is forced away in this file: the PowerShell rows prove the fallback, and a sibling row proves the native branch.
 vi.mock('../src/native_process_query.js', async (importOriginal) => ({
@@ -162,7 +163,7 @@ describe('a launcher path with a space on a process line without quotes', () => 
       fs.writeFileSync(path.join(dir, 'other.mjs'), '')
       expect(isResidentOfInstall(`${PS_NODE} ${path.join(dir, 'other.mjs')} --worker-daemon`, real, ['worker'], 'darwin')).toBe(false)
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     }
   })
 
@@ -275,7 +276,7 @@ describe('isResidentOfInstall realpath fallback', () => {
       fs.writeFileSync(differentEntry, '')
       expect(isResidentOfInstall(`${NODE} "${linkedEntry}" --worker-daemon`, differentEntry, ['worker'])).toBe(false)
     } finally {
-      fs.rmSync(scratch, { recursive: true, force: true })
+      removeTree(scratch)
     }
   })
 })
@@ -358,7 +359,7 @@ describe('queryProcessCommandLine', () => {
       child.stdin.end()
       child.kill()
       await exited
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     }
   })
 })

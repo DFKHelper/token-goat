@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { dataDirForHome } from '../src/constants.js'
 import { markerPath, touchMarker } from '../src/hook_ipc.js'
 import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 describe('resident hook-server memory limit', () => {
   it('retires at 1 GiB RSS and releases the spawn throttle for a fresh server', () => {
@@ -45,7 +46,7 @@ describe('resident hook-server memory limit', () => {
       expect(run.status, `over-budget server exit: ${run.error?.message ?? run.stderr}`).toBe(0)
       expect(fs.existsSync(spawnMarker), 'over-budget server releases the restart throttle').toBe(false)
     } finally {
-      fs.rmSync(root, { recursive: true, force: true })
+      removeTree(root)
     }
   })
 })

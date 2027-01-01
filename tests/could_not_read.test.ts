@@ -1,5 +1,5 @@
 /** The Did-you-mean list on a missing-file failure (src/could_not_read.ts) and the commands that print it. Every expectation is HAND-DERIVED: the project tree is written below, and the expected suggestion is the path written there. The first line of each failure is the wording the commands printed before the list existed. The retryCommand expectations are HAND-DERIVED from the quoting rules in src/hint_suggestion_guard.ts (double quotes unless the value holds a dollar sign, backtick or double quote). */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,6 +13,7 @@ import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { noSymbolsMessage } from '../src/read_meta.js'
 import { runSection } from '../src/read_section.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 let project: string
 let previousCwd: string
@@ -34,7 +35,7 @@ beforeAll(() => {
 
 afterAll(() => {
   process.chdir(previousCwd)
-  rmSync(project, { recursive: true, force: true })
+  removeTree(project)
 })
 
 describe('couldNotReadError', () => {

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { maybeSpawnRssSuccessor } from '../src/worker.js'
 import { ensureWorkerAlive, writeWorkerCooldown } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // HAND-DERIVED: file names and the 5-minute throttle come from src/worker_lifecycle.ts; the rows assert order of events, not the wire form.
 let dir = ''
@@ -30,7 +31,7 @@ afterEach(() => {
     if (value === undefined) delete process.env[name]
     else process.env[name] = value
   }
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 describe('a worker cooldown drops the health-check marker', () => {

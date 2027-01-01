@@ -67,6 +67,7 @@ import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from '../src/web_cache.js'
 import { encodeGif, encodeJpeg } from '../src/image_codecs.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // ── Setup/teardown ──────────────────────────────────────────────────────────
 
@@ -95,7 +96,7 @@ afterEach(() => {
   invalidateConfigCache()
   if (prevHome === undefined) delete process.env['TOKEN_GOAT_HOME']
   else process.env['TOKEN_GOAT_HOME'] = prevHome
-  try { fs.rmSync(tmpHome, { recursive: true, force: true }) } catch { /* ok */ }
+  try { removeTree(tmpHome) } catch { /* ok */ }
 })
 
 afterAll(() => {
@@ -136,7 +137,7 @@ function inProjectDir<T>(toml: string, fn: (dir: string) => T): T {
     process.chdir(prevCwd)
     invalidateConfigCache()
     try {
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     } catch {
       // best-effort -- see docstring
     }
@@ -639,7 +640,7 @@ describe('cmdConfig set', () => {
     } finally {
       process.chdir(prevCwd)
       invalidateConfigCache()
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     }
   })
 
@@ -1521,7 +1522,7 @@ describe('cmdProject prune', () => {
     expect(done.prunedDeadFileRows).toBeGreaterThanOrEqual(1)
     expect(countRow(), 'the real run must reclaim the dead row').toBe(0)
 
-    fs.rmSync(root, { recursive: true, force: true })
+    removeTree(root)
   })
 
   it('--dry-run --json reports the would-be-pruned entries without persisting', () => {
@@ -1767,8 +1768,8 @@ describe('cmdProject prune retroactively removes indexed system-temp files', () 
       try { db.prepare('DELETE FROM symbols WHERE file_path LIKE ?').run(`${prefix}%`) } catch { /* ok */ }
       try { db.prepare('DELETE FROM files WHERE path LIKE ?').run(`${prefix}%`) } catch { /* ok */ }
     }
-    try { fs.rmSync(tempDir, { recursive: true, force: true }) } catch { /* ok */ }
-    try { fs.rmSync(nonTempDir, { recursive: true, force: true }) } catch { /* ok */ }
+    try { removeTree(tempDir) } catch { /* ok */ }
+    try { removeTree(nonTempDir) } catch { /* ok */ }
   })
 
   it('non-json prune purges indexed rows under system temp and keeps real-project rows', () => {

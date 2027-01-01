@@ -17,6 +17,7 @@ import { startWatchdog, type Watchdog } from './stall_proof_watchdog.js'
 import { killIfCommandLine } from './kill_if_command_line.js'
 import { commandLineOf, queryProcessCommandLine } from '../../src/resident_process.js'
 import { indexableDir } from './temp-config.js'
+import { removeTree } from './remove_tree.js'
 
 export const BUNDLE = join(process.cwd(), 'dist', 'token-goat.mjs')
 /** The budget the tree fixtures give a start, through the test-only seam: the shorter budget production used before it became 10 s, so a case that waits for a hung helper to be cut off ends in seconds, not in the production budget. */
@@ -307,7 +308,7 @@ export function readOwnedPid(path: string): number {
 function removeWhenReleased(root: string): void {
   const deadline = Date.now() + HANG_BACKSTOP_MS
   for (;;) {
-    try { return rmSync(root, { recursive: true, force: true }) } catch (error) {
+    try { return removeTree(root) } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if ((code !== 'EPERM' && code !== 'EBUSY') || Date.now() >= deadline) throw error
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)

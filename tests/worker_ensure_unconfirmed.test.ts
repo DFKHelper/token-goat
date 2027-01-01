@@ -20,6 +20,7 @@ vi.mock('../src/resident_process.js', async (importOriginal) => {
 
 import { claimWorkerPidFile, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, readPidFile } from '../src/worker_lifecycle.js'
 import { workerCommandLine } from './helpers/worker_identity.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const FAKE_PID = 424242
 
@@ -40,7 +41,7 @@ describe('ensureWorkerAlive with an unconfirmed live daemon', () => {
   afterEach(() => {
     if (savedNoSpawn === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
     else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = savedNoSpawn
-    fs.rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   })
 
   it('leaves an id-less live daemon in the pid file alone, with no spawn and no signal', () => {

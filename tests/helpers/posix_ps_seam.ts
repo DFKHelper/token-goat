@@ -1,7 +1,8 @@
 // Provenance: HAND-DERIVED from the psBinary contract (ps is spawned by the absolute path PATH resolves to).
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import { removeTree } from './remove_tree.js'
 
 export interface PosixPsSeam {
   /** The absolute path psBinary resolves to: the placeholder ps in the private directory. */
@@ -26,7 +27,7 @@ export function installPosixPs(): PosixPsSeam {
       if (savedPlatform !== undefined) Object.defineProperty(process, 'platform', savedPlatform)
       if (savedPath === undefined) delete process.env['PATH']
       else process.env['PATH'] = savedPath
-      rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     },
   }
 }

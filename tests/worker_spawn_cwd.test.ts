@@ -18,6 +18,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 import { spawn } from 'node:child_process'
 import { startDetachedWorker } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const TEMP_KEYS = ['TEMP', 'TMP', 'TMPDIR'] as const
 
@@ -42,8 +43,8 @@ afterEach(() => {
     if (savedTemp[k] === undefined) delete process.env[k]
     else process.env[k] = savedTemp[k]
   }
-  fs.rmSync(trigger, { recursive: true, force: true })
-  fs.rmSync(dataDir, { recursive: true, force: true })
+  removeTree(trigger)
+  removeTree(dataDir)
 })
 
 function spawnOptions(): { cwd?: unknown; env?: NodeJS.ProcessEnv } {

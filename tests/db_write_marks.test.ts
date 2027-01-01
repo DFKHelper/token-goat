@@ -26,6 +26,7 @@ import {
 } from '../src/db_write_marks.js'
 import { queryProcessStartTime } from '../src/resident_process.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -81,7 +82,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   clearModuleCaches()
-  fs.rmSync(tmpRoot, { recursive: true, force: true })
+  removeTree(tmpRoot)
 })
 
 describe('withDbWriteMark', () => {

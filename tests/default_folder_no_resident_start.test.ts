@@ -42,6 +42,7 @@ import { spawn } from 'node:child_process'
 import { _resetDataDirCacheForTesting, buildMustAvoidDefaultFolder, dataDir } from '../src/constants.js'
 import { callServer } from '../src/hook_client.js'
 import { ensureWorkerAlive } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const RUNS_FROM_LINKED_WORKTREE = fs.statSync(path.join(REPO_ROOT, '.git')).isFile()
@@ -94,7 +95,7 @@ afterEach(() => {
     else process.env[key] = saved[key]
   }
   _resetDataDirCacheForTesting()
-  for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+  for (const dir of scratch.splice(0)) removeTree(dir)
 })
 
 describe.skipIf(!RUNS_FROM_LINKED_WORKTREE)('a linked-worktree build and the default data folder', () => {

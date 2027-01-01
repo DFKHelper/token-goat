@@ -3,7 +3,9 @@ import * as fs from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { cleanupSandboxes, runNodeAsync, sandbox } from './helpers/hook_server_sandbox.js'
+import { workerPidPath } from '../src/worker_lifecycle.js'
+
+import { cleanupSandboxes, cli, pidAlive, runNodeAsync, sandbox, until } from './helpers/hook_server_sandbox.js'
 
 describe('hook server sandbox cleanup', () => {
   it('removes every sandbox and throws the failure once when one cleanup step throws', async () => {
@@ -42,5 +44,19 @@ describe('hook server sandbox cleanup', () => {
       child?.kill()
       await run
     }
+  })
+
+  it('ends the worker daemon a sandbox started, and its folder, when cleanupSandboxes runs', async () => {
+    const sb = sandbox()
+    const started = cli(sb, ['worker', 'start'])
+    expect(started.status, `worker start stderr: ${started.stderr}`).toBe(0)
+    // Wait on the pid file naming a live process: events, not a fixed sleep.
+    const pid = await until('the worker pid file to name a live process', () => {
+      const named = fs.existsSync(workerPidPath(sb.dataDir)) ? Number.parseInt(fs.readFileSync(workerPidPath(sb.dataDir), 'utf8'), 10) : Number.NaN
+      return Number.isInteger(named) && pidAlive(named) ? named : undefined
+    })
+    await cleanupSandboxes()
+    expect(pidAlive(pid), `worker ${pid} survived cleanupSandboxes`).toBe(false)
+    expect(fs.existsSync(sb.base)).toBe(false)
   })
 })

@@ -13,6 +13,7 @@ import { HINT_CATEGORIES } from '../../src/hint_stats.js'
 import { BUNDLE, ROOT } from './bundle.js'
 import { isWorkerDaemonCommandLine, killIfCommandLine } from './kill_if_command_line.js'
 import { buildDocxFixture, buildDocxWithTableFixture, buildPptxFixture } from './ooxml_fixtures.js'
+import { removeTree } from './remove_tree.js'
 
 export let repo: string // indexed fixture; default cwd for read commands
 export let dataBase: string // isolated data dir holding the shared index
@@ -214,7 +215,7 @@ export function setupMatrixFixture(): void {
 export function cleanupMatrixFixture(): void {
   for (const dir of tempDirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     } catch {
       // best-effort; a lingering detached worker can briefly hold a temp dir on Windows
     }

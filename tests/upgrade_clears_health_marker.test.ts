@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as ConstantsModule from '../src/constants.js'
 import { performUpgrade } from '../src/cli_upgrade.js'
 import { dataDir } from '../src/constants.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 // The test data folder is a default one, which a build that may not raise the default index leaves alone; the row needs the liveness check to run.
 vi.mock('../src/constants.js', async (importOriginal) => ({
@@ -28,7 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs()
-  fs.rmSync(scratch, { recursive: true, force: true })
+  removeTree(scratch)
   vi.restoreAllMocks()
 })
 

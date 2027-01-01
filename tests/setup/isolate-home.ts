@@ -10,6 +10,7 @@ import { installGitNoFsmonitor } from '../helpers/git-no-fsmonitor.js'
 import { scrubClaudeSessionEnv, scrubCopilotEnv } from '../helpers/harness-env.js'
 import { scrubTokenGoatUserEnv } from '../helpers/token-goat-env.js'
 import { TEST_WORKER_IDLE_EXIT_MS } from './resident-backstop.js'
+import { removeTree } from '../helpers/remove_tree.js'
 
 // Test workers run at low priority so test execution never monopolizes CPU or overloads the system.
 try {
@@ -50,7 +51,7 @@ if (!process.env['TOKEN_GOAT_HOME']) {
   process.env['TOKEN_GOAT_HOME'] = dir
   process.on('exit', () => {
     try {
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     } catch {
       // best-effort
     }
@@ -109,7 +110,7 @@ process.env['HOME'] = dataHome
 process.env['USERPROFILE'] = dataHome
 process.on('exit', () => {
   try {
-    fs.rmSync(dataHome, { recursive: true, force: true })
+    removeTree(dataHome)
   } catch {
     // best-effort
   }

@@ -16,6 +16,7 @@ import { fingerprintFile } from '../src/fingerprint.js'
 import { canonicalizeIndexPath } from '../src/parser.js'
 import { drainOnce, makeIndexer, maybeSpawnRssSuccessor, processDirtyBatch, runWorkerLoop, type WorkerRetirePolicy } from '../src/worker.js'
 import { ensureWorkerAlive, MAX_WORKER_STATE_BYTES, readWorkerCooldown, readWorkerRssHandoffState, workerCooldownPath, workerPidPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const controls = vi.hoisted(() => ({
   embeddingsAvailable: true,
@@ -55,7 +56,7 @@ afterEach(() => {
   }
   for (const dir of dirs.splice(0)) {
     closeDb(path.join(dir, 'global.db'))
-    fs.rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   }
   if (savedEmbeddingEnv === undefined) delete process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED']
   else process.env['TOKEN_GOAT_EMBEDDINGS_ENABLED'] = savedEmbeddingEnv

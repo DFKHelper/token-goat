@@ -19,6 +19,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { spawn } from 'node:child_process'
 import { fetchBypassesProxy, nodeFetchHonoursEnvProxy, proxyConfigured, rerunWithEnvProxy, withEnvProxyEnabled } from '../src/env_proxy.js'
 import { startDetachedWorker } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NODE_USE_ENV_PROXY'] as const
 
@@ -37,7 +38,7 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k]
     else process.env[k] = saved[k]
   }
-  fs.rmSync(dataDir, { recursive: true, force: true })
+  removeTree(dataDir)
 })
 
 function spawnedEnv(): NodeJS.ProcessEnv {

@@ -8,6 +8,7 @@ import { expect } from 'vitest'
 
 import { isInsideRoot } from '../../src/path_containment.js'
 import { CAN_JUNCTION, CAN_SYMLINK } from './can-symlink.js'
+import { removeTree } from './remove_tree.js'
 
 export const IS_WINDOWS = process.platform === 'win32'
 
@@ -140,7 +141,7 @@ export function scratchPair(prefix: string, parent: string = os.tmpdir()): { bas
     outside,
     cleanup: () => {
       try {
-        fs.rmSync(base, { recursive: true, force: true })
+        removeTree(base)
       } catch {
         // Best effort: a junction the OS still holds open is not worth failing a run over.
       }
@@ -163,7 +164,7 @@ export function claimSubstDrive(): { letter: string; backing: string; release: (
   try {
     execFileSync('subst', [`${letter}:`, backing], { stdio: 'ignore' })
   } catch {
-    fs.rmSync(backing, { recursive: true, force: true })
+    removeTree(backing)
     return null
   }
   const claimed = letter
@@ -177,7 +178,7 @@ export function claimSubstDrive(): { letter: string; backing: string; release: (
         // Best effort: a stray virtual drive is per-session and disappears with the login.
       }
       try {
-        fs.rmSync(backing, { recursive: true, force: true })
+        removeTree(backing)
       } catch {
         // As above.
       }

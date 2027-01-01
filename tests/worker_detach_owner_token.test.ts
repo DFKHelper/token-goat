@@ -13,6 +13,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 
 import { claimWorkerPidFile, drainHeartbeatPathFor, startDetachedWorker, WorkerAlreadyRunningError } from '../src/worker_lifecycle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const OWNER_TOKEN = 'TOKEN_GOAT_OWNED_BY'
 const FAKE_PID = 424242
@@ -31,7 +32,7 @@ describe('startDetachedWorker environment', () => {
   afterEach(() => {
     if (savedToken === undefined) delete process.env[OWNER_TOKEN]
     else process.env[OWNER_TOKEN] = savedToken
-    fs.rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   })
 
   it('drops the owner token from the environment the detached worker inherits', () => {

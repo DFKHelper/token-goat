@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import type * as ChildProcessModule from 'node:child_process'
 import type * as FsModule from 'node:fs'
 import { ensureInstallId, installIdArgs, ownsInstallId, readInstallId } from '../src/resident_process.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const spies = vi.hoisted(() => ({ spawn: vi.fn() }))
 const midWrite = vi.hoisted(() => ({ run: null as (() => void) | null }))
@@ -50,7 +51,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 describe('install id file', () => {

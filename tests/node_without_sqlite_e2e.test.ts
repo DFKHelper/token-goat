@@ -10,6 +10,7 @@ import { CLAUDECODE_HOOK_SCRIPT } from '../src/bridges/claudecode.js'
 import { CODEX_HOOK_SCRIPT } from '../src/bridges/codex.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const NO_SQLITE = '--no-experimental-sqlite'
 const REQUIRED = (JSON.parse(fs.readFileSync(path.join(path.dirname(BUNDLE), '..', 'package.json'), 'utf8')) as { engines: { node: string } }).engines.node
@@ -23,7 +24,7 @@ beforeAll(() => {
   env = tgIsolatedEnv(base, { TOKEN_GOAT_HOME: path.join(base, 'tg-home'), TOKEN_GOAT_EMBEDDINGS_ENABLED: '0', APPDATA: base })
 })
 afterAll(() => {
-  fs.rmSync(base, { recursive: true, force: true })
+  removeTree(base)
 })
 
 function bundle(args: string[], input = ''): SpawnSyncReturns<string> {

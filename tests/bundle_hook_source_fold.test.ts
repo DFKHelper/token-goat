@@ -1,6 +1,6 @@
 /** The built hook folds a whole-file source read from a cold start, through every way into it: `token-goat hook`, the in-process `token-goat-hook.mjs` library, and the resident hook server, each for a Claude Code Read, a Claude Code `cat`, and the Copilot CLI spelling of both. The parse code is loaded on first need (tree_sitter_fold.ts), and the bundle once folded nothing because the handler that loads it ran after the one that folds. A source-level test cannot see that: the order in the bundle is decided by how the build groups modules into chunks. The `token-goat hook` row for a Claude Code `cat` is tests/bash_structural_fold.test.ts's own bundle row and is not repeated here. FIXTURE PROVENANCE The payload file is CAPTURE: this repository's own `src/read_commands.ts`, copied byte-for-byte. The Claude Code payload keys are CAPTURE (tests/bash_structural_fold.test.ts). The Copilot CLI spelling is FORMAT-DERIVED from src/hook_adapters.ts (copilotRun: tool name `bash` or `view`, the result as one string) and from src/hooks_read_post.ts (Copilot CLI's view text never carries line numbers) and src/copilot_tool_names.ts. The must-not-drop list is HAND-DERIVED: every line that begins `export function`. */
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 
@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { BUNDLE, HOOK_BUNDLE, ROOT, tgIsolatedEnv } from './helpers/bundle.js'
 import { registerHookServerCleanup, relay, sandbox, startServer, waitForSlots } from './helpers/hook_server_sandbox.js'
 import { nonTempPrefix } from './helpers/non_temp_dir.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 registerHookServerCleanup()
 
@@ -43,8 +44,8 @@ beforeAll(() => {
 })
 
 afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-  rmSync(PROJ, { recursive: true, force: true })
+  removeTree(TMP)
+  removeTree(PROJ)
 })
 
 /** A fresh copy per row: served lines are remembered per file and session, so a second row on one file would be elided, not folded. */

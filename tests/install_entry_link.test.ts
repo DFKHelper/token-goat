@@ -12,6 +12,7 @@ import { installEntryPath, resolveSymlinkChain, resolveSymlinkChain as chainFrom
 import { isResidentOfInstall } from '../src/resident_process.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { atomicWriteText, hookCommandFor,hookExecPartsFor, hookPowershellCommand, resolveSymlinkChain as chainFromUtil } from '../src/util.js'
+import { removeTree } from './helpers/remove_tree.js'
 
 const TARGET = `${process.platform}-${process.arch}`
 const NATIVE_TARGET = ['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'].includes(TARGET)
@@ -47,7 +48,7 @@ beforeEach(() => {
 afterEach(() => {
   process.argv = realArgv.slice()
   vi.unstubAllEnvs()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeTree(root)
 })
 
 /** Runs a row that needs a real file link, saying why when the machine allows none. */
