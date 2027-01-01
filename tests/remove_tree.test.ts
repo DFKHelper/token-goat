@@ -12,7 +12,7 @@ import { tsxProcessArgs } from './helpers/tsx_process.js'
 
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'helpers', 'remove_tree_child.ts')
 
-/** Resolves once the child has printed `marker` on stdout; rejects if it exits first. */
+/** Resolves once the child has printed `marker` on stdout; rejects if its output ends first ('close', not 'exit': an exit can arrive before the last output). */
 function waitForText(child: ChildProcess, marker: string): Promise<void> {
   return new Promise((resolve, reject) => {
     let seen = ''
@@ -24,7 +24,7 @@ function waitForText(child: ChildProcess, marker: string): Promise<void> {
       }
     }
     child.stdout?.on('data', onData)
-    child.once('exit', () => reject(new Error(`child exited before printing "${marker}"`)))
+    child.once('close', () => reject(new Error(`child exited before printing "${marker}"`)))
   })
 }
 
@@ -39,11 +39,13 @@ describe('removeTree', () => {
     fs.mkdirSync(nested, { recursive: true })
     fs.writeFileSync(path.join(nested, 'f.txt'), 'x')
     const holder = spawn(process.execPath, tsxProcessArgs(CHILD, 'hold'), { cwd: nested, stdio: ['pipe', 'pipe', 'ignore'] })
-    const remover = spawn(process.execPath, tsxProcessArgs(CHILD, 'remove', root), { stdio: ['ignore', 'pipe', 'ignore'] })
-    // Both exits are awaited from here: where a held folder can be removed at once (Linux, macOS) the remover exits first.
-    const exits = Promise.all([once(holder, 'exit'), once(remover, 'exit')])
+    let remover: ChildProcess | undefined
     try {
       await waitForText(holder, 'held')
+      // Started only now: where a held folder can be removed at once (Linux, macOS), an earlier remover takes the folder from under the holder while it is still starting.
+      remover = spawn(process.execPath, tsxProcessArgs(CHILD, 'remove', root), { stdio: ['ignore', 'pipe', 'ignore'] })
+      // Both exits are awaited from here: where a held folder can be removed at once (Linux, macOS) the remover exits first.
+      const exits = Promise.all([once(holder, 'exit'), once(remover, 'exit')])
       await waitForText(remover, 'start')
       holder.stdin?.on('error', () => undefined)
       holder.stdin?.write('leave\n')
@@ -53,7 +55,7 @@ describe('removeTree', () => {
       expect(fs.existsSync(root)).toBe(false)
     } finally {
       holder.kill()
-      remover.kill()
+      remover?.kill()
       removeTree(root)
     }
   }, 60_000)
