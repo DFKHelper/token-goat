@@ -11,6 +11,7 @@ import { killAllIfCommandLine, killIfCommandLine, tiedToHandles } from './kill_i
 import { reaperRecordPid } from './reaper_record.js'
 import { pause, processLinesCarrying, processesCarrying } from './process_listing.js'
 import { slash } from './hook-bash.js'
+import { processAlive } from './process_alive.js'
 
 // Bound on every spawned hook or bash run in this file; a run that reaches it is killed and fails the row.
 export const SPAWN_TIMEOUT_MS = 60_000
@@ -318,14 +319,7 @@ export const reaperStamp = (name: string): number | null => {
 }
 export const goneWithin = (pid: number, limitS: number): boolean => {
   const until = Date.now() + limitS * 1000
-  const up = (): boolean => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  }
+  const up = (): boolean => processAlive(pid)
   while (up() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
   return !up()
 }

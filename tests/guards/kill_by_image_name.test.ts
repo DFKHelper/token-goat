@@ -1,18 +1,18 @@
 // Guard: no file in src, scripts, tests, native or .lefthook-scripts ends processes by image name. taskkill /IM, pkill and killall end every process of that name, other people's included. TypeScript and JavaScript: a start is a call whose string arguments name the command. Shell files: the command word of each segment. Rust: its string literals. A mention in a comment, a fixture or a guard's own example is text, not a start.
 
-import { readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
+import { trackedFiles } from '../helpers/tracked-files.js'
 import { pinnedPopulation } from './population.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
 const SCANNED_DIRS = ['src', 'scripts', 'tests', 'native', '.lefthook-scripts', '.github']
-const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'target', '.git'])
 export const CANDIDATE = /\.(?:ts|mts|cts|mjs|cjs|js|rs|sh|ps1|psm1|cmd|bat|ya?ml)$|^\.lefthook-scripts\//
 const SCRIPT_SOURCE = /\.(?:ts|mts|cts|mjs|cjs|js)$/
 const STOP_BY_NAME = /\b(?:Stop-Process|spps)\b[^;|]*-(?:Name|ProcessName)\b|\b(?:Get-Process|gps)\b(?:[^;|]*-(?:Name|ProcessName)\b|\s+[\w*])[^;]*\|\s*(?:Stop-Process|spps)\b/i
@@ -31,16 +31,7 @@ const NUMBER = /^\d+(?:\.\d+)?[smhd]?$/
 const VALUE_OPTIONS = new Set(['-s', '-k', '-n'])
 
 function listCandidates(): string[] {
-  const out: string[] = []
-  const walk = (dir: string): void => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.isDirectory()) {
-        if (!SKIPPED_DIRS.has(e.name)) walk(path.join(dir, e.name))
-      } else out.push(path.relative(REPO, path.join(dir, e.name)).split(path.sep).join('/'))
-    }
-  }
-  for (const d of SCANNED_DIRS) walk(path.join(REPO, d))
-  return out.filter((rel) => CANDIDATE.test(rel))
+  return trackedFiles({ pathspec: SCANNED_DIRS }).filter((rel) => CANDIDATE.test(rel))
 }
 
 function isWrapperWord(word: string, prev: string): boolean {

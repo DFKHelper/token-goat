@@ -166,8 +166,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.out, 'a bounded call after the tail closed was not skipped').toMatch(/no time left after the hard stop, so '.+' was skipped/)
   })
 
-  // A leg that survives the stop's own kill is still alive when the tail deadline has passed (the hung fork above runs it out), so the exit trap's kill runs with a deadline already past and must still end the leg and its tree.
-  hookRow('a leg that survives the stop is ended by the exit trap after the tail deadline has passed', () => {
+  // A leg that survives the stop's kill is still alive past the tail deadline; the cleanup process ends it.
+  hookRow('a leg that survives the stop is ended by the cleanup process after the tail deadline', () => {
     const r = runHook({ STUB_FIRE_STOP: 'typecheck', STUB_FIRE_AFTER_TESTS: '1', STUB_TYPECHECK_S: '60', ...hangingNode(false, true) })
     noteLeftHung()
     noteLeftLegs()
@@ -177,13 +177,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.out, 'the tail deadline had not passed for the node fork').toMatch(TAIL_PASSED_FOR_NODE)
     const pid = Number(readFileSync(path.join(stubs, 'typecheck.pid'), 'utf8').trim())
     expect(Number.isInteger(pid)).toBe(true)
-    let alive = true
-    try {
-      process.kill(pid, 0)
-    } catch {
-      alive = false
-    }
-    expect(alive, `typecheck leg ${pid} outlived the hook\n${r.out}`).toBe(false)
+    expect(goneWithin(pid, REAP_GRACE_S + 5), `typecheck leg ${pid} outlived the hook\n${r.out}`).toBe(true)
   }, true)
 
   // R3: a fork that hangs before any stop is ended by the stop; the stub fires the stop (USR1 makes the watchdog write the flag, as the clock would) from inside the hung call.

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import { trackedFiles } from '../helpers/tracked-files.js'
 import { pinnedPopulation } from './population.js'
 
 // A fake helper script that holds a bare endless interval outlives a run that failed before its owner killed it. A line passes when it ends its own process (a timer that exits, or a clearInterval) or carries a comment naming the ender.
@@ -50,10 +51,9 @@ const JUDGED: Record<string, { count: number; why: string }> = {
 }
 
 function testFiles(): readonly string[] {
-  const files = fs
-    .readdirSync(TESTS_DIR, { recursive: true, encoding: 'utf8' })
+  const files = trackedFiles({ pathspec: ['tests'] })
+    .map((rel) => rel.slice('tests/'.length))
     .filter((rel) => rel.endsWith('.ts'))
-    .map((rel) => rel.split(path.sep).join('/'))
     .sort()
   return pinnedPopulation({
     what: 'test .ts files under tests/',

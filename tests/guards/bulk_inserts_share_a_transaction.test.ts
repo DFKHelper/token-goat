@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import { trackedFiles } from '../helpers/tracked-files.js'
 import { pinnedPopulation } from './population.js'
 
 const TESTS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -31,7 +32,7 @@ function bulkWriteLoops(source: string): Array<{ line: number; shared: boolean }
 }
 
 function testFiles(): string[] {
-  return (fs.readdirSync(TESTS_DIR, { recursive: true }) as string[]).filter((f) => f.endsWith('.test.ts') && !f.includes('bulk_inserts_share')).map((f) => f.replaceAll('\\', '/'))
+  return trackedFiles({ pathspec: ['tests'] }).map((f) => f.slice('tests/'.length)).filter((f) => f.endsWith('.test.ts') && !f.includes('bulk_inserts_share'))
 }
 
 describe('a loop that writes many rows shares one transaction', () => {
