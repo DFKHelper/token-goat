@@ -11,7 +11,7 @@ import { afterEach, expect } from 'vitest'
 
 import { _resetDataDirCacheForTesting, dataDirForHome } from '../../src/constants.js'
 import { mac, macMatches, nonce, PROTOCOL_VERSION, readFrames, serverKeyPath, touchMarker, writeFrame, type ServerReply, type ServerRequest, type ServerStatus } from '../../src/hook_ipc.js'
-import { workerPidPath } from '../../src/worker_lifecycle.js'
+import { readPidFile, workerPidPath } from '../../src/worker_lifecycle.js'
 
 import { BUNDLE, ROOT } from './bundle.js'
 import { isHookServerCommandLine, killAllIfCommandLine, tiedToHandles } from './kill_if_command_line.js'
@@ -461,7 +461,12 @@ export async function cleanupSandboxes(): Promise<void> {
       }
     }
     // A worker a served request started holds global.db too, and no hook-server stop reaches it.
-    if (fs.existsSync(workerPidPath(sb.dataDir))) attempt(() => cli(sb, ['worker', 'stop']))
+    const worker = readPidFile(sb.dataDir)
+    if (worker !== null) {
+      attempt(() => cli(sb, ['worker', 'stop']))
+      // The stop returns once the worker is signalled, before it has exited; a pid file it left in place names a process that is not ours to wait for.
+      if (worker !== process.pid && !fs.existsSync(workerPidPath(sb.dataDir))) await waitForPids([worker], 10_000)
+    }
     await waitForPids(sb.pids, 5000)
     try {
       killAllIfCommandLine(sb.pids, isHookServerCommandLine, { signal: 'SIGTERM', tied: (pid) => answering.has(pid) || tiedToHandles(sb.children)(pid) })
