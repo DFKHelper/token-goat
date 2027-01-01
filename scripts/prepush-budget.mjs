@@ -2,6 +2,8 @@ import { isMainModule } from './is-main-module.mjs'
 // The time budget of a pre-push suite leg, and the arithmetic that cuts a priority list to fit it. One place names every number: the budgets, the worker count assumed, the calibration of per-file timings against the real wall clock, and the cost of a file with no timing yet. Pure functions, built-in modules only. Seconds of test wall time a leg may be estimated to take. Lint and typecheck run beside the Windows leg and the WSL leg follows it only when a platform-sensitive path changed, so the two caps sum to TOTAL_BUDGET_S. The guards alone take 114.7 s on Windows and 73.3 s on WSL (measured on the 221-file guard and matrix set), 188 s together, so both caps leave room for tests beyond the guards and the matrix. Override with PREPUSH_BUDGET_S and PREPUSH_WSL_BUDGET_S.
 export const LEG_BUDGET_S = { win: 330, wsl: 160 }
 export const BUDGET_ENV = { win: 'PREPUSH_BUDGET_S', wsl: 'PREPUSH_WSL_BUDGET_S' }
+// Failed-before and added files may take a leg this far past its budget, and no further.
+export const NEVER_CUT_OVERRUN = 1.25
 // Whole seconds after a leg is planned at which its fill files stop starting (0 stops them at once), in place of the leg budget; the floor is never cut. For tests and for a push that must end sooner.
 export const DEADLINE_ENV = 'PREPUSH_DEADLINE_S'
 // The wall time the whole hook is held to, from hook start to hook exit (the owner's 10 minutes).
@@ -177,6 +179,25 @@ export function fillBudget({ fixed, ordered, cost, workers, budgetS }) {
     kept.push(ordered[i])
   }
   const deferred = ordered.slice(i)
+  const deferredMs = deferred.reduce((sum, f) => sum + cost(f), 0)
+  return { kept, deferred, estimateS: FIXED_OVERHEAD_S + workSeconds(ms, workers), deferredS: workSeconds(deferredMs, workers) }
+}
+
+// Like fillBudget, but a file that would cross the budget is deferred and the fill goes on past it.
+/** @param {{ fixed: string[], ordered: string[], cost: (f: string) => number, workers: number, budgetS: number }} a */
+export function fillSkipping({ fixed, ordered, cost, workers, budgetS }) {
+  let ms = fixed.reduce((sum, f) => sum + cost(f), 0)
+  const kept = []
+  const deferred = []
+  for (const f of ordered) {
+    const next = ms + cost(f)
+    if (FIXED_OVERHEAD_S + workSeconds(next, workers) > budgetS) {
+      deferred.push(f)
+      continue
+    }
+    ms = next
+    kept.push(f)
+  }
   const deferredMs = deferred.reduce((sum, f) => sum + cost(f), 0)
   return { kept, deferred, estimateS: FIXED_OVERHEAD_S + workSeconds(ms, workers), deferredS: workSeconds(deferredMs, workers) }
 }

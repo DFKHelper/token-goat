@@ -120,7 +120,7 @@ describe('prepush selection: focused pushes', () => {
   it('the note counts what was chosen, the estimate and the budget, and names the escape hatch', () => {
     const r = select([m('src/a.ts')])
     // HAND-DERIVED: six files untimed at the 6.2 s cold default each = 37.2 s, over 4 workers = 9.3 s, times the 1.4 calibration = 13.02 s, plus the 45 s fixed overhead = 58.02 s
-    expect(r.full === false && r.note).toBe('win leg focused: 6 file(s), estimated ~58 s of a 330 s budget (default); 0 failed before, 0 changed tests, 2 guard tests, 2 bundle matrix tests, 1 direct and 1 further importers, 0 text or bundle readers; deferred to CI: 0 files; costs: no duration table, every file costed at the default 6 s; set PREPUSH_FULL=1 for the full leg')
+    expect(r.full === false && r.note).toBe('win leg focused: 6 file(s), estimated ~58 s of a 330 s budget (default); 0 failed before, 0 changed tests, 2 guard tests, 2 bundle matrix tests, 1 direct and 1 further importers, 0 text or bundle readers; deferred to CI: 0 files; added tests: 0 (0 deferred); costs: no duration table, every file costed at the default 6 s; set PREPUSH_FULL=1 for the full leg')
   })
 })
 
@@ -329,7 +329,8 @@ describe('prepush selection: every doubt that was a full leg is now a bounded se
     expect(r.full === false && r.files).toEqual(expect.arrayContaining([...GUARDS, ...MATRIX]))
   })
 
-  it('changed tests and failed files that alone exceed the budget are cut to it, cheapest first, with the guards and matrix intact', () => {
+  // HAND-DERIVED: floor 46.4 s; c4 49.9 s and c3 56.9 s fit in 60 s, c2 67.4 s does not: c2, c1, near, far deferred (4).
+  it('changed tests that exceed the budget are cut to it, cheapest first, with the guards and matrix intact', () => {
     const tests = ['tests/c1.test.ts', 'tests/c2.test.ts', 'tests/c3.test.ts', 'tests/c4.test.ts']
     const table: Record<string, number> = { ...Object.fromEntries(ALL_TESTS.map((f) => [f, 1_000])), 'tests/c1.test.ts': 40_000, 'tests/c2.test.ts': 30_000, 'tests/c3.test.ts': 20_000, 'tests/c4.test.ts': 10_000 }
     const r = select([m('src/a.ts'), ...tests.map((t) => m(t))], { env: { PREPUSH_BUDGET_S: '60' }, durations: () => table, exists: () => true, allTests: () => [...ALL_TESTS, ...tests].sort() })
@@ -337,8 +338,55 @@ describe('prepush selection: every doubt that was a full leg is now a bounded se
     expect(r.files).toEqual(expect.arrayContaining([...GUARDS, ...MATRIX]))
     expect(r.files.filter((f) => tests.includes(f))).toEqual(['tests/c3.test.ts', 'tests/c4.test.ts'])
     expect(r.deferred.slice(0, 2)).toEqual(['tests/c2.test.ts', 'tests/c1.test.ts'])
-    expect(r.note).toContain('the never-cut set (failed before, changed tests) exceeded the budget, 2 of its 4 files deferred')
+    expect(r.note).toContain('deferred to CI: 4 files; added tests: 0 (0 deferred)')
     expect(r.deferredReport).toContain('tests/c1.test.ts')
+  })
+
+  // HAND-DERIVED: guards 1 s each, the added file 4 s, changed tests 3 s; the wsl leg has 6 workers.
+  it('keeps the added test on the wsl leg while the 277 guards take most of the budget', () => {
+    const guards = Array.from({ length: 277 }, (_, i) => `tests/guards/g${i}.test.ts`)
+    const changed = Array.from({ length: 131 }, (_, i) => m(`tests/c${i}.test.ts`))
+    // Floor 45 + 1.4 x 277 / 6 = 109.6 s; the added file 110.6 s; 70 changed tests fit at 159.6 s.
+    const table: Record<string, number> = { ...Object.fromEntries(guards.map((f) => [f, 1_000])), ...Object.fromEntries(changed.map((x) => [x.path, 3_000])), 'tests/added.test.ts': 4_000 }
+    const r = select([{ status: 'A', path: 'tests/added.test.ts' }, ...changed], { leg: 'wsl', workers: 6, guards: () => guards, matrix: () => [], importers: () => new Map(), durations: () => table })
+    expect(r.full === false && r.files.includes('tests/added.test.ts')).toBe(true)
+    expect(r.full === false && r.files.filter((f) => f.startsWith('tests/c')).length).toBe(70)
+    expect(r.full === false && r.note).toContain('132 changed tests')
+    expect(r.full === false && r.note).toContain('added tests: 1 (0 deferred)')
+  })
+
+  // HAND-DERIVED: added 100, 120, 700 s; 45.5 s floor, 200 s cap: 68.8, 96.8 s kept; 260.1 s deferred.
+  it('defers the added tests that alone exceed the wsl budget, cheapest first, and names each one', () => {
+    const table: Record<string, number> = { 'tests/guards/a.test.ts': 1_000, 'tests/guards/b.test.ts': 1_000, 'tests/addA.test.ts': 100_000, 'tests/addB.test.ts': 120_000, 'tests/addC.test.ts': 700_000 }
+    const added = ['tests/addC.test.ts', 'tests/addA.test.ts', 'tests/addB.test.ts'].map((p) => ({ status: 'A', path: p }))
+    const r = select(added, { leg: 'wsl', workers: 6, guards: () => ['tests/guards/a.test.ts', 'tests/guards/b.test.ts'], matrix: () => [], importers: () => new Map(), durations: () => table })
+    expect(r.full === false && r.files).toEqual(['tests/addA.test.ts', 'tests/addB.test.ts', 'tests/guards/a.test.ts', 'tests/guards/b.test.ts'])
+    expect(r.full === false && r.note).toContain('added tests: 3 (1 deferred)')
+    expect(r.full === false && r.deferredReport).toContain('\n  tests/addC.test.ts')
+  })
+
+  // HAND-DERIVED: 150 s floor; added 173.3 s kept, 243.3 s deferred; changed 174.0 s over 160 s, deferred.
+  it('keeps an added test that fits the never-cut overrun past a guard floor, defers the one beyond it and the changed tests', () => {
+    const table: Record<string, number> = { 'tests/guards/big.test.ts': 450_000, 'tests/addFits.test.ts': 100_000, 'tests/addTooBig.test.ts': 300_000, 'tests/changed.test.ts': 3_000 }
+    const added = ['tests/addTooBig.test.ts', 'tests/addFits.test.ts'].map((p) => ({ status: 'A', path: p }))
+    const r = select([...added, m('tests/changed.test.ts')], { leg: 'wsl', workers: 6, guards: () => ['tests/guards/big.test.ts'], matrix: () => [], importers: () => new Map(), durations: () => table })
+    expect(r.full === false && r.files).toEqual(['tests/addFits.test.ts', 'tests/guards/big.test.ts'])
+    expect(r.full === false && r.note).toContain('added tests: 2 (1 deferred)')
+    expect(r.full === false && r.deferredReport).toContain('\n  tests/addTooBig.test.ts')
+    expect(r.full === false && r.deferredReport).toContain('\n  tests/changed.test.ts')
+  })
+
+  it('plans a one-test push as before: the guards and that test, with no added test', () => {
+    const r = select([m('tests/a.test.ts')])
+    expect(r.full === false && r.files).toEqual([...GUARDS, 'tests/a.test.ts'].sort())
+    expect(r.full === false && r.note).toContain('added tests: 0 (0 deferred)')
+  })
+
+  it('counts a renamed test as changed, never as added', () => {
+    const r = select([{ status: 'R', path: 'tests/renamed.test.ts' }])
+    expect(r.full === false && r.files).toContain('tests/renamed.test.ts')
+    expect(r.full === false && r.note).toContain('1 changed tests, ')
+    expect(r.full === false && r.note).toContain('added tests: 0 (0 deferred)')
   })
 
   it('the real script names the doubt and lists the cut files', () => {
