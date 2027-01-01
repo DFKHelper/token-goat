@@ -247,9 +247,11 @@ describe('publish.yml only skips its repeat test run on the CI result', () => {
     const build = steps.findIndex((step) => step.name === 'Build')
     const native = steps.findIndex((step) => step.run === 'node scripts/build-native.mjs')
     const smoke = steps.findIndex((step) => step.name === 'Tarball smoke test')
+    expect(build, 'no Build step').toBeGreaterThanOrEqual(0)
     expect(native, 'no step runs scripts/build-native.mjs').toBeGreaterThan(build)
     expect(smoke, 'the smoke test needs the binary the native build writes').toBeGreaterThan(native)
     expect(steps[native]?.if, 'the native build must run when Test is skipped').toBeUndefined()
+    expect(steps[native], 'a failed native build must stop the release').not.toHaveProperty('continue-on-error')
   })
 
   it('installs the Rust toolchain before the native build, with no condition', () => {
