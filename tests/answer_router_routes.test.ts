@@ -243,7 +243,8 @@ describe('an unresolved identifier runs an inline search', () => {
     expectRefusal(/routeTarget.*is not an indexed symbol or file \(the search hits below are not an answer\)/, /token-goat semantic "Callers of routeTarget"/, /token-goat search "routeTarget" -p/)
     expect(stderr.split('\n')[1]).toBe('via: token-goat search routeTarget -p -c symbol,heading,text --limit 10')
     expect(stderr).toContain('routeTarget9r')
-    expect(stderr).not.toMatch(/\d+ms/)
+    // The temp root's random suffix can spell "8ms"; scrub the root in both printed forms so only a duration matches.
+    expect(stderr.split(root).join('').split(root.replace(/\\/g, '/')).join('')).not.toMatch(/\d+ms/)
     expect(answerRows().slice(before)).toEqual(['answer:refused unresolved'])
   })
 

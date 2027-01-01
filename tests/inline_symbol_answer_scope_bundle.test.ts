@@ -53,8 +53,10 @@ afterAll(() => {
 
 function hook(pattern: string, grepPath: string | undefined, sessionId: string, scopeGit: 'finishes' | 'unfinished' = 'finishes'): { reason: string | null; stderr: string } {
   const hookEnv = { ...env, TG_SCOPE_GIT: scopeGit, NODE_OPTIONS: [env['NODE_OPTIONS'], '--require', JSON.stringify(SCOPE_GIT_CONTROL)].filter((p) => p !== undefined && p !== '').join(' ') }
+  const started = Date.now()
   const run = runBundle(['hook', 'pre_tool_use'], { cwd: project, env: hookEnv, input: grepPayload(project, pattern, grepPath, sessionId), timeout: 60000 })
-  expect(run.status, run.stderr).toBe(0)
+  // Status 1 with stdout '{}' and empty stderr matches the hook watchdog's deadline kill (src/hook_watchdog.ts); the elapsed time shows whether the cap was hit.
+  expect(run.status, `hook exited ${String(run.status)} after ${Date.now() - started} ms; stdout=${JSON.stringify(run.stdout)} stderr=${JSON.stringify(run.stderr)}`).toBe(0)
   const reply = run.stdout.trim() === '' ? {} : (JSON.parse(run.stdout) as { decision?: string; reason?: string })
   return { reason: reply.decision === 'block' ? (reply.reason ?? '') : null, stderr: run.stderr }
 }
