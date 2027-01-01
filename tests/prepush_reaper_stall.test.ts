@@ -509,12 +509,14 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     } catch (err) {
       failure = err instanceof Error ? err.message : String(err)
     }
+    // One listing serves the assertion and the kill; the kill re-checks each pid before signalling.
+    const left = processesCarrying(needle)
     try {
       expect(failure, 'the timed-out run did not name its surviving script').toMatch(/second\.sh/)
       expect(failure, 'the timed-out run did not carry a line of its trace file').toMatch(/second: started/)
-      expect(processesCarrying(needle), 'the second bash outlived the timed-out run').toEqual([])
+      expect(left, 'the second bash outlived the timed-out run').toEqual([])
     } finally {
-      killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
+      killAllIfCommandLine(left, (c) => c.includes(needle), { tree: true })
     }
   })
 
@@ -523,13 +525,16 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     writeFileSync(file('grand.sh'), [`echo "grand: started" >>"${slash(file('grand.trace'))}"`, `sleep 300.${tag}`, ''].join('\n'))
     writeFileSync(file('parent.sh'), [`bash "${slash(file('grand.sh'))}"`, ''].join('\n'))
     const needle = slash(file('grand.sh'))
+    let left: number[] | undefined
     try {
       const r = spawnSyncOwned(GIT_BASH, [slash(file('parent.sh'))], { stdio: 'ignore', traceDir: dir, returnOnTimeout: true, run: endOnceTraced(file('grand.trace'), 'grand: started') })
       expect((r.error as NodeJS.ErrnoException | undefined)?.code, 'the timed-out run did not return its ETIMEDOUT result').toBe('ETIMEDOUT')
       expect(readFileSync(file('grand.trace'), 'utf8'), 'the grandchild never started, so the row proves nothing').toMatch(/grand: started/)
-      expect(processesCarrying(needle), 'the grandchild outlived the timed-out run').toEqual([])
+      // One listing serves the assertion and the kill; the kill re-checks each pid before signalling.
+      left = processesCarrying(needle)
+      expect(left, 'the grandchild outlived the timed-out run').toEqual([])
     } finally {
-      killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
+      killAllIfCommandLine(left ?? processesCarrying(needle), (c) => c.includes(needle), { tree: true })
     }
   })
 

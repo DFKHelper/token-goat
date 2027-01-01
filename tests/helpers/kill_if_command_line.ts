@@ -86,22 +86,30 @@ export interface RowSweep {
 
 /** Ends what one test row left running; returns how many processes it signalled. A shell the row started can still be alive here and start its tagged child after a single list was read (a bash fork that has not exec'd yet shows its parent's command line, and carries no tag either), so each pass ends the shells that carry the row directory first, then the tagged processes, and the next pass reads both lists again; it stops at the first pass that finds nothing, or after `maxPasses` (5 by default), and then throws if anything it was to end is still listed. A pid is signalled only while its command line, read right now, still carries the needle, so another row's or another run's process is never touched. */
 export function endRowProcesses(sweep: RowSweep): number {
-  const passes = sweep.maxPasses ?? 5
+  return endRowsProcesses([sweep])
+}
+
+/** Ends what several rows left running in one sweep of the process table; returns the signal count. */
+export function endRowsProcesses(sweeps: readonly RowSweep[]): number {
+  if (sweeps.length === 0) return 0
+  const passes = Math.max(...sweeps.map((sweep) => sweep.maxPasses ?? 5))
+  const carriesDir = (line: string): boolean => sweeps.some((sweep) => line.includes(sweep.dirNeedle))
+  const carriesTag = (line: string): boolean => sweeps.some((sweep) => line.includes(sweep.tagNeedle))
   let signalled = 0
   let failure: unknown
   for (let pass = 0; pass < passes; pass++) {
-    // An empty needle matches every process. One listing serves both lists unless a shell was found: a shell can start its tagged child between the listing and its own end, so the tagged list is then read again.
+    // An empty needle matches all; a shell may start its tagged child late, so re-read when one was found.
     const table = processLinesCarrying('')
-    const shells = listedPids(table, sweep.dirNeedle)
+    const shells = listedPids(table, carriesDir)
     try {
-      signalled += killAllIfCommandLine(shells, (c) => c.includes(sweep.dirNeedle), { tree: true })
+      signalled += killAllIfCommandLine(shells, carriesDir, { tree: true })
     } catch (err) {
       failure ??= err
     }
-    const tagged = listedPids(shells.length === 0 ? table : processLinesCarrying(''), sweep.tagNeedle)
-    sweep.afterRead?.(pass)
+    const tagged = listedPids(shells.length === 0 ? table : processLinesCarrying(''), carriesTag)
+    for (const sweep of sweeps) sweep.afterRead?.(pass)
     try {
-      signalled += killAllIfCommandLine(tagged, (c) => c.includes(sweep.tagNeedle), { tree: true })
+      signalled += killAllIfCommandLine(tagged, carriesTag, { tree: true })
     } catch (err) {
       failure ??= err
     }
@@ -111,15 +119,15 @@ export function endRowProcesses(sweep: RowSweep): number {
     }
   }
   const listing = processLinesCarrying('')
-  const left = [...listedPids(listing, sweep.dirNeedle), ...listedPids(listing, sweep.tagNeedle)]
+  const left = [...listedPids(listing, carriesDir), ...listedPids(listing, carriesTag)]
   if (failure !== undefined) throw failure
   if (left.length > 0) throw new Error(`the row sweep left processes running after ${passes} passes: ${left.join(', ')}`)
   return signalled
 }
 
-/** The pids in one listing whose command line contains `needle`, as processesCarrying filters them. */
-function listedPids(table: readonly string[], needle: string): number[] {
-  return table.filter((line) => line.includes(needle)).map(pidOfListingLine)
+/** The pids in one listing whose command line matches, as processesCarrying filters them. */
+function listedPids(table: readonly string[], matches: (line: string) => boolean): number[] {
+  return table.filter(matches).map(pidOfListingLine)
 }
 
 /** True only when the OS says no such process; EPERM and anything else mean it is alive or undecidable. */

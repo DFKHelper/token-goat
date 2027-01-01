@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeEach, expect } from 'vitest'
 import { queryProcessCommandLine } from '../../src/resident_process.js'
-import { endRowProcesses, killIfCommandLine } from './kill_if_command_line.js'
+import { endRowsProcesses, killIfCommandLine, type RowSweep } from './kill_if_command_line.js'
 import { pause, processLinesCarrying, processesCarrying } from './process_listing.js'
 import { spawnSyncOwned } from './spawn_owned.js'
 import { slash } from './hook-bash.js'
@@ -387,6 +387,9 @@ export const runTicks = (failFifo: boolean, ticks: number): number => {
   return existsSync(file('tick-sleeps.log')) ? readFileSync(file('tick-sleeps.log'), 'utf8').trim().split('\n').length : 0
 }
 
+// Rows that started a process; sweepDeferredRows ends their leftovers once per file.
+const deferredRows: Array<{ sweep: RowSweep; dir: string; tag: string }> = []
+
 /** Registers the per-row setup and teardown; call it first inside the describe. */
 export function useReaperRows(): void {
 
@@ -405,21 +408,37 @@ export function useReaperRows(): void {
         // A tracked pid that has already exited needs no command-line query: on Windows each query starts PowerShell, and killing an exited pid is a no-op.
         for (const t of tracked) if (t.pid > 1 && alive(t.pid)) killIfCommandLine(t.pid, (c) => t.ours.test(c), { tree: true })
       } finally {
-        // A row that started a process ends the shells carrying its directory and then every process carrying its tag, reading both again until nothing is left, so an owner that died before it recorded a pid, or a shell that starts its tagged child late, is still ended.
-        if (spawned) endRowProcesses({ tagNeedle: `300.${tag}`, dirNeedle: path.basename(dir) })
+        // A row that started a process is left to sweepDeferredRows, which runs once per file.
+        if (spawned) deferredRows.push({ sweep: { tagNeedle: `300.${tag}`, dirNeedle: path.basename(dir) }, dir, tag })
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      if (!spawned) rmSync(dir, { recursive: true, force: true })
     }
     // A row whose cleanup ended the runner shows up as a vitest run that exits 0 with no summary; this names the row instead, while the worker still lives to say so.
     expect(alive(process.ppid), `the vitest runner (pid ${process.ppid}) was ended during this row`).toBe(true)
   }, ROW_TIMEOUT_MS)
 }
 
+/** Ends the deferred rows' leftovers, then removes their directories; the file's canary calls this first. */
+export function sweepDeferredRows(): void {
+  const rows = deferredRows.splice(0)
+  try {
+    if (rows.length > 0) endRowsProcesses(rows.map((row) => row.sweep))
+  } catch (err) {
+    const table = processLinesCarrying('')
+    const listed = rows.filter((row) => table.some((line) => line.includes(row.sweep.tagNeedle) || line.includes(row.sweep.dirNeedle)))
+    throw new Error(`the row sweep failed; rows still listed: ${listed.map((row) => row.tag).join(', ') || 'none'}`, { cause: err })
+  } finally {
+    for (const row of rows) rmSync(row.dir, { recursive: true, force: true })
+  }
+}
+
 /** Registers the file-level leftover check. */
 export function useReaperCanary(): void {
   // Non-vacuity first: a canary carrying this run's tag must show in the listing, or the check for leftovers below passes for nothing; then no process carrying the tag may remain.
   afterAll(() => {
+    // Deferred rows are swept first, so the leftover check below sees only this run's canary.
+    sweepDeferredRows()
     const canary = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', RUN_TAG], { stdio: 'ignore', windowsHide: true })
     const canaryPid = canary.pid ?? 0
     try {
