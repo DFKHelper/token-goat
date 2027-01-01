@@ -312,7 +312,7 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = tokenL
 }
 
 /** The Windows process table as rows of pid, parent pid and creation time in Unix ms, or null when PowerShell cannot list it. */
-function windowsProcessRows(): number[][] | null {
+export function windowsProcessRows(): number[][] | null {
   const script = "Get-CimInstance Win32_Process | Where-Object { $_.CreationDate } | ForEach-Object { " +
     "[string]$_.ProcessId + ' ' + $_.ParentProcessId + ' ' + " +
     "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"

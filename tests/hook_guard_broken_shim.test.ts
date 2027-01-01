@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildGuardedCommand, type GuardShell } from '../src/hook_guard.js'
 import { spawnOwned } from '../src/process_tree.js'
 import { powerShellCommandArgs, resolvePowerShell, resolveWindowsBash } from '../src/shell.js'
+import { createDeferredSweep } from './helpers/deferred_root_sweep.js'
 import { killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 import { withPrivateCache } from './helpers/pwsh_private_cache.js'
 
@@ -96,11 +97,19 @@ const PAYLOAD = '{"tool":"fx9-payload-7c1e"}'
 
 let root = ''
 let n = 0
+// Windows runs that ended by themselves are swept here once, after the last row, not once per run.
+const deferredRuns = createDeferredSweep()
 beforeAll(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-broken-shim-')))
 })
 afterAll(() => {
-  if (root !== '') fs.rmSync(root, { recursive: true, force: true })
+  // The leftovers are ended before the root is deleted: a process still running in it would hold its files open.
+  try {
+    const leftovers = deferredRuns.sweep()
+    if (leftovers.length > 0) throw new Error(`leftover processes of runs that ended by themselves were not ended: ${leftovers.join('; ')}`)
+  } finally {
+    if (root !== '') fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 interface RunResult {
@@ -168,6 +177,7 @@ async function run(
   return withSlot(
     () =>
       withShellEnv(shell, (base) => new Promise<RunResult>((resolve, reject) => {
+        const spawnedAt = Date.now()
         const owned = spawnOwned(p.program, p.args(shell === 'powershell' ? psPrefix + command : command), {
           env: { ...base, ...extra.env, PATH: pathDirs.join(path.delimiter) },
           windowsHide: true,
@@ -176,6 +186,11 @@ async function run(
           stdio: ['pipe', 'pipe', 'pipe'],
         })
         const { child } = owned
+        // Registered after spawnOwned's exit listener, so this window is never narrower than the one spawnOwned keeps.
+        let exitedAt: number | undefined
+        child.once('exit', () => {
+          exitedAt = Date.now()
+        })
         // Ends the shell with everything it started, as the row's own time limit; the exit of this process does the same.
         const startedAt = performance.now()
         let limitReached = false
@@ -196,7 +211,10 @@ async function run(
         })
         child.on('close', (status: number | null, signal: NodeJS.Signals | null) => {
           clearTimeout(limit)
-          owned.endLeftovers()
+          // A run that ended by itself on Windows is swept in afterAll off one process listing; any other run is swept now.
+          const deferred = process.platform === 'win32' && status !== null && !limitReached && exitedAt !== undefined && child.pid !== undefined
+            && deferredRuns.defer({ root: child.pid, spawnedAt, exitedAt })
+          if (!deferred) owned.endLeftovers()
           const bytes = Buffer.concat(out)
           // A null status is never an answer: say which of the three ways it came about, so the next occurrence names itself.
           if (status === null) {
