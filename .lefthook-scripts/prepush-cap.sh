@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by run-all-checks.sh. The hard stop: the pre-push hook ends every leg still running at HARD_STOP_S seconds on its $SECONDS clock (HOOK_LIMIT_S is the hook's limit; both come from scripts/prepush-budget.mjs). Each stopped suite leg gets a notice that says what it did not finish and records those files as owed in owed-<leg>.txt beside the failed-store; a stopped lint or typecheck fails the push. PREPUSH_FULL=1 starts no watchdog. Needs ROOT_DIR, LOG_DIR, FAILED_STORE and PIDS from the caller; defines kill_tree, which the test suite sources. Bash 3.2 compatible: no associative arrays and no wait -n here (tests/guards/lefthook_scripts_run_on_bash_3_2.test.ts).
+# Sourced by run-all-checks.sh. The hard stop: the pre-push hook ends every leg still running at HARD_STOP_S seconds on its $SECONDS clock (HOOK_LIMIT_S is the hook's limit; both come from scripts/prepush-budget.mjs). Each stopped suite leg gets a notice that says what it did not finish and records those files as owed in owed-<leg>.txt beside the failed-store; a stopped lint, typecheck, secret scan or Windows suite fails the push, and so does a suite leg the stop kept from starting. PREPUSH_FULL=1 starts no watchdog. Needs ROOT_DIR, LOG_DIR, FAILED_STORE and PIDS from the caller; defines kill_tree, which the test suite sources. Bash 3.2 compatible: no associative arrays and no wait -n here (tests/guards/lefthook_scripts_run_on_bash_3_2.test.ts).
 
 # The cleanup process (prepush-reaper.sh) does every kill. It is started once, outlives the hook only while a registered leg is alive, and ends each leg's whole tree on a request or when the hook is gone; the hook only registers pids and sends requests. REAP_GRACE_S is how long after the hook exits it may keep ending legs.
 REAP_GRACE_S=30
@@ -452,8 +452,9 @@ cap_run_stoppable() {
   # The subshell writes $done when the step exits, so the wait ends on that event. A pid left behind by the exited step can be reused, and an identity check alone then reads the reuser as the step still running until the hard stop.
   # Started before the fork, so the step's own registration has a directory to go to. Joined by && throughout: bash then execs the command in the registered process, where a ; makes it fork an unregistered child.
   cap_reaper_start
-  # The marker lives beside the registry, not beside $out: a step that removes the log directory would remove a marker kept there and leave the wait to the identity check alone. Each call has its own name, so no earlier marker ends this wait.
+  # The marker lives beside the registry, not beside $out: a step that removes the log directory would remove a marker kept there and leave the wait to the identity check alone. Each call has its own name, so no earlier marker ends this wait: a number whose marker is already there (a step run in a subshell leaves the count behind) is passed over, with builtins only, since an rm is a process that can stall outside every limit.
   CAP_STEP_N=$((CAP_STEP_N + 1))
+  while [[ -e "$REAP_DIR/end.$CAP_STEP_N" ]]; do CAP_STEP_N=$((CAP_STEP_N + 1)); done
   done="$REAP_DIR/end.$CAP_STEP_N"
   cap_at "step: $*"
   ( s=0; (cap_register_step && cd "$dir" && "$@") >"$out" 2>/dev/null || s=$?; : >"$done"; exit "$s" ) 9<&- &
@@ -583,10 +584,10 @@ cap_stop_time() {
   if [[ -r "$HARD_FLAG" ]]; then read -r CAP_STOP_AT <"$HARD_FLAG" || CAP_STOP_AT=$SECONDS; fi
 }
 
-# $1: leg (win or wsl). Printed when the hard stop passed while the leg was being planned: the leg does not start, and its files are not recorded as owed, since no selection ran for it.
+# $1: leg (win or wsl). Printed when the hard stop passed while the leg was being planned: the leg does not start, so the push fails, and its files are not recorded as owed, since it was never given a final list.
 cap_planning_stopped() {
   cap_stop_time
-  echo "pre-push: the $1 leg did not start, because the ${HARD_STOP_S}s hard stop passed while it was being planned (${CAP_STOP_AT}s); this push does not run its files, and they are not recorded as owed. CI runs the full suite on pushes to main and on pull requests."
+  echo "pre-push: the $1 leg did not start, because the ${HARD_STOP_S}s hard stop passed while it was being planned (${CAP_STOP_AT}s); none of its files ran, so the push fails, and they are not recorded as owed."
 }
 
 # A leg that finished on its own clears the owed list an earlier stop left: its own run has now covered those files or reported them.
@@ -658,5 +659,5 @@ cap_report_stop() {
 
 # The WSL leg follows the Windows leg; when the hard stop has already passed it is not started, and this says so. Its files are not recorded as owed, since no selection ran for it.
 cap_wsl_not_started() {
-  echo "pre-push: the wsl-test leg did not start, because the ${HARD_STOP_S}s hard stop had already passed; this push does not run its files, and they are not recorded as owed. CI runs the full suite on pushes to main and on pull requests."
+  echo "pre-push: the wsl-test leg did not start, because the ${HARD_STOP_S}s hard stop had already passed; none of its files ran, so the push fails, and they are not recorded as owed."
 }

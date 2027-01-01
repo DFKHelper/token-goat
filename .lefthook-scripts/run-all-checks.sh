@@ -338,6 +338,11 @@ HARD_EARLY=0
 wait_legs typecheck ts-checks secrets tests
 # A lint, typecheck, secret scan or Windows suite the hard stop ended was never verified, so the push fails.
 if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" || -n "${STOPPED[secrets]:-}" || -n "${STOPPED[tests]:-}" ]]; then FAIL=1; fi
+# A Windows suite the stop kept from starting has no pid and no result, so the wait above passes over it; it was never verified either.
+if [[ -z "${PID_OF[tests]:-}" ]]; then
+  echo "pre-push: the tests leg did not run, so the push fails"
+  FAIL=1
+fi
 # A passing check's log is dropped, so what it reused is printed here.
 if cap_tail_left; then cap_bounded grep -h '^pre-push: reused' "$LOG_DIR/typecheck.log" "$LOG_DIR/ts-checks.log"; fi
 [[ -z "${FAILED[tests]:-}" ]]     || { report_failure tests; FAIL=1; }

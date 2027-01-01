@@ -204,7 +204,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(untilGone(num('stalled.winpid')), 'the stalled mkfifo child of the first start is still running').toBe(true)
   })
 
-  // The first start stalls and so does the watchdog that should end it: the first process the watchdog starts to walk its tree never returns, so that cleanup process stays stopped, alive and never up. The hook gives the first start its own part of the budget, so the second one still has time. The stall is held by hand: HAND-DERIVED stub, only a read of /proc/<pid>/stat hangs.
+  // The first start stalls and so does the watchdog that should end it: the first process the watchdog starts to walk its tree never returns, so that cleanup process stays stopped, alive and never up. The hook gives the first start its own part of the budget, so the second one still has time. The stall is held by hand: HAND-DERIVED stub, only a read of /proc/<pid>/stat hangs. macOS has no /proc, so that stub never runs there and only the mkfifo stall is proved.
   it.skipIf(!bashAvailable)('starts the second cleanup process before the hard stop when the first start and its own watchdog both stall', () => {
     const stub = writeStalledMkfifo()
     const cat = path.join(file('stalled-mkfifo'), 'cat')
@@ -386,6 +386,40 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(said, 'a job this shell holds was not counted as its own step').toContain('mine: owned')
     expect(said, 'a live process this shell did not start was counted as its own step').toContain('other: not owned')
     expectStepsEnded()
+  })
+
+  // cap_job_is accepts a real background job this shell holds while it runs, then rejects it once reaped.
+  it.skipIf(!bashAvailable)('cap_job_is accepts a real running job of this shell and rejects it after wait', () => {
+    runDriver([
+      `sleep 300.${tag} </dev/null >/dev/null 2>&1 &`,
+      'JOB=$!',
+      'if cap_job_is "$JOB"; then echo "running: job"; else echo "running: no job"; fi',
+      'kill -KILL "$JOB" 2>/dev/null || true',
+      'wait "$JOB" 2>/dev/null || true',
+      'if cap_job_is "$JOB"; then echo "reaped: job"; else echo "reaped: no job"; fi',
+    ])
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'a running job this shell holds was not accepted by cap_job_is').toContain('running: job')
+    expect(said, 'a reaped job was still accepted by cap_job_is').toContain('reaped: no job')
+  })
+
+  // A stale end marker left by an earlier step must not end this step's wait: the hard stop still ends it.
+  it.skipIf(!bashAvailable)('a stale end marker left by an earlier step does not end the wait', () => {
+    writeFileSync(file('step.sh'), ['echo "$$" >"$D/step.pid"', `exec sleep 300.${tag}`, ''].join('\n'))
+    runDriver([
+      'cap_reaper_start',
+      // The marker the next step would write already exists: the wait must not take it for the end of this step.
+      ': >"$REAP_DIR/end.$((CAP_STEP_N + 1))"',
+      'HARD_FLAG="$D/hard"; : >"$HARD_FLAG"',
+      // Without the fix nothing ends the wait; this watch kills the step after 5 s, so the status fails.
+      'mkfifo "$D/never"; exec 7<>"$D/never"',
+      '( read -r -t 5 _ <&7 || true; kill -KILL "$(<"$D/step.pid")" 2>/dev/null || true ) &',
+      'WATCH=$!',
+      'cap_run_stoppable "$D" "$D/stale.out" "$BASH" "$D/step.sh"',
+      'echo "stale: rc=$?"',
+      'kill "$WATCH" 2>/dev/null || true',
+    ])
+    expect(readFileSync(file('driver.out'), 'utf8'), 'a stale end marker ended the wait before the hard stop').toContain('stale: rc=125')
   })
 
   // A step whose subshell is ended by a signal before it writes its end marker still ends the wait, with the status of the signal.

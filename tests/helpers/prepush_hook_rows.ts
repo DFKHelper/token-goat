@@ -258,6 +258,53 @@ export const hangingNode = (fires: boolean, gatedKill = false): Record<string, s
   return { PATH: `${slash(bin)}${path.delimiter}${process.env.PATH ?? ''}`, REAL_NODE: slash(process.execPath), STUB_NODE_FIRE: fires ? '1' : '0' }
 }
 
+// The planning call a row stops at: a win selection or filter, its second call, or the WSL selection.
+export type PlanStop = 'select' | 'select2' | 'filter' | 'filter2' | 'wsl-select'
+
+// Node stub for the planning rows: fires the stop at STUB_NODE_STOP_AT once typecheck, lint and the secret scan are done, so none of them is what fails the push. HAND-DERIVED from the argument order of the calls in prepush-focus.sh and run-all-checks.sh. The real secret scan writes no done marker, so it is stubbed here too. What the stub did is left in plan.state: a stub that cannot fire ends its call, so the hook runs on and the row fails by name.
+export const planningNode = (stopAt: PlanStop): Record<string, string> => {
+  const bin = path.join(dir, 'planbin')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(path.join(dir, '.lefthook-scripts', 'secrets-push.sh'), '#!/usr/bin/env bash\n: >"$STUB_DIR/secrets.done"\n')
+  writeFileSync(
+    path.join(bin, 'node'),
+    [
+      '#!/usr/bin/env bash',
+      'for last in "$@"; do :; done',
+      'fire() {',
+      '  for w in typecheck ts-checks secrets; do',
+      '    for ((i = 0; i < 30; i++)); do [[ -e "$STUB_DIR/$w.done" ]] && break; sleep 1; done',
+      '    [[ -e "$STUB_DIR/$w.done" ]] || { echo "the $w leg never finished" >"$STUB_DIR/plan.state"; exit 1; }',
+      '  done',
+      '  kill -USR1 "$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)" || { echo "no watchdog to stop" >"$STUB_DIR/plan.state"; exit 1; }',
+      '  echo fired >"$STUB_DIR/plan.state"',
+      `  sleep 300.${RUN_TAG}`,
+      '  exit 0',
+      '}',
+      'case "$*" in',
+      '  *prepush-select.mjs*)',
+      '    call=select',
+      '    if [[ -n "$last" ]]; then call=select2; elif [[ "$3" == wsl ]]; then call=wsl-select; fi',
+      '    if [[ "$call" == "$STUB_NODE_STOP_AT" ]]; then fire; fi',
+      '    printf "FOCUS\\t%s\\n%s\\n" "one file" "tests/example.test.ts"',
+      '    exit 0 ;;',
+      '  *prepush-green.mjs*)',
+      '    call=filter',
+      '    case "$last" in *.more) call=filter2 ;; esac',
+      '    if [[ "$call" == "$STUB_NODE_STOP_AT" ]]; then fire; fi',
+      '    printf "tests/example.test.ts\\n" >"$last"',
+      '    exit 0 ;;',
+      'esac',
+      'exec "$REAL_NODE" "$@"',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+  return { PATH: `${slash(bin)}${path.delimiter}${process.env.PATH ?? ''}`, REAL_NODE: slash(process.execPath), STUB_NODE_STOP_AT: stopAt }
+}
+// What the planning stub did: fired, why it could not fire, or that the hook never made the call it waits for.
+export const planningState = (): string => (existsSync(path.join(stubs, 'plan.state')) ? readFileSync(path.join(stubs, 'plan.state'), 'utf8').trim() : 'the planning call was never made')
+
 // The Windows pid of the cleanup process, from the first line of its record beside the failed-store.
 export const reaperWinpid = (): number => reaperRecordPid(reaperRecord()) ?? 0
 export const reaperRecord = (): string => {

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HARD_STOP_DEFAULT_S, HARD_STOP_MAX_S, HOOK_LIMIT_S, STARTUP_RESERVE_S, STOP_CLEANUP_S, TERM_WAIT_S, hardStopOf, postStopOf, stopCleanupOf, termWaitOf } from '../scripts/prepush-budget.mjs'
 import { unfinishedFiles, writeOwed } from '../scripts/prepush-failed.mjs'
 import { killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
-import { SPAWN_TIMEOUT_MS, RUN_TAG, runBashScript, GIT_BASH, HOOK_BASH_HAS_ASSOC, CAP_SCRIPT, slash, SHIPPED_REAP_GRACE_S, SHIPPED_KILL_WIN_S, endRecordedTrees, SPAWN_SLACK_S, TAIL_BOUND_S, dir, stubs, hookRow, runHook, goneWithin, useHookRows, useSmokeCanary } from './helpers/prepush_hook_rows.js'
+import { SPAWN_TIMEOUT_MS, RUN_TAG, runBashScript, GIT_BASH, HOOK_BASH_HAS_ASSOC, CAP_SCRIPT, slash, SHIPPED_REAP_GRACE_S, SHIPPED_KILL_WIN_S, endRecordedTrees, SPAWN_SLACK_S, TAIL_BOUND_S, dir, stubs, hookRow, planningNode, planningState, type PlanStop, runHook, goneWithin, useHookRows, useSmokeCanary } from './helpers/prepush_hook_rows.js'
 
 it('the script ships a 30 s cleanup grace', () => {
   expect(SHIPPED_REAP_GRACE_S).toBe(30)
@@ -544,6 +544,27 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
     expect(r.out).toContain('stopped the win leg after')
     expect(r.out).toMatch(/win=aborted/)
+    expect(r.status, r.out).toBe(1)
+  })
+
+  // A stop during the win leg's planning leaves the tests leg unrun: the push fails and names it.
+  const WIN_STOPS: PlanStop[] = ['select', 'filter', 'select2', 'filter2']
+  for (const stop of WIN_STOPS) {
+    hookRow(`a hard stop while the win leg is planned (${stop}) fails the push`, () => {
+      const r = runHook({ TG_PREPUSH_WSL: '0', ...planningNode(stop) })
+      expect(r.timedOut, r.out).toBe(false)
+      expect(planningState(), r.out).toBe('fired')
+      expect(r.status, r.out).toBe(1)
+      expect(r.out).toContain('the tests leg did not run')
+    })
+  }
+
+  // The WSL leg's planning stop fails the push by name, as a stop before WSL starts does.
+  hookRow('a hard stop while the WSL leg is planned fails the push', () => {
+    const r = runHook({ TG_PREPUSH_WSL: '1', ...planningNode('wsl-select') })
+    expect(r.timedOut, r.out).toBe(false)
+    expect(planningState(), r.out).toBe('fired')
+    expect(r.out).toContain('the wsl leg did not start')
     expect(r.status, r.out).toBe(1)
   })
 
