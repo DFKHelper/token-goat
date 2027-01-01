@@ -139,6 +139,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
     const r = runHook({ BASH_ENV: slash(shadow), PATH: `${slash(bin)}${path.delimiter}${process.env.PATH ?? ''}` })
     noteLeftLegs()
     expect(r.timedOut, r.out).toBe(false)
+    expect(r.tailS, r.out).not.toBeNull()
     expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
     const record = slash(path.join(dir, 'store', 'reaper-last.txt'))
     expect(r.out).toContain(`records any it cannot end in ${record}`)

@@ -466,8 +466,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
 
   hookRow('a run with no leg past the stop passes, prints no stop notice and ends with the legs line', () => {
     const r = runHook({})
-    expect(r.timedOut).toBe(false)
-    expect(r.status).toBe(0)
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.status, r.out).toBe(0)
     expect(r.out).not.toContain('stopped the')
     // The legs line is the hook's last output, so its total= covers every step; only bash start-up and exit lie outside that clock.
     const lines = r.out.trimEnd().split('\n')
@@ -479,8 +479,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
   // A WSL leg that skips before its probe exits 0, so a passing push must print the reason; otherwise it reads as a run that probed.
   hookRow('a passing WSL leg that skipped before its probe prints the skip reason and the push passes', () => {
     const r = runHook({ TG_PREPUSH_WSL: '1', STUB_WSL_SKIP: 'wsl-test: WSL distro Ubuntu not available, skipping' })
-    expect(r.timedOut).toBe(false)
-    expect(r.status).toBe(0)
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.status, r.out).toBe(0)
     expect(r.out.split('\n')).toContain('wsl-test: WSL distro Ubuntu not available, skipping')
   })
 
@@ -488,8 +488,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
     // FORMAT-DERIVED: the two lines wsl-test.sh echoes when provision_rust fails, plus one of its other lines that must stay out of the output.
     const logged = ['wsl-test: running npm test in /tmp/x', 'wsl-test: WARNING: rust toolchain unavailable in WSL: no network', 'wsl-test: the native hook client tests are NOT run on this push'].join('\n')
     const r = runHook({ TG_PREPUSH_WSL: '1', STUB_WSL_SKIP: logged })
-    expect(r.timedOut).toBe(false)
-    expect(r.status).toBe(0)
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.status, r.out).toBe(0)
     const lines = r.out.split('\n')
     expect(lines).toContain('wsl-test: WARNING: rust toolchain unavailable in WSL: no network')
     expect(lines).toContain('wsl-test: the native hook client tests are NOT run on this push')

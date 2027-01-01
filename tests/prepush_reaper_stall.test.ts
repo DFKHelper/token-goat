@@ -204,6 +204,22 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(untilGone(num('stalled.winpid')), 'the stalled mkfifo child of the first start is still running').toBe(true)
   })
 
+  // The first start stalls and so does the watchdog that should end it: the first process the watchdog starts to walk its tree never returns, so that cleanup process stays stopped, alive and never up. The hook gives the first start its own part of the budget, so the second one still has time. The stall is held by hand: HAND-DERIVED stub, only a read of /proc/<pid>/stat hangs.
+  it.skipIf(!bashAvailable)('starts the second cleanup process before the hard stop when the first start and its own watchdog both stall', () => {
+    const stub = writeStalledMkfifo()
+    const cat = path.join(file('stalled-mkfifo'), 'cat')
+    writeFileSync(cat, ['#!/usr/bin/env bash', `case "$*" in /proc/*/stat) exec sleep 300.${tag} ;; esac`, 'if [[ -x /usr/bin/cat ]]; then exec /usr/bin/cat "$@"; fi', 'exec /bin/cat "$@"', ''].join('\n'))
+    chmodSync(cat, 0o755)
+    runDriver([], { STUB_BIN: stub, REAP_UP_TURNS: '3', CAP_FIRST_START_S: '10', PREPUSH_HARD_STOP_S: '180' })
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'the first start did not stall, so the row proves nothing').toContain('starting it once more without its tick fifo')
+    expect(said).not.toContain('was not up')
+    expect(record(), 'the second cleanup process never came up').toContain('reaper: pid=')
+    untilEvent(() => record().includes('exit: '))
+    expect(record(), 'the second cleanup process did not exit').toContain('exit: ')
+    expect(untilGone(num('sleep.winpid')), 'the registered leg was not ended').toBe(true)
+  })
+
   // Ruling 388-C(c): a healthy start is neither retried nor ended by the watchdog. No REAP_UP_TURNS here: the shipped turn bound is the one under test.
   it.skipIf(!bashAvailable)('does not retry a healthy start, and the watchdog ends nothing', () => {
     runDriver([])
@@ -236,7 +252,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   })
 
   // A bounded step that has exited ends its wait at once, even when the system has reused its pid. Stubs: kill -0 answers for the exited child and proc_id reads it as a live process with a fixed start time, so only the child's own exit can end the wait; the tick stub ends the driver with its trace after 40 turns, so a hang names its place.
-  it.skipIf(!bashAvailable)('ends a bounded step at its own exit when its pid still answers after it has exited', () => {
+  const runWithReusedPid = (steps: string[]): { status: number | null; said: string } => {
     writeFileSync(
       file('bounded-reuse.sh'),
       [
@@ -252,7 +268,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
         'kill() { if [[ "$1" == -0 && -n "${PIDS[*]:-}" && "$2" == "${PIDS[${#PIDS[@]}-1]}" ]]; then return 0; fi; builtin kill "$@"; }',
         'TICKS=0',
         'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS > 40 )); then echo "trace: TICKS=$TICKS PIDS=${PIDS[*]} REAP_DIR=$REAP_DIR"; echo "trace: starts:"; cat "$REAP_DIR/starts"; echo "trace: still waiting after 40 turns for a step that had exited"; exit 9; fi; cap_tick_open; read -r -t 1 -u 9 _ || true; }',
-        'cap_bounded echo first',
+        ...steps,
         'echo "returned: ticks=$TICKS"',
         'cap_reaper_end',
         '',
@@ -261,10 +277,50 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const out = openSync(file('driver.out'), 'w')
     const r = spawnSyncOwned(GIT_BASH, [slash(file('bounded-reuse.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
     closeSync(out)
-    const said = readFileSync(file('driver.out'), 'utf8')
-    expect(r.status, said).toBe(0)
-    expect(said).toContain('returned: ticks=')
+    return { status: r.status, said: readFileSync(file('driver.out'), 'utf8') }
+  }
+  it.skipIf(!bashAvailable)('ends a bounded step at its own exit when its pid still answers after it has exited', () => {
+    const { status, said } = runWithReusedPid(['cap_bounded echo first'])
     expect(said, 'the wait ran on to its 40-turn stop, so the reused pid held it').not.toContain('trace:')
+    expect(status, said).toBe(0)
+    expect(said).toContain('returned: ticks=')
+  })
+
+  // The hook's last step on a passing push removes the log directory: the step's own exit must end the wait even though that directory is gone, or the hook hangs after its last line.
+  it.skipIf(!bashAvailable)('ends the step that removes the log directory at its own exit when its pid still answers', () => {
+    const { status, said } = runWithReusedPid(['cap_bounded rm -rf -- "$LOG_DIR"'])
+    expect(said, 'the wait ran on to its 40-turn stop: the step removed the marker that ends it').not.toContain('trace:')
+    expect(status, said).toBe(0)
+    expect(existsSync(file('log')), 'the step did not remove the log directory, so the row proves nothing').toBe(false)
+  })
+
+  // The exit trap of a passing push runs its steps after the log directory is gone: they must still run, and their output must still be shown.
+  it.skipIf(!bashAvailable)('runs a bounded step after the log directory is gone', () => {
+    runDriver(['cap_bounded rm -rf -- "$LOG_DIR"', 'cap_bounded echo after-the-log-directory'])
+    expect(readFileSync(file('driver.out'), 'utf8'), 'the step never ran: its output had no directory to go to').toContain('after-the-log-directory')
+  })
+
+  // With the flag's directory gone the hard stop has no way to say so, so the wait reads the clock too. The tick stays a real one and is counted: a wait the clock does not end is released at turn 20 and named.
+  it.skipIf(!bashAvailable)('ends a bounded step by the clock when the hard stop flag cannot be written', () => {
+    runDriver([
+      'HARD_STOP_S=0',
+      'HARD_FLAG="$D/no-such-directory/flag"',
+      'TICKS=0',
+      'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS == 20 )); then echo "held: 20 turns past the stop"; : >"$D/late-flag"; HARD_FLAG="$D/late-flag"; fi; cap_tick_open; read -r -t 1 -u 9 _ || true; }',
+      `cap_run_stoppable "$D" "$D/clock.out" sleep 300.${tag}`,
+      'echo "clock: rc=$?"',
+      // Where the flag can be written, the clock writes it, so the hook fails the push as after any stop.
+      'HARD_FLAG="$D/clock-flag"',
+      'TICKS=0',
+      `cap_run_stoppable "$D" "$D/clock.out" sleep 300.${tag}`,
+      'if [[ -s "$D/clock-flag" ]]; then echo "flag: written"; else echo "flag: none"; fi',
+    ])
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'the wait ran on past the hard stop').not.toContain('held:')
+    expect(said).toContain('clock: rc=125')
+    expect(said, 'the stop left no flag, so a push whose tests never ran could pass').toContain('flag: written')
+    expectStepsEnded()
+    expect(/^hook last at: \d+s (.*)$/m.exec(record())?.[1], `the record does not name what the hook last waited on\n${record()}`).toBe(`step: sleep 300.${tag}`)
   })
 
   it.skipIf(!bashAvailable)('a tick whose fifo cannot be made sleeps its second instead of spinning', () => {
@@ -320,8 +376,13 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       `OTHER=$("$BASH" -c 'sleep 300.${tag} </dev/null >/dev/null 2>&1 & echo $!')`,
       'if cap_owned_is "$OTHER"; then echo "other: owned"; else echo "other: not owned"; fi',
       'kill -KILL "$MINE" "$OTHER" 2>/dev/null || true',
+      // The jobs stand-in is a shell with no running job, then one whose listing holds a word.
+      '( jobs() { :; }; if cap_job_is ""; then echo "empty: a job"; else echo "empty: no job"; fi )',
+      '( jobs() { echo word; }; if cap_job_is word; then echo "word: a job"; else echo "word: no job"; fi )',
     ])
     const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'an empty pid was counted as a job').toContain('empty: no job')
+    expect(said, 'a pid that is not a number was counted as a job').toContain('word: no job')
     expect(said, 'a job this shell holds was not counted as its own step').toContain('mine: owned')
     expect(said, 'a live process this shell did not start was counted as its own step').toContain('other: not owned')
     expectStepsEnded()

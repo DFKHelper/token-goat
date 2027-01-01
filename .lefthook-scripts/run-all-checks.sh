@@ -289,6 +289,7 @@ report_failure() {
 cleanup() {
   trap - EXIT INT TERM
   local pid live=()
+  cap_at "exit trap: ending what is still running"
   if [[ -n "$WSL_PID" ]] && kill -0 "$WSL_PID" 2>/dev/null; then cap_term_wait "$WSL_PID"; fi
   # The watchdog has no children, so a plain kill ends it; kill_tree would cost two forks (cat, taskkill) after the summary, seconds on a loaded host.
   if [[ -n "${HARD_PID:-}" ]]; then kill "$HARD_PID" 2>/dev/null || true; fi
@@ -301,6 +302,7 @@ cleanup() {
   # A stopped secret scan skipped its exit trap, so its scratch copy is removed here after the kill.
   if [[ -n "$SECRETS_DIR" && -e "$SECRETS_DIR" ]]; then cap_bounded rm -rf -- "$SECRETS_DIR"; fi
   cap_reaper_notice
+  cap_at "exit trap done: the shell's own exit"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

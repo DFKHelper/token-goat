@@ -16,6 +16,7 @@ if [[ "${BASH_SOURCE[0]}" == */* ]]; then CAP_SELF_DIR="$(cd "${BASH_SOURCE[0]%/
 # The identity helpers (proc_id, proc_is_same) are shared with prepush-reaper.sh.
 source "$CAP_SELF_DIR/prepush-proc.sh"
 CAP_BOUNDED_N=0
+CAP_STEP_N=0
 
 # True when process $1 is alive and, where a Windows pid $2 is recorded, /proc still reports that winpid for it: an unreadable winpid is not the process.
 cap_proc_is() {
@@ -110,9 +111,15 @@ cap_reaper_step() {
   while read -r l; do REAP_STEP=$l; done 2>/dev/null <"$REAP_DIR/steps" || true
 }
 
-# Launches one cleanup process into REAP_DIR ($1 empty, or 1 for REAP_NO_FIFO=1) and waits until it says it is up, is gone, the hard stop passes, or (with no hard stop, PREPUSH_FULL=1) CAP_UP_TURNS turns (default 25) have gone by. Returns 0 once up. Otherwise it sets REAP_FAIL_MSG and returns 1, leaving the process for cap_reaper_end.
+# Writes what the hook is about to wait on into REAP_DIR/at, builtins only; the cleanup process copies it to its record when the hook is gone or the life limit passes, so a hook that hangs leaves the name of the wait.
+cap_at() {
+  [[ -n "$REAP_DIR" ]] || return 0
+  { printf '%ss %s\n' "$SECONDS" "$*" >"$REAP_DIR/at"; } 2>/dev/null || true
+}
+
+# Launches one cleanup process into REAP_DIR ($1 empty, or 1 for REAP_NO_FIFO=1) and waits until it says it is up, is gone, the hard stop passes, or (with no hard stop, PREPUSH_FULL=1) CAP_UP_TURNS turns (default 25) have gone by. The first start ($1 empty) is given CAP_FIRST_START_S seconds (default 60) of a run with a hard stop: one that stalls without ending would otherwise use the whole stop and leave the second start no time. Returns 0 once up. Otherwise it sets REAP_FAIL_MSG and returns 1, leaving the process for cap_reaper_end.
 cap_reaper_launch() {
-  local life=0 stop_at="" turns=0
+  local life=0 stop_at="" until_at="" turns=0
   REAP_STEP=""
   if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then life=$(( ${HOOK_LIMIT_S:-600} + REAP_GRACE_S )); fi
   REAP_NO_FIFO="$1" "$BASH" "$CAP_SELF_DIR/prepush-reaper.sh" "$$" "$REAP_DIR" "$REAP_RECORD" "$life" "$REAP_GRACE_S" "$CAP_KILL_WIN_S" </dev/null >/dev/null 2>&1 9<&- &
@@ -122,10 +129,12 @@ cap_reaper_launch() {
   if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then
     stop_at=$HARD_STOP_DEFAULT_S
     if [[ "${PREPUSH_HARD_STOP_S:-}" =~ ^[0-9]{1,4}$ ]] && (( 10#$PREPUSH_HARD_STOP_S > 0 && 10#$PREPUSH_HARD_STOP_S < stop_at )); then stop_at=$((10#$PREPUSH_HARD_STOP_S)); fi
+    until_at=$stop_at
+    if [[ -z "$1" ]] && (( SECONDS + ${CAP_FIRST_START_S:-60} < stop_at )); then until_at=$((SECONDS + ${CAP_FIRST_START_S:-60})); fi
   fi
   # Judged by liveness and the up file, not the start time: a late-settling anchor reads a live pid as gone.
-  # A normal run is bounded by the hard stop alone; the turn count bounds only a run with no hard stop (PREPUSH_FULL=1), where nothing else would end the wait.
-  while [[ ! -e "$REAP_DIR/up" ]] && cap_reaper_alive "$REAP_PID" && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); } && { [[ -n "$stop_at" ]] || (( turns < ${CAP_UP_TURNS:-25} )); }; do cap_tick; cap_reaper_step; turns=$((turns + 1)); done
+  # A normal run is bounded by the clock alone; the turn count bounds only a run with no hard stop (PREPUSH_FULL=1), where nothing else would end the wait.
+  while [[ ! -e "$REAP_DIR/up" ]] && cap_reaper_alive "$REAP_PID" && { [[ -z "$until_at" ]] || (( SECONDS < until_at )); } && { [[ -n "$until_at" ]] || (( turns < ${CAP_UP_TURNS:-25} )); }; do cap_tick; cap_reaper_step; turns=$((turns + 1)); done
   cap_reaper_step
   if [[ -e "$REAP_DIR/up" ]]; then return 0; fi
   # Budget wording only once the hard stop has passed; before it, elapsed seconds and last state say why.
@@ -219,7 +228,7 @@ cap_reaper_end() {
   done
 }
 
-# Starts the cleanup process and waits for it to say it is up or to be gone, never for a fixed count of ticks (bounded by the hard stop, HARD_STOP_DEFAULT_S or the lower PREPUSH_HARD_STOP_S; under PREPUSH_FULL=1 by CAP_UP_TURNS turns alone, so an alive cleanup process that never says it is up cannot hold that run); without it nothing would end a leg, so the push fails. Names the pids an earlier cleanup process could not end, then clears that record. Idempotent. A run with no hard stop (PREPUSH_FULL=1) gives it no life limit of its own.
+# Starts the cleanup process and waits for it to say it is up or to be gone, never for a fixed count of ticks (bounded by the hard stop, HARD_STOP_DEFAULT_S or the lower PREPUSH_HARD_STOP_S, and the first of two starts by CAP_FIRST_START_S; under PREPUSH_FULL=1 by CAP_UP_TURNS turns alone, so an alive cleanup process that never says it is up cannot hold that run); without it nothing would end a leg, so the push fails. Names the pids an earlier cleanup process could not end, then clears that record. Idempotent. A run with no hard stop (PREPUSH_FULL=1) gives it no life limit of its own.
 cap_reaper_start() {
   [[ -z "$REAP_DIR" ]] || return 0
   local base store l left=""
@@ -278,8 +287,9 @@ cap_register_step() {
   kill -0 "$$" 2>/dev/null || exit 1
 }
 
-# True while pid $1 is a running job of this shell, so the pid cannot have been reused.
+# True while pid $1 is a running job of this shell, so the pid cannot have been reused. An empty pid would match the empty list of a shell with no job, so only a number is looked up.
 cap_job_is() {
+  case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac
   case $'\n'"$(jobs -pr)"$'\n' in
     *$'\n'"$1"$'\n'*) return 0 ;;
   esac
@@ -435,23 +445,29 @@ kill_tree_walk() {
 # Exit status of cap_run_stoppable when the hard stop ended the command.
 CAP_STOP_RC=125
 
-# Runs a foreground step (the test selection, the green filter) in the background, so the hard stop can end it. $1: directory to run in, $2: file that receives its stdout, $3...: the command. Returns the command's status, or CAP_STOP_RC when the stop ended it with its whole tree. Polls the flag once a second and waits on the child's own pid, so a step that runs past the stop is cut at the stop, not at the next leg wait.
+# Runs a foreground step (the test selection, the green filter) in the background, so the hard stop can end it. $1: directory to run in, $2: file that receives its stdout, $3...: the command. Returns the command's status, or CAP_STOP_RC when the stop ended it with its whole tree. Polls the flag once a second and waits on the child's own pid, so a step that runs past the stop is cut at the stop, not at the next leg wait. The clock is read too, CAP_KILL_WIN_S past the stop: the exit trap has ended the watchdog by then and the log cleanup removes the flag's directory, so there the flag never comes.
 cap_run_stoppable() {
-  local dir=$1 out=$2 p rc=0 done
+  local dir=$1 out=$2 p rc=0 done late=""
   shift 2
-  done="${out%/*}/end.${out##*/}"
-  # A marker an earlier call left for this out file would end the wait before the step starts, so it is cleared first.
-  rm -f -- "$done"
   # The subshell writes $done when the step exits, so the wait ends on that event. A pid left behind by the exited step can be reused, and an identity check alone then reads the reuser as the step still running until the hard stop.
   # Started before the fork, so the step's own registration has a directory to go to. Joined by && throughout: bash then execs the command in the registered process, where a ; makes it fork an unregistered child.
   cap_reaper_start
+  # The marker lives beside the registry, not beside $out: a step that removes the log directory would remove a marker kept there and leave the wait to the identity check alone. Each call has its own name, so no earlier marker ends this wait.
+  CAP_STEP_N=$((CAP_STEP_N + 1))
+  done="$REAP_DIR/end.$CAP_STEP_N"
+  cap_at "step: $*"
   ( s=0; (cap_register_step && cd "$dir" && "$@") >"$out" 2>/dev/null || s=$?; : >"$done"; exit "$s" ) 9<&- &
   p=$!
   PIDS+=("$p")
   cap_register "$p"
   # Identity-checked, not a bare probe: PREPUSH_FULL=1 has no stop, so a reused pid would hold this loop without bound. A step killed before it writes $done is still ended by that check.
   while [[ ! -e "$done" ]] && cap_owned_is "$p"; do
-    if [[ -n "$HARD_FLAG" && -e "$HARD_FLAG" ]]; then
+    if [[ "${PREPUSH_FULL:-0}" != 1 && -n "${HARD_STOP_S:-}" ]] && (( SECONDS >= HARD_STOP_S + CAP_KILL_WIN_S )); then
+      late=1
+      # Written for the watchdog that did not, so the hook fails the push as after any stop; a flag whose directory is gone stays unwritten.
+      if [[ -n "$HARD_FLAG" && ! -e "$HARD_FLAG" ]]; then { printf '%s\n' "$SECONDS" >"$HARD_FLAG"; } 2>/dev/null || true; fi
+    fi
+    if [[ -n "$late" ]] || [[ -n "$HARD_FLAG" && -e "$HARD_FLAG" ]]; then
       # The trees are ended and polled for 2 s, not waited on: a hung taskkill must not hold the hook.
       cap_kill_all "$((SECONDS + 2))" "$p"
       # Reaped only when gone: a wait on a step the cut kill left alive would hold the hook for the step's whole run; the exit trap ends it.
@@ -521,6 +537,7 @@ cap_tail_left() {
 cap_run_by_deadline() {
   local out=$1 p rc=0
   shift
+  cap_at "step by the tail deadline: $*"
   "$@" >"$out" 2>/dev/null 9<&- &
   p=$!
   PIDS+=("$p")
@@ -548,6 +565,8 @@ cap_bounded() {
   out="$LOG_DIR/bounded.$CAP_BOUNDED_N.out"
   # Past the tail close nothing forks, so no call site after it reaches cap_kill_all.
   if ! cap_tail_left; then echo "pre-push: no time left after the hard stop, so '$1' was skipped"; return 0; fi
+  # A passing push removes LOG_DIR before its exit trap runs: a redirect into it would fail, and the command would never start.
+  if [[ ! -d "$LOG_DIR" ]]; then cap_reaper_start; out="$REAP_DIR/bounded.$CAP_BOUNDED_N.out"; fi
   if [[ -z "$CAP_TAIL_END" ]]; then
     cap_run_stoppable "$ROOT_DIR" "$out" "$@" || rc=$?
   else

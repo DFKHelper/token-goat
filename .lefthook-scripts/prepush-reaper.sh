@@ -411,12 +411,20 @@ grace_over() {
   [[ -n "$GONE_AT" ]] && (( SECONDS - GONE_AT >= GRACE_WORK ))
 }
 
+# Copies to the record what the hook was last waiting on (cap_at in prepush-cap.sh), so a hook that hung names the wait.
+rec_hook_at() {
+  local l=""
+  { read -r l <"$DIR/at"; } 2>/dev/null || true
+  [[ -z "$l" ]] || rec "hook last at: $l"
+}
+
 # Stamps the hook's death once, in the record, so a test reads the grace off the reaper's own clock.
 mark_gone() {
   [[ -z "$GONE_AT" ]] || return 0
   GONE_AT=$SECONDS
   rec "hook gone: $GONE_AT"
   rec "ticks at hook gone: $TICKS"
+  rec_hook_at
 }
 
 # Stamps the moment the hook is first seen gone, from inside do_kill's waits as well as from the main loop: the grace runs from the hook's death, and a request being ended when the hook exited (up to 5 s window plus 3 confirm ticks) must not push the stamp, and so the exit, that far late.
@@ -558,7 +566,7 @@ while :; do
     [[ -n "$DID_ALL" ]] || do_kill all
   fi
   if (( LIFE > 0 && SECONDS - START >= LIFE )); then
-    [[ -n "$GONE_ENDED" ]] || do_kill all
+    if [[ -z "$GONE_ENDED" ]]; then rec "life limit: the hook is still running"; rec_hook_at; do_kill all; fi
     break
   fi
   if [[ -n "$GONE_AT" ]]; then
