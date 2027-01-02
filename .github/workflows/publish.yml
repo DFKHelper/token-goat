@@ -15,7 +15,7 @@ env:
   ONNXRUNTIME_NODE_INSTALL: skip
 
 jobs:
-  # Everything that executes dependency code lives here, and nothing here can reach the registry token. `npm ci` installs a tree of ~490 packages and `npm test` runs all of them; the current generation of npm supply-chain attacks installs cleanly and fires from inside a function the host calls during normal operation, so a compromised dependency executes in this job as a matter of course. What it must not also get is a job holding the credential: when build and publish shared one, dependency code ran on the same filesystem as the publish step and could rewrite `dist/`, or add a `prepublishOnly` to package.json that npm would then execute with NODE_AUTH_TOKEN in scope. Splitting the jobs closes both of those. It does not make the release untamperable, and nothing here pretends otherwise: `npm run build` *is* esbuild, so dependency code always runs upstream of the artifact this hands over. What the split buys is that artifacts are the only thing that crosses, rather than a whole writable checkout plus a token; the publish job replaces this artifact's dist/native with the signed and attested binaries.
+  # Runs dependency code, so no id-token; only artifacts cross into publish. Not untamperable; see SECURITY.md.
   build:
     name: Build and verify
     runs-on: ubuntu-latest
@@ -384,7 +384,7 @@ jobs:
     name: Publish to npm
     needs: [build, native, sign-windows, attest-linux]
     runs-on: ubuntu-latest
-    # Repeated from the build job rather than inherited through `needs`, because this is the job that holds the token: it should refuse a non-main ref on its own terms, not because an upstream job happened to be skipped.
+    # Repeated rather than inherited through `needs`: this job publishes, so it refuses a non-main ref itself.
     if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     environment:
       name: npm
@@ -396,7 +396,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
       - name: Download the built bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -435,7 +435,7 @@ jobs:
             cp "$RUNNER_TEMP/native-signed/win32-x64/tg-hook.exe" dist/native/win32-x64/tg-hook.exe
             cp "$RUNNER_TEMP/native-signed/win32-arm64/tg-hook.exe" dist/native/win32-arm64/tg-hook.exe
           fi
-      # The publish gate: exactly the release binaries, each matching the hash the job that produced it recorded, and both Windows files signed when there are any. Without signing, --without-windows makes any Windows file at all a refusal, so an unsigned executable cannot ride along. scripts/verify-native-dist.mjs imports only Node builtins, so this runs no dependency code beside the token.
+      # Publish gate: exactly the release binaries, each matching its recorded hash; no dependency code runs.
       - name: Refuse unsigned or substituted native binaries
         env:
           WINDOWS_SIGNED: ${{ needs.sign-windows.outputs.signed }}
@@ -448,5 +448,3 @@ jobs:
           fi
       - name: Publish
         run: npm publish --provenance --access public --ignore-scripts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

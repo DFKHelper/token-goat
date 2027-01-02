@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ROOT } from '../helpers/bundle.js'
 
-/** The job that holds the npm token must not be a job that runs dependency code. The npm supply-chain attacks worth defending against no longer need an install hook: the package installs cleanly and fires from inside a method the host calls during normal use. `runtime_dependency_set_is_locked.test.ts` bounds what that can reach on a *user's* machine. This bounds the other direction, which is much larger: a compromised **dev** dependency reaching users through a release. `npm ci` resolves roughly 490 packages here and `npm test` executes them, so when the build and the publish shared one job, that code ran on the same filesystem as the credential -- free to rewrite `dist/` before it shipped, or to add a `prepublishOnly` to package.json that `npm publish` would then run with NODE_AUTH_TOKEN in its environment. Provenance does not help: it attests that the official workflow produced the artifact, which would be true. So the checks below are about *separation*, not about detecting malice. The publishing job may not install anything, may not run the suite, and must pass `--ignore-scripts` so "nothing else runs here" is a property of the command rather than of whatever happens to be on disk. What this does not claim: that the release is untamperable. `npm run build` is esbuild, so dependency code runs upstream of the artifact no matter how the jobs are arranged. The artifact crossing the boundary is the residual risk, and it is smaller than a writable checkout plus a token. Provenance: CAPTURE. Parsed from `.github/workflows/publish.yml` itself -- the file GitHub executes -- not from a fixture or a transcription of it. */
+/** Separation, not detection: provenance cannot show a dependency benign, so the publish job runs none. */
 
 const workflow = path.join(ROOT, '.github', 'workflows', 'publish.yml')
 
@@ -35,11 +35,11 @@ function jobs(): Job[] {
   return found
 }
 
-/** The job that receives the registry token, identified by the secret it reads rather than by its name. */
+/** The job that publishes, found by its `npm publish` command, since trusted publishing reads no secret. */
 function publishingJob(): Job {
-  const holders = jobs().filter((j) => j.body.includes('secrets.NPM_TOKEN'))
-  expect(holders.map((j) => j.name), 'exactly one job should hold the registry token').toHaveLength(1)
-  return holders[0]!
+  const publishers = jobs().filter((j) => /\bnpm publish\b/.test(j.body))
+  expect(publishers.map((j) => j.name), 'exactly one job should run npm publish').toHaveLength(1)
+  return publishers[0]!
 }
 
 describe('the job that publishes to npm', () => {
@@ -51,7 +51,7 @@ describe('the job that publishes to npm', () => {
   })
 
   it('is not the job that installs dependencies', () => {
-    expect(publishingJob().body, 'installing here puts ~490 packages of third-party code in the same job as the token').not.toMatch(/\bnpm (ci|install)\b/)
+    expect(publishingJob().body, 'installing here puts ~490 packages of third-party code in the same job as the publish credential').not.toMatch(/\bnpm (ci|install)\b/)
   })
 
   it('is not the job that runs the suite', () => {
@@ -66,6 +66,19 @@ describe('the job that publishes to npm', () => {
   it('still publishes with provenance', () => {
     // Separation is not a reason to drop the attestation, and a rearranged workflow is exactly when it gets lost.
     expect(publishingJob().body).toMatch(/npm publish[^\n]*--provenance/)
+  })
+
+  it('holds no stored registry token, since trusted publishing mints its credential from the id-token', () => {
+    const code = fs.readFileSync(workflow, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+    expect(code, 'a stored NPM_TOKEN is the long-lived credential trusted publishing replaced').not.toMatch(/secrets\.NPM_TOKEN|NODE_AUTH_TOKEN/)
+  })
+
+  it('publishes through trusted publishing: id-token write, the npm environment, and Node 24 or later', () => {
+    // npm trusted publishing needs npm 11.5.1 or later, so the publish job pins Node 24 for it.
+    const body = publishingJob().body
+    expect(body, 'the publish job mints its credential from id-token').toMatch(/id-token:\s*write/)
+    expect(body, 'npmjs.com trusts the npm environment by name').toMatch(/environment:\s*(?:npm\b|\n\s+name:\s*npm\b)/)
+    expect(Number(/node-version:\s*['"]?(\d+)/.exec(body)?.[1]), 'the publish job must run Node 24 or later').toBeGreaterThanOrEqual(24)
   })
 
   it('shares id-token: write only with an attestation job that runs no repository code', () => {
@@ -87,11 +100,11 @@ describe('the job that publishes to npm', () => {
   })
 
   it('refuses a non-main ref on its own terms', () => {
-    // Inherited through `needs` this is already true, but the job holding the credential should not depend on an upstream job having been skipped for its own safety.
+    // Inherited through `needs` this already holds, but the publish job should refuse on its own terms.
     expect(publishingJob().body).toMatch(/if:.*refs\/heads\/main/)
   })
 
-  it('leaves the building job with no access to the token', () => {
+  it('leaves the building job with no access to a publish credential', () => {
     const build = jobs().find((j) => j.name === 'build')!
     expect(build.body, 'the job that runs dependency code must not read any secret').not.toMatch(/secrets\./)
     expect(build.body, 'nor hold signing privilege').not.toMatch(/id-token:\s*write/)

@@ -68,7 +68,7 @@ function signJobRunsNoProjectCode(doc: Workflow): string[] {
   return problems
 }
 
-/** Every secret the sign job reads is read by no other job, and it reads them through the `signing` environment, which no other job uses. The build jobs read no secret at all, and the publish job reads only the registry token. */
+/** Only the sign job reads a secret, through the `signing` environment, which no other job uses. */
 function signingSecretsStayInTheSignJob(doc: Workflow): string[] {
   const problems: string[] = []
   const sign = job(doc, SIGN_JOB)
@@ -80,8 +80,7 @@ function signingSecretsStayInTheSignJob(doc: Workflow): string[] {
   for (const [name, other] of Object.entries(jobs)) {
     if (name === SIGN_JOB) continue
     if (environmentName(other) === 'signing') problems.push(`${name} runs in the signing environment`)
-    const allowed = name === PUBLISH_JOB ? ['NPM_TOKEN'] : []
-    for (const secret of secretsIn(other)) if (!allowed.includes(secret)) problems.push(`${name} reads secrets.${secret}`)
+    for (const secret of secretsIn(other)) problems.push(`${name} reads secrets.${secret}`)
   }
   return problems
 }
@@ -489,7 +488,7 @@ describe('the release target list', () => {
 })
 
 describe('the scripts the credential-holding and secret-free jobs run without npm ci', () => {
-  // The publish job runs scripts/verify-native-dist.mjs beside the registry token, and the native build jobs run scripts/build-native.mjs, both without installing anything, so neither may import a package: only Node builtins and each other.
+  // Neither script may import a package: only Node builtins and each other, since those jobs install nothing.
   for (const script of ['verify-native-dist.mjs', 'build-native.mjs']) {
     it(`${script} imports only Node builtins and sibling scripts`, () => {
       const source = fs.readFileSync(path.join(ROOT, 'scripts', script), 'utf8')
