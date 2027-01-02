@@ -4,17 +4,29 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+## [2.9.41] - 2027-01-02
+
+2.9.40 was not published to npm, so this release carries its changes to npm users.
+
 ### Fixed
 
 - A hook no longer loses its answer when git or a Windows registry query stalls: those waits now end before the watchdog ends the hook.
 - Upgrading reindexes once, because the parser fingerprint covers src/util.ts and that file changed; the extraction output itself did not change.
 - Checking a process that has already exited, such as a stopped worker or hook server, no longer starts PowerShell on Windows.
 - On Windows, the packaged tg-hook now answers process lookups (parent, start time, command line, memory use) before PowerShell does; PowerShell still answers whenever tg-hook gives no exact answer. `native = "off"` under `[hooks]` and `TOKEN_GOAT_NATIVE_HOOKS=0` stop these lookups, so tg-hook is not run for them.
+- The pre-push hook now fails a push whose Windows suite never started; it used to exit 0 when the hard stop passed during planning.
+- A stalled cleanup process no longer holds the pre-push hook: the first cleanup start is capped at 60 seconds.
+- The pre-push hard stop now ends a step whose start time cannot be read, when the shell holds its job. A process the shell did not start still does not count.
+- The pre-push hook ends a step's command even when its shell dies first, because each step records its command before it starts.
+- A stalled pre-push reaper now ends its children, and it signals only pids it can prove it started.
 
 ### Changed
 
 - `token-goat --version` and `-v` answer without loading the CLI: median start time fell from 142 ms to 44 ms on Windows 11 with Node 26.13.1 (15 interleaved runs each). Other commands are unchanged.
 - Commands and hooks that load the CLI start about 12 to 20 ms sooner: the text of the Hermes plugin is built only when it is needed, not on every start (`section`, `symbol` and `hook pre_tool_use` on Windows 11, medians of two interleaved passes of 32 runs each).
+- The pre-push hook runs newly added and last-failed test files before the changed ones, and its note reports how many tests it deferred.
+- npm publishing now uses npm trusted publishing, so a release no longer depends on a stored token that can expire.
+- The publish workflow skips its repeat test run when the CI run for the same commit on main already passed.
 
 ## [2.9.40] - 2026-12-31
 
